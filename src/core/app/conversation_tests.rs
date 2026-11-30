@@ -9,6 +9,20 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
+fn headless_stream_uses_the_session_provider_protocol() {
+    let mut app = create_test_app();
+    app.session = SessionContext::for_test("anthropic", "claude");
+    let params = app.conversation().stream_parameters(Vec::new(), None);
+    assert_eq!(
+        (params.adapter, params.auth_mode.as_str()),
+        (
+            crate::api::adapters::AdapterKind::AnthropicMessages,
+            "anthropic"
+        )
+    );
+}
+
+#[test]
 fn test_app_messages_excluded_from_api() {
     let mut app = create_test_app();
 

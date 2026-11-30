@@ -29,6 +29,7 @@ pub(super) fn refine_last_message(
 }
 
 pub(super) fn finalize_stream(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
+    super::discard_stale_tool_flow(app);
     let input_area_height = app.input_area_height(ctx.term_width);
     let pending_tool_calls = {
         let mut conversation = app.conversation();

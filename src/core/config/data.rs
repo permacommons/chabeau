@@ -190,12 +190,22 @@ pub fn path_display<P: AsRef<Path>>(path: P) -> String {
 }
 
 impl Config {
-    pub fn provider_auth_mode(&self, provider_id: &str) -> String {
-        self.get_custom_provider(provider_id)
-            .and_then(|provider| provider.mode.clone())
+    pub fn provider_adapter(&self, provider_id: &str) -> AdapterKind {
+        crate::core::builtin_providers::find_builtin_provider(provider_id)
+            .map(|provider| provider.adapter)
             .or_else(|| {
-                crate::core::builtin_providers::find_builtin_provider(provider_id)
-                    .map(|provider| provider.auth_mode().to_string())
+                self.get_custom_provider(provider_id)
+                    .map(|provider| provider.adapter)
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn provider_auth_mode(&self, provider_id: &str) -> String {
+        crate::core::builtin_providers::find_builtin_provider(provider_id)
+            .map(|provider| provider.auth_mode().to_string())
+            .or_else(|| {
+                self.get_custom_provider(provider_id)
+                    .and_then(|provider| provider.mode.clone())
             })
             .unwrap_or_else(|| "openai".to_string())
     }

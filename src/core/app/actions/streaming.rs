@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use super::{App, AppActionContext, AppCommand, StreamingAction};
+use crate::api::adapters::AdapterKind;
 use crate::api::{ChatMessage, ChatToolCall, ChatToolCallFunction};
 use crate::core::app::session::{
     McpPromptRequest, McpSamplingRequest, PendingToolCall, ToolCallRequest, ToolFailureKind,
@@ -86,14 +87,26 @@ pub(super) fn handle_streaming_action(
             stream_lifecycle::append_tool_call_delta(app, delta);
             None
         }
+        StreamingAction::StreamAnthropicReplay { blocks, stream_id } => {
+            if app.is_current_stream(stream_id) {
+                app.session.tool_pipeline.anthropic_replay = Some(blocks);
+            }
+            None
+        }
         StreamingAction::ToolPermissionDecision { decision } => {
             tool_calls::handle_tool_permission_decision(app, decision, ctx)
         }
         StreamingAction::ToolCallCompleted {
+            stream_id,
             tool_name,
             tool_call_id,
             result,
-        } => tool_calls::handle_tool_call_completed(app, tool_name, tool_call_id, result, ctx),
+        } => {
+            if !app.is_current_stream(stream_id) {
+                return None;
+            }
+            tool_calls::handle_tool_call_completed(app, tool_name, tool_call_id, result, ctx)
+        }
         StreamingAction::McpPromptCompleted { request, result } => {
             handle_mcp_prompt_completed(app, request, result, ctx)
         }
@@ -493,6 +506,9 @@ fn prepare_tool_flow(
 }
 
 fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
+    if discard_stale_tool_flow(app) {
+        return None;
+    }
     if app.session.tool_pipeline.active_tool_request.is_some() {
         return None;
     }
@@ -509,7 +525,10 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
     if is_mcp_yolo_enabled(app, &request.server_id) {
         app.session.tool_pipeline.active_tool_request = Some(request.clone());
         set_status_for_tool_run(app, &request, ctx);
-        return Some(AppCommand::RunMcpTool(request));
+        return Some(AppCommand::RunMcpTool(
+            request,
+            app.session.current_stream_id,
+        ));
     }
 
     if let Some(decision) = app
@@ -537,7 +556,10 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
 
         app.session.tool_pipeline.active_tool_request = Some(request.clone());
         set_status_for_tool_run(app, &request, ctx);
-        return Some(AppCommand::RunMcpTool(request));
+        return Some(AppCommand::RunMcpTool(
+            request,
+            app.session.current_stream_id,
+        ));
     }
 
     let server_name = resolve_server_label(app, &request.server_id);
@@ -569,6 +591,15 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
         batch_index,
     });
     None
+}
+
+fn discard_stale_tool_flow(app: &mut App) -> bool {
+    let stale = app.session.has_stale_stream_origin();
+    if stale {
+        app.session.tool_pipeline.reset();
+        app.ui.cancel_tool_prompt();
+    }
+    stale
 }
 
 fn advance_sampling_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
@@ -657,29 +688,29 @@ fn advance_sampling_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCom
 }
 
 fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
-    let base_messages = app
-        .session
-        .tool_pipeline
-        .continuation_messages
-        .as_ref()
-        .map(|continuation| continuation.api_messages.clone())?;
+    if discard_stale_tool_flow(app) || ctx.term_width == 0 || ctx.term_height == 0 {
+        return None;
+    }
+    let pipeline = &mut app.session.tool_pipeline;
+    let continuation = pipeline.take_continuation()?;
 
-    let mut api_messages = base_messages;
-    if !app.session.tool_pipeline.tool_call_records.is_empty() {
+    let mut api_messages = continuation.api_messages;
+    if !pipeline.tool_call_records.is_empty() {
         api_messages.push(ChatMessage {
+            anthropic_replay: pipeline.anthropic_replay.take(),
+            tool_result_is_error: false,
             role: "assistant".to_string(),
             content: String::new(),
             name: None,
             tool_call_id: None,
-            tool_calls: Some(app.session.tool_pipeline.tool_call_records.clone()),
+            tool_calls: Some(pipeline.tool_call_records.clone()),
         });
     }
 
-    api_messages.extend(app.session.tool_pipeline.tool_results.clone());
-
-    if ctx.term_width == 0 || ctx.term_height == 0 {
-        return None;
-    }
+    api_messages.extend(pipeline.tool_results.iter().cloned());
+    let has_anthropic_replay = api_messages
+        .iter()
+        .any(|message| message.anthropic_replay.is_some());
 
     app.ui.focus_transcript();
     app.enable_auto_scroll();
@@ -695,11 +726,21 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
         (cancel_token, stream_id)
     };
 
-    Some(AppCommand::SpawnStream(app.build_stream_params(
-        api_messages,
-        cancel_token,
-        stream_id,
-    )))
+    let params = if has_anthropic_replay
+        && app.session.provider_protocol.adapter == AdapterKind::AnthropicMessages
+    {
+        // Anthropic can bind a thinking signature to the original request prefix.
+        app.build_stream_params_from_prefix(
+            api_messages,
+            continuation.api_messages_base,
+            continuation.tools,
+            cancel_token,
+            stream_id,
+        )
+    } else {
+        app.build_stream_params(api_messages, cancel_token, stream_id)
+    };
+    Some(AppCommand::SpawnStream(params))
 }
 
 fn resolve_tool_server(app: &App, tool_name: &str) -> Result<(String, String), String> {
@@ -1288,6 +1329,7 @@ fn handle_instant_recall_tool_request(
     let tool_call_id = request.tool_call_id.clone();
 
     let result = recall_tool_payload(app, &request);
+    let tool_result_is_error = result.is_err();
     let payload = match result {
         Ok((payload, summary)) => {
             let summary_label = summary.unwrap_or_else(|| "Unknown tool call".to_string());
@@ -1309,6 +1351,8 @@ fn handle_instant_recall_tool_request(
     };
 
     let tool_message = ChatMessage {
+        anthropic_replay: None,
+        tool_result_is_error,
         role: "tool".to_string(),
         content: payload,
         name: None,
@@ -1398,6 +1442,8 @@ fn record_tool_result(
     };
 
     app.session.tool_pipeline.tool_results.push(ChatMessage {
+        anthropic_replay: None,
+        tool_result_is_error: status != ToolResultStatus::Success,
         role: "tool".to_string(),
         content: context_payload.clone(),
         name: None,
@@ -1427,6 +1473,8 @@ fn record_tool_result(
     ) {
         if let Some(tool_call_id) = tool_call_id.clone() {
             let assistant_message = ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "assistant".to_string(),
                 content: String::new(),
                 name: None,
@@ -1441,6 +1489,8 @@ fn record_tool_result(
                 }]),
             };
             let tool_message = ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: status != ToolResultStatus::Success,
                 role: "tool".to_string(),
                 content: payload.clone(),
                 name: None,
@@ -1695,6 +1745,66 @@ mod tests {
     use crate::utils::test_utils::create_test_app;
     use rust_mcp_schema::{ListToolsResult, Tool, ToolInputSchema};
     use std::collections::BTreeMap;
+    use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn late_tool_result_cannot_attach_to_a_new_stream_with_the_same_call_id() {
+        let mut app = create_test_app();
+        app.session.current_stream_id = 2;
+        app.session.tool_pipeline.active_tool_request = Some(ToolCallRequest {
+            server_id: "alpha".into(),
+            tool_name: "lookup".into(),
+            arguments: None,
+            raw_arguments: "{}".into(),
+            tool_call_id: Some("reused-id".into()),
+        });
+        assert!(handle_streaming_action(
+            &mut app,
+            StreamingAction::ToolCallCompleted {
+                stream_id: 1,
+                tool_name: "lookup".into(),
+                tool_call_id: Some("reused-id".into()),
+                result: Ok("previous stream result".into()),
+            },
+            default_ctx(),
+        )
+        .is_none());
+        assert!(app.session.tool_pipeline.active_tool_request.is_some());
+        assert!(app.session.tool_pipeline.tool_results.is_empty());
+    }
+
+    #[test]
+    fn tool_continuation_does_not_cross_provider_or_model_switches() {
+        for change_provider in [true, false] {
+            let mut app = create_test_app();
+            app.session.provider_protocol.adapter = AdapterKind::AnthropicMessages;
+            app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
+            app.session.tool_pipeline.anthropic_replay = Some(vec![serde_json::json!({
+                "type":"thinking","thinking":"","signature":"original-provider"
+            })]);
+            app.session
+                .tool_pipeline
+                .tool_call_records
+                .push(ChatToolCall {
+                    id: "toolu_1".into(),
+                    kind: "function".into(),
+                    function: ChatToolCallFunction {
+                        name: "lookup".into(),
+                        arguments: "{}".into(),
+                    },
+                });
+            if change_provider {
+                let mut provider = app.session.active_provider();
+                provider.provider_id = "other".into();
+                provider.base_url = "https://other.example/v1".into();
+                app.session.set_active_provider(provider);
+            } else {
+                app.provider_controller().apply_model_by_id("other-model");
+            }
+            assert!(spawn_stream_after_tools(&mut app, default_ctx()).is_none());
+            assert!(app.session.tool_pipeline.anthropic_replay.is_none());
+        }
+    }
 
     fn default_ctx() -> AppActionContext {
         AppActionContext {

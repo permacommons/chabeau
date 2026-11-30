@@ -25,6 +25,68 @@ use tempfile::TempDir;
 static TEST_CONFIG_ENV_GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 #[cfg(test)]
+async fn read_mock_http_headers(
+    stream: &mut tokio::io::BufReader<tokio::net::TcpStream>,
+) -> String {
+    use tokio::io::AsyncBufReadExt;
+
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+        if line == "\r\n" {
+            return headers;
+        }
+        headers.push_str(&line);
+    }
+}
+
+#[cfg(test)]
+pub async fn reply_to_mock_http_get(listener: &tokio::net::TcpListener, reply: &str) -> String {
+    use tokio::io::{AsyncWriteExt, BufReader};
+
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut stream = BufReader::new(stream);
+    let headers = read_mock_http_headers(&mut stream).await;
+    stream.write_all(reply.as_bytes()).await.unwrap();
+    headers
+}
+
+#[cfg(test)]
+pub async fn mock_json_http(
+    content_type: &'static str,
+    response: &'static str,
+) -> (String, tokio::task::JoinHandle<(String, serde_json::Value)>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let headers = read_mock_http_headers(&mut stream).await;
+        let length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap();
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).await.unwrap();
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+            response.len()
+        );
+        stream.write_all(reply.as_bytes()).await.unwrap();
+        (headers, serde_json::from_slice(&body).unwrap())
+    });
+    (base_url, server)
+}
+
+#[cfg(test)]
 static TEST_ENV_GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 #[cfg(test)]

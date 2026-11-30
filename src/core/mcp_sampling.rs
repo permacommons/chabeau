@@ -26,6 +26,8 @@ pub fn build_sampling_messages(request: &CreateMessageRequest) -> Result<Vec<Cha
     if let Some(system_prompt) = request.params.system_prompt.as_ref() {
         if !system_prompt.trim().is_empty() {
             messages.push(ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "system".to_string(),
                 content: system_prompt.clone(),
                 name: None,
@@ -42,6 +44,8 @@ pub fn build_sampling_messages(request: &CreateMessageRequest) -> Result<Vec<Cha
             Role::Assistant => "assistant",
         };
         messages.push(ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
             role: role.to_string(),
             content,
             name: None,
@@ -109,10 +113,10 @@ fn parse_positive_float(value: &serde_json::Value) -> Option<f64> {
 pub fn map_finish_reason(reason: Option<String>) -> Option<String> {
     let reason = reason?;
     let mapped = match reason.as_str() {
-        "stop" => "endTurn",
-        "length" => "maxTokens",
-        "tool_calls" => "toolUse",
-        "content_filter" => "stopSequence",
+        "stop" | "end_turn" => "endTurn",
+        "length" | "max_tokens" => "maxTokens",
+        "tool_calls" | "tool_use" => "toolUse",
+        "content_filter" | "stop_sequence" => "stopSequence",
         _ => return Some(reason),
     };
     Some(mapped.to_string())

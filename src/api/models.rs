@@ -1,6 +1,8 @@
 use crate::api::ModelsResponse;
 use crate::utils::url::construct_api_url;
 
+/// Fetch provider models. Anthropic authentication uses a shared client with
+/// same-origin redirects. Bearer authentication uses the supplied client.
 pub async fn fetch_models(
     client: &reqwest::Client,
     base_url: &str,
@@ -8,11 +10,13 @@ pub async fn fetch_models(
     auth_mode: &str,
 ) -> Result<ModelsResponse, Box<dyn std::error::Error>> {
     let models_url = construct_api_url(base_url, "models");
-    let request = client
-        .get(models_url)
-        .header("Content-Type", "application/json");
-
-    let request = crate::utils::auth::add_auth_headers(request, auth_mode, api_key);
+    let request = crate::utils::auth::provider_request(
+        client,
+        reqwest::Method::GET,
+        models_url,
+        auth_mode,
+        api_key,
+    )?;
 
     let response = request.send().await?;
 
@@ -54,4 +58,63 @@ pub fn sort_models(models: &mut [crate::api::ModelInfo]) {
             (None, None, None, None) => b.id.cmp(&a.id), // Reverse for newest first
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::test_utils::reply_to_mock_http_get;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn api_key_redirects_are_limited_to_the_original_origin() {
+        const MODELS: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}";
+        for (auth_mode, same_origin, follow) in [
+            ("anthropic", false, false),
+            ("anthropic", true, true),
+            ("openai", false, true),
+        ] {
+            let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}/v1", origin.local_addr().unwrap());
+            let location = if same_origin {
+                "/redirected".into()
+            } else {
+                format!("http://{}/redirected", other.local_addr().unwrap())
+            };
+            let redirect = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let server = tokio::spawn(async move {
+                let first = reply_to_mock_http_get(&origin, &redirect).await;
+                let destination = if same_origin { &origin } else { &other };
+                let second = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    reply_to_mock_http_get(destination, MODELS),
+                )
+                .await
+                .ok();
+                (first, second)
+            });
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            let result = fetch_models(&client, &base_url, "test-key", auth_mode).await;
+            let (first, second) = server.await.unwrap();
+            assert_eq!(first.contains("x-api-key:"), auth_mode == "anthropic");
+            assert_eq!(
+                second.is_some(),
+                follow,
+                "unexpected redirect for {auth_mode} (same origin: {same_origin})"
+            );
+            assert_eq!(result.is_ok(), follow);
+            if let Some(headers) = second {
+                assert_eq!(headers.contains("x-api-key:"), auth_mode == "anthropic");
+                assert!(!headers.contains("authorization:"));
+            }
+        }
+    }
 }

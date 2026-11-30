@@ -7,6 +7,7 @@ use serde_json::Value;
 pub struct Request {
     pub model: String,
     pub messages: Vec<Message>,
+    pub stream: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<Tool>,
     pub max_tokens: Option<i64>,
@@ -46,6 +47,15 @@ pub enum ContentPart {
         content: String,
         is_error: bool,
     },
+    AnthropicReplay {
+        blocks: Vec<Value>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct ChatCompletionResult {
+    pub content: String,
+    pub finish_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,6 +70,7 @@ pub enum StreamEvent {
     TextDelta(String),
     ToolCallDelta(ToolCallDelta),
     ReasoningDelta(String),
+    AnthropicReplay(Vec<Value>),
     Status {
         status: String,
         message: Option<String>,
@@ -103,4 +114,5 @@ pub struct ProviderError {
     pub code: Option<String>,
     pub kind: Option<String>,
     pub retryable: bool,
+    pub raw_payload: Option<String>,
 }

@@ -18,19 +18,29 @@ use super::ExecutorContext;
 const MCP_SAMPLING_DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const MCP_SAMPLING_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest) {
+pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest, stream_id: u64) {
     tokio::spawn(async move {
         let ctx = context.action_context();
 
         let mut call_context = match context
             .app
-            .read(|app| app.mcp.tool_call_context(&request.server_id))
+            .read(|app| {
+                app.is_current_stream(stream_id).then(|| {
+                    if app.session.has_stale_stream_origin() {
+                        None
+                    } else {
+                        app.mcp.tool_call_context(&request.server_id)
+                    }
+                })
+            })
             .await
         {
-            Some(call_context) => call_context,
-            None => {
+            Some(Some(call_context)) => call_context,
+            None => return,
+            Some(None) => {
                 context.dispatcher.dispatch_many(
                     [StreamingAction::ToolCallCompleted {
+                        stream_id,
                         tool_name: request.tool_name.clone(),
                         tool_call_id: request.tool_call_id.clone(),
                         result: Err("MCP server not available.".to_string()),
@@ -55,6 +65,7 @@ pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest) {
                 None => {
                     context.dispatcher.dispatch_many(
                         [StreamingAction::ToolCallCompleted {
+                            stream_id,
                             tool_name: request.tool_name.clone(),
                             tool_call_id: request.tool_call_id.clone(),
                             result: Err("Resource read requires uri.".to_string()),
@@ -78,6 +89,7 @@ pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest) {
             let Some(arguments) = request.arguments.as_ref() else {
                 context.dispatcher.dispatch_many(
                     [StreamingAction::ToolCallCompleted {
+                        stream_id,
                         tool_name: request.tool_name.clone(),
                         tool_call_id: request.tool_call_id.clone(),
                         result: Err("Resource list arguments are required.".to_string()),
@@ -93,6 +105,7 @@ pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest) {
                     Err(error) => {
                         context.dispatcher.dispatch_many(
                             [StreamingAction::ToolCallCompleted {
+                                stream_id,
                                 tool_name: request.tool_name.clone(),
                                 tool_call_id: request.tool_call_id.clone(),
                                 result: Err(error),
@@ -138,6 +151,7 @@ pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest) {
 
         context.dispatcher.dispatch_many(
             [StreamingAction::ToolCallCompleted {
+                stream_id,
                 tool_name: request.tool_name.clone(),
                 tool_call_id: request.tool_call_id.clone(),
                 result,
@@ -199,14 +213,15 @@ pub fn spawn_mcp_sampling_call(
         let start = std::time::Instant::now();
         let ctx = context.action_context();
 
-        let (client, base_url, api_key, auth_mode, model) = context
+        let (client, base_url, api_key, auth_mode, adapter, model) = context
             .app
             .read(|app| {
                 (
                     app.session.client.clone(),
                     app.session.base_url.clone(),
                     app.session.api_key.clone(),
-                    app.config.provider_auth_mode(&app.session.provider_name),
+                    app.session.provider_protocol.auth_mode.clone(),
+                    app.session.provider_protocol.adapter,
                     app.session.model.clone(),
                 )
             })
@@ -261,6 +276,7 @@ pub fn spawn_mcp_sampling_call(
                 &base_url,
                 &api_key,
                 &auth_mode,
+                adapter,
                 chat_request,
             ),
         )
@@ -562,7 +578,7 @@ mod tests {
             tool_call_id: Some("call-1".to_string()),
         };
 
-        spawn_mcp_tool_call(context, request);
+        spawn_mcp_tool_call(context, request, 0);
 
         let action = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await

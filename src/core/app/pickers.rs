@@ -123,7 +123,7 @@ impl App {
             client: self.session.client.clone(),
             base_url: self.session.base_url.clone(),
             api_key: self.session.api_key.clone(),
-            auth_mode: cfg.provider_auth_mode(&self.session.provider_name),
+            auth_mode: self.session.provider_protocol.auth_mode.clone(),
             default_model_for_provider,
         })
     }

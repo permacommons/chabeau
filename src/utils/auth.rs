@@ -3,11 +3,52 @@
 //! This module provides utilities for adding provider-specific authentication
 //! headers to HTTP requests.
 
+use reqwest::{redirect::Policy, Client, Method, RequestBuilder};
+use std::sync::LazyLock;
+
+// Reqwest's standard policy strips Authorization on cross-host redirects but
+// does not strip x-api-key. Redirect policies are set on the client.
+static API_KEY_CLIENT: LazyLock<Result<Client, reqwest::Error>> = LazyLock::new(|| {
+    Client::builder()
+        .redirect(Policy::custom(|attempt| {
+            if attempt
+                .previous()
+                .first()
+                .is_some_and(|origin| origin.origin() == attempt.url().origin())
+            {
+                Policy::default().redirect(attempt)
+            } else {
+                attempt.error("API-key request cannot redirect to a different origin")
+            }
+        }))
+        .build()
+});
+
+pub(crate) fn provider_request(
+    client: &Client,
+    method: Method,
+    url: String,
+    auth_mode: &str,
+    api_key: &str,
+) -> Result<RequestBuilder, &'static reqwest::Error> {
+    let client = if auth_mode.eq_ignore_ascii_case("anthropic") {
+        API_KEY_CLIENT.as_ref()?
+    } else {
+        client
+    };
+    let request = client
+        .request(method, url)
+        .header("Content-Type", "application/json");
+    Ok(add_auth_headers(request, auth_mode, api_key))
+}
+
 /// Add provider-specific authentication headers to an HTTP request
 ///
 /// This function handles the different authentication schemes used by various providers:
 /// - Anthropic: Uses `x-api-key` header with `anthropic-version`
 /// - All others: Use standard `Authorization: Bearer` header
+///
+/// Requests carrying `x-api-key` require a client with a same-origin redirect policy.
 ///
 /// # Arguments
 /// * `request` - The reqwest RequestBuilder to add headers to

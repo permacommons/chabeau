@@ -851,11 +851,14 @@ mod tests {
 
         app.picker.in_provider_model_transition = true;
         app.picker.provider_model_transition_state = Some((
-            "old-prov".into(),
-            "Old Provider".into(),
+            crate::core::providers::ProviderSession {
+                provider_id: "old-prov".into(),
+                provider_display_name: "Old Provider".into(),
+                api_key: "old-key".into(),
+                base_url: "https://api.old".into(),
+                protocol: Default::default(),
+            },
             "old-model".into(),
-            "old-key".into(),
-            "https://api.old".into(),
         ));
 
         let items = vec![PickerItem {

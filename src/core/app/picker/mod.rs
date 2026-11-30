@@ -22,6 +22,7 @@
 //! [`crate::core::app::actions::AppCommand`] values (for example model loading)
 //! through the action layer.
 
+use crate::core::providers::ProviderSession;
 use crate::ui::picker::{PickerItem, PickerState, SortMode};
 use crate::ui::theme::Theme;
 
@@ -305,7 +306,7 @@ picker_state_accessors! {
 pub struct PickerController {
     pub active_picker: Option<ActivePicker>,
     pub in_provider_model_transition: bool,
-    pub provider_model_transition_state: Option<(String, String, String, String, String)>,
+    pub provider_model_transition_state: Option<(ProviderSession, String)>,
     pub startup_requires_provider: bool,
     pub startup_requires_model: bool,
     pub startup_multiple_providers_available: bool,

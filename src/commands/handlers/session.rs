@@ -4,7 +4,7 @@ use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
 use crate::core::app::App;
 use crate::core::config::data::Config;
-use crate::core::providers::resolve_env_session;
+use crate::core::providers::{resolve_env_session, ProviderProtocol, ProviderSession};
 use crate::core::session_store::{list_sessions, save_session, SessionSummary};
 use crate::ui::picker::PickerItem;
 
@@ -19,24 +19,14 @@ const OPENAI_ENV_FALLBACK_WARNING: &str = "using OPENAI_API_KEY fallback";
 struct RestoredSessionProvider {
     api_key: String,
     provider_display_name: String,
+    protocol: ProviderProtocol,
+    resolved_base_url: Option<String>,
     warning: Option<String>,
-}
-
-#[derive(Clone)]
-struct CurrentSessionProvider {
-    api_key: String,
-    base_url: String,
-    provider_name: String,
-    provider_display_name: String,
-    model: String,
 }
 
 enum LoadedSessionProvider {
     Restored(RestoredSessionProvider),
-    Current {
-        provider: CurrentSessionProvider,
-        warning: String,
-    },
+    Current { warning: String },
 }
 
 fn openai_env_fallback_display_name(provider: &str) -> Option<&'static str> {
@@ -53,13 +43,13 @@ fn provider_ids_match(saved: &str, resolved: &str) -> bool {
 
 fn current_provider_warning(
     snapshot_provider: &str,
-    current: &CurrentSessionProvider,
+    current: &ProviderSession,
     reason: &str,
 ) -> String {
-    let current_provider = if current.provider_name.trim().is_empty() {
+    let current_provider = if current.provider_id.trim().is_empty() {
         "(no provider selected)"
     } else {
-        &current.provider_name
+        &current.provider_id
     };
     format!(
         "provider '{}' unavailable; using current provider '{}': {}",
@@ -69,39 +59,38 @@ fn current_provider_warning(
 
 fn current_provider_fallback(
     snapshot_provider: &str,
-    current: &CurrentSessionProvider,
+    current: &ProviderSession,
     reason: &str,
 ) -> LoadedSessionProvider {
     LoadedSessionProvider::Current {
-        provider: current.clone(),
         warning: current_provider_warning(snapshot_provider, current, reason),
     }
 }
 
 fn resolve_session_provider_after_auth_error(
     snapshot_provider: &str,
-    current: &CurrentSessionProvider,
+    current: &ProviderSession,
     err: String,
 ) -> LoadedSessionProvider {
     if let Some(provider_display_name) = openai_env_fallback_display_name(snapshot_provider) {
         return match resolve_env_session() {
-            Ok(session) => {
-                let (api_key, _, _, _) = session.into_tuple();
-                LoadedSessionProvider::Restored(RestoredSessionProvider {
-                    api_key,
-                    provider_display_name: provider_display_name.to_string(),
-                    warning: Some(OPENAI_ENV_FALLBACK_WARNING.to_string()),
-                })
-            }
+            Ok(session) => LoadedSessionProvider::Restored(RestoredSessionProvider {
+                api_key: session.api_key,
+                provider_display_name: provider_display_name.to_string(),
+                protocol: session.protocol,
+                resolved_base_url: None,
+                warning: Some(OPENAI_ENV_FALLBACK_WARNING.to_string()),
+            }),
             Err(_) => current_provider_fallback(snapshot_provider, current, &err),
         };
     }
 
-    if provider_ids_match(&current.provider_name, snapshot_provider) && !current.api_key.is_empty()
-    {
+    if provider_ids_match(&current.provider_id, snapshot_provider) && !current.api_key.is_empty() {
         return LoadedSessionProvider::Restored(RestoredSessionProvider {
             api_key: current.api_key.clone(),
             provider_display_name: current.provider_display_name.clone(),
+            protocol: current.protocol.clone(),
+            resolved_base_url: Some(current.base_url.clone()),
             warning: Some(format!("using current credentials: {}", err)),
         });
     }
@@ -123,6 +112,7 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
         &app.session.provider_name,
         &app.session.model,
         &app.session.base_url,
+        Some(&app.session.provider_protocol),
         app.session.get_character().cloned(),
         app.persona_manager.get_active_persona().cloned(),
         app.preset_manager.get_active_preset().cloned(),
@@ -220,47 +210,46 @@ fn generate_session_name(
 
 fn resolve_session_provider_for_load(
     snapshot_provider: &str,
-    current: &CurrentSessionProvider,
+    current: &ProviderSession,
 ) -> LoadedSessionProvider {
-    let resolved = AuthManager::new()
-        .map_err(|e| e.to_string())
-        .and_then(|auth_manager| {
-            let config = Config::load_test_safe().map_err(|e| e.to_string())?;
-            auth_manager
-                .resolve_authentication(Some(snapshot_provider), &config)
-                .map_err(|e| e.to_string())
-        });
+    let resolved = Config::load().and_then(|config| {
+        let auth_manager = AuthManager::from_config(config.clone(), true);
+        auth_manager.resolve_provider_session(Some(snapshot_provider), &config)
+    });
 
     match resolved {
-        Ok((api_key, _, resolved_provider, provider_display_name))
-            if provider_ids_match(snapshot_provider, &resolved_provider) =>
-        {
+        Ok(provider) if provider_ids_match(snapshot_provider, &provider.provider_id) => {
             LoadedSessionProvider::Restored(RestoredSessionProvider {
-                api_key,
-                provider_display_name,
+                api_key: provider.api_key,
+                provider_display_name: provider.provider_display_name,
+                protocol: provider.protocol,
+                resolved_base_url: Some(provider.base_url),
                 warning: None,
             })
         }
-        Ok((_, _, resolved_provider, _)) => current_provider_fallback(
+        Ok(provider) => current_provider_fallback(
             snapshot_provider,
             current,
-            &format!("resolved credentials for '{}'", resolved_provider),
+            &format!("resolved credentials for '{}'", provider.provider_id),
         ),
-        Err(err) => resolve_session_provider_after_auth_error(snapshot_provider, current, err),
+        Err(err) => {
+            resolve_session_provider_after_auth_error(snapshot_provider, current, err.to_string())
+        }
     }
 }
 
 pub fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
     let snapshot = crate::core::session_store::load_session(id).map_err(|e| e.to_string())?;
-    let current_provider = CurrentSessionProvider {
-        api_key: app.session.api_key.clone(),
-        base_url: app.session.base_url.clone(),
-        provider_name: app.session.provider_name.clone(),
-        provider_display_name: app.session.provider_display_name.clone(),
-        model: app.session.model.clone(),
-    };
+    let current_provider = app.session.active_provider();
     let provider = resolve_session_provider_for_load(&snapshot.provider, &current_provider);
 
+    if app.has_interruptible_activity() {
+        app.cancel_current_stream();
+    }
+    app.end_mcp_operation_if_active();
+    app.ui.cancel_tool_prompt();
+    app.session.current_stream_id += 1;
+    app.session.tool_pipeline.reset();
     app.session.session_id = snapshot.id.clone();
     app.ui.messages = snapshot.messages.into_iter().collect();
     app.ui.invalidate_prewrap_cache();
@@ -291,22 +280,31 @@ pub fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
     app.ui.syntax_enabled = snapshot.syntax_enabled;
 
     let warning = match provider {
+        LoadedSessionProvider::Restored(auth)
+            if snapshot.provider_protocol.is_none()
+                && auth
+                    .resolved_base_url
+                    .as_deref()
+                    .is_some_and(|url| url != snapshot.base_url) =>
+        {
+            Some(current_provider_warning(
+                &snapshot.provider,
+                &current_provider,
+                "saved endpoint differs and the session has no saved protocol",
+            ))
+        }
         LoadedSessionProvider::Restored(auth) => {
-            app.session.api_key = auth.api_key;
-            app.session.base_url = snapshot.base_url;
-            app.session.provider_name = snapshot.provider;
-            app.session.provider_display_name = auth.provider_display_name;
+            app.session.set_active_provider(ProviderSession {
+                api_key: auth.api_key,
+                base_url: snapshot.base_url,
+                provider_id: snapshot.provider,
+                provider_display_name: auth.provider_display_name,
+                protocol: snapshot.provider_protocol.unwrap_or(auth.protocol),
+            });
             app.session.model = snapshot.model;
             auth.warning
         }
-        LoadedSessionProvider::Current { provider, warning } => {
-            app.session.api_key = provider.api_key;
-            app.session.base_url = provider.base_url;
-            app.session.provider_name = provider.provider_name;
-            app.session.provider_display_name = provider.provider_display_name;
-            app.session.model = provider.model;
-            Some(warning)
-        }
+        LoadedSessionProvider::Current { warning } => Some(warning),
     };
 
     // Restore character, persona, preset from stored data

@@ -59,6 +59,7 @@ impl App {
             base_url: String::new(),
             provider_name: "bench".into(),
             provider_display_name: "Bench".into(),
+            provider_protocol: Default::default(),
             logging: crate::utils::logging::LoggingState::new(None).unwrap(),
             stream_cancel_token: None,
             current_stream_id: 0,

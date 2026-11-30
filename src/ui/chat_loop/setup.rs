@@ -35,7 +35,7 @@ pub async fn bootstrap_app(
         session,
     } = options;
     let config = Config::load()?;
-    let auth_manager = AuthManager::new()?;
+    let auth_manager = AuthManager::from_config(config.clone(), true);
 
     // Lazily gather providers with stored tokens so we only touch the keyring when required
     let mut token_providers: Option<Vec<String>> = None;

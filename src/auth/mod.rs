@@ -13,7 +13,8 @@ use crate::core::builtin_providers::load_builtin_providers;
 use crate::core::config::data::{suggest_provider_id, Config, CustomProvider};
 use crate::core::keyring::{KeyringAccessError, SharedKeyringAccessError};
 use crate::core::providers::{
-    resolve_session, ProviderAuthSource, ProviderMetadata, ResolveSessionError,
+    resolve_session, ProviderAuthSource, ProviderMetadata, ProviderProtocol, ProviderSession,
+    ResolveSessionError,
 };
 use crate::utils::url::normalize_base_url;
 use keyring::Entry;
@@ -149,9 +150,10 @@ impl AuthManager {
     ///
     /// Returns an error if configuration loading fails.
     pub fn new_with_keyring(use_keyring: bool) -> Result<Self, Box<dyn std::error::Error>> {
-        // Load config first
-        let config = Config::load()?;
+        Ok(Self::from_config(Config::load()?, use_keyring))
+    }
 
+    pub(crate) fn from_config(config: Config, use_keyring: bool) -> Self {
         // Load built-in providers from configuration
         let builtin_providers = load_builtin_providers();
         let mut providers: Vec<Provider> = builtin_providers
@@ -169,11 +171,11 @@ impl AuthManager {
             ));
         }
 
-        Ok(Self {
+        Self {
             providers,
             config,
             use_keyring,
-        })
+        }
     }
 
     /// Finds a provider by name (case-insensitive).
@@ -227,8 +229,17 @@ impl AuthManager {
         provider: Option<&str>,
         config: &Config,
     ) -> Result<(String, String, String, String), Box<dyn std::error::Error>> {
+        self.resolve_provider_session(provider, config)
+            .map(ProviderSession::into_tuple)
+    }
+
+    pub(crate) fn resolve_provider_session(
+        &self,
+        provider: Option<&str>,
+        config: &Config,
+    ) -> Result<ProviderSession, Box<dyn std::error::Error>> {
         match resolve_session(self, config, provider) {
-            Ok(session) => Ok(session.into_tuple()),
+            Ok(session) => Ok(session),
             Err(ResolveSessionError::Provider(err)) => Err(Box::new(err)),
             Err(ResolveSessionError::Source(err)) => Err(err),
         }
@@ -721,6 +732,7 @@ impl ProviderAuthSource for AuthManager {
                 id: builtin.name.clone(),
                 display_name: builtin.display_name.clone(),
                 base_url: builtin.base_url.clone(),
+                protocol: ProviderProtocol::from_config(&self.config, &builtin.name),
             });
         }
 
@@ -729,6 +741,7 @@ impl ProviderAuthSource for AuthManager {
                 id: custom.id.clone(),
                 display_name: custom.display_name.clone(),
                 base_url: custom.base_url.clone(),
+                protocol: ProviderProtocol::from_config(&self.config, &custom.id),
             })
     }
 
@@ -743,6 +756,7 @@ impl ProviderAuthSource for AuthManager {
         AuthManager::find_first_available_auth(self).map(|(provider, token)| {
             (
                 ProviderMetadata {
+                    protocol: ProviderProtocol::from_config(&self.config, &provider.name),
                     id: provider.name,
                     display_name: provider.display_name,
                     base_url: provider.base_url,

@@ -7,7 +7,9 @@ pub(super) fn handle_stream_error(
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
     let error_message = message.trim().to_string();
-    if app.session.mcp_tools_enabled
+    let stale = super::discard_stale_tool_flow(app);
+    if !stale
+        && app.session.mcp_tools_enabled
         && !app.session.mcp_tools_unsupported
         && is_tool_unsupported_error(&error_message)
     {

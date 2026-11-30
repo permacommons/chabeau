@@ -10,45 +10,48 @@ use chrono::{DateTime, Utc};
 use std::error::Error;
 
 pub async fn list_models(provider: Option<String>) -> Result<(), Box<dyn Error>> {
-    let auth_manager = AuthManager::new()?;
     let config = Config::load()?;
+    let auth_manager = AuthManager::from_config(config.clone(), true);
 
-    // Use the shared authentication resolution function
-    let (api_key, base_url, provider_internal_name, provider_display_name) =
-        match auth_manager.resolve_authentication(provider.as_deref(), &config) {
-            Ok(values) => values,
-            Err(err) => {
-                if let Some(resolution_error) = err.downcast_ref::<ProviderResolutionError>() {
-                    eprintln!("{}", resolution_error);
-                    let fixes = resolution_error.quick_fixes();
-                    if !fixes.is_empty() {
-                        eprintln!();
-                        eprintln!("💡 Quick fixes:");
-                        for fix in fixes {
-                            eprintln!("  • {fix}");
-                        }
+    let provider = match auth_manager.resolve_provider_session(provider.as_deref(), &config) {
+        Ok(values) => values,
+        Err(err) => {
+            if let Some(resolution_error) = err.downcast_ref::<ProviderResolutionError>() {
+                eprintln!("{}", resolution_error);
+                let fixes = resolution_error.quick_fixes();
+                if !fixes.is_empty() {
+                    eprintln!();
+                    eprintln!("💡 Quick fixes:");
+                    for fix in fixes {
+                        eprintln!("  • {fix}");
                     }
-                    std::process::exit(resolution_error.exit_code());
                 }
-                return Err(err);
+                std::process::exit(resolution_error.exit_code());
             }
-        };
+            return Err(err);
+        }
+    };
 
-    let provider_name = provider_display_name.clone();
+    let provider_name = &provider.provider_display_name;
 
     println!("🤖 Available Models for {provider_name}");
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     println!();
 
     // Show default model for this provider if set
-    if let Some(default_model) = config.get_default_model(&provider_internal_name) {
+    if let Some(default_model) = config.get_default_model(&provider.provider_id) {
         println!("🎯 Default model for this provider: {default_model} (from config)");
         println!();
     }
 
     let client = reqwest::Client::new();
-    let auth_mode = config.provider_auth_mode(&provider_internal_name);
-    let models_response = fetch_models(&client, &base_url, &api_key, &auth_mode).await?;
+    let models_response = fetch_models(
+        &client,
+        &provider.base_url,
+        &provider.api_key,
+        &provider.protocol.auth_mode,
+    )
+    .await?;
 
     if models_response.data.is_empty() {
         println!("No models found for this provider.");
@@ -103,4 +106,46 @@ pub async fn list_models(provider: Option<String>) -> Result<(), Box<dyn Error>>
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::data::CustomProvider;
+    use crate::utils::test_utils::{reply_to_mock_http_get, with_test_config_env, TestEnvVarGuard};
+    use std::time::Duration;
+
+    #[test]
+    fn model_listing_keeps_bearer_auth_for_the_environment_endpoint() {
+        with_test_config_env(|_| {
+            let mut env = TestEnvVarGuard::new();
+            env.set_var("OPENAI_API_KEY", "environment-test-key");
+            Config::mutate(|config| {
+                config.default_provider = Some("openai-compatible".into());
+                config.add_custom_provider(CustomProvider::new(
+                    "openai-compatible".into(),
+                    "Unrelated gateway".into(),
+                    "https://unrelated.example/v1".into(),
+                    Some("anthropic".into()),
+                ));
+                Ok(())
+            })
+            .unwrap();
+            crate::auth::set_test_recoverable_keyring_error("openai-compatible");
+            let headers = tokio::runtime::Builder::new_current_thread()
+                .enable_all().build().unwrap().block_on(async {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    env.set_var("OPENAI_BASE_URL", format!("http://{}/v1", listener.local_addr().unwrap()));
+                    let server = tokio::spawn(async move {
+                        reply_to_mock_http_get(&listener, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}").await
+                    });
+                    tokio::time::timeout(Duration::from_secs(5), list_models(None)).await.unwrap().unwrap();
+                    server.await.unwrap()
+                });
+            crate::auth::clear_test_tokens();
+            assert!(headers.starts_with("GET /v1/models "));
+            assert!(headers.contains("authorization: Bearer environment-test-key"));
+            assert!(!headers.contains("x-api-key:"));
+        });
+    }
 }

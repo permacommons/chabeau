@@ -17,6 +17,10 @@ use serde_json::Value;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ChatMessage {
+    #[serde(skip)]
+    pub anthropic_replay: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tool_result_is_error: bool,
     pub role: String,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -119,4 +123,6 @@ pub struct ModelsResponse {
     pub data: Vec<ModelInfo>,
 }
 
+pub mod adapters;
 pub mod models;
+pub mod neutral;

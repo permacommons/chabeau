@@ -70,23 +70,44 @@ impl App {
             if let Some(resources_text) = self.collect_mcp_resource_list() {
                 inject_mcp_resources(&mut api_messages, &resources_text);
             }
-            self.session.mcp_tools_enabled = true;
-        } else {
-            self.session.mcp_tools_enabled = false;
         }
         if let Some(note) = self.build_mcp_payload_note() {
             inject_mcp_payload_note(&mut api_messages, &note);
         }
         self.inject_tool_payload_history(&mut api_messages);
         self.inject_tool_summary_history(&mut api_messages);
-        self.session
-            .tool_pipeline
-            .set_continuation(api_messages.clone(), base_messages);
+        self.build_stream_params_from_prefix(
+            api_messages,
+            base_messages,
+            tools,
+            cancel_token,
+            stream_id,
+        )
+    }
+
+    pub(super) fn build_stream_params_from_prefix(
+        &mut self,
+        api_messages: Vec<ChatMessage>,
+        base_messages: Vec<ChatMessage>,
+        tools: Option<Vec<ChatToolDefinition>>,
+        cancel_token: CancellationToken,
+        stream_id: u64,
+    ) -> StreamParams {
+        self.session.mcp_tools_enabled = tools.is_some();
+        let origin = self.session.stream_origin();
+        self.session.tool_pipeline.set_continuation(
+            api_messages.clone(),
+            base_messages,
+            tools.clone(),
+            origin,
+        );
         StreamParams {
             client: self.session.client.clone(),
             base_url: self.session.base_url.clone(),
             api_key: self.session.api_key.clone(),
             provider_name: self.session.provider_name.clone(),
+            auth_mode: self.session.provider_protocol.auth_mode.clone(),
+            adapter: self.session.provider_protocol.adapter,
             model: self.session.model.clone(),
             api_messages,
             tools,
@@ -431,6 +452,8 @@ impl App {
                 }
             }
             summaries.push(ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "assistant".to_string(),
                 content: {
                     let mut summary = format!(
@@ -486,6 +509,8 @@ fn inject_mcp_preamble(api_messages: &mut Vec<ChatMessage>) {
     api_messages.insert(
         0,
         ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
             role: "system".to_string(),
             content: preamble.to_string(),
             name: None,
@@ -566,6 +591,8 @@ fn inject_or_replace_system_block(api_messages: &mut Vec<ChatMessage>, marker: &
     api_messages.insert(
         0,
         ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
             role: "system".to_string(),
             content: block.to_string(),
             name: None,

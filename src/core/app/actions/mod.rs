@@ -62,12 +62,17 @@ pub enum StreamingAction {
         delta: ToolCallDelta,
         stream_id: u64,
     },
+    StreamAnthropicReplay {
+        blocks: Vec<serde_json::Value>,
+        stream_id: u64,
+    },
     McpInitCompleted,
     McpSendPendingWithoutTools,
     ToolPermissionDecision {
         decision: crate::mcp::permissions::ToolPermissionDecision,
     },
     ToolCallCompleted {
+        stream_id: u64,
         tool_name: String,
         tool_call_id: Option<String>,
         result: Result<String, String>,
@@ -268,7 +273,7 @@ impl AppActionDispatcher {
 pub enum AppCommand {
     SpawnStream(StreamParams),
     LoadModelPicker(ModelPickerRequest),
-    RunMcpTool(ToolCallRequest),
+    RunMcpTool(ToolCallRequest, u64),
     RunMcpPrompt(crate::core::app::session::McpPromptRequest),
     RunMcpSampling(Box<crate::core::app::session::McpSamplingRequest>),
     SendMcpServerError {

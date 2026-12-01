@@ -14,6 +14,7 @@ use crate::core::app::session::{
 };
 use crate::core::config::data::{Persona, Preset};
 use crate::core::message::Message;
+use crate::core::providers::ProviderProtocol;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -153,6 +154,8 @@ pub struct SessionSnapshot {
     pub provider: String,
     pub model: String,
     pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_protocol: Option<ProviderProtocol>,
     pub character: Option<CharacterCard>,
     pub persona: Option<Persona>,
     pub preset: Option<Preset>,
@@ -412,6 +415,7 @@ pub fn save_session(
     provider: &str,
     model: &str,
     base_url: &str,
+    provider_protocol: Option<&ProviderProtocol>,
     character: Option<CharacterCard>,
     persona: Option<Persona>,
     preset: Option<Preset>,
@@ -431,6 +435,7 @@ pub fn save_session(
         provider: provider.to_string(),
         model: model.to_string(),
         base_url: base_url.to_string(),
+        provider_protocol: provider_protocol.cloned(),
         character,
         persona,
         preset,
@@ -583,6 +588,8 @@ mod tests {
 
     fn make_test_tool_results() -> Vec<ChatMessage> {
         vec![ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
             role: "tool".to_string(),
             content: "tool output".to_string(),
             name: None,
@@ -596,6 +603,8 @@ mod tests {
             server_id: Some("test-server".to_string()),
             tool_call_id: Some("call-1".to_string()),
             assistant_message: ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "assistant".to_string(),
                 content: "calling tool".to_string(),
                 name: None,
@@ -603,6 +612,8 @@ mod tests {
                 tool_calls: None,
             },
             tool_message: ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "tool".to_string(),
                 content: "tool result".to_string(),
                 name: None,
@@ -650,6 +661,7 @@ mod tests {
             "test-provider",
             "test-model",
             "https://example.com/v1",
+            None,
             character,
             persona,
             preset,
@@ -774,6 +786,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
                 &[],
                 &[],
                 &[],
@@ -799,6 +812,7 @@ mod tests {
                 "prov",
                 "mod",
                 "https://example.com/v1",
+                None,
                 None,
                 None,
                 None,
@@ -948,6 +962,8 @@ mod tests {
             server_id: Some("srv-1".to_string()),
             tool_call_id: Some("tc-42".to_string()),
             assistant_message: ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "assistant".to_string(),
                 content: "calling weather".to_string(),
                 name: None,
@@ -955,6 +971,8 @@ mod tests {
                 tool_calls: None,
             },
             tool_message: ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "tool".to_string(),
                 content: "sunny, 25C".to_string(),
                 name: None,
@@ -1001,6 +1019,8 @@ mod tests {
             });
         state.set_continuation(
             vec![ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "user".to_string(),
                 content: "hi".to_string(),
                 name: None,
@@ -1008,6 +1028,8 @@ mod tests {
                 tool_calls: None,
             }],
             vec![],
+            None,
+            crate::core::app::session::SessionContext::for_test("test", "test").stream_origin(),
         );
 
         let serializable = SerializableToolPipeline::from(&state);

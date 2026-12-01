@@ -57,6 +57,11 @@ pub(super) fn handle_tool_permission_decision(
         return super::sampling::handle_sampling_permission_decision(app, request, decision, ctx);
     }
 
+    if app.session.tool_pipeline.active_tool_request.is_some()
+        && super::discard_stale_tool_flow(app)
+    {
+        return None;
+    }
     if let Some(request) = app.session.tool_pipeline.active_tool_request.take() {
         app.ui.cancel_tool_prompt();
         app.clear_status();
@@ -106,7 +111,10 @@ pub(super) fn handle_tool_permission_decision(
             return super::handle_instant_recall_tool_request(app, request, ctx);
         }
         super::set_status_for_tool_run(app, &request, ctx);
-        return Some(AppCommand::RunMcpTool(request));
+        return Some(AppCommand::RunMcpTool(
+            request,
+            app.session.current_stream_id,
+        ));
     }
 
     let request = app.session.tool_pipeline.active_sampling_request.take()?;
@@ -120,6 +128,10 @@ pub(super) fn handle_tool_call_completed(
     result: Result<String, String>,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
+    if super::discard_stale_tool_flow(app) {
+        app.end_mcp_operation_if_active();
+        return None;
+    }
     let Some(active_request) = app.session.tool_pipeline.active_tool_request.as_ref() else {
         app.end_mcp_operation_if_active();
         return None;

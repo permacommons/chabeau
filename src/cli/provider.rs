@@ -5,6 +5,7 @@ use std::error::Error;
 
 use super::prompts::{prompt_bool_with_default, prompt_optional, prompt_required};
 use super::{resolve_provider_id, ProviderCommands, ProviderTokenCommands};
+use crate::api::adapters::AdapterKind;
 use crate::auth::prompt_provider_token;
 use crate::auth::AuthManager;
 use crate::cli::provider_list::list_providers;
@@ -58,14 +59,14 @@ fn resolve_provider_mode(input: &str) -> Result<Option<String>, Box<dyn Error>> 
     if normalized == "anthropic" {
         return Ok(Some(normalized));
     }
-    Err("Authentication mode must be 'openai' or 'anthropic'.".into())
+    Err("Authentication method must be 'openai' or 'anthropic'.".into())
 }
 
 fn prompt_provider_authentication_mode(
     default_mode: &str,
 ) -> Result<Option<String>, Box<dyn Error>> {
     let mode_input = prompt_optional(&format!(
-        "Authentication mode [openai|anthropic] [{default_mode}]: "
+        "Authentication method [openai|anthropic] [{default_mode}]: "
     ))?;
     if mode_input.is_empty() {
         if default_mode.eq_ignore_ascii_case("anthropic") {
@@ -75,6 +76,24 @@ fn prompt_provider_authentication_mode(
         }
     } else {
         resolve_provider_mode(&mode_input)
+    }
+}
+
+fn prompt_provider_api_protocol(default: AdapterKind) -> Result<AdapterKind, Box<dyn Error>> {
+    const OPENAI: &str = "openai-chat-completions";
+    const ANTHROPIC: &str = "anthropic-messages";
+    let default_name = match default {
+        AdapterKind::OpenaiChatCompletions => OPENAI,
+        AdapterKind::AnthropicMessages => ANTHROPIC,
+    };
+    let input = prompt_optional(&format!(
+        "API protocol [{OPENAI}|{ANTHROPIC}] [{default_name}]: "
+    ))?;
+    match input.to_ascii_lowercase().as_str() {
+        "" => Ok(default),
+        OPENAI => Ok(AdapterKind::OpenaiChatCompletions),
+        ANTHROPIC => Ok(AdapterKind::AnthropicMessages),
+        _ => Err(format!("API protocol must be '{OPENAI}' or '{ANTHROPIC}'.").into()),
     }
 }
 
@@ -229,7 +248,7 @@ fn add_custom_provider_interactive(
     let mut config = Config::load()?;
     if !advanced {
         println!(
-            "Basic mode: advanced options are hidden (including authentication mode). Re-run with `chabeau provider add -a` for advanced settings."
+            "Run `chabeau provider add -a` to choose an authentication method and API protocol."
         );
     }
 
@@ -263,22 +282,17 @@ fn add_custom_provider_interactive(
 
     let base_url_input = prompt_required("Base URL: ")?;
     let base_url = normalize_base_url(&base_url_input);
-    let mode = if advanced {
-        prompt_provider_authentication_mode("openai")?
-    } else {
-        None
-    };
-
-    config.add_custom_provider(CustomProvider::new(
-        provider_id.clone(),
-        display_name.clone(),
-        base_url,
-        mode,
-    ));
+    let mut provider =
+        CustomProvider::new(provider_id.clone(), display_name.clone(), base_url, None);
+    if advanced {
+        provider.mode = prompt_provider_authentication_mode("openai")?;
+        provider.adapter = prompt_provider_api_protocol(provider.adapter)?;
+    }
+    config.add_custom_provider(provider);
     config.save()?;
     println!("✅ Added provider {display_name} ({provider_id})");
 
-    if prompt_bool_with_default("Add bearer token now", true)? {
+    if prompt_bool_with_default("Add API token now", true)? {
         let auth_manager = AuthManager::new()?;
         prompt_and_store_provider_token(&auth_manager, &provider_id, &display_name)?;
     }
@@ -335,6 +349,7 @@ fn handle_provider_edit(provider_input: &str) -> Result<(), Box<dyn Error>> {
 
     let mode_default = provider.mode.as_deref().unwrap_or("openai");
     provider.mode = prompt_provider_authentication_mode(mode_default)?;
+    provider.adapter = prompt_provider_api_protocol(provider.adapter)?;
 
     for entry in &mut config.custom_providers {
         if entry.id.eq_ignore_ascii_case(&provider.id) {

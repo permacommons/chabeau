@@ -10,10 +10,14 @@
 //! See also: [`spawn_stream`](ChatStreamService::spawn_stream), [`StreamParams`]
 
 use futures_util::StreamExt;
-use memchr::memchr;
+use memchr::memchr2;
 use tokio::sync::mpsc;
 
-use crate::api::{ChatMessage, ChatRequest, ChatResponse, ChatToolDefinition};
+use crate::api::adapters::{AdapterKind, StreamDecoder};
+use crate::api::neutral::{
+    ChatCompletionResult, ContentPart, Message, Request, Role, StreamEvent, Tool, Usage,
+};
+use crate::api::{ChatMessage, ChatRequest, ChatToolDefinition};
 use crate::core::message::AppMessageKind;
 use crate::utils::url::construct_api_url;
 
@@ -29,6 +33,12 @@ pub enum StreamMessage {
 
     /// A tool call delta received from the streaming API response.
     ToolCallDelta(ToolCallDelta),
+
+    /// Token accounting reported by the provider.
+    Usage(Usage),
+
+    /// Original assistant content needed by Anthropic tool continuations.
+    AnthropicReplay(Vec<serde_json::Value>),
 
     /// An error occurred during streaming (e.g., API error, network failure).
     Error(String),
@@ -48,12 +58,6 @@ pub enum StreamMessage {
 }
 
 #[derive(Clone, Debug)]
-pub struct ChatCompletionResult {
-    pub content: String,
-    pub finish_reason: Option<String>,
-}
-
-#[derive(Clone, Debug)]
 pub struct ToolCallDelta {
     pub index: u32,
     pub id: Option<String>,
@@ -61,22 +65,29 @@ pub struct ToolCallDelta {
     pub arguments: Option<String>,
 }
 
+/// Request a non-streaming completion. Anthropic authentication uses the shared
+/// same-origin client. Bearer authentication uses the supplied client.
 pub async fn request_chat_completion(
     client: &reqwest::Client,
     base_url: &str,
     api_key: &str,
-    provider_name: &str,
+    auth_mode: &str,
+    adapter: AdapterKind,
     request: ChatRequest,
 ) -> Result<ChatCompletionResult, String> {
-    let chat_url = construct_api_url(base_url, "chat/completions");
-    let http_request = client
-        .post(chat_url)
-        .header("Content-Type", "application/json");
-
-    let http_request = crate::utils::auth::add_auth_headers(http_request, provider_name, api_key);
+    let adapter = adapter.adapter();
+    let chat_url = construct_api_url(base_url, adapter.endpoint());
+    let http_request = crate::utils::auth::provider_request(
+        client,
+        reqwest::Method::POST,
+        chat_url,
+        auth_mode,
+        api_key,
+    )
+    .map_err(|error| error.to_string())?;
 
     let response = http_request
-        .json(&request)
+        .json(&adapter.encode_request(&request.into()))
         .send()
         .await
         .map_err(|err| err.to_string())?;
@@ -90,112 +101,146 @@ pub async fn request_chat_completion(
     }
 
     let body = response.text().await.map_err(|err| err.to_string())?;
-    parse_completion_response(&body)
+    adapter.decode_completion(&body)
 }
 
-fn parse_completion_response(body: &str) -> Result<ChatCompletionResult, String> {
-    let value: serde_json::Value = serde_json::from_str(body).map_err(|err| err.to_string())?;
-    let choices = value
-        .get("choices")
-        .and_then(|choices| choices.as_array())
-        .ok_or_else(|| "Completion response missing choices.".to_string())?;
-    let first = choices
-        .first()
-        .ok_or_else(|| "Completion response missing choices.".to_string())?;
-
-    let content = first
-        .get("message")
-        .and_then(|message| message.get("content"))
-        .and_then(|content| content.as_str())
-        .or_else(|| {
-            first
-                .get("delta")
-                .and_then(|delta| delta.get("content"))
-                .and_then(|content| content.as_str())
-        })
-        .or_else(|| first.get("text").and_then(|text| text.as_str()))
-        .ok_or_else(|| "Completion response missing content.".to_string())?
-        .to_string();
-
-    let finish_reason = first
-        .get("finish_reason")
-        .and_then(|reason| reason.as_str())
-        .map(|reason| reason.to_string());
-
-    Ok(ChatCompletionResult {
-        content,
-        finish_reason,
-    })
+impl From<ChatRequest> for Request {
+    fn from(request: ChatRequest) -> Self {
+        Self {
+            model: request.model,
+            messages: request.messages.into_iter().map(Message::from).collect(),
+            stream: request.stream,
+            tools: request
+                .tools
+                .unwrap_or_default()
+                .into_iter()
+                .map(|tool| Tool {
+                    name: tool.function.name,
+                    description: tool.function.description,
+                    input_schema: tool.function.parameters,
+                })
+                .collect(),
+            max_tokens: request.max_tokens,
+            temperature: request.temperature,
+            stop: request.stop,
+        }
+    }
 }
 
-fn extract_data_payload(line: &str) -> Option<&str> {
-    line.strip_prefix("data:").map(str::trim_start)
+impl From<ChatMessage> for Message {
+    fn from(message: ChatMessage) -> Self {
+        let role = match message.role.as_str() {
+            "system" => Role::System,
+            "assistant" => Role::Assistant,
+            "tool" => Role::Tool,
+            _ => Role::User,
+        };
+        let content = if let Some(tool_call_id) = message.tool_call_id {
+            vec![ContentPart::ToolResult {
+                tool_call_id,
+                content: message.content,
+                is_error: message.tool_result_is_error,
+            }]
+        } else {
+            let mut content = vec![ContentPart::Text {
+                text: message.content,
+            }];
+            content.extend(message.tool_calls.into_iter().flatten().map(|call| {
+                ContentPart::ToolCall {
+                    id: call.id,
+                    name: call.function.name,
+                    arguments: call.function.arguments,
+                }
+            }));
+            if let Some(blocks) = message.anthropic_replay {
+                content.push(ContentPart::AnthropicReplay { blocks });
+            }
+            content
+        };
+        Self {
+            role,
+            content,
+            name: message.name,
+        }
+    }
 }
 
-fn handle_data_payload(
+fn route_normalized_event(
+    event: StreamEvent,
+    tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
+    stream_id: u64,
+) -> bool {
+    let message = match event {
+        StreamEvent::TextDelta(text) => Some(StreamMessage::Chunk(text)),
+        StreamEvent::ToolCallDelta(delta) => Some(StreamMessage::ToolCallDelta(ToolCallDelta {
+            index: delta.index,
+            id: delta.id,
+            name: delta.name,
+            arguments: delta.arguments,
+        })),
+        StreamEvent::Usage(usage) => Some(StreamMessage::Usage(usage)),
+        StreamEvent::AnthropicReplay(blocks) => Some(StreamMessage::AnthropicReplay(blocks)),
+        StreamEvent::Warning(content) => Some(StreamMessage::App {
+            kind: AppMessageKind::Warning,
+            content,
+        }),
+        StreamEvent::Failed(error) => {
+            send_stream_error(
+                error.raw_payload.as_deref().unwrap_or(&error.message),
+                tx,
+                stream_id,
+            );
+            return true;
+        }
+        StreamEvent::Completed { .. } => Some(StreamMessage::End),
+        StreamEvent::ReasoningDelta(_) | StreamEvent::Status { .. } => None,
+    };
+    if let Some(message) = message {
+        let done = matches!(message, StreamMessage::End);
+        let _ = tx.send((message, stream_id));
+        done
+    } else {
+        false
+    }
+}
+
+fn send_stream_error(
+    error: &str,
+    tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
+    stream_id: u64,
+) {
+    let _ = tx.send((StreamMessage::Error(format_api_error(error)), stream_id));
+    let _ = tx.send((StreamMessage::End, stream_id));
+}
+
+fn process_sse_payload(
     payload: &str,
+    decoder: &mut StreamDecoder,
     tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
     stream_id: u64,
 ) -> bool {
-    if payload == "[DONE]" {
-        let _ = tx.send((StreamMessage::End, stream_id));
-        return true;
-    }
-
-    match serde_json::from_str::<ChatResponse>(payload) {
-        Ok(response) => {
-            if let Some(choice) = response.choices.first() {
-                if let Some(content) = &choice.delta.content {
-                    let _ = tx.send((StreamMessage::Chunk(content.clone()), stream_id));
-                }
-
-                if let Some(tool_calls) = &choice.delta.tool_calls {
-                    for tool_call in tool_calls {
-                        let function = tool_call.function.as_ref();
-                        let _ = tx.send((
-                            StreamMessage::ToolCallDelta(ToolCallDelta {
-                                index: tool_call.index.unwrap_or(0),
-                                id: tool_call.id.clone(),
-                                name: function.and_then(|f| f.name.clone()),
-                                arguments: function.and_then(|f| f.arguments.clone()),
-                            }),
-                            stream_id,
-                        ));
-                    }
-                }
-            }
-            false
-        }
-        Err(_) => {
-            if payload.trim().is_empty() {
-                return false;
-            }
-
-            let formatted_error = format_api_error(payload);
-            let _ = tx.send((StreamMessage::Error(formatted_error), stream_id));
-            let _ = tx.send((StreamMessage::End, stream_id));
-            true
-        }
-    }
-}
-
-fn process_sse_line(
-    line: &str,
-    tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
-    stream_id: u64,
-) -> bool {
-    extract_data_payload(line)
-        .map(|payload| handle_data_payload(payload, tx, stream_id))
-        .unwrap_or(false)
+    decoder
+        .decode_event(payload)
+        .into_iter()
+        .any(|event| route_normalized_event(event, tx, stream_id))
 }
 
 fn route_sse_frame(
     frame: SseFrame,
+    decoder: &mut StreamDecoder,
     tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
     stream_id: u64,
 ) -> bool {
     match frame {
-        SseFrame::Data(line) => process_sse_line(&line, tx, stream_id),
+        SseFrame::Data(payload) => process_sse_payload(&payload, decoder, tx, stream_id),
+        SseFrame::InterruptedEvent => {
+            send_stream_error(
+                "Response stream ended in the middle of an SSE event.",
+                tx,
+                stream_id,
+            );
+            true
+        }
         SseFrame::AppMessage { kind, content } => {
             if !content.trim().is_empty() {
                 let _ = tx.send((StreamMessage::App { kind, content }, stream_id));
@@ -211,8 +256,11 @@ fn route_sse_frame(
 /// (e.g., warnings about malformed UTF-8).
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum SseFrame {
-    /// A line of data from the SSE stream (typically "data: ..." prefixed).
+    /// The joined data fields of a complete SSE event.
     Data(String),
+
+    /// The transport closed with event data still pending.
+    InterruptedEvent,
 
     /// An application message generated during stream processing.
     AppMessage {
@@ -223,30 +271,23 @@ pub enum SseFrame {
     },
 }
 
-/// Trait for parsing byte chunks into SSE frames.
-///
-/// Implementors buffer incoming bytes, detect newlines, and emit complete
-/// frames for processing.
+/// Parses byte chunks into complete SSE events.
 pub trait SseFramer {
-    /// Processes incoming bytes and returns any complete frames.
-    ///
-    /// Partial lines are buffered internally until a newline is encountered.
+    /// Buffers partial lines and emits events after their blank-line delimiter.
     fn push(&mut self, chunk: &[u8]) -> Vec<SseFrame>;
 
-    /// Flushes any remaining buffered data as a final frame.
-    ///
-    /// Call this when the stream ends to process incomplete lines.
+    /// Discards an unfinished event and reports interrupted data at EOF.
     fn finish(&mut self) -> Vec<SseFrame>;
 }
 
-/// Simple line-based SSE framer with UTF-8 validation.
-///
-/// This framer splits incoming bytes on newlines, validates UTF-8 encoding,
-/// and emits warnings for malformed data. It handles both `\n` and `\r\n`
-/// line endings.
+/// SSE framer with UTF-8 validation and support for LF, CRLF, and CR.
 #[derive(Default)]
 pub struct SimpleSseFramer {
     buffer: Vec<u8>,
+    data: Option<String>,
+    invalid_event: bool,
+    saw_first_line: bool,
+    skip_lf: bool,
     utf8_warning_emitted: bool,
 }
 
@@ -256,79 +297,92 @@ impl SimpleSseFramer {
         Self::default()
     }
 
-    fn normalize_line(&mut self, bytes: &[u8]) -> Option<SseFrame> {
-        if bytes.is_empty() {
-            return None;
-        }
+    fn process_line(&mut self, bytes: &[u8], frames: &mut Vec<SseFrame>) {
+        let bytes = if std::mem::replace(&mut self.saw_first_line, true) {
+            bytes
+        } else {
+            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+        };
 
-        match std::str::from_utf8(bytes) {
-            Ok(text) => {
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(SseFrame::Data(trimmed.to_string()))
+        if bytes.is_empty() {
+            if let Some(data) = self.data.take() {
+                if !self.invalid_event {
+                    frames.push(SseFrame::Data(data));
                 }
             }
+            self.invalid_event = false;
+            return;
+        }
+
+        let line = match std::str::from_utf8(bytes) {
+            Ok(line) => line,
             Err(err) => {
-                if self.utf8_warning_emitted {
-                    None
-                } else {
+                self.invalid_event = true;
+                if !self.utf8_warning_emitted {
                     self.utf8_warning_emitted = true;
-                    Some(SseFrame::AppMessage {
+                    frames.push(SseFrame::AppMessage {
                         kind: AppMessageKind::Warning,
                         content: format!(
                             "Received invalid UTF-8 in response stream: {err}. Bytes were ignored. Additional invalid UTF-8 warnings will be suppressed."
                         ),
-                    })
+                    });
                 }
+                return;
             }
+        };
+        let value = match line.split_once(':') {
+            Some(("data", value)) => value.strip_prefix(' ').unwrap_or(value),
+            None if line == "data" => "",
+            _ => return,
+        };
+        if let Some(data) = &mut self.data {
+            data.push('\n');
+            data.push_str(value);
+        } else {
+            self.data = Some(value.to_owned());
         }
     }
 }
 
 impl SseFramer for SimpleSseFramer {
     fn push(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
-        self.buffer.extend_from_slice(chunk);
+        if chunk.is_empty() {
+            return Vec::new();
+        }
+        let mut buffer = std::mem::take(&mut self.buffer);
+        buffer.extend_from_slice(chunk);
         let mut frames = Vec::new();
-        let mut search_index = 0;
+        let mut line_start = usize::from(std::mem::take(&mut self.skip_lf) && buffer[0] == b'\n');
 
-        while let Some(relative_pos) = memchr(b'\n', &self.buffer[search_index..]) {
-            let newline_index = search_index + relative_pos;
-            let mut line_end = newline_index;
-            if line_end > search_index && self.buffer[line_end - 1] == b'\r' {
-                line_end -= 1;
+        while let Some(relative_end) = memchr2(b'\r', b'\n', &buffer[line_start..]) {
+            let line_end = line_start + relative_end;
+            self.process_line(&buffer[line_start..line_end], &mut frames);
+
+            line_start = line_end + 1;
+            if buffer[line_end] == b'\r' {
+                match buffer.get(line_start) {
+                    Some(b'\n') => line_start += 1,
+                    None => self.skip_lf = true,
+                    _ => {}
+                }
             }
-
-            let line_bytes = self.buffer[search_index..line_end].to_vec();
-            if let Some(line) = self.normalize_line(&line_bytes) {
-                frames.push(line);
-            }
-
-            search_index = newline_index + 1;
         }
 
-        if search_index > 0 {
-            self.buffer.drain(..search_index);
-        }
-
+        buffer.drain(..line_start);
+        self.buffer = buffer;
         frames
     }
 
     fn finish(&mut self) -> Vec<SseFrame> {
-        if self.buffer.is_empty() {
-            return Vec::new();
-        }
-
-        let mut line_end = self.buffer.len();
-        while line_end > 0 && self.buffer[line_end - 1] == b'\r' {
-            line_end -= 1;
-        }
-
-        let line_bytes = self.buffer[..line_end].to_vec();
-        let line = self.normalize_line(&line_bytes);
+        let interrupted = self.data.take().is_some()
+            || self.buffer.starts_with(b"data:")
+            || self.buffer == b"data";
         self.buffer.clear();
-        line.into_iter().collect()
+        if interrupted {
+            vec![SseFrame::InterruptedEvent]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -389,7 +443,8 @@ fn format_api_error(error_text: &str) -> String {
 /// request to a chat API, including authentication, model selection, and
 /// cancellation control.
 pub struct StreamParams {
-    /// HTTP client for making the streaming request.
+    /// HTTP client for bearer authentication. Anthropic authentication uses
+    /// the shared same-origin client.
     pub client: reqwest::Client,
 
     /// Base URL of the API endpoint (e.g., `https://api.openai.com/v1`).
@@ -398,8 +453,14 @@ pub struct StreamParams {
     /// API key for authentication.
     pub api_key: String,
 
-    /// Provider identifier (used for provider-specific auth headers).
+    /// Provider identifier associated with the request.
     pub provider_name: String,
+
+    /// Resolved authentication header mode.
+    pub auth_mode: String,
+
+    /// Wire protocol adapter selected by provider configuration.
+    pub adapter: AdapterKind,
 
     /// Model identifier for the chat completion request.
     pub model: String,
@@ -487,9 +548,13 @@ impl ChatStreamService {
     ///     base_url: "https://api.openai.com/v1".to_string(),
     ///     api_key: "your-api-key".to_string(),
     ///     provider_name: "openai".to_string(),
+    ///     auth_mode: "openai".to_string(),
+    ///     adapter: chabeau::api::adapters::AdapterKind::OpenaiChatCompletions,
     ///     model: "gpt-4".to_string(),
     ///     api_messages: vec![
     ///         ChatMessage {
+    ///             anthropic_replay: None,
+    ///             tool_result_is_error: false,
     ///             role: "user".to_string(),
     ///             content: "Hello!".to_string(),
     ///             name: None,
@@ -509,6 +574,7 @@ impl ChatStreamService {
     ///     match message {
     ///         StreamMessage::Chunk(content) => println!("{}", content),
     ///         StreamMessage::ToolCallDelta(_delta) => {}
+    ///         StreamMessage::Usage(_) | StreamMessage::AnthropicReplay(_) => {}
     ///         StreamMessage::End => break,
     ///         StreamMessage::Error(err) => eprintln!("Error: {}", err),
     ///         StreamMessage::App { kind, content } => {
@@ -525,7 +591,9 @@ impl ChatStreamService {
                 client,
                 base_url,
                 api_key,
-                provider_name,
+                provider_name: _,
+                auth_mode,
+                adapter,
                 model,
                 api_messages,
                 tools,
@@ -541,23 +609,28 @@ impl ChatStreamService {
                 max_tokens: None,
                 temperature: None,
                 stop: None,
-            };
+            }
+            .into();
 
             tokio::select! {
                 _ = async {
-                    let chat_url = construct_api_url(&base_url, "chat/completions");
-                    let http_request = client
-                        .post(chat_url)
-                        .header("Content-Type", "application/json");
-
-                    let http_request = crate::utils::auth::add_auth_headers(
-                        http_request,
-                        &provider_name,
+                    let chat_url = construct_api_url(&base_url, adapter.adapter().endpoint());
+                    let http_request = match crate::utils::auth::provider_request(
+                        &client,
+                        reqwest::Method::POST,
+                        chat_url,
+                        &auth_mode,
                         &api_key,
-                    );
+                    ) {
+                        Ok(request) => request,
+                        Err(error) => {
+                            send_stream_error(&error.to_string(), &tx_clone, stream_id);
+                            return;
+                        }
+                    };
 
                     match http_request
-                        .json(&request)
+                        .json(&adapter.adapter().encode_request(&request))
                         .send()
                         .await
                     {
@@ -567,43 +640,43 @@ impl ChatStreamService {
                                     .text()
                                     .await
                                     .unwrap_or_else(|_| "<no body>".to_string());
-                                let formatted_error = format_api_error(&error_text);
-                                let _ = tx_clone
-                                    .send((StreamMessage::Error(formatted_error), stream_id));
-                                let _ = tx_clone.send((StreamMessage::End, stream_id));
+                                send_stream_error(&error_text, &tx_clone, stream_id);
                                 return;
                             }
 
                             let mut stream = response.bytes_stream();
                             let mut framer = SimpleSseFramer::new();
+                            let mut decoder = adapter.stream_decoder();
 
                             while let Some(chunk) = stream.next().await {
                                 if cancel_token.is_cancelled() {
                                     return;
                                 }
 
-                                if let Ok(chunk_bytes) = chunk {
-                                    for frame in framer.push(&chunk_bytes) {
-                                        if route_sse_frame(frame, &tx_clone, stream_id) {
-                                            return;
-                                        }
+                                let chunk_bytes = match chunk {
+                                    Ok(bytes) => bytes,
+                                    Err(error) => {
+                                        send_stream_error(&error.to_string(), &tx_clone, stream_id);
+                                        return;
+                                    }
+                                };
+                                for frame in framer.push(&chunk_bytes) {
+                                    if route_sse_frame(frame, &mut decoder, &tx_clone, stream_id) {
+                                        return;
                                     }
                                 }
                             }
 
                             for frame in framer.finish() {
-                                if route_sse_frame(frame, &tx_clone, stream_id) {
+                                if route_sse_frame(frame, &mut decoder, &tx_clone, stream_id) {
                                     return;
                                 }
                             }
 
-                            let _ = tx_clone.send((StreamMessage::End, stream_id));
+                            route_normalized_event(decoder.finish(), &tx_clone, stream_id);
                         }
                         Err(e) => {
-                            let formatted_error = format_api_error(&e.to_string());
-                            let _ = tx_clone
-                                .send((StreamMessage::Error(formatted_error), stream_id));
-                            let _ = tx_clone.send((StreamMessage::End, stream_id));
+                            send_stream_error(&e.to_string(), &tx_clone, stream_id);
                         }
                     }
                 } => {}
@@ -621,30 +694,225 @@ impl ChatStreamService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn multiline_sse_payload_is_decoded_once_after_its_blank_line() {
+        let (service, mut rx) = ChatStreamService::new();
+        let mut framer = SimpleSseFramer::new();
+        let mut decoder = AdapterKind::AnthropicMessages.stream_decoder();
+        for chunk in [
+            &b"event: content_block_delta\r\ndata: {\"type\":\"content_block_delta\",\r"[..],
+            &b"\n: keepalive\r\ndata: \"index\":0,\r\ndata: \"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\r\n"[..],
+        ] {
+            assert!(framer.push(chunk).is_empty());
+        }
+        let frames = framer.push(b"\r\n");
+        assert_eq!(frames.len(), 1);
+        for frame in frames {
+            assert!(!route_sse_frame(frame, &mut decoder, &service.tx, 1));
+        }
+        assert!(
+            matches!(rx.try_recv().unwrap(), (StreamMessage::Chunk(text), 1) if text == "Hello")
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn malformed_openai_tool_arguments_fail_the_stream() {
+        let (service, mut rx) = ChatStreamService::new();
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        assert!(process_sse_payload(
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"lookup","arguments":{"q":"value"}}}]}}]}"#,
+            &mut decoder,
+            &service.tx,
+            1
+        ));
+        assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::Error(_)));
+        assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::End));
+    }
+
+    #[test]
+    fn streamed_error_keeps_tool_parameter_for_no_tools_retry() {
+        use crate::core::app::{
+            apply_actions, AppActionContext, AppActionEnvelope, AppCommand, StreamingAction,
+        };
+        let (service, mut rx) = ChatStreamService::new();
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        assert!(process_sse_payload(
+            r#"{"error":{"message":"Unsupported parameter","param":"tools"}}"#,
+            &mut decoder,
+            &service.tx,
+            0
+        ));
+        let (StreamMessage::Error(message), stream_id) = rx.try_recv().unwrap() else {
+            panic!("expected provider error");
+        };
+        let mut app = crate::utils::test_utils::create_test_app();
+        app.build_stream_params(Vec::new(), CancellationToken::new(), stream_id);
+        app.session.mcp_tools_enabled = true;
+        let commands = apply_actions(
+            &mut app,
+            [AppActionEnvelope {
+                action: StreamingAction::StreamErrored { message, stream_id }.into(),
+                context: AppActionContext {
+                    term_width: 80,
+                    term_height: 24,
+                },
+            }],
+        );
+        assert!(app.session.mcp_tools_unsupported);
+        assert!(
+            matches!(commands.as_slice(), [AppCommand::SpawnStream(params)] if params.tools.is_none())
+        );
+    }
+
+    #[test]
+    fn openai_stream_surfaces_unrecognized_json_payloads() {
+        let (service, mut rx) = ChatStreamService::new();
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        assert!(process_sse_payload(
+            r#"{"detail":"upstream unavailable"}"#,
+            &mut decoder,
+            &service.tx,
+            1
+        ));
+        assert!(
+            matches!(rx.try_recv().unwrap().0, StreamMessage::Error(text)
+            if text.contains("\"detail\": \"upstream unavailable\""))
+        );
+        assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::End));
+    }
+
+    #[test]
+    fn openai_stream_keeps_the_first_choice_across_frames() {
+        let (service, mut rx) = ChatStreamService::new();
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        for line in [
+            r#"{"choices":[{"index":1,"delta":{"content":"first","tool_calls":[{"index":0,"id":"selected"}]}},{"index":0,"delta":{"content":"other","tool_calls":[{"index":0,"id":"ignored"}]}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"content":"other"}},{"index":1,"delta":{"content":" second"}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"content":"other"}}]}"#,
+            r#"{"choices":[],"usage":{"total_tokens":12}}"#,
+            "[DONE]",
+        ] {
+            process_sse_payload(line, &mut decoder, &service.tx, 1);
+        }
+        let messages: Vec<_> =
+            std::iter::from_fn(|| rx.try_recv().ok().map(|(message, _)| message)).collect();
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [StreamMessage::Chunk(first), StreamMessage::ToolCallDelta(call), StreamMessage::Chunk(second), StreamMessage::Usage(usage), StreamMessage::End]
+                    if first == "first" && call.id.as_deref() == Some("selected") && second == " second" && usage.total_tokens == Some(12)
+            ),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn openai_stream_surfaces_gateway_error_messages() {
+        for line in [
+            r#"{"message":"gateway unavailable","code":"upstream"}"#,
+            r#"{"error":"gateway unavailable","code":"upstream"}"#,
+        ] {
+            let (service, mut rx) = ChatStreamService::new();
+            let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+            assert!(process_sse_payload(line, &mut decoder, &service.tx, 1));
+            assert!(
+                matches!(rx.try_recv().unwrap().0, StreamMessage::Error(text)
+                if text.starts_with("API Error: gateway unavailable\n") && text.contains("upstream"))
+            );
+            assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::End));
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_sampling_uses_native_messages() {
+        use crate::utils::test_utils::mock_json_http;
+        let (base_url, server) = mock_json_http("application/json", r#"{
+            "content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"Hello"},{"type":"text","text":" world"}],
+            "stop_reason":"stop_sequence"
+        }"#).await;
+        let completion = request_chat_completion(
+            &reqwest::Client::new(),
+            &base_url,
+            "test-key",
+            "anthropic",
+            AdapterKind::AnthropicMessages,
+            ChatRequest {
+                model: "sampling-model".into(),
+                messages: vec![ChatMessage {
+                    anthropic_replay: None,
+                    tool_result_is_error: false,
+                    role: "user".into(),
+                    content: "Hi".into(),
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: None,
+                }],
+                stream: false,
+                tools: None,
+                max_tokens: Some(64),
+                temperature: Some(0.5),
+                stop: Some(vec!["END".into()]),
+            },
+        )
+        .await;
+        let (head, body) = server.await.unwrap();
+        assert!(head.starts_with("POST /v1/messages HTTP/1.1"), "{head}");
+        assert!(head.contains("x-api-key: test-key"), "{head}");
+        assert_eq!(body["stream"], false);
+        assert_eq!(
+            body["messages"][0]["content"],
+            serde_json::json!([{"type":"text","text":"Hi"}])
+        );
+        assert_eq!(body["max_tokens"], 64);
+        assert_eq!(body["temperature"], 0.5);
+        assert_eq!(body["stop_sequences"], serde_json::json!(["END"]));
+        let completion = completion.unwrap();
+        assert_eq!(completion.content, "Hello world");
+        assert_eq!(
+            crate::core::mcp_sampling::map_finish_reason(completion.finish_reason).as_deref(),
+            Some("stopSequence")
+        );
+    }
 
     #[test]
     fn simple_sse_framer_handles_crlf_and_blank_lines() {
         let mut framer = SimpleSseFramer::new();
         let frames = framer.push(b"data: hello\r\nid:1\r\n\r\n");
-        assert_eq!(
-            frames,
-            vec![
-                SseFrame::Data("data: hello".to_string()),
-                SseFrame::Data("id:1".to_string()),
-            ]
-        );
+        assert_eq!(frames, vec![SseFrame::Data("hello".to_string())]);
 
         let trailing = framer.finish();
         assert!(trailing.is_empty());
     }
 
     #[test]
-    fn simple_sse_framer_flushes_end_of_stream() {
-        let mut framer = SimpleSseFramer::new();
-        assert!(framer.push(b"data: partial").is_empty());
+    fn simple_sse_framer_reports_unterminated_events_at_eof() {
+        let (service, mut rx) = ChatStreamService::new();
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        for unfinished in [&b"data: [DONE]"[..], &b"data: [DONE]\n"[..]] {
+            let mut framer = SimpleSseFramer::new();
+            assert!(framer.push(unfinished).is_empty());
+            let frames = framer.finish();
+            assert_eq!(frames, vec![SseFrame::InterruptedEvent]);
+            for frame in frames {
+                assert!(route_sse_frame(frame, &mut decoder, &service.tx, 1));
+            }
+            assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::Error(_)));
+            assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::End));
+            assert!(rx.try_recv().is_err());
+        }
+    }
 
-        let frames = framer.finish();
-        assert_eq!(frames, vec![SseFrame::Data("data: partial".to_string())]);
+    #[test]
+    fn simple_sse_framer_discards_the_whole_corrupt_event() {
+        let mut framer = SimpleSseFramer::new();
+        let frames = framer.push(b"data: incomplete\ndata: \xff\n\ndata: next\n\n");
+        assert!(
+            matches!(frames.as_slice(), [SseFrame::AppMessage { .. }, SseFrame::Data(data)] if data == "next")
+        );
     }
 
     #[test]
@@ -686,48 +954,25 @@ mod tests {
     }
 
     #[test]
-    fn process_sse_line_handles_spacing_variants() {
-        let (service, mut rx) = ChatStreamService::new();
-        let variants = [
-            (
-                r#"data: {"choices":[{"delta":{"content":"Hello"}}]}"#,
-                "Hello",
-                "data: [DONE]",
-            ),
-            (
-                r#"data:{"choices":[{"delta":{"content":"World"}}]}"#,
-                "World",
-                "data:[DONE]",
-            ),
-        ];
-
-        for (index, (chunk_line, expected_chunk, done_line)) in variants.iter().enumerate() {
-            let stream_id = (index + 1) as u64;
-
-            assert!(!process_sse_line(chunk_line, &service.tx, stream_id));
-            let (message, received_id) = rx.try_recv().expect("expected chunk message");
-            assert_eq!(received_id, stream_id);
-            match message {
-                StreamMessage::Chunk(content) => assert_eq!(content, *expected_chunk),
-                other => panic!("expected chunk message, got {:?}", other),
-            }
-
-            assert!(process_sse_line(done_line, &service.tx, stream_id));
-            let (message, received_id) = rx.try_recv().expect("expected end message");
-            assert_eq!(received_id, stream_id);
-            assert!(matches!(message, StreamMessage::End));
-        }
-
-        assert!(rx.try_recv().is_err());
+    fn simple_sse_framer_accepts_bare_cr_and_preserves_data_spacing() {
+        let mut framer = SimpleSseFramer::new();
+        let frames = framer.push(b"\xef\xbb\xbfdata:hello\rdata\rdata:  world \r\r");
+        assert_eq!(frames, vec![SseFrame::Data("hello\n\n world ".into())]);
     }
 
     #[test]
-    fn process_sse_line_routes_stream_errors() {
+    fn process_sse_payload_routes_stream_errors() {
         let (service, mut rx) = ChatStreamService::new();
-        let error_line = r#"data: {"error":{"message":"internal server error"}}"#;
+        let error_line = r#"{"error":{"message":"internal server error"}}"#;
         let stream_id = 99;
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
 
-        assert!(process_sse_line(error_line, &service.tx, stream_id));
+        assert!(process_sse_payload(
+            error_line,
+            &mut decoder,
+            &service.tx,
+            stream_id
+        ));
 
         let (message, received_id) = rx.try_recv().expect("expected error message");
         assert_eq!(received_id, stream_id);

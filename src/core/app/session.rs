@@ -15,7 +15,7 @@ use rust_mcp_schema::CreateMessageRequest;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::api::{ChatMessage, ChatToolCall};
+use crate::api::{ChatMessage, ChatToolCall, ChatToolDefinition};
 use crate::auth::AuthManager;
 use crate::character::card::CharacterCard;
 use crate::character::service::CharacterService;
@@ -23,15 +23,14 @@ use crate::core::config::data::Config;
 #[cfg(test)]
 use crate::core::config::data::{DEFAULT_REFINE_INSTRUCTIONS, DEFAULT_REFINE_PREFIX};
 use crate::core::providers::{
-    resolve_env_session, resolve_session, ProviderResolutionError, ProviderSession,
-    ResolveSessionError,
+    resolve_env_session, resolve_session, ProviderProtocol, ProviderResolutionError,
+    ProviderSession, ResolveSessionError,
 };
 use crate::ui::appearance::{detect_preferred_appearance, Appearance};
 use crate::ui::builtin_themes::{find_builtin_theme, theme_spec_from_custom};
 use crate::ui::theme::Theme;
 use crate::utils::color::quantize_theme_for_current_terminal;
 use crate::utils::logging::LoggingState;
-use crate::utils::url::construct_api_url;
 
 /// Generate a new session ID using a hex-encoded random value.
 fn generate_session_id() -> String {
@@ -49,6 +48,7 @@ pub struct SessionContext {
     pub base_url: String,
     pub provider_name: String,
     pub provider_display_name: String,
+    pub provider_protocol: ProviderProtocol,
     pub logging: LoggingState,
     pub stream_cancel_token: Option<CancellationToken>,
     pub current_stream_id: u64,
@@ -82,6 +82,7 @@ pub struct ToolPipelineState {
     pub active_sampling_request: Option<McpSamplingRequest>,
     pub tool_call_records: Vec<ChatToolCall>,
     pub tool_results: Vec<ChatMessage>,
+    pub anthropic_replay: Option<Vec<serde_json::Value>>,
     pub tool_result_history: Vec<ToolResultRecord>,
     pub tool_payload_history: Vec<ToolPayloadHistoryEntry>,
     pub continuation_messages: Option<StreamContinuation>,
@@ -91,6 +92,24 @@ pub struct ToolPipelineState {
 pub struct StreamContinuation {
     pub api_messages: Vec<ChatMessage>,
     pub api_messages_base: Vec<ChatMessage>,
+    pub tools: Option<Vec<ChatToolDefinition>>,
+    pub(crate) origin: StreamOrigin,
+}
+
+#[derive(Clone)]
+pub(crate) struct StreamOrigin {
+    provider: ProviderSession,
+    model: String,
+}
+
+impl StreamOrigin {
+    pub(crate) fn matches(&self, session: &SessionContext) -> bool {
+        self.provider.provider_id == session.provider_name
+            && self.provider.base_url == session.base_url
+            && self.provider.api_key == session.api_key
+            && self.provider.protocol == session.provider_protocol
+            && self.model == session.model
+    }
 }
 
 #[derive(Default, Clone)]
@@ -229,6 +248,38 @@ pub(crate) struct PrepareWithAuthInput<'a> {
 }
 
 impl SessionContext {
+    pub(crate) fn has_stale_stream_origin(&self) -> bool {
+        self.tool_pipeline
+            .continuation_messages
+            .as_ref()
+            .is_some_and(|continuation| !continuation.origin.matches(self))
+    }
+
+    pub(crate) fn stream_origin(&self) -> StreamOrigin {
+        StreamOrigin {
+            provider: self.active_provider(),
+            model: self.model.clone(),
+        }
+    }
+
+    pub(crate) fn active_provider(&self) -> ProviderSession {
+        ProviderSession {
+            api_key: self.api_key.clone(),
+            base_url: self.base_url.clone(),
+            provider_id: self.provider_name.clone(),
+            provider_display_name: self.provider_display_name.clone(),
+            protocol: self.provider_protocol.clone(),
+        }
+    }
+
+    pub(crate) fn set_active_provider(&mut self, provider: ProviderSession) {
+        self.api_key = provider.api_key;
+        self.base_url = provider.base_url;
+        self.provider_name = provider.provider_id;
+        self.provider_display_name = provider.provider_display_name;
+        self.provider_protocol = provider.protocol;
+    }
+
     /// Set the active character card
     pub fn set_character(&mut self, card: CharacterCard) {
         // Check if this is the same character that's already active
@@ -280,6 +331,7 @@ impl SessionContext {
             base_url: "https://example.invalid".to_string(),
             provider_name: provider_name.to_string(),
             provider_display_name: provider_name.to_string(),
+            provider_protocol: ProviderProtocol::from_config(&Config::default(), provider_name),
             logging: LoggingState::new(None).expect("test logging"),
             stream_cancel_token: None,
             current_stream_id: 0,
@@ -314,6 +366,7 @@ impl ToolPipelineState {
         self.active_sampling_request = None;
         self.tool_call_records.clear();
         self.tool_results.clear();
+        self.anthropic_replay = None;
         self.continuation_messages = None;
     }
 
@@ -365,10 +418,18 @@ impl ToolPipelineState {
         });
     }
 
-    pub fn set_continuation(&mut self, messages: Vec<ChatMessage>, base: Vec<ChatMessage>) {
+    pub(crate) fn set_continuation(
+        &mut self,
+        messages: Vec<ChatMessage>,
+        base: Vec<ChatMessage>,
+        tools: Option<Vec<ChatToolDefinition>>,
+        origin: StreamOrigin,
+    ) {
         self.continuation_messages = Some(StreamContinuation {
             api_messages: messages,
             api_messages_base: base,
+            tools,
+            origin,
         });
     }
 
@@ -557,7 +618,7 @@ pub(crate) async fn prepare_with_auth(
     } else if env_only {
         resolve_env_session().map_err(|err| Box::new(err) as Box<dyn std::error::Error>)?
     } else {
-        let auth_manager = AuthManager::new()?;
+        let auth_manager = AuthManager::from_config(config.clone(), true);
         match resolve_session(&auth_manager, config, provider.as_deref()) {
             Ok(session) => session,
             Err(ResolveSessionError::Provider(err)) => return Err(Box::new(err)),
@@ -565,7 +626,13 @@ pub(crate) async fn prepare_with_auth(
         }
     };
 
-    let (api_key, base_url, provider_name, provider_display_name) = session.into_tuple();
+    let ProviderSession {
+        api_key,
+        base_url,
+        provider_id: provider_name,
+        provider_display_name,
+        protocol,
+    } = session;
 
     let final_model = if model != "default" {
         model
@@ -574,8 +641,6 @@ pub(crate) async fn prepare_with_auth(
     } else {
         String::new()
     };
-
-    let _api_endpoint = construct_api_url(&base_url, "chat/completions");
 
     let logging = initialize_logging(log_file)?;
     let resolved_theme = resolve_theme(config);
@@ -599,6 +664,7 @@ pub(crate) async fn prepare_with_auth(
         base_url,
         provider_name: provider_name.to_string(),
         provider_display_name,
+        provider_protocol: protocol,
         logging,
         stream_cancel_token: None,
         current_stream_id: 0,
@@ -646,6 +712,7 @@ pub(crate) async fn prepare_uninitialized(
         base_url: String::new(),
         provider_name: String::new(),
         provider_display_name: "(no provider selected)".to_string(),
+        provider_protocol: ProviderProtocol::default(),
         logging,
         stream_cancel_token: None,
         current_stream_id: 0,
@@ -722,6 +789,7 @@ mod tests {
             base_url: "https://example.invalid".to_string(),
             provider_id: "test-provider".to_string(),
             provider_display_name: "Test Provider".to_string(),
+            protocol: ProviderProtocol::default(),
         };
 
         let config = Config::default();
@@ -813,7 +881,12 @@ mod tests {
             tool_call_id: Some("call".into()),
         });
         pipeline.active_tool_request = pipeline.pending_tool_queue.front().cloned();
-        pipeline.set_continuation(Vec::new(), Vec::new());
+        pipeline.set_continuation(
+            Vec::new(),
+            Vec::new(),
+            None,
+            SessionContext::for_test("test", "test").stream_origin(),
+        );
 
         pipeline.reset();
 
@@ -879,7 +952,12 @@ mod tests {
     #[test]
     fn tool_pipeline_continuation_round_trip_and_drain() {
         let mut pipeline = ToolPipelineState::default();
-        pipeline.set_continuation(Vec::new(), Vec::new());
+        pipeline.set_continuation(
+            Vec::new(),
+            Vec::new(),
+            None,
+            SessionContext::for_test("test", "test").stream_origin(),
+        );
 
         assert!(pipeline.take_continuation().is_some());
         assert!(pipeline.take_continuation().is_none());
@@ -936,6 +1014,7 @@ mod tests {
             base_url: String::new(),
             provider_name: String::new(),
             provider_display_name: String::new(),
+            provider_protocol: ProviderProtocol::default(),
             logging: LoggingState::new(None).unwrap(),
             stream_cancel_token: None,
             current_stream_id: 0,
@@ -996,6 +1075,7 @@ mod tests {
             base_url: String::new(),
             provider_name: String::new(),
             provider_display_name: String::new(),
+            provider_protocol: ProviderProtocol::default(),
             logging: LoggingState::new(None).unwrap(),
             stream_cancel_token: None,
             current_stream_id: 0,
@@ -1053,6 +1133,7 @@ mod tests {
             base_url: String::new(),
             provider_name: String::new(),
             provider_display_name: String::new(),
+            provider_protocol: ProviderProtocol::default(),
             logging: LoggingState::new(None).unwrap(),
             stream_cancel_token: None,
             current_stream_id: 0,
@@ -1113,6 +1194,7 @@ mod tests {
             base_url: String::new(),
             provider_name: String::new(),
             provider_display_name: String::new(),
+            provider_protocol: ProviderProtocol::default(),
             logging: LoggingState::new(None).unwrap(),
             stream_cancel_token: None,
             current_stream_id: 0,
@@ -1345,6 +1427,7 @@ mod tests {
             base_url: String::new(),
             provider_name: String::new(),
             provider_display_name: String::new(),
+            provider_protocol: ProviderProtocol::default(),
             logging: LoggingState::new(None).unwrap(),
             stream_cancel_token: None,
             current_stream_id: 0,
@@ -1383,6 +1466,7 @@ mod tests {
             base_url: String::new(),
             provider_name: String::new(),
             provider_display_name: String::new(),
+            provider_protocol: ProviderProtocol::default(),
             logging: LoggingState::new(None).unwrap(),
             stream_cancel_token: None,
             current_stream_id: 0,
@@ -1459,6 +1543,7 @@ mod tests {
             base_url: String::new(),
             provider_name: String::new(),
             provider_display_name: String::new(),
+            provider_protocol: ProviderProtocol::default(),
             logging: LoggingState::new(None).unwrap(),
             stream_cancel_token: None,
             current_stream_id: 0,
@@ -1527,6 +1612,7 @@ mod tests {
             base_url: String::new(),
             provider_name: String::new(),
             provider_display_name: String::new(),
+            provider_protocol: ProviderProtocol::default(),
             logging: LoggingState::new(None).unwrap(),
             stream_cancel_token: None,
             current_stream_id: 0,

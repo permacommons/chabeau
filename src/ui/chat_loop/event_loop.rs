@@ -426,6 +426,13 @@ fn process_stream_updates(
                     stream_id: msg_stream_id,
                 });
             }
+            StreamMessage::Usage(_) => {}
+            StreamMessage::AnthropicReplay(blocks) => {
+                followup_actions.push(StreamingAction::StreamAnthropicReplay {
+                    blocks,
+                    stream_id: msg_stream_id,
+                });
+            }
             StreamMessage::App { kind, content } => {
                 followup_actions.push(StreamingAction::StreamAppMessage {
                     kind,
@@ -499,9 +506,9 @@ async fn drain_action_queue(
             AppCommand::LoadModelPicker(request) => {
                 spawn_model_picker_loader(dispatcher.clone(), request);
             }
-            AppCommand::RunMcpTool(request) => {
+            AppCommand::RunMcpTool(request, stream_id) => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
-                spawn_mcp_tool_call(context, request);
+                spawn_mcp_tool_call(context, request, stream_id);
             }
             AppCommand::RunMcpPrompt(request) => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;

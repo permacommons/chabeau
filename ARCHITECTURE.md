@@ -212,9 +212,37 @@ reloading base config.
 
 ## Streaming pipeline
 Provider streaming transport is implemented in `src/core/chat_stream.rs`.
-`ChatStreamService` converts provider events into internal stream messages,
-normalizes malformed chunks, and propagates cancellation/error signaling back to
-the UI loop.
+The SSE framer joins each event's data fields at the blank-line delimiter.
+An EOF with pending event data reports a stream error.
+`ChatStreamService` only frames transport data and consumes normalized events;
+it does not select endpoints or decode provider response shapes. It normalizes
+malformed chunks and propagates cancellation/error signaling back to the UI
+loop.
+
+The adapter boundary lives under `src/api/`. `neutral.rs` owns the request
+model (including multipart text, tool calls, and tool results) and the event
+model (text/tool/reasoning/status deltas, usage, warnings, completion, and
+provider failures). `adapters.rs` owns endpoint selection, request encoding,
+and response decoding. Provider resolution binds the adapter and auth mode to
+the active endpoint and credentials. Chat, headless streams, and MCP sampling
+use those session settings. Each stream has its own decoder, which keeps the
+selected OpenAI choice or assembles Anthropic assistant content blocks.
+Requests that carry `x-api-key` use a shared HTTP client that follows
+redirects only within the original scheme, host, and port.
+
+The Anthropic decoder releases a validated tool batch at `message_stop` after
+a `tool_use` stop reason. Every block delta and stop in the batch must have a
+matching start. The decoder uses each block's initial input when the stream
+carries no argument fragments. The continuation replays the ordered assistant
+blocks with the original request prefix and groups the tool results in one
+user message. Replay stays in memory for the active turn, and the reducer
+discards it if the provider connection or model has changed.
+
+Adapters must emit `Completed` when provider-native completion metadata arrives;
+the transport also closes a stream cleanly at EOF, so protocols do not need an
+OpenAI-style `[DONE]` sentinel. Provider-specific events that do not mutate the
+conversation remain typed status, reasoning, warning, or usage events until the
+consumer decides how to expose them.
 
 ## UI rendering and performance safeguards
 The primary renderer is `src/ui/renderer.rs`.

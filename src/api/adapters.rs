@@ -1,0 +1,1040 @@
+//! Translation boundary between the neutral API model and provider wire formats.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::neutral::{
+    ChatCompletionResult, ContentPart, FinishReason, ProviderError, Request, Role, StreamEvent,
+    ToolCallDelta, Usage,
+};
+use super::ChatResponseChoice;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AdapterKind {
+    #[default]
+    OpenaiChatCompletions,
+    AnthropicMessages,
+}
+
+impl AdapterKind {
+    pub fn adapter(self) -> &'static dyn ProviderAdapter {
+        match self {
+            Self::OpenaiChatCompletions => &OpenAiAdapter,
+            Self::AnthropicMessages => &AnthropicAdapter,
+        }
+    }
+
+    pub fn stream_decoder(self) -> StreamDecoder {
+        StreamDecoder {
+            adapter: self.adapter(),
+            state: StreamState::default(),
+        }
+    }
+}
+
+pub trait ProviderAdapter: Send + Sync {
+    fn endpoint(&self) -> &'static str;
+    fn encode_request(&self, request: &Request) -> Value;
+    fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String>;
+    fn decode_stream_event(&self, payload: &str, state: &mut StreamState) -> Vec<StreamEvent>;
+
+    fn finish_stream(&self) -> StreamEvent {
+        StreamEvent::Completed {
+            finish_reason: None,
+        }
+    }
+
+    fn decode_event(&self, payload: &str) -> Vec<StreamEvent> {
+        self.decode_stream_event(payload, &mut StreamState::default())
+    }
+}
+
+pub struct StreamDecoder {
+    adapter: &'static dyn ProviderAdapter,
+    state: StreamState,
+}
+
+impl StreamDecoder {
+    pub fn decode_event(&mut self, payload: &str) -> Vec<StreamEvent> {
+        self.adapter.decode_stream_event(payload, &mut self.state)
+    }
+
+    pub fn finish(self) -> StreamEvent {
+        self.adapter.finish_stream()
+    }
+}
+
+#[derive(Default)]
+pub struct StreamState {
+    selected_choice: Option<u64>,
+    anthropic_blocks: BTreeMap<u32, AnthropicBlock>,
+    anthropic_stop_reason: Option<String>,
+    anthropic_unmatched_block: bool,
+}
+
+struct AnthropicBlock {
+    content: Value,
+    partial_input: Option<String>,
+    closed: bool,
+}
+
+struct OpenAiAdapter;
+struct AnthropicAdapter;
+
+fn reason(value: &str) -> FinishReason {
+    match value {
+        "stop" | "end_turn" | "stop_sequence" => FinishReason::Stop,
+        "length" | "max_tokens" => FinishReason::Length,
+        "tool_calls" | "tool_use" => FinishReason::ToolCalls,
+        "content_filter" => FinishReason::ContentFilter,
+        other => FinishReason::Other(other.into()),
+    }
+}
+
+fn provider_error(value: &Value, payload: &str) -> ProviderError {
+    let error = value.get("error").unwrap_or(value);
+    let kind = error
+        .get("type")
+        .or_else(|| value.get("type"))
+        .and_then(Value::as_str);
+    ProviderError {
+        message: error
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| error.as_str())
+            .or_else(|| value.get("message").and_then(Value::as_str))
+            .unwrap_or("Provider returned an error")
+            .to_string(),
+        code: error
+            .get("code")
+            .or_else(|| value.get("code"))
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            }),
+        kind: kind.map(str::to_owned),
+        retryable: matches!(kind, Some("overloaded_error" | "rate_limit_error")),
+        raw_payload: Some(payload.to_owned()),
+    }
+}
+
+fn stream_error(message: &str) -> StreamEvent {
+    StreamEvent::Failed(ProviderError {
+        message: message.into(),
+        code: None,
+        kind: Some("decode_error".into()),
+        retryable: false,
+        raw_payload: None,
+    })
+}
+
+impl ProviderAdapter for OpenAiAdapter {
+    fn endpoint(&self) -> &'static str {
+        "chat/completions"
+    }
+    fn encode_request(&self, request: &Request) -> Value {
+        let messages: Vec<Value> = request
+            .messages
+            .iter()
+            .map(|m| {
+                let text = m.content.iter().filter_map(|part| match part {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    ContentPart::ToolResult { content, .. } => Some(content.as_str()),
+                    ContentPart::ToolCall { .. } | ContentPart::AnthropicReplay { .. } => None,
+                }).collect::<String>();
+                let mut value = json!({"role": format!("{:?}", m.role).to_lowercase(), "content": text});
+                if let Some(name) = &m.name { value["name"] = json!(name); }
+                let calls: Vec<Value> = m.content.iter().filter_map(|part| match part {
+                    ContentPart::ToolCall { id, name, arguments } => Some(json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}})),
+                    _ => None,
+                }).collect();
+                if !calls.is_empty() { value["tool_calls"] = json!(calls); }
+                if let Some(ContentPart::ToolResult { tool_call_id, .. }) = m.content.iter().find(|part| matches!(part, ContentPart::ToolResult { .. })) { value["tool_call_id"] = json!(tool_call_id); }
+                value
+            })
+            .collect();
+        let mut body = json!({"model":request.model,"messages":messages,"stream":request.stream});
+        if !request.tools.is_empty() {
+            body["tools"] = json!(request.tools.iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.input_schema}})).collect::<Vec<_>>());
+        }
+        if let Some(max_tokens) = request.max_tokens {
+            body["max_tokens"] = json!(max_tokens);
+        }
+        if let Some(temperature) = request.temperature {
+            body["temperature"] = json!(temperature);
+        }
+        if let Some(stop) = &request.stop {
+            body["stop"] = json!(stop);
+        }
+        body
+    }
+    fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String> {
+        let value: Value = serde_json::from_str(payload).map_err(|err| err.to_string())?;
+        let first = value["choices"]
+            .as_array()
+            .and_then(|choices| choices.first())
+            .ok_or_else(|| "Completion response missing choices.".to_string())?;
+        let content = first
+            .pointer("/message/content")
+            .and_then(Value::as_str)
+            .or_else(|| first.pointer("/delta/content").and_then(Value::as_str))
+            .or_else(|| first.get("text").and_then(Value::as_str))
+            .ok_or_else(|| "Completion response missing content.".to_string())?;
+        Ok(ChatCompletionResult {
+            content: content.to_owned(),
+            finish_reason: first
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+
+    fn decode_stream_event(&self, payload: &str, state: &mut StreamState) -> Vec<StreamEvent> {
+        let payload = payload.trim();
+        if payload.is_empty() {
+            return Vec::new();
+        }
+        if payload == "[DONE]" {
+            return vec![StreamEvent::Completed {
+                finish_reason: None,
+            }];
+        }
+        let Ok(v) = serde_json::from_str::<Value>(payload) else {
+            return vec![stream_error(payload)];
+        };
+        let choices = v.get("choices").and_then(Value::as_array);
+        let usage = v.get("usage").filter(|usage| usage.is_object());
+        if v.get("error").is_some_and(|error| !error.is_null())
+            || (usage.is_none()
+                && choices.is_none_or(Vec::is_empty)
+                && v.get("message").and_then(Value::as_str).is_some())
+        {
+            return vec![StreamEvent::Failed(provider_error(&v, payload))];
+        }
+        if choices.is_none() && usage.is_none() {
+            return vec![stream_error(payload)];
+        }
+        let mut out = Vec::new();
+        if let Some(usage) = usage {
+            out.push(StreamEvent::Usage(Usage {
+                input_tokens: usage.get("prompt_tokens").and_then(Value::as_u64),
+                output_tokens: usage.get("completion_tokens").and_then(Value::as_u64),
+                total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
+            }));
+        }
+        let choice = choices.and_then(|choices| {
+            let (first, rest) = choices.split_first()?;
+            let first_index = first.get("index").and_then(Value::as_u64);
+            match state.selected_choice {
+                Some(index) if first_index != Some(index) => rest
+                    .iter()
+                    .find(|choice| choice.get("index").and_then(Value::as_u64) == Some(index))
+                    .or_else(|| {
+                        (first_index.is_none()
+                            && rest.iter().all(|choice| choice["index"].is_null()))
+                        .then_some(first)
+                    }),
+                Some(_) => Some(first),
+                None => {
+                    state.selected_choice = first_index;
+                    Some(first)
+                }
+            }
+        });
+        if let Some(choice) = choice {
+            let reasoning = choice
+                .get("delta")
+                .and_then(|delta| delta.get("reasoning_content"))
+                .and_then(Value::as_str);
+            let Ok(choice) = ChatResponseChoice::deserialize(choice) else {
+                return vec![stream_error(payload)];
+            };
+            if let Some(text) = choice.delta.content {
+                out.push(StreamEvent::TextDelta(text));
+            }
+            if let Some(text) = reasoning {
+                out.push(StreamEvent::ReasoningDelta(text.into()));
+            }
+            for call in choice.delta.tool_calls.into_iter().flatten() {
+                let (name, arguments) = call
+                    .function
+                    .map_or((None, None), |f| (f.name, f.arguments));
+                out.push(StreamEvent::ToolCallDelta(ToolCallDelta {
+                    index: call.index.unwrap_or(0),
+                    id: call.id,
+                    name,
+                    arguments,
+                }));
+            }
+            if let Some(r) = choice.finish_reason {
+                out.push(StreamEvent::Status {
+                    status: "finish_reason".into(),
+                    message: Some(r),
+                });
+            }
+        }
+        out
+    }
+}
+
+impl ProviderAdapter for AnthropicAdapter {
+    fn endpoint(&self) -> &'static str {
+        "messages"
+    }
+
+    fn finish_stream(&self) -> StreamEvent {
+        stream_error("Anthropic stream ended before message_stop.")
+    }
+
+    fn encode_request(&self, request: &Request) -> Value {
+        let mut system = Vec::new();
+        let mut messages: Vec<(Role, Vec<Value>)> = Vec::new();
+        for m in &request.messages {
+            if matches!(m.role, Role::System) {
+                system.push(
+                    m.content
+                        .iter()
+                        .filter_map(|p| match p {
+                            ContentPart::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<String>(),
+                );
+            } else {
+                let replay = m.content.iter().find_map(|part| match part {
+                    ContentPart::AnthropicReplay { blocks } => Some(blocks),
+                    _ => None,
+                });
+                let content = match replay {
+                    Some(blocks) => blocks.clone(),
+                    None => m.content.iter().filter_map(|part| match part {
+                        ContentPart::Text { text } if text.is_empty() => None,
+                        ContentPart::Text { text } => Some(json!({"type":"text","text":text})),
+                        ContentPart::ToolCall { id, name, arguments } => Some(json!({"type":"tool_use","id":id,"name":name,"input":serde_json::from_str::<Value>(arguments).unwrap_or_else(|_| json!({"raw":arguments}))})),
+                        ContentPart::ToolResult { tool_call_id, content, is_error } => Some(json!({"type":"tool_result","tool_use_id":tool_call_id,"content":content,"is_error":is_error})),
+                        ContentPart::AnthropicReplay { .. } => None,
+                    }).collect(),
+                };
+                match messages.last_mut() {
+                    Some((Role::Tool, previous)) if m.role == Role::Tool => {
+                        previous.extend(content)
+                    }
+                    _ => messages.push((m.role.clone(), content)),
+                }
+            }
+        }
+        let mut body = json!({
+            "model": request.model,
+            "messages": messages.into_iter().map(|(role, content)| json!({
+                "role": if matches!(role, Role::Assistant) { "assistant" } else { "user" },
+                "content": content,
+            })).collect::<Vec<_>>(),
+            "system": system.join("\n\n"),
+            "stream": request.stream,
+            "max_tokens": request.max_tokens.unwrap_or(4096),
+        });
+        if !request.tools.is_empty() {
+            body["tools"] = json!(request
+                .tools
+                .iter()
+                .map(|tool| {
+                    let mut value = json!({"name":tool.name,"input_schema":tool.input_schema});
+                    if let Some(description) = &tool.description {
+                        value["description"] = json!(description);
+                    }
+                    value
+                })
+                .collect::<Vec<_>>());
+        }
+        if let Some(temperature) = request.temperature {
+            body["temperature"] = json!(temperature);
+        }
+        if let Some(stop) = &request.stop {
+            body["stop_sequences"] = json!(stop);
+        }
+        body
+    }
+
+    fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String> {
+        let value: Value = serde_json::from_str(payload).map_err(|err| err.to_string())?;
+        let mut text = value["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == "text")
+            .filter_map(|block| block["text"].as_str());
+        let mut content = text
+            .next()
+            .ok_or_else(|| "Completion response missing content.".to_string())?
+            .to_owned();
+        content.extend(text);
+        Ok(ChatCompletionResult {
+            content,
+            finish_reason: value["stop_reason"].as_str().map(str::to_owned),
+        })
+    }
+
+    fn decode_stream_event(&self, payload: &str, state: &mut StreamState) -> Vec<StreamEvent> {
+        let payload = payload.trim();
+        if payload.is_empty() {
+            return Vec::new();
+        }
+        let Ok(v) = serde_json::from_str::<Value>(payload) else {
+            return vec![stream_error(payload)];
+        };
+        match v.get("type").and_then(Value::as_str).unwrap_or_default() {
+            "content_block_start" => {
+                let Some(index) = anthropic_block_index(&v) else {
+                    return Vec::new();
+                };
+                let content = &v["content_block"];
+                if content.is_object() {
+                    state.anthropic_blocks.insert(
+                        index,
+                        AnthropicBlock {
+                            content: content.clone(),
+                            partial_input: None,
+                            closed: false,
+                        },
+                    );
+                }
+                if content["type"] == "text" {
+                    if let Some(text) = content["text"].as_str().filter(|text| !text.is_empty()) {
+                        return vec![StreamEvent::TextDelta(text.into())];
+                    }
+                }
+                Vec::new()
+            }
+            "content_block_delta" => {
+                let delta = &v["delta"];
+                let delta_type = delta["type"].as_str();
+                if let Some(block) = state.anthropic_block_for_event(&v) {
+                    block.apply_delta(delta_type, delta);
+                }
+                match delta_type {
+                    Some("text_delta") => delta["text"]
+                        .as_str()
+                        .map(|s| vec![StreamEvent::TextDelta(s.into())])
+                        .unwrap_or_default(),
+                    Some("thinking_delta") => delta["thinking"]
+                        .as_str()
+                        .map(|s| vec![StreamEvent::ReasoningDelta(s.into())])
+                        .unwrap_or_default(),
+                    Some("input_json_delta" | "signature_delta" | "citations_delta") => Vec::new(),
+                    _ => vec![StreamEvent::Status {
+                        status: "non_text_content".into(),
+                        message: None,
+                    }],
+                }
+            }
+            "message_start" => v
+                .pointer("/message/usage")
+                .map(|u| {
+                    vec![StreamEvent::Usage(Usage {
+                        input_tokens: u.get("input_tokens").and_then(Value::as_u64),
+                        output_tokens: u.get("output_tokens").and_then(Value::as_u64),
+                        total_tokens: None,
+                    })]
+                })
+                .unwrap_or_default(),
+            "message_delta" => {
+                let mut out = Vec::new();
+                if let Some(u) = v.get("usage") {
+                    out.push(StreamEvent::Usage(Usage {
+                        input_tokens: None,
+                        output_tokens: u.get("output_tokens").and_then(Value::as_u64),
+                        total_tokens: None,
+                    }));
+                }
+                if let Some(r) = v.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                    state.anthropic_stop_reason = Some(r.to_owned());
+                }
+                out
+            }
+            "message_stop" => {
+                let stop_reason = state.anthropic_stop_reason.take();
+                let unmatched_block = std::mem::take(&mut state.anthropic_unmatched_block);
+                let mut out = if stop_reason.as_deref() == Some("tool_use") {
+                    if unmatched_block {
+                        state.anthropic_blocks.clear();
+                        return vec![stream_error(
+                            "Anthropic tool response contains a block event without a matching content_block_start.",
+                        )];
+                    }
+                    match state.take_anthropic_tools() {
+                        Ok(events) => events,
+                        Err(error) => return vec![stream_error(error)],
+                    }
+                } else {
+                    state.anthropic_blocks.clear();
+                    Vec::new()
+                };
+                out.push(StreamEvent::Completed {
+                    finish_reason: stop_reason.as_deref().map(reason),
+                });
+                out
+            }
+            "error" => {
+                state.anthropic_blocks.clear();
+                state.anthropic_stop_reason = None;
+                state.anthropic_unmatched_block = false;
+                vec![StreamEvent::Failed(provider_error(&v, payload))]
+            }
+            "content_block_stop" => {
+                if let Some(block) = state.anthropic_block_for_event(&v) {
+                    block.closed = true;
+                }
+                Vec::new()
+            }
+            "ping" => Vec::new(),
+            other => {
+                tracing::warn!(event_type = other, "ignored unknown Anthropic stream event");
+                Vec::new()
+            }
+        }
+    }
+}
+
+fn anthropic_block_index(value: &Value) -> Option<u32> {
+    u32::try_from(value["index"].as_u64()?).ok()
+}
+
+impl StreamState {
+    fn anthropic_block_for_event(&mut self, event: &Value) -> Option<&mut AnthropicBlock> {
+        let block =
+            anthropic_block_index(event).and_then(|index| self.anthropic_blocks.get_mut(&index));
+        self.anthropic_unmatched_block |= block.is_none();
+        block
+    }
+
+    fn take_anthropic_tools(&mut self) -> Result<Vec<StreamEvent>, &'static str> {
+        let blocks = std::mem::take(&mut self.anthropic_blocks);
+        let mut events = Vec::new();
+        let mut content = Vec::with_capacity(blocks.len());
+        // Commit the batch only after all of its native tool blocks are complete.
+        for (index, mut block) in blocks {
+            if !block.closed {
+                return Err("Anthropic tool response contains an unfinished content block.");
+            }
+            if let Some(input) = &block.partial_input {
+                block.content["input"] = serde_json::from_str(input)
+                    .map_err(|_| "Anthropic tool response contains invalid JSON input.")?;
+            }
+            if block.content["type"] == "tool_use" {
+                let (Some(id), Some(name)) =
+                    (block.content["id"].as_str(), block.content["name"].as_str())
+                else {
+                    return Err("Anthropic tool response is missing a tool ID or name.");
+                };
+                let input = &block.content["input"];
+                if !input.is_object() {
+                    return Err("Anthropic tool response input must be a JSON object.");
+                }
+                events.push(StreamEvent::ToolCallDelta(ToolCallDelta {
+                    index,
+                    id: Some(id.to_owned()),
+                    name: Some(name.to_owned()),
+                    arguments: Some(block.partial_input.unwrap_or_else(|| input.to_string())),
+                }));
+            }
+            content.push(block.content);
+        }
+        if events.is_empty() {
+            return Err("Anthropic reported tool_use without any tool calls.");
+        }
+        events.push(StreamEvent::AnthropicReplay(content));
+        Ok(events)
+    }
+}
+
+impl AnthropicBlock {
+    fn apply_delta(&mut self, kind: Option<&str>, delta: &Value) {
+        let key = match kind {
+            Some("input_json_delta") => {
+                if let Some(input) = delta["partial_json"]
+                    .as_str()
+                    .filter(|input| !input.is_empty())
+                {
+                    self.partial_input
+                        .get_or_insert_with(String::new)
+                        .push_str(input);
+                }
+                return;
+            }
+            Some("citations_delta") => {
+                if let Some(citation) = delta.get("citation") {
+                    let citations = &mut self.content["citations"];
+                    if citations.is_null() {
+                        *citations = Value::Array(Vec::new());
+                    }
+                    if let Some(citations) = citations.as_array_mut() {
+                        citations.push(citation.clone());
+                    }
+                }
+                return;
+            }
+            Some("text_delta") => "text",
+            Some("thinking_delta") => "thinking",
+            Some("signature_delta") => "signature",
+            _ => return,
+        };
+        if let Some(fragment) = delta[key].as_str() {
+            if let Some(Value::String(value)) = self.content.get_mut(key) {
+                value.push_str(fragment);
+            } else {
+                self.content[key] = json!(fragment);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::neutral::Message;
+
+    const ANTHROPIC_TOOL_START: &str = r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}"#;
+    const ANTHROPIC_TOOL_STOP: &str = r#"{"type":"content_block_stop","index":1}"#;
+    const ANTHROPIC_TOOL_FINISH: &str =
+        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#;
+
+    #[test]
+    fn openai_non_string_reasoning_keeps_text_and_tool_deltas() {
+        let adapter = AdapterKind::OpenaiChatCompletions.adapter();
+        for reasoning in [json!({"summary":"internal"}), json!(["internal"])] {
+            let payload = json!({"choices":[{"delta":{
+                "content":"Answer","reasoning_content":reasoning,
+                "tool_calls":[{"id":"call-1","function":{"name":"lookup","arguments":"{}"}}]
+            }}]})
+            .to_string();
+            let events = adapter.decode_event(&payload);
+            assert!(
+                matches!(events.as_slice(), [StreamEvent::TextDelta(text), StreamEvent::ToolCallDelta(call)]
+                if text == "Answer" && call.id.as_deref() == Some("call-1")),
+                "{events:?}"
+            );
+        }
+        let events =
+            adapter.decode_event(r#"{"choices":[{"delta":{"reasoning_content":"thinking"}}]}"#);
+        assert!(
+            matches!(events.as_slice(), [StreamEvent::ReasoningDelta(text)] if text == "thinking")
+        );
+    }
+
+    #[test]
+    fn anthropic_displays_initial_text_and_keeps_it_for_tool_replay() {
+        let fixture = [
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Checking "}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"now."}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            ANTHROPIC_TOOL_START, ANTHROPIC_TOOL_STOP, ANTHROPIC_TOOL_FINISH,
+            r#"{"type":"message_stop"}"#,
+        ].join("\n");
+        let events = decode_fixture(AdapterKind::AnthropicMessages, &fixture);
+        assert!(
+            matches!(&events[..2], [StreamEvent::TextDelta(first), StreamEvent::TextDelta(second)]
+            if first == "Checking " && second == "now."),
+            "{events:?}"
+        );
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::AnthropicReplay(blocks) if blocks[0]["text"] == "Checking now.")));
+    }
+
+    #[test]
+    fn anthropic_empty_fragments_keep_initial_tool_input() {
+        let fixture = [
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{"query":"test"}}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":""}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":""}}"#,
+            ANTHROPIC_TOOL_STOP, ANTHROPIC_TOOL_FINISH, r#"{"type":"message_stop"}"#,
+        ].join("\n");
+        let events = decode_fixture(AdapterKind::AnthropicMessages, &fixture);
+        assert!(
+            matches!(events.as_slice(), [StreamEvent::ToolCallDelta(call), StreamEvent::AnthropicReplay(blocks), StreamEvent::Completed { .. }]
+            if call.arguments.as_deref() == Some(r#"{"query":"test"}"#) && blocks[0]["input"] == json!({"query":"test"})),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn anthropic_tool_free_requests_omit_tools() {
+        let adapter = AdapterKind::AnthropicMessages.adapter();
+        let mut request = request(Vec::new());
+        request.tools.push(super::super::neutral::Tool {
+            name: "lookup".into(),
+            description: None,
+            input_schema: json!({"type":"object"}),
+        });
+        assert_eq!(
+            adapter.encode_request(&request)["tools"][0]["name"],
+            "lookup"
+        );
+        request.tools.clear();
+        assert!(adapter.encode_request(&request).get("tools").is_none());
+    }
+
+    #[test]
+    fn anthropic_unmatched_block_events_fail_the_whole_tool_batch() {
+        for unmatched in [
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+        ] {
+            let events = decode_fixture(
+                AdapterKind::AnthropicMessages,
+                &[
+                    unmatched,
+                    ANTHROPIC_TOOL_START,
+                    ANTHROPIC_TOOL_STOP,
+                    ANTHROPIC_TOOL_FINISH,
+                    r#"{"type":"message_stop"}"#,
+                ]
+                .join("\n"),
+            );
+            assert!(
+                matches!(events.as_slice(), [StreamEvent::Failed(error)]
+                if error.message.contains("content_block_start")),
+                "{events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn anthropic_error_before_message_stop_prevents_tool_dispatch() {
+        let events = decode_fixture(
+            AdapterKind::AnthropicMessages,
+            &[
+                ANTHROPIC_TOOL_START,
+                ANTHROPIC_TOOL_STOP,
+                ANTHROPIC_TOOL_FINISH,
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"Try again"}}"#,
+            ]
+            .join("\n"),
+        );
+        assert!(
+            matches!(events.as_slice(), [StreamEvent::Failed(error)] if error.message == "Try again")
+        );
+    }
+
+    #[test]
+    fn anthropic_invalid_tool_batch_fails_the_stream() {
+        let events = decode_fixture(AdapterKind::AnthropicMessages, &[
+            ANTHROPIC_TOOL_START,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{"}}"#,
+            ANTHROPIC_TOOL_STOP, ANTHROPIC_TOOL_FINISH, r#"{"type":"message_stop"}"#,
+        ].join("\n"));
+        assert!(matches!(events.first(), Some(StreamEvent::Failed(_))));
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCallDelta(_) | StreamEvent::Completed { .. }
+        )));
+    }
+
+    #[test]
+    fn anthropic_tool_replay_contains_assistant_text_in_order() {
+        let events = decode_fixture(AdapterKind::AnthropicMessages, &[
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Checking."}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            ANTHROPIC_TOOL_START, ANTHROPIC_TOOL_STOP, ANTHROPIC_TOOL_FINISH, r#"{"type":"message_stop"}"#,
+        ].join("\n"));
+        assert!(events.iter().any(
+            |event| matches!(event, StreamEvent::AnthropicReplay(blocks) if *blocks == [
+                json!({"type":"text","text":"Checking."}),
+                json!({"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}),
+            ])
+        ));
+    }
+
+    #[test]
+    fn anthropic_groups_consecutive_tool_results() {
+        let mut messages: Vec<_> = ["first", "second"]
+            .into_iter()
+            .map(|id| Message {
+                role: Role::Tool,
+                content: vec![ContentPart::ToolResult {
+                    tool_call_id: id.into(),
+                    content: id.into(),
+                    is_error: false,
+                }],
+                name: None,
+            })
+            .collect();
+        messages.push(Message {
+            role: Role::User,
+            content: vec![ContentPart::Text {
+                text: "Next question".into(),
+            }],
+            name: None,
+        });
+        let body = AdapterKind::AnthropicMessages
+            .adapter()
+            .encode_request(&request(messages));
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"first","content":"first","is_error":false},
+                    {"type":"tool_result","tool_use_id":"second","content":"second","is_error":false}
+                ]},
+                {"role":"user","content":[{"type":"text","text":"Next question"}]}
+            ])
+        );
+    }
+
+    #[test]
+    fn anthropic_truncated_tool_calls_are_never_emitted() {
+        let token_limit = r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#;
+        let incomplete_input = r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{"}}"#;
+        let message_stop = r#"{"type":"message_stop"}"#;
+        let endings: &[&[&str]] = &[
+            &[],
+            &[ANTHROPIC_TOOL_STOP],
+            &[token_limit],
+            &[ANTHROPIC_TOOL_STOP, token_limit],
+            &[ANTHROPIC_TOOL_STOP, message_stop],
+            &[ANTHROPIC_TOOL_FINISH],
+            &[incomplete_input, ANTHROPIC_TOOL_STOP, ANTHROPIC_TOOL_FINISH],
+        ];
+        for ending in endings {
+            let mut decoder = AdapterKind::AnthropicMessages.stream_decoder();
+            let events = std::iter::once(ANTHROPIC_TOOL_START)
+                .chain(ending.iter().copied())
+                .flat_map(|frame| decoder.decode_event(frame))
+                .collect::<Vec<_>>();
+            assert!(
+                !events.iter().any(|e| matches!(
+                    e,
+                    StreamEvent::ToolCallDelta(_) | StreamEvent::AnthropicReplay(_)
+                )),
+                "{ending:?}: {events:?}"
+            );
+            if !ending.contains(&message_stop) {
+                assert!(
+                    matches!(decoder.finish(), StreamEvent::Failed(error) if error.message.contains("message_stop"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn anthropic_committed_tool_uses_initial_or_streamed_input() {
+        for (frames, expected) in [
+            (&[][..], "{}"),
+            (
+                &[
+                    r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"query\":"}}"#,
+                    r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"test\"}"}}"#,
+                ][..],
+                r#"{"query":"test"}"#,
+            ),
+        ] {
+            let mut decoder = AdapterKind::AnthropicMessages.stream_decoder();
+            for frame in [ANTHROPIC_TOOL_START]
+                .into_iter()
+                .chain(frames.iter().copied())
+                .chain([ANTHROPIC_TOOL_STOP])
+            {
+                assert!(decoder.decode_event(frame).is_empty(), "{frame}");
+            }
+            assert!(decoder.decode_event(ANTHROPIC_TOOL_FINISH).is_empty());
+            assert!(matches!(
+                decoder.decode_event(r#"{"type":"message_stop"}"#).as_slice(),
+                [StreamEvent::ToolCallDelta(call), StreamEvent::AnthropicReplay(_), StreamEvent::Completed { finish_reason: Some(FinishReason::ToolCalls) }]
+                    if call.index == 1 && call.id.as_deref() == Some("toolu_1") && call.name.as_deref() == Some("lookup") && call.arguments.as_deref() == Some(expected)
+            ));
+        }
+    }
+
+    fn request(messages: Vec<Message>) -> Request {
+        Request {
+            model: "test-model".into(),
+            messages,
+            stream: true,
+            tools: Vec::new(),
+            max_tokens: None,
+            temperature: None,
+            stop: None,
+        }
+    }
+
+    fn decode_fixture(kind: AdapterKind, fixture: &str) -> Vec<StreamEvent> {
+        let mut decoder = kind.stream_decoder();
+        fixture
+            .lines()
+            .flat_map(|line| decoder.decode_event(line))
+            .collect()
+    }
+
+    #[test]
+    fn openai_fixture_decodes_fragmented_text_tools_usage_and_completion() {
+        let events = decode_fixture(
+            AdapterKind::OpenaiChatCompletions,
+            include_str!("fixtures/openai_stream.jsonl"),
+        );
+        assert!(matches!(&events[0], StreamEvent::TextDelta(text) if text == "Hel"));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, StreamEvent::ToolCallDelta(_)))
+                .count(),
+            2
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::Usage(Usage {
+                total_tokens: Some(13),
+                ..
+            })
+        )));
+        assert!(
+            matches!(events.last(), Some(StreamEvent::Status { status, message: Some(reason) }) if status == "finish_reason" && reason == "tool_calls")
+        );
+    }
+
+    #[test]
+    fn anthropic_fixture_decodes_non_text_usage_and_completion_without_done() {
+        let events = decode_fixture(
+            AdapterKind::AnthropicMessages,
+            concat!(
+                include_str!("fixtures/anthropic_stream.jsonl"),
+                "{\"type\":\"message_stop\"}"
+            ),
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::ReasoningDelta(text) if text == "checking")));
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Usage(_))));
+        assert!(matches!(
+            events.last(),
+            Some(StreamEvent::Completed {
+                finish_reason: Some(FinishReason::Stop)
+            })
+        ));
+    }
+
+    #[test]
+    fn provider_error_fixture_is_normalized() {
+        let events = decode_fixture(
+            AdapterKind::AnthropicMessages,
+            include_str!("fixtures/provider_error.json"),
+        );
+        assert!(
+            matches!(&events[0], StreamEvent::Failed(error) if error.message == "Try again" && error.retryable)
+        );
+    }
+
+    #[test]
+    fn openai_request_omits_empty_tools_and_unset_options() {
+        let body = AdapterKind::OpenaiChatCompletions
+            .adapter()
+            .encode_request(&request(Vec::new()));
+
+        for key in [
+            "tools",
+            "tool_choice",
+            "max_tokens",
+            "temperature",
+            "stop",
+            "stream_options",
+        ] {
+            assert!(body.get(key).is_none(), "unexpected key: {key}");
+        }
+    }
+
+    #[test]
+    fn anthropic_default_request_omits_unset_options() {
+        let body = AdapterKind::AnthropicMessages
+            .adapter()
+            .encode_request(&request(Vec::new()));
+
+        assert_eq!(body["max_tokens"], 4096);
+        for key in ["temperature", "stop_sequences"] {
+            assert!(body.get(key).is_none(), "unexpected key: {key}");
+        }
+    }
+
+    #[test]
+    fn anthropic_tool_call_omits_empty_text_block() {
+        let message = Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentPart::Text {
+                    text: String::new(),
+                },
+                ContentPart::ToolCall {
+                    id: "call_1".into(),
+                    name: "lookup".into(),
+                    arguments: "{}".into(),
+                },
+            ],
+            name: None,
+        };
+        let body = AdapterKind::AnthropicMessages
+            .adapter()
+            .encode_request(&request(vec![message]));
+        let content = body
+            .pointer("/messages/0/content")
+            .unwrap()
+            .as_array()
+            .unwrap();
+
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], "tool_use");
+    }
+
+    #[test]
+    fn normal_anthropic_sequence_has_no_warnings() {
+        let fixture = concat!(
+            "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n",
+            "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n",
+            "{\"type\":\"ping\"}\n",
+            "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n",
+            "{\"type\":\"content_block_stop\",\"index\":0}\n",
+            "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n",
+            "{\"type\":\"message_stop\"}"
+        );
+        let events = decode_fixture(AdapterKind::AnthropicMessages, fixture);
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::Warning(_))));
+    }
+
+    #[test]
+    fn openai_decoder_skips_empty_payloads() {
+        let mut adapter = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        assert!(adapter.decode_event("  \t").is_empty());
+    }
+
+    #[test]
+    fn openai_decoder_preserves_raw_errors() {
+        let mut adapter = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        assert!(
+            matches!(adapter.decode_event("upstream unavailable").as_slice(), [StreamEvent::Failed(error)] if error.message == "upstream unavailable")
+        );
+    }
+
+    #[test]
+    fn openai_finish_reason_does_not_complete_before_usage() {
+        let mut adapter = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        let finish = adapter.decode_event(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#);
+        let usage = adapter.decode_event(r#"{"choices":[],"usage":{"total_tokens":3}}"#);
+
+        assert!(!finish
+            .iter()
+            .any(|event| matches!(event, StreamEvent::Completed { .. })));
+        assert!(usage.iter().any(|event| matches!(
+            event,
+            StreamEvent::Usage(Usage {
+                total_tokens: Some(3),
+                ..
+            })
+        )));
+        assert!(matches!(
+            adapter.decode_event("[DONE]").as_slice(),
+            [StreamEvent::Completed { .. }]
+        ));
+    }
+}

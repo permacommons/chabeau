@@ -8,6 +8,7 @@
 //! use for a chat session, with rich error types that communicate next steps
 //! to users.
 
+use crate::api::adapters::AdapterKind;
 use crate::core::config::data::Config;
 use crate::core::keyring::{KeyringAccessError, SharedKeyringAccessError};
 use std::error::Error;
@@ -26,6 +27,31 @@ pub struct ProviderMetadata {
     pub id: String,
     pub display_name: String,
     pub base_url: String,
+    pub protocol: ProviderProtocol,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderProtocol {
+    pub auth_mode: String,
+    pub adapter: AdapterKind,
+}
+
+impl ProviderProtocol {
+    pub fn from_config(config: &Config, provider_id: &str) -> Self {
+        Self {
+            auth_mode: config.provider_auth_mode(provider_id),
+            adapter: config.provider_adapter(provider_id),
+        }
+    }
+}
+
+impl Default for ProviderProtocol {
+    fn default() -> Self {
+        Self {
+            auth_mode: "openai".into(),
+            adapter: AdapterKind::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -34,6 +60,7 @@ pub struct ProviderSession {
     pub base_url: String,
     pub provider_id: String,
     pub provider_display_name: String,
+    pub protocol: ProviderProtocol,
 }
 
 impl ProviderSession {
@@ -167,6 +194,7 @@ pub fn resolve_env_session() -> Result<ProviderSession, ProviderResolutionError>
         base_url,
         provider_id,
         provider_display_name,
+        protocol: ProviderProtocol::default(),
     })
 }
 
@@ -178,7 +206,7 @@ pub fn resolve_session<S: ProviderAuthSource>(
     let provider_override = provider_override.filter(|value| !value.is_empty());
 
     if let Some(provider_name) = provider_override {
-        return resolve_specific_provider(source, provider_name);
+        return resolve_specific_provider(source, config, provider_name);
     }
 
     if let Some(default_provider) = config.default_provider.as_deref() {
@@ -190,6 +218,7 @@ pub fn resolve_session<S: ProviderAuthSource>(
                         id: default_provider.to_string(),
                         display_name: default_provider.to_string(),
                         base_url: base_url.clone(),
+                        protocol: ProviderProtocol::from_config(config, default_provider),
                     });
 
                 return Ok(build_session(metadata, api_key, base_url));
@@ -218,6 +247,7 @@ pub fn resolve_session<S: ProviderAuthSource>(
 
 fn resolve_specific_provider<S: ProviderAuthSource>(
     source: &S,
+    config: &Config,
     provider_name: &str,
 ) -> Result<ProviderSession, ResolveSessionError> {
     match source.get_auth_for_provider(provider_name) {
@@ -228,6 +258,7 @@ fn resolve_specific_provider<S: ProviderAuthSource>(
                     id: provider_name.to_string(),
                     display_name: provider_name.to_string(),
                     base_url: base_url.clone(),
+                    protocol: ProviderProtocol::from_config(config, provider_name),
                 });
 
             Ok(build_session(metadata, api_key, base_url))
@@ -289,6 +320,7 @@ fn build_session(
         base_url,
         provider_id: metadata.id.to_lowercase(),
         provider_display_name: metadata.display_name,
+        protocol: metadata.protocol,
     }
 }
 
@@ -298,6 +330,31 @@ mod tests {
     use crate::utils::test_utils::{with_test_config_env, TestEnvVarGuard};
     use std::error::Error as StdError;
     use std::io;
+
+    #[test]
+    fn builtin_id_collision_uses_builtin_endpoint_and_protocol() {
+        let mut config = Config::default();
+        let mut collision = crate::core::config::data::CustomProvider::new(
+            "openai".into(),
+            "Other OpenAI".into(),
+            "https://other.example/v1".into(),
+            Some("anthropic".into()),
+        );
+        collision.adapter = AdapterKind::AnthropicMessages;
+        config.add_custom_provider(collision);
+        with_test_config_env(|_| {
+            crate::auth::set_test_token("openai", "collision-test-key");
+            let auth = crate::auth::AuthManager::from_config(config.clone(), true);
+            let provider = resolve_session(&auth, &config, Some("openai")).unwrap();
+            assert_eq!(provider.base_url, "https://api.openai.com/v1");
+            assert_eq!(
+                provider.protocol.adapter,
+                AdapterKind::OpenaiChatCompletions
+            );
+            assert_eq!(provider.protocol.auth_mode, "openai");
+            crate::auth::clear_test_tokens();
+        });
+    }
 
     struct MockSource {}
 
@@ -311,6 +368,7 @@ mod tests {
                 id: provider.to_string(),
                 display_name: provider.to_string(),
                 base_url: "https://keyring.example".to_string(),
+                protocol: ProviderProtocol::default(),
             })
         }
 
@@ -340,6 +398,7 @@ mod tests {
                 id: provider.to_string(),
                 display_name: provider.to_string(),
                 base_url: "https://keyring.example".to_string(),
+                protocol: ProviderProtocol::default(),
             })
         }
 

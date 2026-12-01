@@ -159,43 +159,28 @@ impl<'a> ProviderController<'a> {
             return (Ok(()), false);
         }
 
-        let auth_manager = match AuthManager::new() {
-            Ok(manager) => manager,
-            Err(err) => return (Err(err.to_string()), false),
-        };
-        let config = match Config::load_test_safe() {
+        let config = match Config::load() {
             Ok(config) => config,
             Err(err) => return (Err(err.to_string()), false),
         };
 
-        match auth_manager.resolve_authentication(Some(provider_id), &config) {
-            Ok((api_key, base_url, provider_name, provider_display_name)) => {
+        let auth_manager = AuthManager::from_config(config.clone(), true);
+        match auth_manager.resolve_provider_session(Some(provider_id), &config) {
+            Ok(provider) => {
                 let open_model_picker =
-                    if let Some(default_model) = config.get_default_model(&provider_name) {
+                    if let Some(default_model) = config.get_default_model(&provider.provider_id) {
                         self.picker.in_provider_model_transition = false;
                         self.picker.provider_model_transition_state = None;
-                        self.session.api_key = api_key;
-                        self.session.base_url = base_url;
-                        self.session.provider_name = provider_name.clone();
-                        self.session.provider_display_name = provider_display_name;
                         self.session.model = default_model.clone();
                         false
                     } else {
                         self.picker.in_provider_model_transition = true;
-                        self.picker.provider_model_transition_state = Some((
-                            self.session.provider_name.clone(),
-                            self.session.provider_display_name.clone(),
-                            self.session.model.clone(),
-                            self.session.api_key.clone(),
-                            self.session.base_url.clone(),
-                        ));
+                        self.picker.provider_model_transition_state =
+                            Some((self.session.active_provider(), self.session.model.clone()));
 
-                        self.session.api_key = api_key;
-                        self.session.base_url = base_url;
-                        self.session.provider_name = provider_name.clone();
-                        self.session.provider_display_name = provider_display_name;
                         true
                     };
+                self.session.set_active_provider(provider);
 
                 if let Some(session) = self.picker.active_mut() {
                     if let Some(state) = session.provider_state_mut() {
@@ -254,6 +239,53 @@ mod tests {
     use crate::utils::test_utils::create_test_app;
 
     #[test]
+    fn provider_switch_uses_fresh_protocol_and_restores_it_on_cancel() {
+        use crate::api::adapters::AdapterKind;
+        use crate::core::config::data::CustomProvider;
+        use crate::utils::test_utils::with_test_config_env;
+        use tokio_util::sync::CancellationToken;
+
+        with_test_config_env(|_| {
+            let mut app = create_test_app();
+            let mut provider = CustomProvider::new(
+                "new-native".into(),
+                "Native Gateway".into(),
+                "https://native.example/v1".into(),
+                Some("anthropic".into()),
+            );
+            provider.adapter = AdapterKind::AnthropicMessages;
+            Config::mutate(|config| {
+                config.add_custom_provider(provider);
+                Ok(())
+            })
+            .unwrap();
+            crate::auth::set_test_token("new-native", "native-test-key");
+            let (result, opens_models) =
+                app.provider_controller().apply_provider_by_id("new-native");
+            result.unwrap();
+            assert!(opens_models);
+            assert!(app.config.get_custom_provider("new-native").is_none());
+            let params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
+            assert_eq!(params.base_url, "https://native.example/v1");
+            assert_eq!(params.api_key, "native-test-key");
+            assert_eq!(
+                (params.adapter, params.auth_mode.as_str()),
+                (AdapterKind::AnthropicMessages, "anthropic")
+            );
+
+            app.picker
+                .revert_provider_model_transition(&mut app.session);
+            let params = app.build_stream_params(Vec::new(), CancellationToken::new(), 2);
+            assert_eq!(params.base_url, "https://api.test.com");
+            assert_eq!(params.api_key, "test-key");
+            assert_eq!(
+                (params.adapter, params.auth_mode.as_str()),
+                (AdapterKind::OpenaiChatCompletions, "openai")
+            );
+        });
+    }
+
+    #[test]
     fn apply_theme_session_only_updates_ui() {
         let mut app = create_test_app();
         let previous_background = app.ui.theme.background_color;
@@ -282,11 +314,14 @@ mod tests {
         let mut app = create_test_app();
         app.picker.in_provider_model_transition = true;
         app.picker.provider_model_transition_state = Some((
-            "prev-provider".into(),
-            "Prev".into(),
+            crate::core::providers::ProviderSession {
+                provider_id: "prev-provider".into(),
+                provider_display_name: "Prev".into(),
+                api_key: "prev-key".into(),
+                base_url: "https://prev.example".into(),
+                protocol: Default::default(),
+            },
             "prev-model".into(),
-            "prev-key".into(),
-            "https://prev.example".into(),
         ));
 
         let mut controller = ProviderController::new(&mut app.session, &mut app.picker);
@@ -301,11 +336,14 @@ mod tests {
     fn apply_provider_reuses_existing_session_credentials() {
         let mut app = create_test_app();
         app.picker.provider_model_transition_state = Some((
-            "prev-provider".into(),
-            "Prev".into(),
+            crate::core::providers::ProviderSession {
+                provider_id: "prev-provider".into(),
+                provider_display_name: "Prev".into(),
+                api_key: "prev-key".into(),
+                base_url: "https://prev.example".into(),
+                protocol: Default::default(),
+            },
             "prev-model".into(),
-            "prev-key".into(),
-            "https://prev.example".into(),
         ));
         app.picker.in_provider_model_transition = false;
 

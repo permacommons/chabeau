@@ -165,6 +165,8 @@ impl<'a> ConversationController<'a> {
 
         if !final_system_prompt.is_empty() {
             api_messages.push(crate::api::ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "system".to_string(),
                 content: final_system_prompt,
                 name: None,
@@ -180,6 +182,8 @@ impl<'a> ConversationController<'a> {
 
             if msg.is_user() || msg.is_assistant() {
                 api_messages.push(crate::api::ChatMessage {
+                    anthropic_replay: None,
+                    tool_result_is_error: false,
                     role: msg.role.as_str().to_string(),
                     content: msg.content.clone(),
                     name: None,
@@ -577,6 +581,8 @@ impl<'a> ConversationController<'a> {
                     None
                 } else {
                     Some(crate::api::ChatMessage {
+                        anthropic_replay: None,
+                        tool_result_is_error: false,
                         role: "system".to_string(),
                         content: instructions,
                         name: None,
@@ -608,6 +614,8 @@ impl<'a> ConversationController<'a> {
             api_key: self.session.api_key.clone(),
             base_url: self.session.base_url.clone(),
             provider_name: self.session.provider_name.clone(),
+            auth_mode: self.session.provider_protocol.auth_mode.clone(),
+            adapter: self.session.provider_protocol.adapter,
             tools: None,
             cancel_token,
             stream_id,
@@ -704,6 +712,8 @@ impl<'a> ConversationController<'a> {
             let mut api_messages =
                 self.assemble_api_messages(history_for_api.iter(), Some(instructions));
             api_messages.push(crate::api::ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "user".to_string(),
                 content: format!("{} {}", prefix, prompt),
                 name: None,

@@ -194,19 +194,9 @@ impl PickerController {
     }
 
     pub fn revert_provider_model_transition(&mut self, session: &mut SessionContext) {
-        if let Some((
-            prev_provider_name,
-            prev_provider_display,
-            prev_model,
-            prev_api_key,
-            prev_base_url,
-        )) = self.provider_model_transition_state.take()
-        {
-            session.provider_name = prev_provider_name;
-            session.provider_display_name = prev_provider_display;
-            session.model = prev_model;
-            session.api_key = prev_api_key;
-            session.base_url = prev_base_url;
+        if let Some((provider, model)) = self.provider_model_transition_state.take() {
+            session.set_active_provider(provider);
+            session.model = model;
         }
 
         self.in_provider_model_transition = false;
@@ -269,6 +259,7 @@ impl PickerController {
                             display_name: display_name.clone(),
                             base_url: base_url.clone(),
                             mode: None,
+                            adapter: crate::api::adapters::AdapterKind::OpenaiChatCompletions,
                         });
                 let (metadata, inspect_metadata) =
                     provider_metadata_custom(&provider_details, is_default);

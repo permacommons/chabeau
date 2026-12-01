@@ -261,6 +261,30 @@ You can also edit the following in `config.toml`, but you don't strictly need to
 - **Custom providers** — can be configured via `chabeau provider` subcommands
 - **MCP servers** — can be configured via `chabeau mcp` subcommands
 
+### Provider authentication and API protocol
+
+Each provider selects an `auth_mode` for its authentication headers and an
+`api_protocol` for its request and response format. OpenAI, OpenRouter, Poe,
+Venice, Groq, Mistral, and Cerebras use `openai-chat-completions` by default.
+Anthropic uses its native `anthropic-messages` protocol.
+
+Use `chabeau provider add -a` or `chabeau provider edit <id>` to choose both
+settings interactively. Custom providers default to `openai` authentication
+and `openai-chat-completions` when the settings are omitted. For a native
+Messages gateway, the config looks like this:
+
+```toml
+[[custom_providers]]
+id = "private-anthropic"
+display_name = "Private Anthropic Gateway"
+base_url = "https://gateway.example/v1"
+auth_mode = "anthropic"
+api_protocol = "anthropic-messages"
+```
+
+Existing configs can still use `mode` and `adapter`. Chabeau writes the new
+names when it saves the config.
+
 Copy [examples/config.toml.sample](examples/config.toml.sample) to your config directory for a starting point.
 
 Both the CLI and TUI run mutations through the same configuration orchestrator. Chabeau caches the parsed file based on its last-modified timestamp, skipping redundant reloads when nothing has changed, and persists updates atomically so a failed write never clobbers your existing `config.toml`.
@@ -522,6 +546,8 @@ Chabeau uses a modular design with focused components:
 - `main.rs` – Entry point
 - `api/` – API data structures and model-related helpers
   - `mod.rs` – API data structures
+  - `neutral.rs` – provider-neutral requests, content parts, usage, errors, and events
+  - `adapters.rs` – OpenAI-compatible and native Anthropic wire adapters
   - `models.rs` – Model fetching and sorting functionality
 - `auth/` – Authentication and provider management
   - `mod.rs` – Authentication manager implementation

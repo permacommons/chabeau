@@ -92,11 +92,14 @@ fn provider_model_cancel_reverts_base_url_and_state() {
     // Simulate saved previous state for transition
     app.picker.in_provider_model_transition = true;
     app.picker.provider_model_transition_state = Some((
-        "oldprov".into(),
-        "OldProv".into(),
+        crate::core::providers::ProviderSession {
+            provider_id: "oldprov".into(),
+            provider_display_name: "OldProv".into(),
+            api_key: "old-key".into(),
+            base_url: "https://api.oldprov.test/v1".into(),
+            protocol: Default::default(),
+        },
         "old-model".into(),
-        "old-key".into(),
-        "https://api.oldprov.test/v1".into(),
     ));
 
     // Cancelling model picker should revert provider/model/api_key/base_url
@@ -214,6 +217,8 @@ fn start_new_stream_preserves_tool_history_and_clears_transient_state() {
             },
         });
     app.session.tool_pipeline.tool_results.push(ChatMessage {
+        anthropic_replay: None,
+        tool_result_is_error: false,
         role: "tool".to_string(),
         content: "{\"ok\":true}".to_string(),
         name: None,
@@ -222,6 +227,8 @@ fn start_new_stream_preserves_tool_history_and_clears_transient_state() {
     });
     app.session.tool_pipeline.continuation_messages = Some(StreamContinuation {
         api_messages: vec![ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
             role: "assistant".to_string(),
             content: "partial".to_string(),
             name: None,
@@ -229,6 +236,8 @@ fn start_new_stream_preserves_tool_history_and_clears_transient_state() {
             tool_calls: None,
         }],
         api_messages_base: vec![],
+        tools: None,
+        origin: app.session.stream_origin(),
     });
 
     app.session
@@ -253,6 +262,8 @@ fn start_new_stream_preserves_tool_history_and_clears_transient_state() {
             server_id: Some("alpha".to_string()),
             tool_call_id: Some("call-1".to_string()),
             assistant_message: ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "assistant".to_string(),
                 content: String::new(),
                 name: None,
@@ -267,6 +278,8 @@ fn start_new_stream_preserves_tool_history_and_clears_transient_state() {
                 }]),
             },
             tool_message: ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "tool".to_string(),
                 content: "{\"ok\":true}".to_string(),
                 name: None,
@@ -431,6 +444,8 @@ fn build_stream_params_includes_mcp_tools() {
 
     let params = app.build_stream_params(
         vec![ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
             role: "user".to_string(),
             content: "Hello".to_string(),
             name: None,
@@ -521,6 +536,8 @@ fn build_stream_params_includes_mcp_resources() {
 
     let params = app.build_stream_params(
         vec![ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
             role: "user".to_string(),
             content: "Hello".to_string(),
             name: None,
@@ -646,6 +663,8 @@ fn build_stream_params_includes_tool_history_and_payloads() {
         });
 
     let assistant_message = ChatMessage {
+        anthropic_replay: None,
+        tool_result_is_error: false,
         role: "assistant".to_string(),
         content: String::new(),
         name: None,
@@ -660,6 +679,8 @@ fn build_stream_params_includes_tool_history_and_payloads() {
         }]),
     };
     let tool_message = ChatMessage {
+        anthropic_replay: None,
+        tool_result_is_error: false,
         role: "tool".to_string(),
         content: "{\"ok\":true}".to_string(),
         name: None,
@@ -679,6 +700,8 @@ fn build_stream_params_includes_tool_history_and_payloads() {
 
     let params = app.build_stream_params(
         vec![ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
             role: "user".to_string(),
             content: "Hello".to_string(),
             name: None,

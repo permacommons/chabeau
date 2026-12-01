@@ -163,7 +163,7 @@ fn command_name(cmd: &AppCommand) -> &'static str {
     match cmd {
         AppCommand::SpawnStream(_) => "SpawnStream",
         AppCommand::LoadModelPicker(_) => "LoadModelPicker",
-        AppCommand::RunMcpTool(_) => "RunMcpTool",
+        AppCommand::RunMcpTool(..) => "RunMcpTool",
         AppCommand::RunMcpPrompt(_) => "RunMcpPrompt",
         AppCommand::RunMcpSampling(_) => "RunMcpSampling",
         AppCommand::SendMcpServerError { .. } => "SendMcpServerError",

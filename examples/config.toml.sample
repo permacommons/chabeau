@@ -45,7 +45,7 @@ anthropic = "claude-sonnet-4-5-20250929"
   [default_presets.poe]
   "gpt-5-chat" = "focus"
 
-# Register custom OpenAI-compatible providers, each in its own
+# Register custom providers, each in its own
 # [[custom_providers]] block.
 #
 # These appear alongside built-ins when you run `/provider` or `chabeau -p`.
@@ -53,6 +53,8 @@ anthropic = "claude-sonnet-4-5-20250929"
 id = "myproxy"
 display_name = "My Proxy"
 base_url = "https://api.example.com/v1"
+# auth_mode = "openai"
+# api_protocol = "openai-chat-completions"
 
 # Configure MCP servers for MCP-over-HTTP access.
 #

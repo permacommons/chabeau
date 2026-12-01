@@ -427,11 +427,14 @@ fn model_command_with_id_sets_model() {
 fn provider_command_with_same_id_reuses_session() {
     let mut app = create_test_app();
     app.picker.provider_model_transition_state = Some((
-        "prev-provider".into(),
-        "Prev".into(),
+        crate::core::providers::ProviderSession {
+            provider_id: "prev-provider".into(),
+            provider_display_name: "Prev".into(),
+            api_key: "prev-key".into(),
+            base_url: "https://prev.example".into(),
+            protocol: Default::default(),
+        },
         "prev-model".into(),
-        "prev-key".into(),
-        "https://prev.example".into(),
     ));
     app.picker.in_provider_model_transition = false;
 
@@ -1138,6 +1141,8 @@ fn mcp_command_forget_clears_permissions_and_history() {
                 server_id: Some("alpha".to_string()),
                 tool_call_id: Some("1".to_string()),
                 assistant_message: crate::api::ChatMessage {
+                    anthropic_replay: None,
+                    tool_result_is_error: false,
                     role: "assistant".to_string(),
                     content: "call".to_string(),
                     name: None,
@@ -1145,6 +1150,8 @@ fn mcp_command_forget_clears_permissions_and_history() {
                     tool_calls: None,
                 },
                 tool_message: crate::api::ChatMessage {
+                    anthropic_replay: None,
+                    tool_result_is_error: false,
                     role: "tool".to_string(),
                     content: "result".to_string(),
                     name: None,
@@ -1159,6 +1166,8 @@ fn mcp_command_forget_clears_permissions_and_history() {
                 server_id: Some("beta".to_string()),
                 tool_call_id: Some("2".to_string()),
                 assistant_message: crate::api::ChatMessage {
+                    anthropic_replay: None,
+                    tool_result_is_error: false,
                     role: "assistant".to_string(),
                     content: "call".to_string(),
                     name: None,
@@ -1166,6 +1175,8 @@ fn mcp_command_forget_clears_permissions_and_history() {
                     tool_calls: None,
                 },
                 tool_message: crate::api::ChatMessage {
+                    anthropic_replay: None,
+                    tool_result_is_error: false,
                     role: "tool".to_string(),
                     content: "result".to_string(),
                     name: None,
@@ -1348,6 +1359,7 @@ mod session_tests {
             provider,
             model,
             base_url,
+            Some(&crate::core::providers::ProviderProtocol::default()),
             None,
             None,
             None,
@@ -1417,6 +1429,7 @@ mod session_tests {
             "openai",
             "mod",
             "https://api.openai.com/v1",
+            Some(&crate::core::providers::ProviderProtocol::default()),
             None,
             None,
             None,
@@ -1576,6 +1589,73 @@ mod session_tests {
                     "https://api.openai.com/v1",
                     "gpt-4o",
                 );
+            });
+        });
+    }
+
+    #[test]
+    fn loading_a_session_cancels_the_tool_and_clears_its_activity() {
+        with_test_config_env(|_| {
+            with_session_dir(|_| {
+                save_openai_session("new-session", "New Session");
+                let mut app = create_test_app();
+                let token = app.begin_mcp_operation();
+                super::handlers::session::do_load_session(&mut app, "new-session").unwrap();
+                assert!(token.is_cancelled());
+                assert!(app.ui.activity_kind().is_none());
+            });
+        });
+    }
+
+    #[test]
+    fn saved_gateway_keeps_its_protocol_after_provider_reconfiguration() {
+        use crate::api::adapters::AdapterKind;
+        with_test_config_env(|_| {
+            with_session_dir(|dir| {
+                let mut app = create_test_app();
+                app.session.session_id = "sess-gateway-protocol".into();
+                app.session.provider_name = "moved-gateway".into();
+                app.session.base_url = "https://old-gateway.example/v1".into();
+                assert!(matches!(
+                    process_input(&mut app, "/save Gateway"),
+                    CommandResult::ContinueWithTranscriptFocus
+                ));
+                Config::mutate(|config| {
+                    let mut provider = CustomProvider::new(
+                        "moved-gateway".into(),
+                        "Moved Gateway".into(),
+                        "https://new-gateway.example/v1".into(),
+                        Some("anthropic".into()),
+                    );
+                    provider.adapter = AdapterKind::AnthropicMessages;
+                    config.add_custom_provider(provider);
+                    Ok(())
+                })
+                .unwrap();
+                crate::auth::set_test_token("moved-gateway", "gateway-test-key");
+
+                super::handlers::session::do_load_session(&mut app, "sess-gateway-protocol")
+                    .unwrap();
+                assert_eq!(app.session.base_url, "https://old-gateway.example/v1");
+                assert_eq!(
+                    app.session.provider_protocol.adapter,
+                    AdapterKind::OpenaiChatCompletions
+                );
+                assert_eq!(app.session.provider_protocol.auth_mode, "openai");
+
+                let path = dir.join("sess-gateway-protocol.json");
+                let mut legacy: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                let saved = legacy.as_object_mut().unwrap();
+                assert!(saved.remove("provider_protocol").is_some());
+                assert!(!saved.contains_key("api_key"));
+                std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+                let mut app = create_test_app();
+                super::handlers::session::do_load_session(&mut app, "sess-gateway-protocol")
+                    .unwrap();
+                assert_eq!(app.session.base_url, "https://api.test.com");
+                assert_status_contains(&app, "session has no saved protocol");
             });
         });
     }

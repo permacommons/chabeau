@@ -3,6 +3,7 @@
 //! This module handles loading and managing built-in provider configurations
 //! from the builtins/models.toml file at build time.
 
+use crate::api::adapters::AdapterKind;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
@@ -11,7 +12,10 @@ pub struct BuiltinProvider {
     pub id: String,
     pub display_name: String,
     pub base_url: String,
+    #[serde(rename = "auth_mode", alias = "mode")]
     pub mode: Option<String>,
+    #[serde(rename = "api_protocol", alias = "adapter")]
+    pub adapter: AdapterKind,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

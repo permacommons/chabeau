@@ -123,6 +123,8 @@ impl PresetManager {
             messages.insert(
                 0,
                 ChatMessage {
+                    anthropic_replay: None,
+                    tool_result_is_error: false,
                     role: "system".to_string(),
                     content: String::new(),
                     name: None,
@@ -139,6 +141,8 @@ impl PresetManager {
                 .unwrap_or(true)
         {
             messages.push(ChatMessage {
+                anthropic_replay: None,
+                tool_result_is_error: false,
                 role: "system".to_string(),
                 content: String::new(),
                 name: None,
@@ -263,6 +267,8 @@ mod tests {
 
     fn create_messages() -> Vec<ChatMessage> {
         vec![ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
             role: "user".to_string(),
             content: "Hello".to_string(),
             name: None,

@@ -36,6 +36,113 @@ fn setup_app() -> App {
     App::new_test_app(Theme::dark_default(), true, true)
 }
 
+#[tokio::test]
+async fn anthropic_continuation_replays_signed_blocks_and_marks_tool_failure() {
+    use crate::utils::test_utils::mock_json_http;
+    use serde_json::json;
+
+    let (base_url, initial_server) = mock_json_http("text/event-stream", concat!(
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"keep \"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"spacing\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"signed\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Looking up\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"opaque\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":2}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"missing_tool\",\"input\":{}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":1}\"}}\n\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":3}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    )).await;
+    let mut app = setup_app();
+    app.session = crate::core::app::session::SessionContext::for_test("anthropic", "claude");
+    app.session.base_url = base_url;
+    app.session.mcp_init.complete = true;
+    let Some(AppCommand::SpawnStream(params)) = apply_action(
+        &mut app,
+        StreamingAction::SubmitMessage {
+            message: "Look it up".into(),
+        }
+        .into(),
+        default_context(),
+    ) else {
+        panic!("expected initial stream")
+    };
+    let stream_id = params.stream_id;
+    let (service, mut stream_rx) = setup_service();
+    let (action_tx, mut action_rx) = mpsc::unbounded_channel();
+    let dispatcher = AppActionDispatcher::new(action_tx);
+    service.spawn_stream(params);
+    let mut commands = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            process_stream_updates(
+                &dispatcher,
+                &mut stream_rx,
+                TERM_WIDTH,
+                TERM_HEIGHT,
+                stream_id,
+            );
+            let commands =
+                apply_actions(&mut app, std::iter::from_fn(|| action_rx.try_recv().ok()));
+            if !commands.is_empty() {
+                break commands;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("expected tool continuation");
+    let AppCommand::SpawnStream(mut params) = commands.pop().unwrap() else {
+        panic!("expected continuation stream")
+    };
+
+    let (base_url, continuation_server) =
+        mock_json_http("text/event-stream", "data: {\"type\":\"message_stop\"}\n\n").await;
+    params.base_url = base_url;
+    service.spawn_stream(params);
+    let (_, initial_body) = initial_server.await.unwrap();
+    let (_, body) = tokio::time::timeout(Duration::from_secs(5), continuation_server)
+        .await
+        .unwrap()
+        .unwrap();
+    let initial_messages = initial_body["messages"].as_array().unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    let followup = &messages[messages.len() - 2..];
+    assert_eq!(
+        (
+            &followup[0]["content"],
+            &followup[1]["content"][0]["is_error"]
+        ),
+        (
+            &json!([
+                {"type":"thinking","thinking":"keep spacing","signature":"signed"},
+                {"type":"text","text":"Looking up"},
+                {"type":"redacted_thinking","data":"opaque"},
+                {"type":"tool_use","id":"toolu_1","name":"missing_tool","input":{"q":1}}
+            ]),
+            &json!(true)
+        )
+    );
+    assert_eq!(&messages[..messages.len() - 2], initial_messages);
+    assert_eq!(body["system"], initial_body["system"]);
+    assert_eq!(body["tools"], initial_body["tools"]);
+    assert_eq!(followup[1]["content"][0]["tool_use_id"], "toolu_1");
+    assert!(app
+        .ui
+        .messages
+        .iter()
+        .any(|message| message.content == "Looking up"));
+    assert!(app
+        .ui
+        .messages
+        .iter()
+        .all(|message| !message.content.contains("keep spacing")));
+}
+
 #[test]
 fn sanitize_paste_text_removes_control_characters() {
     let input = "Hello\tworld\r\nThis is\x01fine";

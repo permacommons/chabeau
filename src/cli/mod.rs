@@ -231,7 +231,7 @@ pub enum ProviderCommands {
     Add {
         /// Built-in provider id/name shortcut, or custom provider id seed
         provider: Option<String>,
-        /// Show optional provider settings, including authentication mode
+        /// Choose the authentication method and API protocol
         #[arg(short = 'a', long = "advanced", action = clap::ArgAction::SetTrue)]
         advanced: bool,
     },
@@ -245,7 +245,7 @@ pub enum ProviderCommands {
         /// Provider id from config.toml
         provider: String,
     },
-    /// Manage provider bearer tokens
+    /// Manage provider API tokens
     Token {
         #[command(subcommand)]
         command: ProviderTokenCommands,

@@ -261,28 +261,29 @@ You can also edit the following in `config.toml`, but you don't strictly need to
 - **Custom providers** — can be configured via `chabeau provider` subcommands
 - **MCP servers** — can be configured via `chabeau mcp` subcommands
 
-### Provider protocol modes
+### Provider authentication and API protocol
 
-Each provider selects an API adapter independently from its authentication
-`mode`. Built-in providers declare this explicitly: OpenAI, OpenRouter, Poe,
-Venice, Groq, Mistral, and Cerebras use `openai-chat-completions`, while
-Anthropic uses its native `anthropic-messages` endpoint and event format.
+Each provider selects an `auth_mode` for its authentication headers and an
+`api_protocol` for its request and response format. OpenAI, OpenRouter, Poe,
+Venice, Groq, Mistral, and Cerebras use `openai-chat-completions` by default.
+Anthropic uses its native `anthropic-messages` protocol.
 
-Custom providers remain backward compatible: an omitted `adapter` defaults to
-`openai-chat-completions`. Advanced configurations can select a native adapter:
+Use `chabeau provider add -a` or `chabeau provider edit <id>` to choose both
+settings interactively. Custom providers default to `openai` authentication
+and `openai-chat-completions` when the settings are omitted. For a native
+Messages gateway, the config looks like this:
 
 ```toml
 [[custom_providers]]
 id = "private-anthropic"
 display_name = "Private Anthropic Gateway"
 base_url = "https://gateway.example/v1"
-mode = "anthropic"                 # authentication headers
-adapter = "anthropic-messages"     # request and stream protocol
+auth_mode = "anthropic"
+api_protocol = "anthropic-messages"
 ```
 
-Authentication mode and protocol adapter are separate so an OpenAI-compatible
-gateway can retain the default adapter even when it requires custom credential
-handling. Unknown adapter values are rejected when configuration is loaded.
+Existing configs can still use `mode` and `adapter`. Chabeau writes the new
+names when it saves the config.
 
 Copy [examples/config.toml.sample](examples/config.toml.sample) to your config directory for a starting point.
 

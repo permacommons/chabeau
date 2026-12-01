@@ -12,7 +12,9 @@ pub struct BuiltinProvider {
     pub id: String,
     pub display_name: String,
     pub base_url: String,
+    #[serde(rename = "auth_mode", alias = "mode")]
     pub mode: Option<String>,
+    #[serde(rename = "api_protocol", alias = "adapter")]
     pub adapter: AdapterKind,
 }
 

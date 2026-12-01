@@ -242,6 +242,45 @@ fn test_custom_provider_auth_modes() {
 }
 
 #[test]
+fn custom_provider_uses_canonical_protocol_keys_and_reads_legacy_keys() {
+    use crate::api::adapters::AdapterKind;
+
+    let legacy: Config = toml::from_str(
+        r#"
+[[custom_providers]]
+id = "gateway"
+display_name = "Gateway"
+base_url = "https://example.test/v1"
+mode = "anthropic"
+adapter = "anthropic-messages"
+"#,
+    )
+    .unwrap();
+    assert_eq!(legacy.provider_auth_mode("gateway"), "anthropic");
+    assert_eq!(
+        legacy.provider_adapter("gateway"),
+        AdapterKind::AnthropicMessages
+    );
+
+    let written = toml::to_string(&legacy).unwrap();
+    let parsed: toml::Value = toml::from_str(&written).unwrap();
+    let provider = &parsed["custom_providers"][0];
+    assert_eq!(provider["auth_mode"].as_str(), Some("anthropic"));
+    assert_eq!(
+        provider["api_protocol"].as_str(),
+        Some("anthropic-messages")
+    );
+    assert!(provider.get("mode").is_none());
+    assert!(provider.get("adapter").is_none());
+    let reloaded: Config = toml::from_str(&written).unwrap();
+    assert_eq!(reloaded.provider_auth_mode("gateway"), "anthropic");
+    assert_eq!(
+        reloaded.provider_adapter("gateway"),
+        AdapterKind::AnthropicMessages
+    );
+}
+
+#[test]
 fn custom_provider_without_adapter_uses_compatibility_default() {
     let provider: CustomProvider = toml::from_str(
         r#"

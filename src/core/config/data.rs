@@ -27,9 +27,10 @@ pub struct CustomProvider {
     pub id: String,
     pub display_name: String,
     pub base_url: String,
+    #[serde(rename = "auth_mode", alias = "mode")]
     pub mode: Option<String>,
     /// Wire protocol. Existing configurations default to OpenAI Chat Completions.
-    #[serde(default)]
+    #[serde(default, rename = "api_protocol", alias = "adapter")]
     pub adapter: AdapterKind,
 }
 

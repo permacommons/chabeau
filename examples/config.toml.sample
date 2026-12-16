@@ -81,6 +81,22 @@ allowed_tools = ["weather.lookup", "time.now"]
 # tool_payloads = "turn" # Retention of raw tool payloads: turn | window | all
 # tool_payload_window = 5 # When set to "window", retain payloads for n turns
 
+# Floo (https://getfloo.com) is a remote MCP server for building and running
+# production web apps with your agent: hosting, Postgres, auth, scheduled
+# jobs and storage, managed through MCP.
+#
+# Set your Floo API key as the bearer token with:
+#
+#	chabeau mcp token add floo
+#
+# or run `chabeau mcp add` and let Chabeau handle OAuth sign-in automatically.
+[[mcp_servers]]
+id = "floo"
+display_name = "Floo"
+base_url = "https://api.getfloo.com/mcp"
+transport = "streamable-http"
+enabled = true
+
 # Configure MCP servers that launch over stdio.
 [[mcp_servers]]
 id = "local-stdio"

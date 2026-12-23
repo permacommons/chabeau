@@ -48,7 +48,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 
 - Full-screen terminal UI with real-time streaming responses
 - Markdown rendering in the chat area (headings, lists, quotes, tables, callouts, horizontal rules, superscript/subscript, inline/fenced code) with clickable OSC 8 hyperlinks
-- Inline image display on Kitty-compatible terminals (Kitty, Ghostty, WezTerm, Konsole) for PNG images returned by models, MCP tool results/resources, and Markdown data URIs, with descriptive text fallbacks elsewhere
+- Inline image display on Kitty-compatible terminals (Kitty, Ghostty, WezTerm, Konsole) and Sixel-capable terminals for PNG images returned by models, MCP tool results/resources, and Markdown data URIs, with descriptive text fallbacks elsewhere
 - OpenAI, OpenRouter, and Venice AI image models in the model picker: selecting an image model switches Chabeau into image mode, where your input describes an image to generate (description only for now)
 - Modal pickers and inspectors temporarily suspend hyperlink rendering to keep the screen clean
 - Built-in support for many common providers (OpenAI, OpenRouter, Poe, Anthropic, Venice AI, Groq, Mistral, Cerebras)
@@ -515,9 +515,9 @@ Toggle these features at runtime:
 
  Chabeau persists these preferences to the config file automatically. Syntax colors adapt to the active theme and use the theme’s code block background for consistent contrast.
 
-When markdown is enabled, image ALT text is rendered as an OSC hyperlink pointing to the underlying image URL so you can open assets directly from the transcript. Base64 Markdown data URI images (`data:image/png;base64,...`) are rendered inline as PNG previews on Kitty-compatible terminals; on other terminals, or for unsupported/malformed formats, Chabeau shows a descriptive caption instead.
+When markdown is enabled, image ALT text is rendered as an OSC hyperlink pointing to the underlying image URL so you can open assets directly from the transcript. Base64 Markdown data URI images (`data:image/png;base64,...`) are rendered inline as PNG previews on Kitty-compatible and Sixel-capable terminals; on other terminals, or for unsupported/malformed formats, Chabeau shows a descriptive caption instead.
 
-Model responses and MCP tool results that include images are shown inline under the same rules. Inline previews support PNG images up to 16 MiB and 16384 pixels per side, with very tall images capped to a placeholder height; unsupported formats, excessive payloads, and non-Kitty terminals fall back to descriptive text. Use `chabeau say` for scripted output without terminal graphics.
+Model responses and MCP tool results that include images are shown inline under the same rules. Inline previews support PNG images up to 16 MiB and 16384 pixels per side, with very tall images capped to a placeholder height; unsupported formats, excessive payloads, and terminals without inline graphics fall back to descriptive text. Chabeau picks Kitty graphics over Sixel when both are advertised, and `CHABEAU_IMAGE_PROTOCOL=kitty|sixel|off` can force or disable inline graphics. Use `chabeau say` for scripted output without terminal graphics.
 
 When an image model is active, the input title changes to “Describe an image to generate” and the main title marks the model with `Image`. Only the description is sent to the image endpoint for now; sizing, quality, variants, and other image options are not exposed yet. Ctrl+R retries the last image description with the current image model, replacing the previous image response. MCP tools, `/refine`, and character/persona/preset injection remain inactive in image mode. Generated images are stored in the transcript as normal image messages, so they scroll, save/load in sessions, and dump as `[Image]`. In Ctrl+X assistant-selection mode, pressing `s` saves the selected message's image(s) to `chabeau-image-YYYY-MM-DD-HHMMSS.png` (using numbered suffixes for multiple images), with the normal filename/overwrite prompt on conflict. Saved sessions keep image bytes as files under the session's `images/` directory rather than embedding base64 in `session.json`.
 
@@ -688,7 +688,9 @@ Chabeau uses a modular design with focused components:
     - `modes.rs` – Mode-aware key handlers and text interaction utilities
     - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
   - `help.rs` – Help text rendering
-  - `image.rs` – Kitty graphics capability detection and inline image block/fallback rendering helpers
+  - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
+  - `image_graphics.rs` – Inline image placement state and protocol dispatch for Kitty and Sixel
+  - `sixel.rs` – PNG decoding and Sixel encoding for inline terminal previews
   - `layout.rs` – Shared width-aware layout engine for Markdown, plain text, and inline image placeholders
   - `markdown/` – Modular markdown pipeline (parser, renderer, lists, code, metadata, table) plus wrapping helpers
     - `code.rs` – Fenced code block parsing and syntax-highlighted rendering
@@ -700,7 +702,7 @@ Chabeau uses a modular design with focused components:
     - `tests/` – Markdown rendering test suites (wrapping, lists, tables, syntax spans)
   - `markdown_wrap.rs` – Unicode-aware span wrapping shared between markdown rendering and range computation
   - `mod.rs` – UI module declarations
-  - `osc.rs` / `osc_backend.rs` / `osc_state.rs` – OSC hyperlink support, terminal color sequences, and Kitty graphics image upload/placement lifecycle
+  - `osc.rs` / `osc_backend.rs` / `osc_state.rs` – OSC hyperlink support, terminal color sequences, and inline image placement/render state
   - `picker.rs` – Picker controls and rendering
   - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
   - `span.rs` – Span metadata for clickable links

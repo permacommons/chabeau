@@ -10,6 +10,7 @@ use ratatui::Terminal;
 use ratatui::{crossterm::style::Print, style::Color};
 use tokio::sync::Mutex;
 
+use crate::ui::image::{detect_image_protocol, ImageProtocol};
 use crate::ui::osc_backend::OscBackend;
 use crate::utils::color::color_to_rgb;
 
@@ -19,14 +20,14 @@ pub type SharedTerminal<W = io::Stdout> = Arc<Mutex<Terminal<OscBackend<W>>>>;
 #[must_use = "the guard restores terminal state when dropped"]
 pub struct TerminalSessionGuard {
     active: bool,
-    inline_graphics: bool,
+    image_protocol: Option<ImageProtocol>,
 }
 
 impl TerminalSessionGuard {
-    fn new(inline_graphics: bool) -> Self {
+    fn new(image_protocol: Option<ImageProtocol>) -> Self {
         Self {
             active: true,
-            inline_graphics,
+            image_protocol,
         }
     }
 
@@ -41,7 +42,7 @@ impl Drop for TerminalSessionGuard {
         if self.active {
             // Drop cannot await the terminal mutex. Other cleanup is best-effort so a failed
             // operation cannot prevent raw mode or the remaining terminal state being restored.
-            if self.inline_graphics {
+            if self.image_protocol == Some(ImageProtocol::Kitty) {
                 let mut stdout = io::stdout();
                 let _ = stdout.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
                 let _ = stdout.flush();
@@ -56,7 +57,7 @@ pub fn setup_terminal(
     cursor_color: Option<Color>,
 ) -> Result<(SharedTerminal, TerminalSessionGuard), Box<dyn Error>> {
     enable_raw_mode()?;
-    let session_guard = TerminalSessionGuard::new(crate::ui::image::supports_kitty_graphics());
+    let session_guard = TerminalSessionGuard::new(detect_image_protocol());
 
     let mut stdout = io::stdout();
     execute!(

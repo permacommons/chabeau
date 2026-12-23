@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
 use ratatui::{
@@ -17,11 +17,9 @@ use ratatui::{
     style::{Color, Modifier},
 };
 
-use base64::Engine as _;
-
-use crate::core::image::decode_image_bytes;
-use crate::ui::image::supports_kitty_graphics;
-use crate::ui::osc_state::{take_render_state, OscImage, OscRenderState};
+use crate::ui::image::{detect_image_protocol, ImageProtocol};
+use crate::ui::image_graphics::ImageGraphics;
+use crate::ui::osc_state::{take_render_state, OscRenderState};
 
 /// Crossterm backend wrapper that injects OSC8 hyperlinks while preserving ratatui invariants.
 #[derive(Debug)]
@@ -29,19 +27,7 @@ pub struct OscBackend<W: Write> {
     inner: CrosstermBackend<W>,
     cached_cells: HashMap<(u16, u16), Cell>,
     prev_links: LinkEvents,
-    inline_graphics: bool,
-    image_ids: HashMap<u64, u32>,
-    uploaded_hashes: HashSet<u64>,
-    next_image_id: u32,
-    prev_placements: HashMap<(u64, u32), PlacementRect>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PlacementRect {
-    x: u16,
-    y: u16,
-    cols: u16,
-    rows: u16,
+    graphics: ImageGraphics,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -62,10 +48,10 @@ where
     W: Write,
 {
     pub fn new(writer: W) -> Self {
-        Self::with_inline_graphics(writer, supports_kitty_graphics())
+        Self::with_image_protocol(writer, detect_image_protocol())
     }
 
-    pub fn with_inline_graphics(writer: W, inline_graphics: bool) -> Self {
+    pub fn with_image_protocol(writer: W, image_protocol: Option<ImageProtocol>) -> Self {
         Self {
             inner: CrosstermBackend::new(writer),
             cached_cells: HashMap::new(),
@@ -74,11 +60,7 @@ where
                 ends: HashMap::new(),
                 spans: HashSet::new(),
             },
-            inline_graphics,
-            image_ids: HashMap::new(),
-            uploaded_hashes: HashSet::new(),
-            next_image_id: 1,
-            prev_placements: HashMap::new(),
+            graphics: ImageGraphics::new(image_protocol),
         }
     }
 
@@ -113,134 +95,13 @@ where
         queue!(self.inner, Print("\x1b]8;;\x1b\\"))
     }
 
-    fn queue_apc(&mut self, control: &str, payload: Option<&str>) -> io::Result<()> {
-        let mut sequence =
-            String::with_capacity(3 + control.len() + payload.map_or(0, |p| p.len() + 1) + 2);
-        sequence.push_str("\x1b_G");
-        sequence.push_str(control);
-        if let Some(payload) = payload {
-            sequence.push(';');
-            sequence.push_str(payload);
-        }
-        sequence.push_str("\x1b\\");
-        queue!(self.inner, Print(sequence))
-    }
-
-    fn allocate_image_id(&mut self) -> u32 {
-        let mut id = self.next_image_id.max(1);
-        while self.image_ids.values().any(|existing| *existing == id) {
-            id = id.wrapping_add(1).max(1);
-        }
-        self.next_image_id = id.wrapping_add(1).max(1);
-        id
-    }
-
-    fn queue_image_upload(&mut self, image_id: u32, encoded: &str) -> io::Result<()> {
-        const CHUNK_SIZE: usize = 4096;
-        let mut start = 0usize;
-        while start < encoded.len() {
-            let end = (start + CHUNK_SIZE).min(encoded.len());
-            let last = end == encoded.len();
-            let control = if start == 0 {
-                format!("a=t,f=100,i={image_id},q=2,m={}", if last { 0 } else { 1 })
-            } else {
-                format!("q=2,m={}", if last { 0 } else { 1 })
-            };
-            self.queue_apc(&control, Some(&encoded[start..end]))?;
-            start = end;
-        }
-        Ok(())
-    }
-
-    fn queue_placement_delete(&mut self, image_id: u32, placement_id: u32) -> io::Result<()> {
-        let control = format!("a=d,d=i,i={image_id},p={placement_id},q=2");
-        self.queue_apc(&control, None)
-    }
-
     pub fn inline_graphics_enabled(&self) -> bool {
-        self.inline_graphics
+        self.graphics.is_enabled()
     }
 
-    /// Remove all Kitty graphics images created by this backend.
+    /// Remove all terminal graphics images created by this backend.
     pub fn cleanup_graphics(&mut self) -> io::Result<()> {
-        if !self.inline_graphics {
-            return Ok(());
-        }
-        if !self.prev_placements.is_empty() {
-            self.queue_apc("a=d,d=a,q=2", None)?;
-            self.prev_placements.clear();
-        }
-        let mut ids: Vec<u32> = self
-            .uploaded_hashes
-            .iter()
-            .filter_map(|hash| self.image_ids.get(hash).copied())
-            .collect();
-        ids.sort_unstable();
-        for image_id in ids {
-            self.queue_apc(&format!("a=d,d=I,i={image_id},q=2"), None)?;
-        }
-        self.uploaded_hashes.clear();
-        self.image_ids.clear();
-        Ok(())
-    }
-
-    fn apply_images(&mut self, images: &[OscImage]) -> io::Result<()> {
-        if !self.inline_graphics {
-            return Ok(());
-        }
-        let mut desired: BTreeMap<(u64, u32), &OscImage> = BTreeMap::new();
-        for image in images {
-            if image.cols > 0 && image.rows > 0 {
-                desired.insert((image.content_hash, image.placement_id), image);
-            }
-        }
-
-        let mut stale: Vec<(u64, u32)> = self
-            .prev_placements
-            .keys()
-            .filter(|key| !desired.contains_key(key))
-            .copied()
-            .collect();
-        stale.sort_unstable();
-        for (hash, placement_id) in stale {
-            self.prev_placements.remove(&(hash, placement_id));
-            if let Some(image_id) = self.image_ids.get(&hash).copied() {
-                self.queue_placement_delete(image_id, placement_id)?;
-            }
-        }
-
-        for ((hash, placement_id), image) in desired {
-            if !self.uploaded_hashes.contains(&hash) {
-                let Ok(bytes) = decode_image_bytes(&image.attachment) else {
-                    continue;
-                };
-                let image_id = self.allocate_image_id();
-                let encoded = base64::prelude::BASE64_STANDARD.encode(bytes);
-                self.queue_image_upload(image_id, &encoded)?;
-                self.image_ids.insert(hash, image_id);
-                self.uploaded_hashes.insert(hash);
-            }
-            let Some(image_id) = self.image_ids.get(&hash).copied() else {
-                continue;
-            };
-            let rect = PlacementRect {
-                x: image.x,
-                y: image.y,
-                cols: image.cols,
-                rows: image.rows,
-            };
-            if self.prev_placements.get(&(hash, placement_id)) == Some(&rect) {
-                continue;
-            }
-            queue!(self.inner, MoveTo(image.x, image.y))?;
-            let control = format!(
-                "a=p,i={image_id},p={placement_id},c={},r={},C=1,q=2",
-                image.cols, image.rows
-            );
-            self.queue_apc(&control, None)?;
-            self.prev_placements.insert((hash, placement_id), rect);
-        }
-        Ok(())
+        self.graphics.cleanup(&mut self.inner)
     }
 }
 
@@ -268,10 +129,22 @@ where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
         let render_state = take_render_state();
+        let stale_sixel_rects = self.graphics.stale_rects(&render_state.images);
+        if !stale_sixel_rects.is_empty() {
+            self.graphics
+                .clear_rects(&stale_sixel_rects, &mut self.inner)?;
+        }
         let events = self.hyperlink_events(&render_state);
         let prev_links = std::mem::take(&mut self.prev_links);
 
         let mut forced_cells: HashSet<(u16, u16)> = HashSet::new();
+        for rect in &stale_sixel_rects {
+            for y in rect.y..rect.y.saturating_add(rect.rows) {
+                for x in rect.x..rect.x.saturating_add(rect.cols) {
+                    forced_cells.insert((x, y));
+                }
+            }
+        }
         let mut pre_prefix_closures: HashMap<(u16, u16), usize> = HashMap::new();
         let mut stale_closure_counts: HashMap<(u16, u16), usize> = HashMap::new();
 
@@ -433,7 +306,8 @@ where
             SetBackgroundColor(CColor::Reset),
             SetAttribute(CAttribute::Reset),
         )?;
-        self.apply_images(&render_state.images)
+        self.graphics
+            .apply(&render_state.images, &changed_positions, &mut self.inner)
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
@@ -458,10 +332,7 @@ where
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
-        if self.inline_graphics && !self.prev_placements.is_empty() {
-            self.queue_apc("a=d,d=a,q=2", None)?;
-            self.prev_placements.clear();
-        }
+        self.graphics.clear_placements(&mut self.inner)?;
         execute!(
             self.inner,
             Clear(match clear_type {
@@ -560,7 +431,7 @@ impl ModifierDiff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::osc_state::{set_render_state, OscRenderState, OscSpan};
+    use crate::ui::osc_state::{set_render_state, OscImage, OscRenderState, OscSpan};
     use crate::ui::span::LinkMeta;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -626,6 +497,45 @@ mod tests {
             x,
             y,
             cols: 8,
+            rows: 2,
+        }
+    }
+
+    fn valid_png_attachment(width: u32, height: u32) -> Arc<crate::core::image::ImageAttachment> {
+        use base64::Engine as _;
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("png header");
+            let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+            for y in 0..height {
+                for x in 0..width {
+                    pixels.extend_from_slice(&[
+                        (x * 255 / width.max(1)) as u8,
+                        (y * 255 / height.max(1)) as u8,
+                        120,
+                        255,
+                    ]);
+                }
+            }
+            writer.write_image_data(&pixels).expect("png data");
+        }
+        Arc::new(crate::core::image::ImageAttachment::new(
+            "image/png",
+            base64::prelude::BASE64_STANDARD.encode(bytes),
+        ))
+    }
+
+    fn sixel_image_at(hash: u64, placement_id: u32, x: u16, y: u16) -> OscImage {
+        OscImage {
+            placement_id,
+            content_hash: hash,
+            attachment: valid_png_attachment(8, 8),
+            x,
+            y,
+            cols: 4,
             rows: 2,
         }
     }
@@ -742,7 +652,7 @@ mod tests {
         let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
-        let mut backend = OscBackend::with_inline_graphics(writer, true);
+        let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
 
         let mut bytes = crate::utils::test_utils::test_png_bytes(16, 16);
         bytes.extend(std::iter::repeat_n(b'x', 9000));
@@ -796,7 +706,7 @@ mod tests {
         let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
-        let mut backend = OscBackend::with_inline_graphics(writer, true);
+        let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
 
         set_render_state(OscRenderState {
             spans: Vec::new(),
@@ -875,7 +785,7 @@ mod tests {
         let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
-        let mut backend = OscBackend::with_inline_graphics(writer, true);
+        let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
 
         set_render_state(OscRenderState {
             spans: Vec::new(),
@@ -917,11 +827,11 @@ mod tests {
     }
 
     #[test]
-    fn kitty_graphics_are_disabled_when_inline_flag_is_false() {
+    fn graphics_are_disabled_when_protocol_is_none() {
         let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
-        let mut backend = OscBackend::with_inline_graphics(writer, false);
+        let mut backend = OscBackend::with_image_protocol(writer, None);
 
         set_render_state(OscRenderState {
             spans: Vec::new(),
@@ -932,6 +842,97 @@ mod tests {
             .unwrap();
         backend.cleanup_graphics().expect("cleanup");
         assert!(apc_sequences(&String::from_utf8_lossy(&storage.borrow())).is_empty());
+
+        set_render_state(OscRenderState::default());
+    }
+
+    #[test]
+    fn sixel_renders_and_reemits_placement_changes() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        let storage = Rc::new(RefCell::new(Vec::new()));
+        let writer = RecordingWriter(storage.clone());
+        let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Sixel));
+
+        set_render_state(OscRenderState {
+            spans: Vec::new(),
+            images: vec![sixel_image_at(31, 1, 2, 4)],
+        });
+        backend
+            .draw(std::iter::empty::<(u16, u16, &Cell)>())
+            .unwrap();
+        let first = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        assert!(first.contains("\x1b[5;3H"), "{first:?}");
+        assert!(first.contains("\x1bP0;1;0q"), "{first:?}");
+        assert!(first.contains("\x1b\\"), "{first:?}");
+
+        storage.borrow_mut().clear();
+        backend
+            .draw(std::iter::empty::<(u16, u16, &Cell)>())
+            .unwrap();
+        let unchanged = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        assert!(!unchanged.contains("\x1bP"), "{unchanged:?}");
+
+        storage.borrow_mut().clear();
+        set_render_state(OscRenderState {
+            spans: Vec::new(),
+            images: vec![sixel_image_at(31, 1, 6, 1)],
+        });
+        backend
+            .draw(std::iter::empty::<(u16, u16, &Cell)>())
+            .unwrap();
+        let moved = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        assert!(moved.contains("\x1b[5;3H"), "{moved:?}");
+        assert!(moved.contains("    "), "{moved:?}");
+        assert!(moved.contains("\x1b[2;7H"), "{moved:?}");
+        assert!(moved.contains("\x1bP0;1;0q"), "{moved:?}");
+
+        storage.borrow_mut().clear();
+        set_render_state(OscRenderState {
+            spans: Vec::new(),
+            images: Vec::new(),
+        });
+        backend
+            .draw(std::iter::empty::<(u16, u16, &Cell)>())
+            .unwrap();
+        let removed = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        assert!(removed.contains("\x1b[2;7H"), "{removed:?}");
+        assert!(!removed.contains("\x1bP"), "{removed:?}");
+
+        set_render_state(OscRenderState::default());
+    }
+
+    #[test]
+    fn sixel_reemits_when_covering_cells_are_redrawn() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        let storage = Rc::new(RefCell::new(Vec::new()));
+        let writer = RecordingWriter(storage.clone());
+        let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Sixel));
+        set_render_state(OscRenderState {
+            spans: Vec::new(),
+            images: vec![sixel_image_at(41, 1, 0, 0)],
+        });
+        backend
+            .draw(std::iter::empty::<(u16, u16, &Cell)>())
+            .unwrap();
+
+        storage.borrow_mut().clear();
+        let cell = cell_with_symbol("X");
+        backend.draw(std::iter::once((1u16, 1u16, &cell))).unwrap();
+        let covered = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        assert!(covered.contains("\x1bP0;1;0q"), "{covered:?}");
+
+        storage.borrow_mut().clear();
+        backend
+            .draw(std::iter::once((10u16, 10u16, &cell)))
+            .unwrap();
+        let outside = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        assert!(!outside.contains("\x1bP"), "{outside:?}");
+
+        storage.borrow_mut().clear();
+        backend.clear_region(ClearType::CurrentLine).unwrap();
+        let cleared = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        assert!(cleared.contains("\x1b[1;1H"), "{cleared:?}");
+        assert!(cleared.contains("    "), "{cleared:?}");
 
         set_render_state(OscRenderState::default());
     }

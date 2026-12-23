@@ -9,13 +9,47 @@ use crate::utils::scroll::ScrollCalculator;
 
 /// Maximum terminal rows reserved for a single inline image.
 pub const MAX_INLINE_IMAGE_ROWS: usize = 20;
-const APPROX_CELL_WIDTH_PX: u32 = 8;
-const APPROX_CELL_HEIGHT_RATIO: u64 = 2;
+pub(crate) const APPROX_CELL_WIDTH_PX: u32 = 8;
+pub(crate) const APPROX_CELL_HEIGHT_PX: u32 = 16;
 
-/// Detect whether the current terminal can render Kitty graphics protocol
-/// images directly.
-pub fn supports_kitty_graphics() -> bool {
-    detect_kitty_graphics(|key| std::env::var(key).ok())
+/// Inline image protocol supported by the active terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageProtocol {
+    Kitty,
+    Sixel,
+}
+
+/// Detect the best inline image protocol for the current terminal, honoring
+/// `CHABEAU_IMAGE_PROTOCOL` overrides.
+pub fn detect_image_protocol() -> Option<ImageProtocol> {
+    detect_image_protocol_with(|key| std::env::var(key).ok())
+}
+
+/// Whether inline image placeholders should be reserved in the transcript.
+pub fn supports_inline_images() -> bool {
+    detect_image_protocol().is_some()
+}
+
+pub(crate) fn detect_image_protocol_with<F>(mut get_env: F) -> Option<ImageProtocol>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    if let Some(value) = get_env("CHABEAU_IMAGE_PROTOCOL") {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => {}
+            "kitty" => return Some(ImageProtocol::Kitty),
+            "sixel" => return Some(ImageProtocol::Sixel),
+            "off" | "none" | "disabled" => return None,
+            _ => {}
+        }
+    }
+    if detect_kitty_graphics(&mut get_env) {
+        Some(ImageProtocol::Kitty)
+    } else if detect_sixel_graphics(&mut get_env) {
+        Some(ImageProtocol::Sixel)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn detect_kitty_graphics<F>(mut get_env: F) -> bool
@@ -41,6 +75,37 @@ where
         .unwrap_or_default()
         .to_ascii_lowercase();
     matches!(program.as_str(), "kitty" | "ghostty" | "wezterm")
+}
+
+pub(crate) fn detect_sixel_graphics<F>(mut get_env: F) -> bool
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let mut non_empty = |key: &str| {
+        get_env(key)
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false)
+    };
+    if non_empty("TMUX") || non_empty("STY") {
+        return false;
+    }
+    if non_empty("MLTERM") {
+        return true;
+    }
+    let term = get_env("TERM").unwrap_or_default().to_ascii_lowercase();
+    if ["sixel", "foot", "mlterm", "contour", "yaft"]
+        .iter()
+        .any(|hint| term.contains(hint))
+    {
+        return true;
+    }
+    let program = get_env("TERM_PROGRAM")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        program.as_str(),
+        "foot" | "mlterm" | "contour" | "iterm.app"
+    )
 }
 
 /// Build rendered lines and metadata for one image attachment.
@@ -148,9 +213,10 @@ fn display_cell_size(info: PngInfo, available_width: usize) -> (u16, u16) {
     let natural_cols = info.width.div_ceil(APPROX_CELL_WIDTH_PX).max(1) as usize;
     let mut cols = natural_cols.min(available_width);
     let pixels_per_row = u64::from(info.width)
-        .saturating_mul(APPROX_CELL_HEIGHT_RATIO)
+        .saturating_mul(u64::from(APPROX_CELL_HEIGHT_PX))
         .max(1);
     let rows_u64 = (cols as u64)
+        .saturating_mul(u64::from(APPROX_CELL_WIDTH_PX))
         .saturating_mul(u64::from(info.height))
         .div_ceil(pixels_per_row)
         .max(1);
@@ -186,6 +252,14 @@ mod tests {
         ImageAttachment::new("image/png", base64::prelude::BASE64_STANDARD.encode(bytes))
     }
 
+    fn env_lookup<'a>(vars: &'a [(&'a str, &'a str)]) -> impl FnMut(&str) -> Option<String> + 'a {
+        move |key| {
+            vars.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_string())
+        }
+    }
+
     #[test]
     fn kitty_capability_detection_uses_environment() {
         for vars in [
@@ -196,23 +270,51 @@ mod tests {
             vec![("WEZTERM_PANE", "0")],
             vec![("KONSOLE_VERSION", "240000")],
         ] {
-            let supported = detect_kitty_graphics(|key| {
-                vars.iter()
-                    .find(|(name, _)| *name == key)
-                    .map(|(_, value)| (*value).to_string())
-            });
+            let supported = detect_kitty_graphics(env_lookup(&vars));
             assert!(supported, "expected support for {vars:?}");
         }
-        assert!(detect_kitty_graphics(|key| {
-            (key == "KITTY_WINDOW_ID").then(|| "1".to_string())
-        }));
         assert!(!detect_kitty_graphics(|_| None));
-        let tmux = detect_kitty_graphics(|key| match key {
-            "TMUX" => Some("1".into()),
-            "TERM_PROGRAM" => Some("ghostty".into()),
-            _ => None,
-        });
+        let tmux = detect_kitty_graphics(env_lookup(&[("TMUX", "1"), ("TERM_PROGRAM", "ghostty")]));
         assert!(!tmux);
+    }
+
+    #[test]
+    fn sixel_capability_detection_and_protocol_priority() {
+        for vars in [
+            vec![("TERM", "foot")],
+            vec![("TERM", "xterm-sixel")],
+            vec![("TERM_PROGRAM", "mlterm")],
+            vec![("TERM_PROGRAM", "foot")],
+            vec![("MLTERM", "1")],
+        ] {
+            assert_eq!(
+                detect_image_protocol_with(env_lookup(&vars)),
+                Some(ImageProtocol::Sixel),
+                "expected sixel for {vars:?}"
+            );
+        }
+        assert_eq!(
+            detect_image_protocol_with(env_lookup(&[
+                ("TERM", "xterm-sixel"),
+                ("KITTY_WINDOW_ID", "1"),
+            ])),
+            Some(ImageProtocol::Kitty)
+        );
+        assert_eq!(
+            detect_image_protocol_with(env_lookup(&[("CHABEAU_IMAGE_PROTOCOL", "sixel")])),
+            Some(ImageProtocol::Sixel)
+        );
+        assert_eq!(
+            detect_image_protocol_with(env_lookup(&[
+                ("CHABEAU_IMAGE_PROTOCOL", "off"),
+                ("KITTY_WINDOW_ID", "1"),
+            ])),
+            None
+        );
+        assert_eq!(
+            detect_image_protocol_with(env_lookup(&[("TMUX", "1"), ("TERM", "foot"),])),
+            None
+        );
     }
 
     #[test]

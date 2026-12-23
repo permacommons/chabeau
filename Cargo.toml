@@ -40,6 +40,7 @@ unicode-segmentation = "1.11"
 memchr = "2.7"
 base64 = "0.23"
 crc32fast = "1.4"
+png = "0.18"
 rust-mcp-schema = { version = "2.0.0", default-features = false, features = ["schema_utils", "2025_11_25"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -74,5 +75,10 @@ required-features = ["bench"]
 
 [[bench]]
 name = "api_adapters"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
+name = "sixel"
 harness = false
 required-features = ["bench"]

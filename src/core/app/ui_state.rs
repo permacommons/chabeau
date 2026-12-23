@@ -591,7 +591,7 @@ impl UiState {
             current_theme_id,
             markdown_enabled,
             syntax_enabled,
-            inline_images_enabled: crate::ui::image::supports_kitty_graphics(),
+            inline_images_enabled: crate::ui::image::supports_inline_images(),
             prewrap_cache: None,
             status: None,
             status_set_at: None,

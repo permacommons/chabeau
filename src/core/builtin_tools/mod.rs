@@ -136,7 +136,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             group: "System & web",
             summary: "Run a shell command and return its exit code, stdout, and stderr.",
             warning: Some("DANGEROUS: Runs arbitrary shell commands with your user permissions."),
-            description: "Run a shell command in the session working directory and return its exit code, stdout, and stderr.",
+            description: "Run a shell command in the session working directory and return its exit code, stdout, and stderr. Set interactive=true for commands that need a terminal (such as sudo or ssh); this hands the terminal to the command and uses the normal tool permission policy.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -150,6 +150,10 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                     "cwd": {
                         "type": "string",
                         "description": "Optional working directory (relative paths resolve from the session working directory)."
+                    },
+                    "interactive": {
+                        "type": "boolean",
+                        "description": "Hand over the terminal and run the command in an interactive PTY. Use for sudo, ssh, or other TTY prompts; the user interacts directly and normal tool approval/YOLO rules apply."
                     }
                 }
             }),
@@ -446,6 +450,76 @@ pub async fn execute_tool(context: &BuiltinToolContext, request: &ToolCallReques
     match result {
         Ok(output) => output,
         Err(error) => error_payload(&error),
+    }
+}
+
+/// Parse an execute_command request that asks for interactive terminal handoff.
+pub fn interactive_command_request(
+    request: &ToolCallRequest,
+) -> Result<Option<crate::utils::interactive_command::InteractiveCommandRequest>, String> {
+    if !request.tool_name.eq_ignore_ascii_case(EXECUTE_COMMAND_TOOL) {
+        return Ok(None);
+    }
+    let Some(arguments) = request.arguments.as_ref() else {
+        return Ok(None);
+    };
+    let interactive = arguments
+        .get("interactive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !interactive {
+        return Ok(None);
+    }
+    let command = arguments
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "interactive command requires a non-empty command.".to_string())?;
+    let cwd = arguments
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    Ok(Some(
+        crate::utils::interactive_command::InteractiveCommandRequest {
+            command: command.to_string(),
+            cwd,
+        },
+    ))
+}
+
+pub fn is_interactive_command_request(request: &ToolCallRequest) -> bool {
+    interactive_command_request(request)
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+pub fn format_interactive_command_result(
+    outcome: &crate::utils::interactive_command::InteractiveCommandOutcome,
+) -> Result<String, String> {
+    let exit_code = outcome
+        .exit_code
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "terminated by signal".to_string());
+    let output = if outcome.output.trim().is_empty() {
+        "(no output captured)".to_string()
+    } else {
+        outcome.output.trim_end().to_string()
+    };
+    let mut result = format!(
+        "Exit code: {exit_code}\nInteractive terminal session completed.\nOutput (sanitized; may contain prompts or echoed terminal input):\n{output}"
+    );
+    if outcome.output_truncated {
+        result.push_str("\n…(interactive output truncated)");
+    }
+    let result = truncate_output(&result, MAX_TOOL_OUTPUT_BYTES);
+    if outcome.success {
+        Ok(result)
+    } else {
+        Err(result)
     }
 }
 

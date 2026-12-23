@@ -190,6 +190,13 @@ pub(crate) async fn replace_text(arguments: &Map<String, Value>) -> Result<Strin
 }
 
 pub(crate) async fn execute_command(arguments: &Map<String, Value>) -> Result<String, String> {
+    if arguments
+        .get("interactive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Err("interactive commands require terminal handoff from the UI.".to_string());
+    }
     let command = require_string(arguments, "command")?;
     if command.trim().is_empty() {
         return Err("command cannot be empty.".to_string());

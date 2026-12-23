@@ -127,6 +127,14 @@ fn validation_rejects_unknown_arguments_and_both_read_limits() {
     assert!(validate_arguments(models, &json!({"limit": 0})).is_err());
     assert!(validate_arguments(models, &json!({"limit": 201})).is_err());
     assert!(validate_arguments(models, &json!({"offset": -1})).is_err());
+
+    let execute = find_spec_by_model_name(EXECUTE_COMMAND_TOOL).expect("execute spec");
+    assert!(validate_arguments(
+        execute,
+        &json!({"command": "sudo apt update", "interactive": true})
+    )
+    .is_ok());
+    assert!(validate_arguments(execute, &json!({"command": "id", "interactive": "yes"})).is_err());
 }
 
 #[tokio::test]
@@ -430,4 +438,47 @@ async fn list_models_defaults_to_current_provider_and_paginates() {
     let (first_headers, second_headers) = server.await.expect("server");
     assert!(first_headers.starts_with("GET /v1/models HTTP/1.1"));
     assert!(second_headers.starts_with("GET /v1/models HTTP/1.1"));
+}
+
+#[test]
+fn interactive_command_request_parses_flag_and_cwd() {
+    let request = tool_request(
+        EXECUTE_COMMAND_TOOL,
+        json!({"command": "sudo apt update", "cwd": "subdir", "interactive": true}),
+    );
+    let parsed = interactive_command_request(&request)
+        .expect("parse")
+        .expect("interactive request");
+    assert_eq!(parsed.command, "sudo apt update");
+    assert_eq!(parsed.cwd.as_deref(), Some("subdir"));
+
+    let noninteractive = tool_request(EXECUTE_COMMAND_TOOL, json!({"command": "id"}));
+    assert!(interactive_command_request(&noninteractive)
+        .expect("parse")
+        .is_none());
+    assert!(!is_interactive_command_request(&noninteractive));
+    assert!(is_interactive_command_request(&request));
+}
+
+#[test]
+fn interactive_command_result_includes_exit_status_and_sanitized_output() {
+    let outcome = crate::utils::interactive_command::InteractiveCommandOutcome {
+        exit_code: Some(0),
+        success: true,
+        output: "prompt\nresult".to_string(),
+        output_truncated: false,
+    };
+    let result = format_interactive_command_result(&outcome).expect("success result");
+    assert!(result.contains("Exit code: 0"));
+    assert!(result.contains("prompt\nresult"));
+
+    let failed = crate::utils::interactive_command::InteractiveCommandOutcome {
+        exit_code: Some(1),
+        success: false,
+        output: "failed".to_string(),
+        output_truncated: true,
+    };
+    let result = format_interactive_command_result(&failed).expect_err("failure result");
+    assert!(result.contains("Exit code: 1"));
+    assert!(result.contains("interactive output truncated"));
 }

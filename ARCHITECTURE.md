@@ -122,7 +122,10 @@ shares the MCP tool-call pipeline while avoiding MCP transport/protocol work:
 - `operations.rs` – file read/replace, shell command execution, HTTP(S)
   fetching, provider/model listing, and stateless nested prompt requests for
   chat and image models (image results are returned as MCP-style content blocks
-  for inline transcript display).
+  for inline transcript display). Interactive execute_command requests are
+  handed off to the event loop instead of running in-process; the terminal is
+  suspended and the command runs in a PTY with captured output, using the normal
+  tool approval/YOLO policy.
 - `memory.rs` – atomic global key/value JSON store (`memory.json` beside the
   saved-session base directory, honoring `CHABEAU_DATA_DIR`) with key/value
   size limits.

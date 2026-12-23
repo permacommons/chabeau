@@ -33,6 +33,7 @@ use crate::core::app::{
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
 use crate::ui::renderer::ui;
 use crate::utils::editor::{launch_external_editor, ExternalEditorError, ExternalEditorOutcome};
+use crate::utils::interactive_command::run_interactive_command;
 use ratatui::crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
 use ratatui::prelude::Size;
 use tokio::sync::mpsc;
@@ -516,6 +517,9 @@ async fn drain_action_queue(
     dispatcher: &AppActionDispatcher,
     stream_service: &ChatStreamService,
     action_rx: &mut mpsc::UnboundedReceiver<AppActionEnvelope>,
+    terminal: &SharedTerminal,
+    event_reader: &EventReaderController,
+    event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
 ) -> bool {
     let mut pending = Vec::new();
     while let Ok(envelope) = action_rx.try_recv() {
@@ -547,8 +551,46 @@ async fn drain_action_queue(
                 spawn_mcp_tool_call(context, request, stream_id);
             }
             AppCommand::RunBuiltinTool(request, stream_id) => {
-                let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
-                spawn_builtin_tool_call(context, request, stream_id);
+                match crate::core::builtin_tools::interactive_command_request(&request) {
+                    Ok(Some(spec)) => {
+                        run_interactive_builtin_tool(
+                            app,
+                            dispatcher,
+                            terminal,
+                            event_reader,
+                            event_rx,
+                            request,
+                            stream_id,
+                            spec,
+                        )
+                        .await;
+                    }
+                    Err(error) => {
+                        let ctx = app
+                            .read(|app| {
+                                let size = app.ui.last_term_size;
+                                AppActionContext {
+                                    term_width: size.width,
+                                    term_height: size.height,
+                                }
+                            })
+                            .await;
+                        dispatcher.dispatch_streaming_many(
+                            [StreamingAction::ToolCallCompleted {
+                                stream_id,
+                                tool_name: request.tool_name.clone(),
+                                tool_call_id: request.tool_call_id.clone(),
+                                result: Ok(crate::core::builtin_tools::error_payload(&error)),
+                            }],
+                            ctx,
+                        );
+                    }
+                    Ok(None) => {
+                        let context =
+                            ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
+                        spawn_builtin_tool_call(context, request, stream_id);
+                    }
+                }
             }
             AppCommand::RunMcpPrompt(request) => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
@@ -573,6 +615,111 @@ async fn drain_action_queue(
         }
     }
     true
+}
+
+enum InteractiveToolGate {
+    Stale,
+    Unavailable(String),
+    Ready,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_interactive_builtin_tool(
+    app: &AppHandle,
+    dispatcher: &AppActionDispatcher,
+    terminal: &SharedTerminal,
+    event_reader: &EventReaderController,
+    event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
+    request: crate::core::app::session::ToolCallRequest,
+    stream_id: u64,
+    spec: crate::utils::interactive_command::InteractiveCommandRequest,
+) {
+    let gate = app
+        .read(|app| {
+            if !app.is_current_stream(stream_id) || app.session.has_stale_stream_origin() {
+                InteractiveToolGate::Stale
+            } else if app.session.tools_disabled {
+                InteractiveToolGate::Unavailable(
+                    "Built-in tools are disabled for this session.".to_string(),
+                )
+            } else if !crate::core::builtin_tools::is_id_enabled(
+                &app.config.builtin_tools.enabled,
+                "execute_command",
+            ) {
+                InteractiveToolGate::Unavailable(
+                    "Built-in tool is disabled: execute_command (enable it with /tools)."
+                        .to_string(),
+                )
+            } else {
+                InteractiveToolGate::Ready
+            }
+        })
+        .await;
+
+    let ctx = {
+        let size = app.read(|app| app.ui.last_term_size).await;
+        AppActionContext {
+            term_width: size.width,
+            term_height: size.height,
+        }
+    };
+    match gate {
+        InteractiveToolGate::Stale => return,
+        InteractiveToolGate::Unavailable(message) => {
+            dispatcher.dispatch_streaming_many(
+                [StreamingAction::ToolCallCompleted {
+                    stream_id,
+                    tool_name: request.tool_name.clone(),
+                    tool_call_id: request.tool_call_id.clone(),
+                    result: Ok(crate::core::builtin_tools::error_payload(&message)),
+                }],
+                ctx,
+            );
+            return;
+        }
+        InteractiveToolGate::Ready => {}
+    }
+
+    // Keep terminal input paused until the PTY command has finished and the
+    // TUI has reclaimed and redrawn the terminal.
+    let reader_pause = event_reader.pause().await;
+    drain_pending_input(event_rx);
+    let term_size = current_terminal_size(terminal).await;
+    let outcome = run_interactive_command(spec, term_size.width, term_size.height).await;
+    drain_pending_input(event_rx);
+    let new_size = {
+        let mut term = terminal.lock().await;
+        let _ = term.autoresize();
+        let _ = term.clear();
+        term.size().unwrap_or(term_size)
+    };
+    app.update(|app| {
+        app.ui.last_term_size = new_size;
+    })
+    .await;
+    drop(reader_pause);
+
+    let result = match outcome {
+        Ok(outcome) => {
+            match crate::core::builtin_tools::format_interactive_command_result(&outcome) {
+                Ok(text) => Ok(text),
+                Err(error_text) => Ok(crate::core::builtin_tools::error_payload(&error_text)),
+            }
+        }
+        Err(error) => Ok(crate::core::builtin_tools::error_payload(&error)),
+    };
+    dispatcher.dispatch_streaming_many(
+        [StreamingAction::ToolCallCompleted {
+            stream_id,
+            tool_name: request.tool_name,
+            tool_call_id: request.tool_call_id,
+            result,
+        }],
+        AppActionContext {
+            term_width: new_size.width,
+            term_height: new_size.height,
+        },
+    );
 }
 
 async fn run_external_editor(
@@ -785,8 +932,16 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             request_redraw = true;
         }
 
-        let actions_applied =
-            drain_action_queue(&app, &action_dispatcher, &stream_service, &mut action_rx).await;
+        let actions_applied = drain_action_queue(
+            &app,
+            &action_dispatcher,
+            &stream_service,
+            &mut action_rx,
+            &terminal,
+            &event_reader,
+            &mut event_rx,
+        )
+        .await;
         if actions_applied {
             request_redraw = true;
         }

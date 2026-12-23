@@ -93,6 +93,36 @@ fn test_tool_call_argument_values_truncate_long_strings() {
 }
 
 #[test]
+fn execute_command_tool_call_transcript_never_abbreviates_arguments() {
+    let mut app = create_test_app();
+    let command = "echo   one    two    three    four    five    six    seven    eight    nine    ten    eleven    twelve";
+    assert!(command.len() > 100);
+    let raw = serde_json::json!({"command": command, "interactive": true}).to_string();
+    app.session.tool_pipeline.pending_tool_calls.insert(
+        0,
+        PendingToolCall {
+            id: Some("call-1".to_string()),
+            name: Some(crate::core::builtin_tools::EXECUTE_COMMAND_TOOL.to_string()),
+            arguments: raw.clone(),
+        },
+    );
+
+    app.conversation().take_pending_tool_calls();
+
+    let message = app.ui.messages.back().expect("tool call message");
+    assert_eq!(
+        message.content,
+        format!(
+            "{} | Arguments: {}",
+            crate::core::builtin_tools::EXECUTE_COMMAND_TOOL,
+            raw
+        )
+    );
+    assert!(message.content.contains(command));
+    assert!(!message.content.contains('…'));
+}
+
+#[test]
 fn add_user_message_omits_trailing_empty_assistant_turns() {
     let mut app = create_test_app();
 

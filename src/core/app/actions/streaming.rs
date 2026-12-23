@@ -638,6 +638,8 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
         return handle_instant_recall_tool_request(app, request, ctx);
     }
 
+    let interactive = crate::core::builtin_tools::is_interactive_command_request(&request);
+
     if is_mcp_yolo_enabled(app, &request.server_id) {
         app.session.tool_pipeline.active_tool_request = Some(request.clone());
         set_status_for_tool_run(app, &request, ctx);
@@ -693,7 +695,11 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
         let label = crate::core::builtin_tools::find_spec_by_model_name(&tool_name)
             .map(|spec| spec.label)
             .unwrap_or(tool_name.as_str());
-        format!("Allow {label} on {server_name}?")
+        if interactive {
+            format!("Allow {label} on {server_name} (terminal handoff)?")
+        } else {
+            format!("Allow {label} on {server_name}?")
+        }
     } else {
         format!("Allow {} to run {}?", server_name, tool_name)
     };
@@ -2259,6 +2265,46 @@ mod tests {
         app.session.tool_pipeline.active_tool_request = None;
         let command = prepare_tool_flow(&mut app, call(), default_ctx());
         assert!(matches!(command, Some(AppCommand::RunBuiltinTool(..))));
+    }
+
+    #[test]
+    fn interactive_execute_command_respects_yolo_and_session_allow() {
+        let mut app = create_test_app();
+        app.config.builtin_tools.enabled = vec!["execute_command".to_string()];
+        app.config.builtin_tools.yolo = true;
+        let call = |arguments: &str| {
+            vec![(
+                0,
+                PendingToolCall {
+                    id: Some("call-interactive".to_string()),
+                    name: Some(crate::core::builtin_tools::EXECUTE_COMMAND_TOOL.to_string()),
+                    arguments: arguments.to_string(),
+                },
+            )]
+        };
+
+        let command = prepare_tool_flow(
+            &mut app,
+            call(r#"{"command":"sudo apt update","interactive":true}"#),
+            default_ctx(),
+        );
+        assert!(matches!(command, Some(AppCommand::RunBuiltinTool(..))));
+        assert!(app.ui.tool_prompt().is_none());
+
+        app.session.tool_pipeline.active_tool_request = None;
+        app.config.builtin_tools.yolo = false;
+        app.mcp_permissions.record(
+            crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID,
+            crate::core::builtin_tools::EXECUTE_COMMAND_TOOL,
+            crate::mcp::permissions::ToolPermissionDecision::AllowSession,
+        );
+        let command = prepare_tool_flow(
+            &mut app,
+            call(r#"{"command":"sudo apt update","interactive":true}"#),
+            default_ctx(),
+        );
+        assert!(matches!(command, Some(AppCommand::RunBuiltinTool(..))));
+        assert!(app.ui.tool_prompt().is_none());
     }
 
     #[test]

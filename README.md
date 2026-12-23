@@ -343,7 +343,7 @@ Available tools:
 
 - **Read file** — read a local text file, optionally limited with `head` or `tail` lines.
 - **Replace text** — replace exact text in a local file; multiple matches require `replace_all`.
-- **Execute command** — **DANGEROUS:** runs arbitrary shell commands with your user permissions. Runs in the working directory and returns exit code, stdout, and stderr.
+- **Execute command** — **DANGEROUS:** runs arbitrary shell commands with your user permissions. Runs in the working directory and returns exit code, stdout, and stderr. Set `interactive: true` for TTY commands such as sudo or ssh; Chabeau suspends the TUI, hands over the terminal through a PTY, and applies the normal tool approval/YOLO policy before running it.
 - **Fetch URL** — fetch an HTTP or HTTPS URL and return its response as text (HTML is reduced to readable text).
 - **List providers** — list available providers and mark the current/default provider.
 - **List models** — list models for a provider (defaults to the current provider), with `limit` (default 50, max 200), `offset` pagination, next-page hints, and default/current model markers.

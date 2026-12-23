@@ -312,7 +312,14 @@ impl<'a> ConversationController<'a> {
                 continue;
             }
             let arguments = tool_call.arguments.trim();
-            let summary = summarize_tool_call_arguments(arguments);
+            let is_execute_command = tool_call.name.as_deref().is_some_and(|name| {
+                name.eq_ignore_ascii_case(crate::core::builtin_tools::EXECUTE_COMMAND_TOOL)
+            });
+            let summary = if is_execute_command {
+                (!arguments.is_empty()).then(|| arguments.to_string())
+            } else {
+                summarize_tool_call_arguments(arguments)
+            };
             let content = match (tool_call.name.as_deref(), summary.as_deref()) {
                 (Some(name), Some(summary)) => format!("{name} | Arguments: {summary}"),
                 (Some(name), None) => name.to_string(),

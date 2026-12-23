@@ -19,6 +19,7 @@ pub enum CommandResult {
     ContinueWithTranscriptFocus,
     ProcessAsMessage(String),
     OpenModelPicker,
+    ResolveModelSelection { model_id: String },
     OpenProviderPicker,
     OpenThemePicker,
     OpenCharacterPicker,

@@ -799,8 +799,12 @@ fn populate_model_picker_filters_and_annotates_image_models() {
     assert_eq!(state.model_kinds.get("llama-3"), Some(&ModelKind::Chat));
     assert!(!state.model_kinds.contains_key("tts-model"));
     assert_eq!(
-        controller.known_model_kind("venice-sd35"),
+        controller.known_model_kind("venice", "venice-sd35"),
         Some(ModelKind::Image)
+    );
+    assert_eq!(
+        controller.known_model_kind("openrouter", "venice-sd35"),
+        None
     );
     let items = &controller.active().unwrap().state.items;
     assert_eq!(items.len(), 2);

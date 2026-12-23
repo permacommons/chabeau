@@ -284,8 +284,12 @@ providers. OpenAI image IDs are classified after parsing; OpenRouter model
 names, descriptions, and output modalities are read from its model response.
 Image entries are annotated with `[image]` plus model descriptions from
 `model_spec` or the provider's description field. The picker stores each
-model's kind alongside its items.
-Selecting an image model sets `SessionContext.model_kind = Image` and switches
+model's kind alongside its items, and caches discovered kinds per provider.
+Direct `/model <id>` selection uses that per-provider cache; when the kind is
+unknown on an image-capable provider, the command fetches provider model
+metadata before applying the selection so image models still enter image mode
+without opening the picker. Selecting an image model sets
+`SessionContext.model_kind = Image` and switches
 the input surface into image mode automatically; selecting a chat model switches
 back. Model kind is saved in `Config.default_model_kinds` for default models and
 in session snapshots, so startup, provider switching, saved sessions, and
@@ -352,12 +356,15 @@ decoded bytes via the shared image save helpers.
 
 Session persistence stores each saved chat as a directory:
 `sessions/<id>/session.json` plus `images/<hash>.<ext>` files. Messages in the
-JSON reference images by relative path and metadata; base64 is only used
-in-memory/transiently for transport and rendering. Saving writes image files
-atomically, deduplicates identical content, removes orphaned images, and drops
-any legacy flat session file after migration. Loading resolves image files back
-into in-memory attachments, keeping placeholder metadata if a file is missing;
-older flat text-only `<id>.json` sessions remain readable.
+JSON reference images by relative path and metadata. Serialized MCP tool
+results and tool-payload history also externalize base64 image `data`/`blob`
+fields to session-file markers instead of embedding them in `session.json`;
+base64 is only used in-memory/transiently for transport and rendering. Saving
+writes image files atomically, deduplicates identical content, removes orphaned
+images, and drops any legacy flat session file after migration. Loading resolves
+image files back into in-memory attachments and tool payloads, keeping
+placeholder metadata if a file is missing; older flat text-only `<id>.json`
+sessions remain readable.
 
 `UiState.inline_images_enabled` is initialized from terminal capability
 detection (`ui::image::detect_image_protocol`) and is forced off for

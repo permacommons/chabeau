@@ -152,6 +152,14 @@ pub enum PickerAction {
     ModelPickerLoadFailed {
         error: String,
     },
+    ModelSelectionLoaded {
+        model_id: String,
+        models_response: ModelsResponse,
+    },
+    ModelSelectionLoadFailed {
+        model_id: String,
+        error: String,
+    },
 }
 
 /// Actions for modal prompt flows (file and MCP argument prompts).
@@ -294,6 +302,7 @@ pub enum AppCommand {
     SpawnStream(StreamParams),
     GenerateImage(crate::core::image_generation::ImageGenerationParams),
     LoadModelPicker(ModelPickerRequest),
+    ResolveModelSelection(ModelPickerRequest, String),
     RunMcpTool(ToolCallRequest, u64),
     RunMcpPrompt(crate::core::app::session::McpPromptRequest),
     RunMcpSampling(Box<crate::core::app::session::McpSamplingRequest>),

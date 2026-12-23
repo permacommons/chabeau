@@ -311,6 +311,7 @@ pub struct PickerController {
     pub active_picker: Option<ActivePicker>,
     pub in_provider_model_transition: bool,
     pub provider_model_transition_state: Option<(ProviderSession, String, ModelKind)>,
+    pub known_model_provider: Option<String>,
     pub known_model_kinds: HashMap<String, ModelKind>,
     pub startup_requires_provider: bool,
     pub startup_requires_model: bool,
@@ -323,6 +324,7 @@ impl PickerController {
             active_picker: None,
             in_provider_model_transition: false,
             provider_model_transition_state: None,
+            known_model_provider: None,
             known_model_kinds: HashMap::new(),
             startup_requires_provider: false,
             startup_requires_model: false,
@@ -354,8 +356,27 @@ impl PickerController {
         self.active_picker = None;
     }
 
-    pub fn known_model_kind(&self, model_id: &str) -> Option<ModelKind> {
-        self.known_model_kinds.get(model_id).copied()
+    pub fn known_model_kind(&self, provider: &str, model_id: &str) -> Option<ModelKind> {
+        let provider_matches = self
+            .known_model_provider
+            .as_deref()
+            .is_some_and(|known| known.eq_ignore_ascii_case(provider));
+        provider_matches
+            .then(|| self.known_model_kinds.get(model_id).copied())
+            .flatten()
+    }
+
+    pub fn remember_model_kinds(
+        &mut self,
+        provider: &str,
+        models_response: &crate::api::ModelsResponse,
+    ) {
+        self.known_model_provider = Some(provider.to_lowercase());
+        self.known_model_kinds = models_response
+            .data
+            .iter()
+            .map(|model| (model.id.clone(), model.kind()))
+            .collect();
     }
 
     /// Start a picker for saved chat sessions.

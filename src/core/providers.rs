@@ -12,6 +12,7 @@ use crate::api::adapters::AdapterKind;
 use crate::core::config::data::Config;
 use crate::core::image_generation::ImageGenerationProtocol;
 use crate::core::keyring::{KeyringAccessError, SharedKeyringAccessError};
+use crate::utils::url::normalize_base_url;
 use std::error::Error;
 use std::fmt;
 
@@ -179,27 +180,39 @@ pub trait ProviderAuthSource {
 }
 
 pub fn resolve_env_session() -> Result<ProviderSession, ProviderResolutionError> {
+    resolve_env_session_with_config(&Config::default())
+}
+
+pub fn resolve_env_session_with_config(
+    config: &Config,
+) -> Result<ProviderSession, ProviderResolutionError> {
     let api_key = std::env::var("OPENAI_API_KEY")
         .map_err(|_| ProviderResolutionError::missing_authentication())?;
 
     let base_url =
         std::env::var("OPENAI_BASE_URL").unwrap_or_else(|_| DEFAULT_OPENAI_BASE_URL.to_string());
 
-    let (provider_id, provider_display_name) = if base_url == DEFAULT_OPENAI_BASE_URL {
-        ("openai".to_string(), "OpenAI".to_string())
-    } else {
-        (
-            "openai-compatible".to_string(),
-            "OpenAI-compatible".to_string(),
-        )
-    };
+    let (provider_id, provider_display_name) =
+        if normalize_base_url(&base_url) == DEFAULT_OPENAI_BASE_URL {
+            ("openai".to_string(), "OpenAI".to_string())
+        } else {
+            (
+                "openai-compatible".to_string(),
+                "OpenAI-compatible".to_string(),
+            )
+        };
 
+    let protocol = if provider_id == "openai" {
+        ProviderProtocol::from_config(config, "openai")
+    } else {
+        ProviderProtocol::default()
+    };
     Ok(ProviderSession {
         api_key,
         base_url,
         provider_id,
         provider_display_name,
-        protocol: ProviderProtocol::default(),
+        protocol,
     })
 }
 
@@ -234,20 +247,20 @@ pub fn resolve_session<S: ProviderAuthSource>(
                 ));
             }
             Err(err) => {
-                return handle_keyring_failure(err, Some(default_provider));
+                return handle_keyring_failure(err, Some(default_provider), config);
             }
         }
     }
 
     if !source.uses_keyring() {
-        return resolve_env_session().map_err(ResolveSessionError::Provider);
+        return resolve_env_session_with_config(config).map_err(ResolveSessionError::Provider);
     }
 
     if let Some((metadata, api_key)) = source.find_first_available_auth() {
         return Ok(build_session(metadata, api_key, String::new()));
     }
 
-    resolve_env_session().map_err(ResolveSessionError::Provider)
+    resolve_env_session_with_config(config).map_err(ResolveSessionError::Provider)
 }
 
 fn resolve_specific_provider<S: ProviderAuthSource>(
@@ -271,21 +284,23 @@ fn resolve_specific_provider<S: ProviderAuthSource>(
         Ok(None) => Err(ResolveSessionError::Provider(
             ProviderResolutionError::provider_not_configured(provider_name),
         )),
-        Err(err) => handle_keyring_failure(err, Some(provider_name)),
+        Err(err) => handle_keyring_failure(err, Some(provider_name), config),
     }
 }
 
 fn handle_keyring_failure(
     err: Box<dyn Error>,
     provider_name: Option<&str>,
+    config: &Config,
 ) -> Result<ProviderSession, ResolveSessionError> {
     match err.downcast::<KeyringAccessError>() {
         Ok(keyring_err) => handle_shared_keyring_failure(
             SharedKeyringAccessError::new(*keyring_err),
             provider_name,
+            config,
         ),
         Err(err) => match err.downcast::<SharedKeyringAccessError>() {
-            Ok(shared_err) => handle_shared_keyring_failure(*shared_err, provider_name),
+            Ok(shared_err) => handle_shared_keyring_failure(*shared_err, provider_name, config),
             Err(original_err) => Err(ResolveSessionError::Source(original_err)),
         },
     }
@@ -294,6 +309,7 @@ fn handle_keyring_failure(
 fn handle_shared_keyring_failure(
     keyring_err: SharedKeyringAccessError,
     provider_name: Option<&str>,
+    config: &Config,
 ) -> Result<ProviderSession, ResolveSessionError> {
     if keyring_err.is_recoverable() {
         let context = provider_name
@@ -303,7 +319,7 @@ fn handle_shared_keyring_failure(
             "⚠️  Unable to access stored credentials{context}: {}. Falling back to environment variables if available.",
             keyring_err
         );
-        resolve_env_session().map_err(ResolveSessionError::Provider)
+        resolve_env_session_with_config(config).map_err(ResolveSessionError::Provider)
     } else {
         Err(ResolveSessionError::Source(Box::new(keyring_err)))
     }
@@ -458,6 +474,28 @@ mod tests {
             assert_eq!(session.base_url, DEFAULT_OPENAI_BASE_URL);
             assert_eq!(session.provider_id, "openai");
             assert_eq!(session.provider_display_name, "OpenAI");
+        });
+    }
+
+    #[test]
+    fn env_session_uses_builtin_openai_image_protocol() {
+        with_test_config_env(|_| {
+            let mut env_guard = TestEnvVarGuard::new();
+            env_guard.set_var("OPENAI_API_KEY", "sk-env");
+            for base_url in [
+                DEFAULT_OPENAI_BASE_URL.to_string(),
+                format!("{DEFAULT_OPENAI_BASE_URL}/"),
+            ] {
+                env_guard.set_var("OPENAI_BASE_URL", base_url);
+
+                let session = resolve_env_session_with_config(&Config::default())
+                    .expect("env session should resolve");
+                assert_eq!(session.provider_id, "openai");
+                assert_eq!(
+                    session.protocol.image_protocol,
+                    Some(ImageGenerationProtocol::OpenAiImages)
+                );
+            }
         });
     }
 

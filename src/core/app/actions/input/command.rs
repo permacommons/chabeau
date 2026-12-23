@@ -55,6 +55,15 @@ fn handle_process_command(
                 None
             }
         },
+        CommandResult::ResolveModelSelection { model_id } => {
+            match app.prepare_model_picker_request() {
+                Ok(request) => Some(AppCommand::ResolveModelSelection(request, model_id)),
+                Err(err) => {
+                    set_status_message(app, format!("Model error: {}", err), ctx);
+                    None
+                }
+            }
+        }
         CommandResult::OpenProviderPicker => {
             app.open_provider_picker();
             None

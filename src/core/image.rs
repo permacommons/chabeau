@@ -5,6 +5,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::path::Path;
 
@@ -16,13 +17,31 @@ const MAX_IMAGES_PER_RESULT: usize = 32;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 /// An image attached to a transcript message.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageAttachment {
     pub mime_type: String,
     /// Base64-encoded image bytes.
     pub data: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alt: Option<String>,
+}
+
+impl Hash for ImageAttachment {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.mime_type.hash(state);
+        self.alt.hash(state);
+        self.data.len().hash(state);
+        const SAMPLE: usize = 64;
+        let bytes = self.data.as_bytes();
+        if bytes.len() <= SAMPLE * 3 {
+            bytes.hash(state);
+        } else {
+            let mid = bytes.len() / 2;
+            bytes[..SAMPLE].hash(state);
+            bytes[mid - SAMPLE / 2..mid + SAMPLE / 2].hash(state);
+            bytes[bytes.len() - SAMPLE..].hash(state);
+        }
+    }
 }
 
 impl ImageAttachment {

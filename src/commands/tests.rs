@@ -427,6 +427,9 @@ fn model_command_with_id_sets_model() {
 #[test]
 fn model_command_with_known_image_model_enters_image_mode() {
     let mut app = create_test_app();
+    app.session.provider_protocol.image_protocol =
+        Some(crate::core::image_generation::ImageGenerationProtocol::Venice);
+    app.picker.known_model_provider = Some("test".to_string());
     app.picker
         .known_model_kinds
         .insert("venice-sd35".to_string(), crate::api::ModelKind::Image);
@@ -439,6 +442,24 @@ fn model_command_with_known_image_model_enters_image_mode() {
         .status
         .as_deref()
         .is_some_and(|status| status.contains("image mode")));
+}
+
+#[test]
+fn model_command_resolves_unknown_kind_on_image_provider() {
+    let mut app = create_test_app();
+    app.session.provider_protocol.image_protocol =
+        Some(crate::core::image_generation::ImageGenerationProtocol::Venice);
+    app.picker.known_model_provider = Some("other-provider".to_string());
+    app.picker
+        .known_model_kinds
+        .insert("venice-sd35".to_string(), crate::api::ModelKind::Image);
+    let original_model = app.session.model.clone();
+    let res = process_input(&mut app, "/model venice-sd35");
+    assert!(matches!(
+        res,
+        CommandResult::ResolveModelSelection { model_id } if model_id == "venice-sd35"
+    ));
+    assert_eq!(app.session.model, original_model);
 }
 
 #[test]

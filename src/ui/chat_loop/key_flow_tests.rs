@@ -150,6 +150,7 @@ fn command_name(cmd: &AppCommand) -> &'static str {
         AppCommand::SpawnStream(_) => "SpawnStream",
         AppCommand::GenerateImage(_) => "GenerateImage",
         AppCommand::LoadModelPicker(_) => "LoadModelPicker",
+        AppCommand::ResolveModelSelection(..) => "ResolveModelSelection",
         AppCommand::RunMcpTool(..) => "RunMcpTool",
         AppCommand::RunMcpPrompt(_) => "RunMcpPrompt",
         AppCommand::RunMcpSampling(_) => "RunMcpSampling",

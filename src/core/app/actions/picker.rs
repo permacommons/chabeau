@@ -104,6 +104,20 @@ pub(super) fn handle_picker_action(
             input::set_status_message(app, format!("Model picker error: {}", error), ctx);
             None
         }
+        PickerAction::ModelSelectionLoaded {
+            model_id,
+            models_response,
+        } => {
+            handle_model_selection_loaded(app, &model_id, &models_response, ctx);
+            None
+        }
+        PickerAction::ModelSelectionLoadFailed { model_id, error } => {
+            let ctx = effective_action_context(app, ctx);
+            app.ui
+                .end_activity(crate::core::app::ActivityKind::ModelRequest);
+            input::set_status_message(app, format!("Model error for {}: {}", model_id, error), ctx);
+            None
+        }
     }
 }
 
@@ -714,6 +728,45 @@ fn picker_status_suffix(is_persistent: bool) -> &'static str {
     }
 }
 
+fn effective_action_context(app: &App, ctx: AppActionContext) -> AppActionContext {
+    if ctx.term_width > 0 && ctx.term_height > 0 {
+        return ctx;
+    }
+    let size = app.ui.last_term_size;
+    AppActionContext {
+        term_width: size.width,
+        term_height: size.height,
+    }
+}
+
+fn handle_model_selection_loaded(
+    app: &mut App,
+    model_id: &str,
+    models_response: &crate::api::ModelsResponse,
+    ctx: AppActionContext,
+) {
+    let ctx = effective_action_context(app, ctx);
+    app.ui
+        .end_activity(crate::core::app::ActivityKind::ModelRequest);
+    app.picker
+        .remember_model_kinds(&app.session.provider_name, models_response);
+    let model_kind = app
+        .picker
+        .known_model_kind(&app.session.provider_name, model_id)
+        .unwrap_or_default();
+    app.cancel_image_generation_if_active(ctx);
+    {
+        let mut controller = app.provider_controller();
+        controller.apply_model_selection(model_id, model_kind);
+    }
+    let mode_suffix = if model_kind.is_image() {
+        " (image mode)"
+    } else {
+        ""
+    };
+    input::set_status_message(app, format!("Model set: {}{}", model_id, mode_suffix), ctx);
+}
+
 fn selected_picker_id(app: &App) -> Option<String> {
     app.picker_state()
         .and_then(|state| state.selected_id().map(|id| id.to_string()))
@@ -1185,6 +1238,39 @@ mod tests {
             .expect("preset active");
         assert_eq!(active.id, "summary");
     }
+    #[test]
+    fn model_selection_loaded_applies_discovered_model_kind() {
+        use crate::core::app::ActivityKind;
+
+        let mut app = create_test_app();
+        app.session.provider_protocol.image_protocol =
+            Some(crate::core::image_generation::ImageGenerationProtocol::Venice);
+        app.ui.begin_activity(ActivityKind::ModelRequest);
+        let models_response =
+            serde_json::from_str(r#"{"data":[{"id":"venice-sd35","type":"image"}]}"#)
+                .expect("models");
+        handle_picker_action(
+            &mut app,
+            PickerAction::ModelSelectionLoaded {
+                model_id: "venice-sd35".into(),
+                models_response,
+            },
+            default_ctx(),
+        );
+        assert_eq!(app.session.model, "venice-sd35");
+        assert_eq!(app.session.model_kind, ModelKind::Image);
+        assert_eq!(app.ui.activity_kind(), None);
+        assert_eq!(
+            app.picker.known_model_kind("test", "venice-sd35"),
+            Some(ModelKind::Image)
+        );
+        assert!(app
+            .ui
+            .status
+            .as_deref()
+            .is_some_and(|status| status.contains("image mode")));
+    }
+
     #[test]
     fn model_picker_selection_switches_image_mode_and_back() {
         let mut app = create_test_app();

@@ -32,6 +32,7 @@ impl PickerController {
             .iter()
             .map(|model| (model.id.clone(), model.kind()))
             .collect();
+        self.known_model_provider = Some(session_context.provider_name.to_lowercase());
         self.known_model_kinds = model_kinds.clone();
 
         let has_dates = models.iter().any(|m| {

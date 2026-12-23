@@ -44,7 +44,7 @@ use super::executors::mcp_tools::{
     spawn_mcp_prompt_call, spawn_mcp_refresh, spawn_mcp_sampling_call, spawn_mcp_server_error,
     spawn_mcp_tool_call,
 };
-use super::executors::model_loader::spawn_model_picker_loader;
+use super::executors::model_loader::{spawn_model_picker_loader, spawn_model_selection_loader};
 use super::executors::ExecutorContext;
 use super::keybindings::{
     build_mode_aware_registry, KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult,
@@ -536,6 +536,9 @@ async fn drain_action_queue(
             }
             AppCommand::LoadModelPicker(request) => {
                 spawn_model_picker_loader(dispatcher.clone(), request);
+            }
+            AppCommand::ResolveModelSelection(request, model_id) => {
+                spawn_model_selection_loader(dispatcher.clone(), request, model_id);
             }
             AppCommand::RunMcpTool(request, stream_id) => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;

@@ -1,4 +1,5 @@
 use super::{required_arg, usage_status};
+use crate::api::ModelKind;
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
 use crate::core::app::{App, AppActionContext};
@@ -42,17 +43,25 @@ pub(crate) fn handle_model(app: &mut App, invocation: CommandInvocation<'_>) -> 
         term_width: term_size.width,
         term_height: term_size.height,
     });
-    let model_kind = app
+    let known_model_kind = app
         .picker
-        .known_model_kind(model_id)
+        .known_model_kind(&app.session.provider_name, model_id)
         .or_else(|| {
             let provider = &app.session.provider_name;
             app.config
                 .get_default_model(provider)
                 .filter(|default_model| default_model.eq_ignore_ascii_case(model_id))
                 .map(|_| app.config.get_default_model_kind(provider))
-        })
-        .unwrap_or_default();
+        });
+    let model_kind = match known_model_kind {
+        Some(kind) => kind,
+        None if app.session.provider_protocol.image_protocol.is_some() => {
+            return CommandResult::ResolveModelSelection {
+                model_id: model_id.to_string(),
+            };
+        }
+        None => ModelKind::Chat,
+    };
     {
         let mut controller = app.provider_controller();
         controller.apply_model_selection(model_id, model_kind);

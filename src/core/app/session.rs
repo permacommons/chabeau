@@ -23,7 +23,7 @@ use crate::core::config::data::Config;
 #[cfg(test)]
 use crate::core::config::data::{DEFAULT_REFINE_INSTRUCTIONS, DEFAULT_REFINE_PREFIX};
 use crate::core::providers::{
-    resolve_env_session, resolve_session, ProviderProtocol, ProviderResolutionError,
+    resolve_env_session_with_config, resolve_session, ProviderProtocol, ProviderResolutionError,
     ProviderSession, ResolveSessionError,
 };
 use crate::ui::appearance::{detect_preferred_appearance, Appearance};
@@ -622,7 +622,8 @@ pub(crate) async fn prepare_with_auth(
     let session = if let Some(session) = pre_resolved_session {
         session
     } else if env_only {
-        resolve_env_session().map_err(|err| Box::new(err) as Box<dyn std::error::Error>)?
+        resolve_env_session_with_config(config)
+            .map_err(|err| Box::new(err) as Box<dyn std::error::Error>)?
     } else {
         let auth_manager = AuthManager::from_config(config.clone(), true);
         match resolve_session(&auth_manager, config, provider.as_deref()) {

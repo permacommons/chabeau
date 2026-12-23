@@ -8,13 +8,11 @@ use crate::core::app::picker::PickerMode;
 use crate::core::app::ui_state::EditSelectTarget;
 use crate::core::app::App;
 use crate::core::message::{Message, TranscriptRole};
-use crate::ui::osc_backend::OscBackend;
 use crate::ui::picker::PickerItem;
 use crate::utils::test_utils::create_test_app;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::Rect;
-use ratatui::{Terminal, TerminalOptions, Viewport};
+use ratatui::Terminal;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::Mutex;
@@ -43,7 +41,7 @@ impl KeyFlow {
         let (stream_service, _stream_rx) = ChatStreamService::new();
         Self {
             app: AppHandle::new(Arc::new(Mutex::new(app))),
-            registry: build_mode_aware_registry(Arc::new(stream_service), offline_terminal()),
+            registry: build_mode_aware_registry(Arc::new(stream_service)),
             dispatcher: AppActionDispatcher::new(tx),
             action_rx,
             commands: Vec::new(),
@@ -145,18 +143,6 @@ impl KeyFlow {
             .collect::<Vec<_>>()
             .join("\n")
     }
-}
-
-/// The registry needs a stdout terminal for the external-editor handler.
-/// A fixed viewport avoids querying a real TTY, and these tests never draw
-/// to it.
-fn offline_terminal() -> SharedTerminal {
-    let options = TerminalOptions {
-        viewport: Viewport::Fixed(Rect::new(0, 0, TERM_WIDTH, TERM_HEIGHT)),
-    };
-    let terminal = Terminal::with_options(OscBackend::new(std::io::stdout()), options)
-        .expect("fixed-viewport terminal");
-    Arc::new(Mutex::new(terminal))
 }
 
 fn command_name(cmd: &AppCommand) -> &'static str {
@@ -511,4 +497,16 @@ async fn typing_in_file_prompt_refocuses_input() {
     assert!(outcome.request_redraw);
     assert_eq!(flow.input().await, "dumpz");
     assert!(flow.read(|app| app.ui.is_input_focused()).await);
+}
+
+#[tokio::test]
+async fn ctrl_t_requests_editor_handoff_without_launching_it() {
+    let mut flow = KeyFlow::with_default_app();
+
+    let outcome = flow
+        .press_with(KeyCode::Char('t'), KeyModifiers::CONTROL)
+        .await;
+
+    assert!(outcome.launch_external_editor);
+    assert!(!outcome.exit_requested);
 }

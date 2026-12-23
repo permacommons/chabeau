@@ -20,6 +20,8 @@ pub enum KeyResult {
     Continue,
     /// Key was handled and should exit the loop
     Exit,
+    /// Key requested an external-editor terminal handoff
+    LaunchExternalEditor,
     /// Key was handled (generic)
     Handled,
     /// Key was not handled by this handler

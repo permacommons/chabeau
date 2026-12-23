@@ -1,9 +1,7 @@
 use std::error::Error;
-use std::io;
 use std::time::Instant;
 
 use ratatui::crossterm::event::{self, KeyCode};
-use ratatui::Terminal;
 
 use crate::core::app::ui_state::{EditSelectTarget, FilePromptKind};
 use crate::core::app::{
@@ -11,8 +9,7 @@ use crate::core::app::{
     InputAction, McpPromptAction, PickerAction, StatusAction, StreamingAction,
 };
 use crate::core::chat_stream::ChatStreamService;
-use crate::ui::osc_backend::OscBackend;
-use crate::utils::editor::{launch_external_editor, ExternalEditorOutcome};
+use crate::utils::editor::ExternalEditorOutcome;
 
 use super::keybindings::{
     scroll_block_into_view, wrap_next_index, wrap_previous_index, KeyLoopAction,
@@ -516,26 +513,11 @@ pub async fn handle_picker_key_event(
     }
 }
 
-pub async fn handle_external_editor_shortcut(
+pub fn dispatch_external_editor_outcome(
     dispatcher: &AppActionDispatcher,
-    app: &AppHandle,
-    terminal: &mut Terminal<OscBackend<io::Stdout>>,
-    term_width: u16,
-    term_height: u16,
-) -> Result<Option<KeyLoopAction>, String> {
-    let initial_text = app.read(|app| app.ui.get_input_text().to_string()).await;
-
-    let outcome = match launch_external_editor(&initial_text).await {
-        Ok(outcome) => outcome,
-        Err(e) => ExternalEditorOutcome {
-            message: None,
-            status: Some(format!("Editor error: {}", e)),
-            clear_input: false,
-        },
-    };
-
-    terminal.clear().map_err(|e| e.to_string())?;
-
+    outcome: ExternalEditorOutcome,
+    term_size: ratatui::prelude::Size,
+) {
     let mut input_actions: Vec<InputAction> = Vec::new();
     if let Some(status) = outcome.status {
         input_actions.push(InputAction::Status(StatusAction::SetStatus {
@@ -547,8 +529,8 @@ pub async fn handle_external_editor_shortcut(
     }
 
     let ctx = AppActionContext {
-        term_width,
-        term_height,
+        term_width: term_size.width,
+        term_height: term_size.height,
     };
 
     if !input_actions.is_empty() {
@@ -563,8 +545,6 @@ pub async fn handle_external_editor_shortcut(
             ctx,
         );
     }
-
-    Ok(Some(KeyLoopAction::Continue))
 }
 
 pub async fn process_input_submission(

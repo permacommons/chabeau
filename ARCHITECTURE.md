@@ -130,7 +130,8 @@ Supporting modules:
 
 - `src/ui/chat_loop/keybindings/` – mode-aware key routing.
 - `src/ui/chat_loop/modes.rs` – mode definitions.
-- `src/ui/chat_loop/lifecycle.rs` – terminal setup/restore and cursor styling.
+- `src/ui/chat_loop/lifecycle.rs` – transactional terminal setup, RAII cleanup,
+  best-effort restoration, and cursor styling.
 - `src/ui/chat_loop/executors/` – background task spawners for model loading,
   MCP init, tool/prompt execution, and sampling callbacks.
 

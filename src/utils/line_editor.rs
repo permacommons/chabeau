@@ -99,11 +99,36 @@ impl fmt::Display for LineEditorError {
 
 impl std::error::Error for LineEditorError {}
 
+struct PromptTerminalGuard {
+    active: bool,
+}
+
+impl PromptTerminalGuard {
+    fn new() -> Self {
+        Self { active: true }
+    }
+
+    fn disarm(mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for PromptTerminalGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = disable_raw_mode();
+            let _ = execute!(io::stdout(), event::DisableBracketedPaste);
+            self.active = false;
+        }
+    }
+}
+
 pub fn prompt_line_editor(
     prompt: &str,
     options: &LineEditorOptions,
 ) -> Result<String, LineEditorError> {
     enable_raw_mode().map_err(|err| LineEditorError::new(err.to_string()))?;
+    let terminal_guard = PromptTerminalGuard::new();
     let mut stdout = io::stdout();
     execute!(stdout, event::EnableBracketedPaste)
         .map_err(|err| LineEditorError::new(err.to_string()))?;
@@ -158,6 +183,7 @@ pub fn prompt_line_editor(
         disable_raw_mode().map_err(|err| LineEditorError::new(err.to_string()));
     let disable_paste_result = execute!(stdout, event::DisableBracketedPaste)
         .map_err(|err| LineEditorError::new(err.to_string()));
+    terminal_guard.disarm();
     println!();
 
     let mut final_result = result;

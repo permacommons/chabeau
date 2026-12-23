@@ -616,7 +616,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     );
 
     let initial_cursor_color = app.read(|app| app.ui.theme.input_cursor_color).await;
-    let terminal = setup_terminal(initial_cursor_color)?;
+    let (terminal, terminal_session_guard) = setup_terminal(initial_cursor_color)?;
     let mut active_cursor_color = initial_cursor_color;
 
     let (stream_service, mut rx) = ChatStreamService::new();
@@ -777,6 +777,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     event_reader_handle.abort();
 
     restore_terminal(&terminal).await?;
+    terminal_session_guard.disarm();
 
     let (should_print, last_term_size) = app
         .read(|app| (app.ui.print_transcript_on_exit, app.ui.last_term_size))

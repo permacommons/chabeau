@@ -25,6 +25,7 @@
 //! by `actions` reducers rather than this module.
 
 use crate::core::config::data::Config;
+use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig, WrappedCursorLayout};
 use crate::ui::span::SpanKind;
@@ -50,6 +51,9 @@ pub enum ActivityKind {
 
     /// Executing MCP operations such as tool calls and sampling.
     McpOperation,
+
+    /// Generating an image from the selected image model.
+    ImageGeneration,
 }
 
 /// Type of file operation prompt being displayed.
@@ -60,6 +64,9 @@ pub enum FilePromptKind {
 
     /// Saving a specific code block to a file.
     SaveCodeBlock,
+
+    /// Saving one or more image attachments to disk.
+    SaveImage,
 }
 
 /// Payload for file-path prompts used by save and dump flows.
@@ -67,6 +74,7 @@ pub enum FilePromptKind {
 pub struct FilePrompt {
     pub kind: FilePromptKind,
     pub content: Option<String>,
+    pub images: Vec<ImageAttachment>,
 }
 
 /// Tool permission prompt metadata.
@@ -199,6 +207,7 @@ pub struct UiState {
     pub current_theme_id: Option<String>,
     pub markdown_enabled: bool,
     pub syntax_enabled: bool,
+    pub(crate) inline_images_enabled: bool,
     pub(crate) prewrap_cache: Option<PrewrapCache>,
     pub status: Option<String>,
     pub status_set_at: Option<Instant>,
@@ -538,10 +547,21 @@ impl UiState {
         self.focus_transcript();
     }
 
+    /// Marks the start of an image-generation request.
+    pub fn begin_image_generation(&mut self) {
+        self.is_streaming = true;
+        self.stream_interrupted = false;
+        self.begin_activity(ActivityKind::ImageGeneration);
+        self.focus_transcript();
+    }
+
     /// Marks the end of assistant streaming and clears streaming activity state.
     pub fn end_streaming(&mut self) {
         self.is_streaming = false;
-        if matches!(self.activity_indicator, Some(ActivityKind::ChatStream)) {
+        if matches!(
+            self.activity_indicator,
+            Some(ActivityKind::ChatStream | ActivityKind::ImageGeneration)
+        ) {
             self.activity_indicator = None;
         }
     }
@@ -571,6 +591,7 @@ impl UiState {
             current_theme_id,
             markdown_enabled,
             syntax_enabled,
+            inline_images_enabled: crate::ui::image::supports_kitty_graphics(),
             prewrap_cache: None,
             status: None,
             status_set_at: None,
@@ -1062,6 +1083,7 @@ impl UiState {
         self.set_mode(UiMode::FilePrompt(FilePrompt {
             kind: FilePromptKind::Dump,
             content: None,
+            images: Vec::new(),
         }));
         self.set_input_text(filename);
     }
@@ -1071,6 +1093,17 @@ impl UiState {
         self.set_mode(UiMode::FilePrompt(FilePrompt {
             kind: FilePromptKind::SaveCodeBlock,
             content: Some(content),
+            images: Vec::new(),
+        }));
+        self.set_input_text(filename);
+    }
+
+    pub fn start_file_prompt_save_image(&mut self, filename: String, images: Vec<ImageAttachment>) {
+        self.focus_input();
+        self.set_mode(UiMode::FilePrompt(FilePrompt {
+            kind: FilePromptKind::SaveImage,
+            content: None,
+            images,
         }));
         self.set_input_text(filename);
     }
@@ -1192,6 +1225,7 @@ impl UiState {
             syntax_enabled: syntax,
             table_overflow_policy: crate::ui::layout::TableOverflowPolicy::WrapCells,
             user_display_name: Some(self.user_display_name.clone()),
+            inline_images: self.inline_images_enabled,
         };
 
         if can_reuse {
@@ -1247,6 +1281,13 @@ impl UiState {
 
     pub fn invalidate_prewrap_cache(&mut self) {
         self.prewrap_cache = None;
+    }
+
+    pub fn set_inline_images_enabled(&mut self, enabled: bool) {
+        if self.inline_images_enabled != enabled {
+            self.inline_images_enabled = enabled;
+            self.invalidate_prewrap_cache();
+        }
     }
 
     pub fn update_user_display_name(&mut self, display_name: String) {
@@ -1363,6 +1404,55 @@ mod tests {
         ui.clear_input();
         assert!(!ui.is_editing_assistant_message());
     }
+
+    #[test]
+    fn prewrap_cache_splice_offsets_inline_image_placement_ids() {
+        use crate::core::message::{Message, TranscriptRole};
+        use crate::utils::test_utils::test_png_attachment;
+
+        let mut ui = UiState::new_basic(Theme::dark_default(), true, true, None);
+        ui.set_inline_images_enabled(true);
+        ui.messages.push_back(
+            Message::new(TranscriptRole::Assistant, "first")
+                .with_images(vec![test_png_attachment(64, 32)]),
+        );
+        ui.messages
+            .push_back(Message::new(TranscriptRole::Assistant, "second"));
+
+        let metadata = ui.get_prewrapped_span_metadata_cached(80);
+        let mut ids: Vec<u32> = metadata
+            .iter()
+            .flatten()
+            .filter_map(|kind| kind.image_meta())
+            .map(|meta| meta.placement_id())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids, vec![1]);
+
+        ui.messages
+            .back_mut()
+            .expect("last message")
+            .images
+            .push(test_png_attachment(32, 16));
+        let metadata = ui.get_prewrapped_span_metadata_cached(80);
+        let mut ids: Vec<u32> = metadata
+            .iter()
+            .flatten()
+            .filter_map(|kind| kind.image_meta())
+            .map(|meta| meta.placement_id())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids, vec![1, 2]);
+
+        ui.set_inline_images_enabled(false);
+        let metadata = ui.get_prewrapped_span_metadata_cached(80);
+        assert!(metadata
+            .iter()
+            .flatten()
+            .all(|kind| kind.image_meta().is_none()));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1421,6 +1511,22 @@ fn splice_last_message_layout(
         }
     }
 
+    let max_existing_image_placement = cache.span_metadata[..start]
+        .iter()
+        .flatten()
+        .filter_map(|kind| kind.image_meta())
+        .map(|meta| meta.placement_id())
+        .max();
+    if let Some(offset) = max_existing_image_placement {
+        for line_meta in &mut new_message_metadata {
+            for kind in line_meta {
+                if let SpanKind::Image(ref mut meta) = kind {
+                    *meta = meta.with_placement_id(meta.placement_id().saturating_add(offset));
+                }
+            }
+        }
+    }
+
     let mut new_meta: Vec<Vec<SpanKind>> = Vec::with_capacity(start + new_message_metadata.len());
     new_meta.extend_from_slice(&cache.span_metadata[..start]);
     new_meta.extend_from_slice(&new_message_metadata);
@@ -1439,6 +1545,7 @@ fn hash_last_message(messages: &VecDeque<Message>) -> u64 {
     if let Some(m) = messages.back() {
         m.role.hash(&mut h);
         m.content.hash(&mut h);
+        m.images.hash(&mut h);
     }
     h.finish()
 }

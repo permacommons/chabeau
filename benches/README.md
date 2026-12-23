@@ -1,9 +1,10 @@
 # Benchmarks (Criterion 0.7)
 
-This repository ships two benches:
+This repository ships three benches:
 
-- `render_cache` validates the cached prewrapped rendering path.
+- `render_cache` validates the cached prewrapped rendering path, including inline image layout, cached redraw, and streaming updates.
 - `syntax_highlight` measures loading syntect's bundled syntaxes and highlighting code blocks, including a long block that approximates re-highlighting a large fence while a response streams.
+- `api_adapters` measures provider SSE framing and stream-event decoding.
 
 Run one with `cargo bench --features bench --bench syntax_highlight`. Use this scaffold to add your own when validating performance-sensitive changes.
 

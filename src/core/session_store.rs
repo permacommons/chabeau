@@ -1,25 +1,30 @@
 //! Session persistence — save and restore conversation state.
 //!
-//! Sessions are stored as JSON files under the XDG data directory
-//! (`~/.local/share/chabeau/sessions/` on Linux). Each session captures the
-//! full conversation transcript, tool results, and session context (provider,
-//! model, character, persona, preset) so the user can resume later.
+//! Sessions are stored as directories under the XDG data directory
+//! (`~/.local/share/chabeau/sessions/<id>/session.json` plus `images/` on
+//! Linux). Each session captures the full conversation transcript, tool
+//! results, and session context (provider, model, character, persona, preset)
+//! so the user can resume later; image attachments are stored as sibling files
+//! instead of base64 in the JSON.
 //!
 //! No authentication material (API keys) is stored in session files.
 
-use crate::api::ChatMessage;
+use crate::api::{ChatMessage, ModelKind};
 use crate::character::card::CharacterCard;
 use crate::core::app::session::{
     McpInitState, ToolPayloadHistoryEntry, ToolPipelineState, ToolResultStatus,
 };
 use crate::core::config::data::{Persona, Preset};
-use crate::core::message::Message;
+use crate::core::image::{content_hash, decode_image_bytes, extension_for_mime, ImageAttachment};
+use crate::core::message::{Message, TranscriptRole};
 use crate::core::providers::ProviderProtocol;
+use base64::Engine as _;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Errors that can occur during session save/load operations.
 #[derive(Debug)]
@@ -147,14 +152,14 @@ pub struct SessionSummary {
 
 /// Full session snapshot — enough to reconstruct an App's conversation state.
 /// Stores full character/persona/preset data so sessions survive config changes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct SessionSnapshot {
     pub id: String,
     pub name: String,
     pub provider: String,
     pub model: String,
+    pub model_kind: ModelKind,
     pub base_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_protocol: Option<ProviderProtocol>,
     pub character: Option<CharacterCard>,
     pub persona: Option<Persona>,
@@ -169,6 +174,128 @@ pub struct SessionSnapshot {
     pub syntax_enabled: bool,
     pub created_at: chrono::DateTime<Utc>,
     pub modified_at: chrono::DateTime<Utc>,
+}
+
+/// On-disk representation of a session. Image attachments are referenced by
+/// relative path inside the session bundle rather than embedded as base64.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredSession {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub model_kind: ModelKind,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_protocol: Option<ProviderProtocol>,
+    pub character: Option<CharacterCard>,
+    pub persona: Option<Persona>,
+    pub preset: Option<Preset>,
+    pub messages: Vec<StoredMessage>,
+    pub tool_results: Vec<ChatMessage>,
+    pub tool_payloads: Vec<ToolPayload>,
+    pub mcp_init_complete: bool,
+    pub refine_instructions: String,
+    pub refine_prefix: String,
+    pub markdown_enabled: bool,
+    pub syntax_enabled: bool,
+    pub created_at: chrono::DateTime<Utc>,
+    pub modified_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredMessage {
+    pub role: TranscriptRole,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<StoredImageRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredImageRef {
+    #[serde(default)]
+    pub file: String,
+    pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+}
+
+impl StoredSession {
+    fn summary(&self) -> SessionSummary {
+        SessionSummary {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            character: self.character.as_ref().map(|c| c.data.name.clone()),
+            persona: self.persona.as_ref().map(|p| p.display_name.clone()),
+            preset: self.preset.as_ref().map(|p| p.id.clone()),
+            message_count: self.messages.len(),
+            modified_at: self.modified_at,
+        }
+    }
+
+    fn into_snapshot(self, bundle_dir: &Path) -> SessionSnapshot {
+        SessionSnapshot {
+            id: self.id,
+            name: self.name,
+            provider: self.provider,
+            model: self.model,
+            model_kind: self.model_kind,
+            base_url: self.base_url,
+            provider_protocol: self.provider_protocol,
+            character: self.character,
+            persona: self.persona,
+            preset: self.preset,
+            messages: self
+                .messages
+                .into_iter()
+                .map(|message| message.into_message(bundle_dir))
+                .collect(),
+            tool_results: self.tool_results,
+            tool_payloads: self.tool_payloads,
+            mcp_init_complete: self.mcp_init_complete,
+            refine_instructions: self.refine_instructions,
+            refine_prefix: self.refine_prefix,
+            markdown_enabled: self.markdown_enabled,
+            syntax_enabled: self.syntax_enabled,
+            created_at: self.created_at,
+            modified_at: self.modified_at,
+        }
+    }
+}
+
+impl StoredMessage {
+    fn into_message(self, bundle_dir: &Path) -> Message {
+        let images = self
+            .images
+            .into_iter()
+            .filter_map(|image| image.into_attachment(bundle_dir))
+            .collect();
+        Message {
+            role: self.role,
+            content: self.content,
+            images,
+        }
+    }
+}
+
+impl StoredImageRef {
+    fn into_attachment(self, bundle_dir: &Path) -> Option<ImageAttachment> {
+        if self.file.trim().is_empty() {
+            return None;
+        }
+        let path = resolve_session_image_path(bundle_dir, &self.file)?;
+        let data = fs::read(path)
+            .map(|bytes| base64::prelude::BASE64_STANDARD.encode(bytes))
+            .unwrap_or_default();
+        Some(ImageAttachment {
+            mime_type: self.mime_type,
+            data,
+            alt: self.alt,
+        })
+    }
 }
 
 /// Serializable wrapper for ToolPayloadHistoryEntry.
@@ -375,8 +502,14 @@ fn session_dir() -> Result<PathBuf, SessionError> {
     Ok(base)
 }
 
-/// Returns the full path for a session file given its ID.
-fn session_path(id: &str) -> Result<PathBuf, SessionError> {
+/// Returns the directory for a session bundle given its ID.
+fn session_bundle_dir(id: &str) -> Result<PathBuf, SessionError> {
+    validate_session_id(id)?;
+    Ok(session_dir()?.join(id))
+}
+
+/// Returns the legacy flat JSON path for a session ID.
+fn legacy_session_path(id: &str) -> Result<PathBuf, SessionError> {
     validate_session_id(id)?;
     Ok(session_dir()?.join(format!("{}.json", id)))
 }
@@ -400,20 +533,157 @@ fn validate_session_id(id: &str) -> Result<(), SessionError> {
     }
 }
 
+fn image_relative_path(bytes: &[u8], mime_type: &str) -> String {
+    format!(
+        "images/{:016x}.{}",
+        content_hash(bytes),
+        extension_for_mime(mime_type)
+    )
+}
+
+fn resolve_session_image_path(bundle_dir: &Path, relative: &str) -> Option<PathBuf> {
+    let path = Path::new(relative);
+    let mut components = path.components();
+    let Some(Component::Normal(first)) = components.next() else {
+        return None;
+    };
+    let Some(Component::Normal(name)) = components.next() else {
+        return None;
+    };
+    if first != "images" || name.is_empty() || components.next().is_some() {
+        return None;
+    }
+    Some(bundle_dir.join("images").join(name))
+}
+
+fn write_session_images(
+    bundle_dir: &Path,
+    messages: &[Message],
+) -> Result<(Vec<StoredMessage>, HashSet<String>), SessionError> {
+    let images_dir = bundle_dir.join("images");
+    let mut referenced = HashSet::new();
+    let mut stored_messages = Vec::with_capacity(messages.len());
+
+    for message in messages {
+        let mut refs = Vec::with_capacity(message.images.len());
+        for attachment in &message.images {
+            let Ok(bytes) = decode_image_bytes(attachment) else {
+                continue;
+            };
+            let relative = image_relative_path(&bytes, &attachment.mime_type);
+            if !referenced.contains(&relative) {
+                fs::create_dir_all(&images_dir).map_err(|source| SessionError::CreateDir {
+                    path: images_dir.clone(),
+                    source,
+                })?;
+                let file_name = relative
+                    .strip_prefix("images/")
+                    .unwrap_or(relative.as_str());
+                let path = images_dir.join(file_name);
+                let mut temp = tempfile::NamedTempFile::new_in(&images_dir).map_err(|source| {
+                    SessionError::Write {
+                        path: path.clone(),
+                        source,
+                    }
+                })?;
+                temp.write_all(&bytes)
+                    .map_err(|source| SessionError::Write {
+                        path: path.clone(),
+                        source,
+                    })?;
+                temp.as_file()
+                    .sync_all()
+                    .map_err(|source| SessionError::Write {
+                        path: path.clone(),
+                        source,
+                    })?;
+                temp.persist(&path).map_err(|source| SessionError::Write {
+                    path: path.clone(),
+                    source: std::io::Error::other(source),
+                })?;
+                referenced.insert(relative.clone());
+            }
+            refs.push(StoredImageRef {
+                file: relative,
+                mime_type: attachment.mime_type.clone(),
+                alt: attachment.alt.clone(),
+            });
+        }
+        stored_messages.push(StoredMessage {
+            role: message.role,
+            content: message.content.clone(),
+            images: refs,
+        });
+    }
+
+    Ok((stored_messages, referenced))
+}
+
+fn cleanup_orphan_images(bundle_dir: &Path, referenced: &HashSet<String>) {
+    let images_dir = bundle_dir.join("images");
+    let Ok(entries) = fs::read_dir(&images_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let relative = format!("images/{name}");
+        if !referenced.contains(&relative) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    if referenced.is_empty() {
+        let _ = fs::remove_dir(&images_dir);
+    }
+}
+
+fn write_stored_session(path: &Path, stored: &StoredSession) -> Result<(), SessionError> {
+    let contents = serde_json::to_string_pretty(stored).map_err(|source| SessionError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let mut temp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|source| SessionError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    temp.write_all(contents.as_bytes())
+        .map_err(|source| SessionError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|source| SessionError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    temp.persist(path).map_err(|source| SessionError::Write {
+        path: path.to_path_buf(),
+        source: std::io::Error::other(source),
+    })?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Create a new session snapshot from the current App state.
+/// Create or update a session directory from the current App state.
 ///
 /// Captures the conversation transcript, tool results, and session context
 /// (provider, model, character, persona, preset). API keys are not included.
+/// Image attachments are written as sibling files under `images/` and referenced
+/// by relative path in `session.json`.
 #[allow(clippy::too_many_arguments)]
 pub fn save_session(
     session_id: &str,
     name: &str,
     provider: &str,
     model: &str,
+    model_kind: ModelKind,
     base_url: &str,
     provider_protocol: Option<&ProviderProtocol>,
     character: Option<CharacterCard>,
@@ -429,17 +699,24 @@ pub fn save_session(
     syntax_enabled: bool,
 ) -> Result<(), SessionError> {
     let now = Utc::now();
-    let snapshot = SessionSnapshot {
+    let bundle_dir = session_bundle_dir(session_id)?;
+    fs::create_dir_all(&bundle_dir).map_err(|source| SessionError::CreateDir {
+        path: bundle_dir.clone(),
+        source,
+    })?;
+    let (stored_messages, referenced_images) = write_session_images(&bundle_dir, messages)?;
+    let stored = StoredSession {
         id: session_id.to_string(),
         name: name.to_string(),
         provider: provider.to_string(),
         model: model.to_string(),
+        model_kind,
         base_url: base_url.to_string(),
         provider_protocol: provider_protocol.cloned(),
         character,
         persona,
         preset,
-        messages: messages.to_vec(),
+        messages: stored_messages,
         tool_results: tool_results.to_vec(),
         tool_payloads: tool_payloads.iter().map(ToolPayload::from).collect(),
         mcp_init_complete: mcp_init.complete,
@@ -451,52 +728,39 @@ pub fn save_session(
         modified_at: now,
     };
 
-    let path = session_path(&snapshot.id)?;
-    let contents =
-        serde_json::to_string_pretty(&snapshot).map_err(|source| SessionError::Parse {
-            path: path.clone(),
-            source,
-        })?;
+    let json_path = bundle_dir.join("session.json");
+    write_stored_session(&json_path, &stored)?;
+    cleanup_orphan_images(&bundle_dir, &referenced_images);
 
-    // Write atomically via temp file in the same directory
-    let parent = path.parent().unwrap_or(Path::new("."));
-    let mut temp =
-        tempfile::NamedTempFile::new_in(parent).map_err(|source| SessionError::Write {
-            path: path.clone(),
-            source,
-        })?;
-    temp.write_all(contents.as_bytes())
-        .map_err(|source| SessionError::Write {
-            path: path.clone(),
-            source,
-        })?;
-    temp.as_file()
-        .sync_all()
-        .map_err(|source| SessionError::Write {
-            path: path.clone(),
-            source,
-        })?;
-    temp.persist(&path).map_err(|source| SessionError::Write {
-        path: path.clone(),
-        source: std::io::Error::other(source),
-    })?;
+    // Remove a legacy flat session file after the directory format is safely saved.
+    if let Ok(legacy) = legacy_session_path(session_id) {
+        if legacy.exists() {
+            let _ = fs::remove_file(legacy);
+        }
+    }
 
     Ok(())
 }
 
 /// Load a session snapshot from disk by ID.
 pub fn load_session(id: &str) -> Result<SessionSnapshot, SessionError> {
-    let path = session_path(id)?;
+    let bundle_dir = session_bundle_dir(id)?;
+    let bundle_json = bundle_dir.join("session.json");
+    let path = if bundle_json.exists() {
+        bundle_json
+    } else {
+        legacy_session_path(id)?
+    };
     let contents = fs::read_to_string(&path).map_err(|source| SessionError::ReadFile {
         path: path.clone(),
         source,
     })?;
-    let snapshot: SessionSnapshot =
+    let stored: StoredSession =
         serde_json::from_str(&contents).map_err(|source| SessionError::Parse {
             path: path.clone(),
             source,
         })?;
-    Ok(snapshot)
+    Ok(stored.into_snapshot(&bundle_dir))
 }
 
 /// List all saved sessions, sorted by modified_at descending (newest first).
@@ -507,49 +771,92 @@ pub fn list_sessions() -> Result<Vec<SessionSummary>, SessionError> {
         source,
     })?;
 
-    let mut summaries = Vec::new();
+    let mut sessions: HashMap<String, (bool, SessionSummary)> = HashMap::new();
     for entry in entries {
         let entry = entry.map_err(|source| SessionError::ReadDir {
             path: dir.clone(),
             source,
         })?;
-        let filename = entry.file_name().to_string_lossy().trim_end().to_string();
-        if !filename.ends_with(".json") {
-            continue;
-        }
-
-        // Try to load the summary without full validation
         let path = entry.path();
-        let contents = match fs::read_to_string(&path) {
+        let is_bundle = path.is_dir();
+        let json_path = if is_bundle {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') {
+                continue;
+            }
+            path.join("session.json")
+        } else {
+            let filename = entry.file_name().to_string_lossy().trim_end().to_string();
+            if !filename.ends_with(".json") {
+                continue;
+            }
+            path
+        };
+
+        let contents = match fs::read_to_string(&json_path) {
             Ok(c) => c,
             Err(_) => continue,
         };
-        let snapshot: SessionSnapshot = match serde_json::from_str(&contents) {
+        let stored: StoredSession = match serde_json::from_str(&contents) {
             Ok(s) => s,
             Err(_) => continue,
         };
-
-        summaries.push(SessionSummary {
-            id: snapshot.id,
-            name: snapshot.name,
-            provider: snapshot.provider,
-            model: snapshot.model,
-            character: snapshot.character.as_ref().map(|c| c.data.name.clone()),
-            persona: snapshot.persona.as_ref().map(|p| p.display_name.clone()),
-            preset: snapshot.preset.as_ref().map(|p| p.id.clone()),
-            message_count: snapshot.messages.len(),
-            modified_at: snapshot.modified_at,
-        });
+        let summary = stored.summary();
+        let id = summary.id.clone();
+        match sessions.get(&id) {
+            Some((true, _)) if !is_bundle => {}
+            _ => {
+                sessions.insert(id, (is_bundle, summary));
+            }
+        }
     }
 
+    let mut summaries: Vec<SessionSummary> =
+        sessions.into_values().map(|(_, summary)| summary).collect();
     summaries.sort_by_key(|s| std::cmp::Reverse(s.modified_at));
     Ok(summaries)
 }
 
-/// Delete a session file by ID.
+/// Delete a session bundle or legacy flat session file by ID.
 pub fn delete_session(id: &str) -> Result<(), SessionError> {
-    let path = session_path(id)?;
-    fs::remove_file(&path).map_err(|source| SessionError::Delete { path, source })?;
+    let bundle = session_bundle_dir(id)?;
+    let legacy = legacy_session_path(id)?;
+    let mut removed = false;
+
+    if bundle.exists() {
+        if bundle.is_dir() {
+            fs::remove_dir_all(&bundle).map_err(|source| SessionError::Delete {
+                path: bundle.clone(),
+                source,
+            })?;
+        } else {
+            fs::remove_file(&bundle).map_err(|source| SessionError::Delete {
+                path: bundle.clone(),
+                source,
+            })?;
+        }
+        removed = true;
+    }
+    if legacy.exists() {
+        fs::remove_file(&legacy).map_err(|source| SessionError::Delete {
+            path: legacy.clone(),
+            source,
+        })?;
+        removed = true;
+    }
+    if !removed {
+        return Err(match fs::remove_file(&legacy) {
+            Err(source) => SessionError::Delete {
+                path: legacy,
+                source,
+            },
+            Ok(()) => SessionError::Delete {
+                path: legacy,
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "session not found"),
+            },
+        });
+    }
     Ok(())
 }
 
@@ -660,6 +967,7 @@ mod tests {
             name,
             "test-provider",
             "test-model",
+            crate::api::ModelKind::Chat,
             "https://example.com/v1",
             None,
             character,
@@ -782,6 +1090,7 @@ mod tests {
                 "Invalid",
                 "provider",
                 "model",
+                crate::api::ModelKind::Chat,
                 "https://example.com/v1",
                 None,
                 None,
@@ -811,6 +1120,7 @@ mod tests {
                 "No Optionals",
                 "prov",
                 "mod",
+                crate::api::ModelKind::Chat,
                 "https://example.com/v1",
                 None,
                 None,
@@ -844,7 +1154,7 @@ mod tests {
             save_test_session("test-file", "File Test");
         });
 
-        let path = dir.path().join("test-file.json");
+        let path = dir.path().join("test-file").join("session.json");
         assert!(path.exists(), "session file should exist");
         let contents = fs::read_to_string(&path).expect("read file");
         assert!(contents.contains("File Test"));
@@ -904,8 +1214,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         with_data_dir(dir.path(), || {
             save_test_session("test-delete", "To Delete");
-            let sess_path = dir.path().join("test-delete.json");
-            assert!(sess_path.exists());
+            let sess_path = dir.path().join("test-delete");
+            assert!(sess_path.is_dir());
 
             delete_session("test-delete").expect("delete");
             assert!(!sess_path.exists());
@@ -1059,5 +1369,273 @@ mod tests {
             serializable.deferred_message,
             Some("wait for init".to_string())
         );
+    }
+    #[test]
+    fn session_save_load_preserves_image_model_kind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let snapshot = with_data_dir(dir.path(), || {
+            save_session(
+                "image-session",
+                "Image Session",
+                "venice",
+                "venice-sd35",
+                ModelKind::Image,
+                "https://api.venice.ai/api/v1",
+                None,
+                None,
+                None,
+                None,
+                &[],
+                &[],
+                &[],
+                &McpInitState::default(),
+                "",
+                "",
+                true,
+                true,
+            )
+            .expect("save");
+            load_session("image-session").expect("load")
+        });
+        assert_eq!(snapshot.model_kind, ModelKind::Image);
+        assert_eq!(snapshot.model, "venice-sd35");
+    }
+    #[test]
+    fn session_save_stores_images_as_files_and_loads_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let image = crate::utils::test_utils::test_png_attachment(64, 32).with_alt("chart");
+        let messages = vec![
+            Message::new(TranscriptRole::User, "draw"),
+            Message::new(TranscriptRole::Assistant, "").with_images(vec![image.clone()]),
+        ];
+
+        with_data_dir(dir.path(), || {
+            save_session(
+                "img-bundle",
+                "Image Bundle",
+                "venice",
+                "venice-sd35",
+                ModelKind::Image,
+                "https://api.venice.ai/api/v1",
+                None,
+                None,
+                None,
+                None,
+                &messages,
+                &[],
+                &[],
+                &McpInitState::default(),
+                "",
+                "",
+                true,
+                true,
+            )
+            .expect("save");
+
+            let bundle = dir.path().join("img-bundle");
+            let json = fs::read_to_string(bundle.join("session.json")).expect("json");
+            assert!(
+                !json.contains(&image.data),
+                "session JSON must not embed base64"
+            );
+            assert!(json.contains("\"file\": \"images/"));
+            assert!(json.contains("\"alt\": \"chart\""));
+
+            let files: Vec<PathBuf> = fs::read_dir(bundle.join("images"))
+                .expect("images dir")
+                .map(|entry| entry.expect("entry").path())
+                .collect();
+            assert_eq!(files.len(), 1);
+            assert_eq!(
+                files[0].extension().and_then(|ext| ext.to_str()),
+                Some("png")
+            );
+            let expected_bytes = decode_image_bytes(&image).expect("decode");
+            assert_eq!(fs::read(&files[0]).expect("read image"), expected_bytes);
+
+            let snapshot = load_session("img-bundle").expect("load");
+            assert_eq!(snapshot.messages.len(), 2);
+            assert_eq!(snapshot.messages[0].content, "draw");
+            assert_eq!(snapshot.messages[1].images.len(), 1);
+            assert_eq!(snapshot.messages[1].images[0].mime_type, "image/png");
+            assert_eq!(snapshot.messages[1].images[0].alt.as_deref(), Some("chart"));
+            assert_eq!(snapshot.messages[1].images[0].data, image.data);
+        });
+    }
+
+    #[test]
+    fn session_save_deduplicates_images_and_cleans_orphans() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let image = crate::utils::test_utils::test_png_attachment(16, 16);
+        let with_images = vec![
+            Message::new(TranscriptRole::Assistant, "").with_images(vec![image.clone(), image])
+        ];
+
+        with_data_dir(dir.path(), || {
+            save_session(
+                "dedupe",
+                "Dedupe",
+                "prov",
+                "mod",
+                ModelKind::Chat,
+                "https://example.com/v1",
+                None,
+                None,
+                None,
+                None,
+                &with_images,
+                &[],
+                &[],
+                &McpInitState::default(),
+                "",
+                "",
+                true,
+                true,
+            )
+            .expect("save");
+            let images_dir = dir.path().join("dedupe").join("images");
+            assert_eq!(fs::read_dir(&images_dir).expect("images").count(), 1);
+
+            let without_images = vec![Message::new(TranscriptRole::User, "text only")];
+            save_session(
+                "dedupe",
+                "Dedupe",
+                "prov",
+                "mod",
+                ModelKind::Chat,
+                "https://example.com/v1",
+                None,
+                None,
+                None,
+                None,
+                &without_images,
+                &[],
+                &[],
+                &McpInitState::default(),
+                "",
+                "",
+                true,
+                true,
+            )
+            .expect("resave");
+            assert!(
+                !images_dir.exists(),
+                "orphan image directory should be removed"
+            );
+            let snapshot = load_session("dedupe").expect("load");
+            assert_eq!(snapshot.messages.len(), 1);
+            assert!(snapshot.messages[0].images.is_empty());
+        });
+    }
+
+    #[test]
+    fn legacy_text_session_loads_and_migrates_on_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy_path = dir.path().join("legacy-text.json");
+        let timestamp = Utc::now().to_rfc3339();
+        let legacy = serde_json::json!({
+            "id": "legacy-text",
+            "name": "Legacy",
+            "provider": "openai",
+            "model": "gpt-4",
+            "base_url": "https://api.openai.com/v1",
+            "character": null,
+            "persona": null,
+            "preset": null,
+            "messages": [{"role": "user", "content": "legacy hello"}],
+            "tool_results": [],
+            "tool_payloads": [],
+            "mcp_init_complete": false,
+            "refine_instructions": "",
+            "refine_prefix": "",
+            "markdown_enabled": true,
+            "syntax_enabled": true,
+            "created_at": timestamp,
+            "modified_at": timestamp
+        });
+        fs::write(&legacy_path, serde_json::to_vec(&legacy).unwrap()).expect("legacy");
+
+        with_data_dir(dir.path(), || {
+            let snapshot = load_session("legacy-text").expect("load legacy");
+            assert_eq!(snapshot.model_kind, ModelKind::Chat);
+            assert_eq!(snapshot.messages.len(), 1);
+            assert_eq!(snapshot.messages[0].content, "legacy hello");
+            let listed = list_sessions().expect("list");
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].id, "legacy-text");
+
+            let image = crate::utils::test_utils::test_png_attachment(8, 8);
+            let messages = vec![
+                Message::new(TranscriptRole::User, "draw"),
+                Message::new(TranscriptRole::Assistant, "").with_images(vec![image]),
+            ];
+            save_session(
+                "legacy-text",
+                "Migrated",
+                "openai",
+                "gpt-4",
+                ModelKind::Chat,
+                "https://api.openai.com/v1",
+                None,
+                None,
+                None,
+                None,
+                &messages,
+                &[],
+                &[],
+                &McpInitState::default(),
+                "",
+                "",
+                true,
+                true,
+            )
+            .expect("migrate save");
+            assert!(!legacy_path.exists(), "legacy file should be removed");
+            assert!(dir.path().join("legacy-text").join("session.json").exists());
+            let loaded = load_session("legacy-text").expect("load migrated");
+            assert_eq!(loaded.messages.len(), 2);
+            assert_eq!(loaded.messages[1].images.len(), 1);
+        });
+    }
+
+    #[test]
+    fn missing_session_image_file_keeps_placeholder_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let image = crate::utils::test_utils::test_png_attachment(16, 16).with_alt("missing");
+        let messages = vec![Message::new(TranscriptRole::Assistant, "").with_images(vec![image])];
+        with_data_dir(dir.path(), || {
+            save_session(
+                "missing-image",
+                "Missing Image",
+                "prov",
+                "mod",
+                ModelKind::Chat,
+                "https://example.com/v1",
+                None,
+                None,
+                None,
+                None,
+                &messages,
+                &[],
+                &[],
+                &McpInitState::default(),
+                "",
+                "",
+                true,
+                true,
+            )
+            .expect("save");
+            let images_dir = dir.path().join("missing-image").join("images");
+            for entry in fs::read_dir(&images_dir).expect("images") {
+                fs::remove_file(entry.expect("entry").path()).expect("remove");
+            }
+            let snapshot = load_session("missing-image").expect("load");
+            assert_eq!(snapshot.messages[0].images.len(), 1);
+            assert!(snapshot.messages[0].images[0].data.is_empty());
+            assert_eq!(
+                snapshot.messages[0].images[0].alt.as_deref(),
+                Some("missing")
+            );
+        });
     }
 }

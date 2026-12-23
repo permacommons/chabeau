@@ -20,6 +20,7 @@
 //! executors, which later dispatch new actions back into this reducer layer.
 
 mod file_prompt;
+mod image_generation;
 mod input;
 mod mcp_prompt;
 mod picker;
@@ -52,6 +53,20 @@ pub enum StreamingAction {
     AppendResponseChunk {
         content: String,
         stream_id: u64,
+    },
+    AppendResponseImage {
+        image: crate::core::image::ImageAttachment,
+        stream_id: u64,
+    },
+    ImageGenerationCompleted {
+        stream_id: u64,
+        model: String,
+        images: Vec<crate::core::image::ImageAttachment>,
+    },
+    ImageGenerationFailed {
+        stream_id: u64,
+        model: String,
+        message: String,
     },
     StreamAppMessage {
         kind: AppMessageKind,
@@ -154,6 +169,11 @@ pub enum FilePromptAction {
     CompleteSaveBlock {
         filename: String,
         content: String,
+        overwrite: bool,
+    },
+    CompleteSaveImage {
+        filename: String,
+        images: Vec<crate::core::image::ImageAttachment>,
         overwrite: bool,
     },
 }
@@ -272,6 +292,7 @@ impl AppActionDispatcher {
 /// Deferred side effects returned by reducers for async execution.
 pub enum AppCommand {
     SpawnStream(StreamParams),
+    GenerateImage(crate::core::image_generation::ImageGenerationParams),
     LoadModelPicker(ModelPickerRequest),
     RunMcpTool(ToolCallRequest, u64),
     RunMcpPrompt(crate::core::app::session::McpPromptRequest),

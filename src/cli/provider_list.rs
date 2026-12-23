@@ -58,10 +58,7 @@ pub async fn list_providers() -> Result<(), Box<dyn Error>> {
     let monochrome_theme = Theme::monochrome();
     let terminal_width = terminal::size().ok().map(|(w, _)| w as usize);
     let rendered = markdown::render_message_with_config(
-        &Message {
-            role: TranscriptRole::Assistant,
-            content,
-        },
+        &Message::new(TranscriptRole::Assistant, content),
         &monochrome_theme,
         MessageRenderConfig::markdown(true, true)
             .with_terminal_width(terminal_width, TableOverflowPolicy::WrapCells),

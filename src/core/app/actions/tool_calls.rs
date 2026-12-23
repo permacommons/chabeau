@@ -306,4 +306,54 @@ mod tests {
             Some("call-current")
         );
     }
+    #[test]
+    fn tool_call_completed_attaches_mcp_images_to_transcript_result() {
+        let mut app = create_test_app();
+        let ctx = default_ctx();
+        app.session.tool_pipeline.active_tool_request = Some(ToolCallRequest {
+            server_id: "alpha".to_string(),
+            tool_name: "render_chart".to_string(),
+            arguments: None,
+            raw_arguments: "{}".to_string(),
+            tool_call_id: Some("call-1".to_string()),
+        });
+        let payload = serde_json::json!({
+            "content": [
+                {"type": "image", "data": "AAAA", "mimeType": "image/png"},
+                {
+                    "type": "resource",
+                    "resource": {
+                        "uri": "file:///chart.png",
+                        "mimeType": "image/png",
+                        "blob": "BBBB"
+                    }
+                }
+            ],
+            "isError": false
+        })
+        .to_string();
+
+        let _ = handle_tool_call_completed(
+            &mut app,
+            "render_chart".to_string(),
+            Some("call-1".to_string()),
+            Ok(payload),
+            ctx,
+        );
+
+        let result_message = app
+            .ui
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == crate::core::message::TranscriptRole::ToolResult)
+            .expect("tool result transcript message");
+        assert_eq!(result_message.images.len(), 2);
+        assert_eq!(result_message.images[0].data, "AAAA");
+        assert_eq!(result_message.images[1].data, "BBBB");
+        assert_eq!(
+            result_message.images[1].alt.as_deref(),
+            Some("file:///chart.png")
+        );
+    }
 }

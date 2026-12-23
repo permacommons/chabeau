@@ -22,9 +22,11 @@
 //! [`crate::core::app::actions::AppCommand`] values (for example model loading)
 //! through the action layer.
 
+use crate::api::ModelKind;
 use crate::core::providers::ProviderSession;
 use crate::ui::picker::{PickerItem, PickerState, SortMode};
 use crate::ui::theme::Theme;
+use std::collections::HashMap;
 
 mod inspect;
 mod model_provider;
@@ -100,6 +102,8 @@ pub struct ModelPickerState {
     pub search_filter: String,
     pub all_items: Vec<PickerItem>,
     pub before_model: Option<String>,
+    pub before_model_kind: Option<ModelKind>,
+    pub model_kinds: HashMap<String, ModelKind>,
     pub has_dates: bool,
 }
 
@@ -306,7 +310,8 @@ picker_state_accessors! {
 pub struct PickerController {
     pub active_picker: Option<ActivePicker>,
     pub in_provider_model_transition: bool,
-    pub provider_model_transition_state: Option<(ProviderSession, String)>,
+    pub provider_model_transition_state: Option<(ProviderSession, String, ModelKind)>,
+    pub known_model_kinds: HashMap<String, ModelKind>,
     pub startup_requires_provider: bool,
     pub startup_requires_model: bool,
     pub startup_multiple_providers_available: bool,
@@ -318,6 +323,7 @@ impl PickerController {
             active_picker: None,
             in_provider_model_transition: false,
             provider_model_transition_state: None,
+            known_model_kinds: HashMap::new(),
             startup_requires_provider: false,
             startup_requires_model: false,
             startup_multiple_providers_available: false,
@@ -346,6 +352,10 @@ impl PickerController {
 
     pub fn close(&mut self) {
         self.active_picker = None;
+    }
+
+    pub fn known_model_kind(&self, model_id: &str) -> Option<ModelKind> {
+        self.known_model_kinds.get(model_id).copied()
     }
 
     /// Start a picker for saved chat sessions.

@@ -55,6 +55,7 @@ impl App {
         let session = SessionContext {
             client: reqwest::Client::new(),
             model: "bench".into(),
+            model_kind: crate::api::ModelKind::Chat,
             api_key: String::new(),
             base_url: String::new(),
             provider_name: "bench".into(),

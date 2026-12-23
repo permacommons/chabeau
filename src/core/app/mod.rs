@@ -197,8 +197,10 @@ pub async fn new_with_auth(
     let mut persona_manager =
         crate::core::persona::PersonaManager::load_personas(&effective_config)?;
     if let Some(persona_id) = init_config.persona {
-        persona_manager.set_active_persona(&persona_id)?;
-    } else {
+        if !session.is_image_mode() {
+            persona_manager.set_active_persona(&persona_id)?;
+        }
+    } else if !session.is_image_mode() {
         // Load default persona for current provider/model if no CLI persona specified
         if let Some(default_persona_id) =
             persona_manager.get_default_for_provider_model(&session.provider_name, &session.model)
@@ -216,16 +218,20 @@ pub async fn new_with_auth(
     // Initialize PresetManager and apply CLI preset if provided
     let mut preset_manager = crate::core::preset::PresetManager::load_presets(&effective_config)?;
     if let Some(preset_id) = init_config.preset {
-        preset_manager.set_active_preset(&preset_id)?;
-    } else if let Some(default_preset_id) =
-        preset_manager.get_default_for_provider_model(&session.provider_name, &session.model)
-    {
-        let default_preset_id = default_preset_id.to_string();
-        if let Err(e) = preset_manager.set_active_preset(&default_preset_id) {
-            startup_errors.push(format!(
-                "Could not load default preset '{}': {}",
-                default_preset_id, e
-            ));
+        if !session.is_image_mode() {
+            preset_manager.set_active_preset(&preset_id)?;
+        }
+    } else if !session.is_image_mode() {
+        if let Some(default_preset_id) =
+            preset_manager.get_default_for_provider_model(&session.provider_name, &session.model)
+        {
+            let default_preset_id = default_preset_id.to_string();
+            if let Err(e) = preset_manager.set_active_preset(&default_preset_id) {
+                startup_errors.push(format!(
+                    "Could not load default preset '{}': {}",
+                    default_preset_id, e
+                ));
+            }
         }
     }
 

@@ -20,6 +20,7 @@
 
 use super::{session::PendingToolCall, session::SessionContext, ui_state::UiState};
 use crate::character::card::CharacterCard;
+use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::utils::scroll::ScrollCalculator;
 use serde_json::Value;
@@ -84,6 +85,9 @@ impl<'a> ConversationController<'a> {
 
     /// Display character greeting if not yet shown
     pub fn show_character_greeting_if_needed(&mut self) {
+        if self.session.is_image_mode() {
+            return;
+        }
         if self.session.should_show_greeting() {
             if let Some(greeting) = self.character_greeting_text() {
                 let greeting_message = Message::new(TranscriptRole::Assistant, greeting);
@@ -111,7 +115,7 @@ impl<'a> ConversationController<'a> {
         let mut removed = false;
 
         while let Some(last_message) = self.ui.messages.back() {
-            if last_message.is_assistant() && last_message.content.trim().is_empty() {
+            if last_message.is_assistant() && last_message.is_empty_for_history() {
                 self.ui.messages.pop_back();
                 removed = true;
             } else {
@@ -176,16 +180,22 @@ impl<'a> ConversationController<'a> {
         }
 
         for msg in history {
-            if msg.is_assistant() && msg.content.trim().is_empty() {
+            if msg.is_assistant() && msg.is_empty_for_history() {
                 continue;
             }
 
             if msg.is_user() || msg.is_assistant() {
+                let content =
+                    if msg.is_assistant() && msg.content.trim().is_empty() && msg.has_images() {
+                        "[Image]".to_string()
+                    } else {
+                        msg.content.clone()
+                    };
                 api_messages.push(crate::api::ChatMessage {
                     anthropic_replay: None,
                     tool_result_is_error: false,
                     role: msg.role.as_str().to_string(),
-                    content: msg.content.clone(),
+                    content,
                     name: None,
                     tool_call_id: None,
                     tool_calls: None,
@@ -284,7 +294,8 @@ impl<'a> ConversationController<'a> {
             return Vec::new();
         }
 
-        let has_assistant_content = !self.ui.current_response.trim().is_empty();
+        let has_assistant_content =
+            !self.ui.current_response.trim().is_empty() || self.active_response_has_images();
         if !has_assistant_content {
             self.remove_trailing_empty_assistant_messages();
         }
@@ -318,8 +329,10 @@ impl<'a> ConversationController<'a> {
         self.session.tool_pipeline.pending_tool_calls.clear();
     }
 
-    pub fn add_tool_result_message(&mut self, content: String) {
-        self.ui.messages.push_back(Message::tool_result(content));
+    pub fn add_tool_result_message(&mut self, content: String, images: Vec<ImageAttachment>) {
+        self.ui
+            .messages
+            .push_back(Message::tool_result(content).with_images(images));
     }
 
     pub fn set_status<S: Into<String>>(&mut self, s: S) {
@@ -348,6 +361,7 @@ impl<'a> ConversationController<'a> {
                 if msg.is_assistant() {
                     if is_first_refine_chunk {
                         msg.content.clear();
+                        msg.images.clear();
                     }
                     msg.content.push_str(content);
                 }
@@ -368,6 +382,86 @@ impl<'a> ConversationController<'a> {
         self.update_scroll_position(available_height, terminal_width);
     }
 
+    pub fn prepare_image_retry(
+        &mut self,
+        available_height: u16,
+        terminal_width: u16,
+    ) -> Option<String> {
+        let (user_idx, prompt) = self
+            .ui
+            .messages
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, msg)| msg.is_user() && !msg.content.trim().is_empty())
+            .map(|(index, msg)| (index, msg.content.clone()))?;
+        let assistant_idx = self
+            .ui
+            .messages
+            .iter()
+            .enumerate()
+            .skip(user_idx + 1)
+            .rev()
+            .find(|(_, msg)| msg.is_assistant())
+            .map(|(index, _)| index);
+        let target_idx = match assistant_idx {
+            Some(index) => {
+                if let Some(msg) = self.ui.messages.get_mut(index) {
+                    msg.content.clear();
+                    msg.images.clear();
+                }
+                index
+            }
+            None => {
+                self.ui
+                    .messages
+                    .push_back(Message::new(TranscriptRole::Assistant, String::new()));
+                self.ui.messages.len().saturating_sub(1)
+            }
+        };
+
+        self.ui.current_response.clear();
+        self.session.retrying_message_index = Some(target_idx);
+        self.session.active_assistant_message_index = Some(target_idx);
+        self.session.is_refining = false;
+        self.session.original_refining_content = None;
+        self.ui.scroll_offset =
+            self.calculate_scroll_to_message(user_idx, terminal_width, available_height);
+        self.ui.auto_scroll = true;
+        Some(prompt)
+    }
+
+    pub fn append_image_to_response(
+        &mut self,
+        image: ImageAttachment,
+        available_height: u16,
+        terminal_width: u16,
+    ) {
+        let is_first_refine_chunk = self.session.is_refining;
+        if is_first_refine_chunk {
+            self.session.is_refining = false;
+        }
+
+        if let Some(retry_index) = self.session.retrying_message_index {
+            if let Some(msg) = self.ui.messages.get_mut(retry_index) {
+                if msg.is_assistant() {
+                    if is_first_refine_chunk {
+                        msg.content.clear();
+                        msg.images.clear();
+                    }
+                    msg.images.push(image);
+                }
+            }
+        } else if let Some(last_msg) = self.ui.messages.back_mut() {
+            if last_msg.is_assistant() {
+                last_msg.images.push(image);
+            }
+        }
+
+        self.session.has_received_assistant_message = true;
+        self.update_scroll_position(available_height, terminal_width);
+    }
+
     pub fn update_scroll_position(&mut self, available_height: u16, terminal_width: u16) {
         if self.ui.auto_scroll {
             let total_wrapped_lines = self.ui.calculate_wrapped_line_count(terminal_width);
@@ -385,7 +479,7 @@ impl<'a> ConversationController<'a> {
         terminal_width: u16,
         available_height: u16,
     ) -> u16 {
-        ScrollCalculator::calculate_scroll_to_message_with_flags(
+        ScrollCalculator::calculate_scroll_to_message_with_flags_and_inline_images(
             &self.ui.messages,
             &self.ui.theme,
             self.ui.markdown_enabled,
@@ -393,6 +487,7 @@ impl<'a> ConversationController<'a> {
             message_index,
             terminal_width,
             available_height,
+            self.ui.inline_images_enabled,
         )
     }
 
@@ -410,7 +505,8 @@ impl<'a> ConversationController<'a> {
     }
 
     pub fn finalize_response(&mut self) {
-        if !self.ui.current_response.is_empty() {
+        let has_images = self.active_response_has_images();
+        if !self.ui.current_response.is_empty() || has_images {
             // If this was a retry/refine, rewrite log excluding the message being retried
             // This happens lazily (only after successful API response) to avoid data loss
             if let Some(retry_index) = self.session.retrying_message_index {
@@ -428,7 +524,12 @@ impl<'a> ConversationController<'a> {
             }
 
             // Then log the new response
-            if let Err(e) = self.session.logging.log_message(&self.ui.current_response) {
+            let logged_content = if self.ui.current_response.is_empty() {
+                "[Image]"
+            } else {
+                self.ui.current_response.as_str()
+            };
+            if let Err(e) = self.session.logging.log_message(logged_content) {
                 self.add_app_message(
                     AppMessageKind::Warning,
                     format!("Logging error: {}. Response may not be saved to log.", e),
@@ -441,6 +542,13 @@ impl<'a> ConversationController<'a> {
         }
         self.session.is_refining = false;
         self.ui.current_response.clear();
+    }
+
+    fn active_response_has_images(&self) -> bool {
+        self.session
+            .active_assistant_message_index
+            .and_then(|index| self.ui.messages.get(index))
+            .is_some_and(Message::has_images)
     }
 
     pub fn cancel_current_stream(&mut self) {
@@ -462,6 +570,20 @@ impl<'a> ConversationController<'a> {
         let token = CancellationToken::new();
         self.session.stream_cancel_token = Some(token.clone());
         self.ui.begin_streaming();
+
+        (token, self.session.current_stream_id)
+    }
+
+    pub fn start_new_image_generation(&mut self) -> (CancellationToken, u64) {
+        self.cancel_current_stream();
+        self.session.tool_pipeline.reset();
+        self.session.mcp_tools_enabled = false;
+
+        self.session.current_stream_id += 1;
+
+        let token = CancellationToken::new();
+        self.session.stream_cancel_token = Some(token.clone());
+        self.ui.begin_image_generation();
 
         (token, self.session.current_stream_id)
     }
@@ -494,6 +616,7 @@ impl<'a> ConversationController<'a> {
                         if let Some(msg) = self.ui.messages.get_mut(retry_index) {
                             if msg.is_assistant() {
                                 msg.content = greeting;
+                                msg.images.clear();
                                 self.ui.current_response.clear();
                                 self.session.retrying_message_index = None;
                                 return None;
@@ -505,6 +628,7 @@ impl<'a> ConversationController<'a> {
                 if let Some(msg) = self.ui.messages.get_mut(retry_index) {
                     if msg.is_assistant() {
                         msg.content.clear();
+                        msg.images.clear();
                         self.ui.current_response.clear();
                     }
                 }
@@ -514,13 +638,14 @@ impl<'a> ConversationController<'a> {
                 .ui
                 .messages
                 .iter()
-                .rposition(|msg| msg.is_assistant() && !msg.content.is_empty())?;
+                .rposition(|msg| msg.is_assistant() && !msg.is_empty_for_history())?;
 
             if !self.session.has_received_assistant_message {
                 if let Some(greeting) = self.character_greeting_text() {
                     if let Some(msg) = self.ui.messages.get_mut(index) {
                         if msg.is_assistant() {
                             msg.content = greeting;
+                            msg.images.clear();
                             self.ui.current_response.clear();
                             self.session.retrying_message_index = None;
                             return None;
@@ -535,6 +660,7 @@ impl<'a> ConversationController<'a> {
 
             if let Some(msg) = self.ui.messages.get_mut(index) {
                 msg.content.clear();
+                msg.images.clear();
                 self.ui.current_response.clear();
             }
         }
@@ -597,7 +723,7 @@ impl<'a> ConversationController<'a> {
         self.ui
             .messages
             .iter()
-            .any(|msg| msg.is_assistant() && !msg.content.is_empty())
+            .any(|msg| msg.is_assistant() && !msg.is_empty_for_history())
     }
 
     pub fn stream_parameters(
@@ -655,7 +781,7 @@ impl<'a> ConversationController<'a> {
         if self.session.retrying_message_index.is_none() {
             let mut target_index = None;
             for (i, msg) in self.ui.messages.iter().enumerate().rev() {
-                if msg.is_assistant() && !msg.content.is_empty() {
+                if msg.is_assistant() && !msg.is_empty_for_history() {
                     target_index = Some(i);
                     break;
                 }
@@ -677,6 +803,7 @@ impl<'a> ConversationController<'a> {
         }
 
         if let Some(retry_index) = self.session.retrying_message_index {
+            self.session.active_assistant_message_index = Some(retry_index);
             if retry_index > 0 {
                 let user_message_index = retry_index - 1;
                 self.ui.scroll_offset = self.calculate_scroll_to_message(

@@ -19,7 +19,7 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use super::{App, AppActionContext, AppCommand, StreamingAction};
+use super::{image_generation, App, AppActionContext, AppCommand, StreamingAction};
 use crate::api::adapters::AdapterKind;
 use crate::api::{ChatMessage, ChatToolCall, ChatToolCallFunction};
 use crate::core::app::session::{
@@ -69,6 +69,23 @@ pub(super) fn handle_streaming_action(
             stream_lifecycle::append_response_chunk(app, &content, ctx);
             None
         }
+        StreamingAction::AppendResponseImage { image, stream_id } => {
+            if !app.is_current_stream(stream_id) {
+                return None;
+            }
+            stream_lifecycle::append_response_image(app, image, ctx);
+            None
+        }
+        StreamingAction::ImageGenerationCompleted {
+            stream_id,
+            model,
+            images,
+        } => image_generation::completed(app, stream_id, model, images, ctx),
+        StreamingAction::ImageGenerationFailed {
+            stream_id,
+            model,
+            message,
+        } => image_generation::failed(app, stream_id, model, message, ctx),
         StreamingAction::StreamAppMessage {
             kind,
             message,
@@ -127,7 +144,11 @@ pub(super) fn handle_streaming_action(
             stream_lifecycle::finalize_stream(app, ctx)
         }
         StreamingAction::CancelStreaming => {
-            app.cancel_current_stream();
+            if app.ui.activity_kind() == Some(crate::core::app::ActivityKind::ImageGeneration) {
+                image_generation::cancel(app, ctx);
+            } else {
+                app.cancel_current_stream();
+            }
             None
         }
         StreamingAction::SubmitMessage { message } => {
@@ -1426,10 +1447,11 @@ fn record_tool_result(
     transcript_payload.push_str(status_label);
     transcript_payload.push(')');
 
+    let transcript_images = crate::core::image::extract_mcp_images_from_payload(&payload);
     let input_area_height = app.input_area_height(ctx.term_width);
     {
         let mut conversation = app.conversation();
-        conversation.add_tool_result_message(transcript_payload);
+        conversation.add_tool_result_message(transcript_payload, transcript_images);
         let available_height =
             conversation.calculate_available_height(ctx.term_height, input_area_height);
         conversation.update_scroll_position(available_height, ctx.term_width);
@@ -2042,5 +2064,38 @@ mod tests {
         assert!(app.session.tool_pipeline.pending_tool_queue.is_empty());
         assert!(app.session.tool_pipeline.active_tool_request.is_some());
         assert!(app.ui.tool_prompt().is_some());
+    }
+    #[test]
+    fn append_response_image_ignores_stale_stream_and_appends_current_response() {
+        use crate::utils::test_utils::test_png_attachment;
+
+        let mut app = create_test_app();
+        app.session.current_stream_id = 3;
+        {
+            let mut conversation = app.conversation();
+            conversation.add_user_message("Draw".to_string());
+        }
+        let image = test_png_attachment(16, 16);
+
+        handle_streaming_action(
+            &mut app,
+            StreamingAction::AppendResponseImage {
+                image: image.clone(),
+                stream_id: 2,
+            },
+            default_ctx(),
+        );
+        assert!(app.ui.messages.back().expect("message").images.is_empty());
+
+        handle_streaming_action(
+            &mut app,
+            StreamingAction::AppendResponseImage {
+                image: image.clone(),
+                stream_id: 3,
+            },
+            default_ctx(),
+        );
+        assert_eq!(app.ui.messages.back().expect("message").images, vec![image]);
+        assert!(app.session.has_received_assistant_message);
     }
 }

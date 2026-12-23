@@ -1,4 +1,5 @@
 use super::{App, AppActionContext, AppCommand};
+use crate::core::image::ImageAttachment;
 use crate::core::message::AppMessageKind;
 
 pub(super) fn spawn_stream_for_message(
@@ -6,6 +7,9 @@ pub(super) fn spawn_stream_for_message(
     message: String,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
+    if app.session.is_image_mode() {
+        return super::image_generation::submit_description(app, message, ctx);
+    }
     if super::mcp_gate::should_defer_for_mcp(app) {
         app.session.mcp_init.deferred_message = Some(message);
         super::mcp_gate::set_status_for_mcp_wait(app, ctx);
@@ -17,6 +21,9 @@ pub(super) fn spawn_stream_for_message(
 }
 
 pub(super) fn retry_last_message(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
+    if app.session.is_image_mode() {
+        return super::image_generation::submit_retry(app, ctx);
+    }
     super::prepare_retry_stream(app, ctx)
 }
 
@@ -25,6 +32,11 @@ pub(super) fn refine_last_message(
     prompt: String,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
+    if app.session.is_image_mode() {
+        app.conversation()
+            .set_status("Refine is not available in image mode.");
+        return None;
+    }
     super::prepare_refine_stream(app, prompt, ctx)
 }
 
@@ -63,6 +75,14 @@ pub(super) fn append_response_chunk(app: &mut App, chunk: &str, ctx: AppActionCo
     let available_height =
         conversation.calculate_available_height(ctx.term_height, input_area_height);
     conversation.append_to_response(chunk, available_height, ctx.term_width);
+}
+
+pub(super) fn append_response_image(app: &mut App, image: ImageAttachment, ctx: AppActionContext) {
+    let input_area_height = app.input_area_height(ctx.term_width);
+    let mut conversation = app.conversation();
+    let available_height =
+        conversation.calculate_available_height(ctx.term_height, input_area_height);
+    conversation.append_image_to_response(image, available_height, ctx.term_width);
 }
 
 pub(super) fn append_stream_app_message(
@@ -198,5 +218,34 @@ mod tests {
         assert!(command.is_none());
         assert!(app.session.stream_cancel_token.is_none());
         assert!(!app.has_interruptible_activity());
+    }
+    #[test]
+    fn submit_message_routes_to_image_generation_in_image_mode() {
+        use crate::api::ModelKind;
+        use crate::core::app::ActivityKind;
+        use crate::core::image_generation::ImageGenerationProtocol;
+
+        let mut app = create_test_app();
+        app.session.model = "venice-sd35".into();
+        app.session.model_kind = ModelKind::Image;
+        app.session.provider_protocol.image_protocol = Some(ImageGenerationProtocol::Venice);
+        let ctx = default_ctx();
+
+        let command = spawn_stream_for_message(&mut app, "a quiet canal".into(), ctx);
+        let Some(AppCommand::GenerateImage(params)) = command else {
+            panic!("expected image generation command");
+        };
+        assert_eq!(params.model, "venice-sd35");
+        assert_eq!(params.prompt, "a quiet canal");
+        assert_eq!(params.protocol, ImageGenerationProtocol::Venice);
+        assert_eq!(app.ui.activity_kind(), Some(ActivityKind::ImageGeneration));
+        assert_eq!(
+            app.ui.messages.back().unwrap().role,
+            TranscriptRole::Assistant
+        );
+        assert_eq!(
+            app.ui.messages.iter().rev().nth(1).unwrap().content,
+            "a quiet canal"
+        );
     }
 }

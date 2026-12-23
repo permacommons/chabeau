@@ -27,6 +27,7 @@ fn tool_call_arguments_do_not_render_markdown() {
 fn markdown_images_emit_clickable_links() {
     let theme = crate::ui::theme::Theme::dark_default();
     let message = Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: "Look at this sketch: ![diagram](https://example.com/diagram.png) neat, right?"
             .into(),
@@ -64,6 +65,7 @@ fn markdown_images_emit_clickable_links() {
 fn horizontal_rules_render_as_centered_lines() {
     let theme = crate::ui::theme::Theme::dark_default();
     let message = Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: "Above\n\n---\n\nBelow".into(),
     };
@@ -105,6 +107,7 @@ fn horizontal_rules_render_as_centered_lines() {
 fn superscript_and_subscript_render_without_markers() {
     let theme = crate::ui::theme::Theme::dark_default();
     let message = Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: "Subscripts: ~abc~ alongside superscripts: ^def^.".into(),
     };
@@ -194,6 +197,7 @@ fn test_extremely_narrow_terminal_no_truncation() {
     // Test that even extremely narrow terminals never truncate content
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: r"| A | B |
 |---|---|
@@ -249,6 +253,7 @@ fn emphasis_with_standalone_paren() {
     // But let's test when the ) is 1 past by using fundamentally_x
     let theme = crate::ui::theme::Theme::dark_default();
     let message = Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: "Space exploration is *fundamentally_x* )".into(),
     };
@@ -281,4 +286,103 @@ fn emphasis_with_standalone_paren() {
     // Expected: Line 1 ends with "fundamentally_x", Line 2 is just ")"
     assert_eq!(lines[0], "Space exploration is fundamentally_x");
     assert_eq!(lines[1], ")");
+}
+
+#[test]
+fn markdown_data_uri_image_renders_inline_placeholder_when_enabled() {
+    use crate::ui::layout::TableOverflowPolicy;
+    use crate::utils::test_utils::test_data_uri_png;
+
+    let theme = crate::ui::theme::Theme::dark_default();
+    let uri = test_data_uri_png(64, 32);
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        format!("Before\n\n![chart]({uri})\n\nAfter"),
+    );
+    let cfg = MessageRenderConfig::markdown(true, false)
+        .with_terminal_width(Some(80), TableOverflowPolicy::WrapCells)
+        .with_inline_images(true)
+        .with_span_metadata();
+    let details = render_message_with_config(&message, &theme, cfg);
+    let metadata = details.span_metadata.expect("metadata present");
+    let image_metas: Vec<_> = metadata
+        .iter()
+        .flatten()
+        .filter_map(|kind| kind.image_meta())
+        .collect();
+    assert_eq!(image_metas.len(), 2);
+    assert!(image_metas.iter().all(|meta| meta.placement_id() == 1
+        && meta.cols() == 8
+        && meta.rows() == 2
+        && meta.pixel_dimensions() == (64, 32)));
+    let text = details
+        .lines
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("[Image: chart (PNG, 64x32)]"));
+    assert!(!text.contains("data:image"));
+    assert!(details
+        .lines
+        .iter()
+        .any(|line| line.to_string() == " ".repeat(8)));
+}
+
+#[test]
+fn markdown_data_uri_image_uses_title_and_falls_back_when_disabled() {
+    use crate::ui::layout::TableOverflowPolicy;
+    use crate::utils::test_utils::test_data_uri_png;
+
+    let theme = crate::ui::theme::Theme::dark_default();
+    let uri = test_data_uri_png(32, 16);
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        format!("![]({uri} \"generated\")"),
+    );
+    let cfg = MessageRenderConfig::markdown(true, false)
+        .with_terminal_width(Some(80), TableOverflowPolicy::WrapCells)
+        .with_inline_images(false)
+        .with_span_metadata();
+    let details = render_message_with_config(&message, &theme, cfg);
+    let metadata = details.span_metadata.expect("metadata present");
+    assert!(metadata
+        .iter()
+        .flatten()
+        .all(|kind| kind.image_meta().is_none()));
+    let text = details
+        .lines
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("[Image: generated (PNG, 32x16)]"));
+}
+
+#[test]
+fn markdown_invalid_data_uri_image_renders_descriptive_fallback() {
+    use crate::ui::layout::TableOverflowPolicy;
+
+    let theme = crate::ui::theme::Theme::dark_default();
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "![broken](data:image/png;base64,not-valid!)",
+    );
+    let cfg = MessageRenderConfig::markdown(true, false)
+        .with_terminal_width(Some(80), TableOverflowPolicy::WrapCells)
+        .with_inline_images(true)
+        .with_span_metadata();
+    let details = render_message_with_config(&message, &theme, cfg);
+    let metadata = details.span_metadata.expect("metadata present");
+    assert!(metadata
+        .iter()
+        .flatten()
+        .all(|kind| kind.image_meta().is_none()));
+    let text = details
+        .lines
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("[Image: broken (invalid image data)]"));
 }

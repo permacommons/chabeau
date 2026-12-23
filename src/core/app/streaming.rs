@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use super::App;
+use super::{App, AppActionContext};
 use crate::api::{ChatMessage, ChatToolDefinition, ChatToolFunction};
 use crate::core::chat_stream::StreamParams;
 use serde_json::json;
@@ -22,6 +22,28 @@ impl App {
 
     pub fn cancel_current_stream(&mut self) {
         self.conversation().cancel_current_stream();
+    }
+
+    pub fn cancel_image_generation_if_active(&mut self, ctx: AppActionContext) {
+        if self.ui.activity_kind() != Some(crate::core::app::ActivityKind::ImageGeneration) {
+            return;
+        }
+        self.cancel_current_stream();
+        let term_width = ctx.term_width;
+        let term_height = ctx.term_height;
+        let input_area_height = if term_width > 0 {
+            self.input_area_height(term_width)
+        } else {
+            0
+        };
+        let mut conversation = self.conversation();
+        conversation.remove_trailing_empty_assistant_messages();
+        conversation.set_status("Image generation cancelled.");
+        if term_width > 0 && term_height > 0 {
+            let available_height =
+                conversation.calculate_available_height(term_height, input_area_height);
+            conversation.update_scroll_position(available_height, term_width);
+        }
     }
 
     pub fn begin_mcp_operation(&mut self) -> CancellationToken {

@@ -57,6 +57,7 @@ pub struct SelectionLayoutInput {
     pub syntax_enabled: bool,
     pub terminal_width: Option<usize>,
     pub user_display_name: Option<String>,
+    pub inline_images: bool,
 }
 
 impl ScrollCalculator {
@@ -332,12 +333,31 @@ impl ScrollCalculator {
         syntax_enabled: bool,
         terminal_width: Option<usize>,
     ) -> Vec<Line<'static>> {
-        Self::build_layout_with_theme_and_flags_and_width(
+        Self::build_display_lines_with_theme_and_flags_and_width_and_inline_images(
             messages,
             theme,
             markdown_enabled,
             syntax_enabled,
             terminal_width,
+            false,
+        )
+    }
+
+    pub fn build_display_lines_with_theme_and_flags_and_width_and_inline_images(
+        messages: &VecDeque<Message>,
+        theme: &Theme,
+        markdown_enabled: bool,
+        syntax_enabled: bool,
+        terminal_width: Option<usize>,
+        inline_images: bool,
+    ) -> Vec<Line<'static>> {
+        Self::build_layout_with_theme_and_flags_and_width_and_inline_images(
+            messages,
+            theme,
+            markdown_enabled,
+            syntax_enabled,
+            terminal_width,
+            inline_images,
         )
         .lines
     }
@@ -349,12 +369,31 @@ impl ScrollCalculator {
         syntax_enabled: bool,
         terminal_width: Option<usize>,
     ) -> crate::ui::layout::Layout {
+        Self::build_layout_with_theme_and_flags_and_width_and_inline_images(
+            messages,
+            theme,
+            markdown_enabled,
+            syntax_enabled,
+            terminal_width,
+            false,
+        )
+    }
+
+    pub fn build_layout_with_theme_and_flags_and_width_and_inline_images(
+        messages: &VecDeque<Message>,
+        theme: &Theme,
+        markdown_enabled: bool,
+        syntax_enabled: bool,
+        terminal_width: Option<usize>,
+        inline_images: bool,
+    ) -> crate::ui::layout::Layout {
         let cfg = crate::ui::layout::LayoutConfig {
             width: terminal_width,
             markdown_enabled,
             syntax_enabled,
             table_overflow_policy: crate::ui::layout::TableOverflowPolicy::WrapCells,
             user_display_name: None,
+            inline_images,
         };
         crate::ui::layout::LayoutEngine::layout_messages(messages, theme, &cfg)
     }
@@ -382,6 +421,7 @@ impl ScrollCalculator {
             syntax_enabled,
             terminal_width,
             user_display_name,
+            inline_images,
         } = input;
 
         let cfg = crate::ui::layout::LayoutConfig {
@@ -390,6 +430,7 @@ impl ScrollCalculator {
             syntax_enabled,
             table_overflow_policy: crate::ui::layout::TableOverflowPolicy::WrapCells,
             user_display_name,
+            inline_images,
         };
         let mut layout = crate::ui::layout::LayoutEngine::layout_messages(messages, theme, &cfg);
 
@@ -476,6 +517,26 @@ impl ScrollCalculator {
         max_index: usize,
         terminal_width: Option<usize>,
     ) -> Vec<Line<'static>> {
+        Self::build_display_lines_up_to_with_flags_and_width_and_inline_images(
+            messages,
+            theme,
+            markdown_enabled,
+            syntax_enabled,
+            max_index,
+            terminal_width,
+            false,
+        )
+    }
+
+    pub fn build_display_lines_up_to_with_flags_and_width_and_inline_images(
+        messages: &VecDeque<Message>,
+        theme: &Theme,
+        markdown_enabled: bool,
+        syntax_enabled: bool,
+        max_index: usize,
+        terminal_width: Option<usize>,
+        inline_images: bool,
+    ) -> Vec<Line<'static>> {
         if messages.is_empty() {
             return Vec::new();
         }
@@ -492,6 +553,7 @@ impl ScrollCalculator {
             syntax_enabled,
             table_overflow_policy: crate::ui::layout::TableOverflowPolicy::WrapCells,
             user_display_name: None,
+            inline_images,
         };
         crate::ui::layout::LayoutEngine::layout_messages(&subset, theme, &cfg).lines
     }
@@ -605,13 +667,37 @@ impl ScrollCalculator {
         terminal_width: u16,
         available_height: u16,
     ) -> u16 {
-        let lines = Self::build_display_lines_up_to_with_flags_and_width(
+        Self::calculate_scroll_to_message_with_flags_and_inline_images(
+            messages,
+            theme,
+            markdown_enabled,
+            syntax_enabled,
+            message_index,
+            terminal_width,
+            available_height,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn calculate_scroll_to_message_with_flags_and_inline_images(
+        messages: &VecDeque<Message>,
+        theme: &Theme,
+        markdown_enabled: bool,
+        syntax_enabled: bool,
+        message_index: usize,
+        terminal_width: u16,
+        available_height: u16,
+        inline_images: bool,
+    ) -> u16 {
+        let lines = Self::build_display_lines_up_to_with_flags_and_width_and_inline_images(
             messages,
             theme,
             markdown_enabled,
             syntax_enabled,
             message_index,
             Some(terminal_width as usize),
+            inline_images,
         );
         let wrapped_lines = Self::calculate_wrapped_line_count(&lines, terminal_width);
 
@@ -787,6 +873,7 @@ mod tests {
         let mut messages: VecDeque<Message> = VecDeque::new();
         let content = "Short line\n\nThis is a much longer line that might wrap depending on terminal width\nAnother short one";
         messages.push_back(Message {
+            images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: content.into(),
         });
@@ -829,6 +916,7 @@ mod tests {
         messages.push_back(Message {
             role: TranscriptRole::Assistant,
             content: long.into(),
+            images: Vec::new(),
         });
 
         let width = 20usize;
@@ -956,6 +1044,7 @@ mod tests {
         messages.push_back(Message {
             role: TranscriptRole::Assistant,
             content: SAMPLE_HYPERTEXT_PARAGRAPH.into(),
+            images: Vec::new(),
         });
 
         let layout = crate::ui::layout::LayoutEngine::layout_messages(
@@ -967,6 +1056,7 @@ mod tests {
                 syntax_enabled: true,
                 table_overflow_policy: crate::ui::layout::TableOverflowPolicy::WrapCells,
                 user_display_name: None,
+                inline_images: false,
             },
         );
         let (prewrapped, _) = ScrollCalculator::prewrap_lines_with_metadata(
@@ -1229,6 +1319,7 @@ mod tests {
                     syntax_enabled: true,
                     terminal_width: None,
                     user_display_name: None,
+                    inline_images: false,
                 },
             );
 
@@ -1254,6 +1345,7 @@ mod tests {
                     syntax_enabled: true,
                     terminal_width: Some(80),
                     user_display_name: None,
+                    inline_images: false,
                 },
             );
 
@@ -1268,6 +1360,7 @@ mod tests {
                     syntax_enabled: true,
                     terminal_width: Some(80),
                     user_display_name: None,
+                    inline_images: false,
                 },
             );
 

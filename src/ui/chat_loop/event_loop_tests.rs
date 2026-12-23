@@ -194,6 +194,7 @@ fn process_stream_updates_dispatches_actions() {
     let (action_tx, mut action_rx) = mpsc::unbounded_channel::<AppActionEnvelope>();
     app.session.current_stream_id = 42;
     app.ui.messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: String::new(),
     });
@@ -294,10 +295,12 @@ fn retry_last_message_returns_none_without_history() {
 fn retry_last_message_emits_command_with_history() {
     let mut app = setup_app();
     app.ui.messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::User,
         content: "Hi".into(),
     });
     app.ui.messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: "Hello".into(),
     });

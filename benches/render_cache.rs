@@ -1,5 +1,8 @@
+use base64::Engine as _;
 use chabeau::core::app::App;
+use chabeau::core::image::ImageAttachment;
 use chabeau::core::message::{Message, TranscriptRole};
+use chabeau::ui::layout::{LayoutConfig, LayoutEngine, TableOverflowPolicy};
 use chabeau::ui::theme::Theme;
 use chabeau::utils::scroll::ScrollCalculator;
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
@@ -15,6 +18,7 @@ fn make_messages(n_pairs: usize, base: &str) -> VecDeque<Message> {
                 TranscriptRole::Assistant
             },
             content: base.into(),
+            images: Vec::new(),
         });
         v.push_back(Message {
             role: if i % 2 == 0 {
@@ -23,6 +27,7 @@ fn make_messages(n_pairs: usize, base: &str) -> VecDeque<Message> {
                 TranscriptRole::User
             },
             content: base.into(),
+            images: Vec::new(),
         });
     }
     v
@@ -108,5 +113,89 @@ fn bench_render_cache(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, bench_render_cache);
+fn inline_png_attachment(width: u32, height: u32, extra_bytes: usize) -> ImageAttachment {
+    let mut bytes = Vec::with_capacity(33 + extra_bytes);
+    bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&bytes[12..29]);
+    bytes.extend_from_slice(&hasher.finalize().to_be_bytes());
+    bytes.extend(std::iter::repeat_n(0x5a, extra_bytes));
+    ImageAttachment::new("image/png", base64::prelude::BASE64_STANDARD.encode(bytes))
+}
+
+fn make_image_messages(pairs: usize, image: &ImageAttachment) -> VecDeque<Message> {
+    let mut messages = VecDeque::new();
+    for i in 0..pairs {
+        messages.push_back(Message::new(
+            if i % 2 == 0 {
+                TranscriptRole::User
+            } else {
+                TranscriptRole::Assistant
+            },
+            "Describe the attached chart.",
+        ));
+        let mut assistant = Message::new(
+            if i % 2 == 0 {
+                TranscriptRole::Assistant
+            } else {
+                TranscriptRole::User
+            },
+            "Here is the chart followed by a short description of its trend and outliers.",
+        );
+        assistant.images.push(image.clone());
+        messages.push_back(assistant);
+    }
+    messages
+}
+
+fn bench_inline_images(c: &mut Criterion) {
+    let theme = Theme::dark_default();
+    let attachment = inline_png_attachment(640, 480, 64 * 1024);
+    let messages = make_image_messages(20, &attachment);
+    let cfg = LayoutConfig {
+        width: Some(80),
+        markdown_enabled: true,
+        syntax_enabled: false,
+        table_overflow_policy: TableOverflowPolicy::WrapCells,
+        user_display_name: None,
+        inline_images: true,
+    };
+
+    c.bench_function("inline_image_layout_no_cache", |b| {
+        b.iter(|| LayoutEngine::layout_messages(&messages, &theme, &cfg))
+    });
+
+    let mut app = App::new_bench(theme.clone(), true, false);
+    app.ui.messages = messages.clone();
+    app.ui.set_inline_images_enabled(true);
+    let _ = app.get_prewrapped_lines_cached(80);
+    c.bench_function("inline_image_cached_redraw", |b| {
+        b.iter(|| {
+            let _ = app.get_prewrapped_lines_cached(80);
+        })
+    });
+
+    let mut streaming = App::new_bench(theme.clone(), true, false);
+    streaming.ui.messages = messages;
+    streaming.ui.set_inline_images_enabled(true);
+    if let Some(last) = streaming.ui.messages.back_mut() {
+        last.images.push(attachment);
+    }
+    let _ = streaming.get_prewrapped_lines_cached(80);
+    c.bench_function("inline_image_cache_stream", |b| {
+        b.iter(|| {
+            if let Some(last) = streaming.ui.messages.back_mut() {
+                last.content.push('.');
+            }
+            let _ = streaming.get_prewrapped_lines_cached(80);
+        })
+    });
+}
+
+criterion_group!(benches, bench_render_cache, bench_inline_images);
 criterion_main!(benches);

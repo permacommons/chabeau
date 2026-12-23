@@ -59,14 +59,14 @@ pub fn scroll_block_into_view(
     term_height: u16,
     block_start: usize,
 ) {
-    let lines =
-        crate::utils::scroll::ScrollCalculator::build_display_lines_with_theme_and_flags_and_width(
-            &app_guard.ui.messages,
-            &app_guard.ui.theme,
-            app_guard.ui.markdown_enabled,
-            app_guard.ui.syntax_enabled,
-            Some(term_width as usize),
-        );
+    let lines = crate::utils::scroll::ScrollCalculator::build_display_lines_with_theme_and_flags_and_width_and_inline_images(
+        &app_guard.ui.messages,
+        &app_guard.ui.theme,
+        app_guard.ui.markdown_enabled,
+        app_guard.ui.syntax_enabled,
+        Some(term_width as usize),
+        app_guard.ui.inline_images_enabled,
+    );
     let input_area_height = app_guard.ui.calculate_input_area_height(term_width);
     let available_height = {
         let conversation = app_guard.conversation();
@@ -892,10 +892,9 @@ impl KeyHandler for CtrlNHandler {
         let (last_prompt, can_retry) = app
             .read(|app| {
                 let prompt = app.session.last_refine_prompt.clone();
-                let can_retry =
-                    app.ui.messages.iter().any(|msg| {
-                        msg.role == TranscriptRole::Assistant && !msg.content.is_empty()
-                    });
+                let can_retry = app.ui.messages.iter().any(|msg| {
+                    msg.role == TranscriptRole::Assistant && !msg.is_empty_for_history()
+                });
                 (prompt, can_retry)
             })
             .await;
@@ -1188,10 +1187,12 @@ mod tests {
         let mut app = create_test_app();
         app.session.last_refine_prompt = Some("Tighten it up".to_string());
         app.ui.messages.push_back(Message {
+            images: Vec::new(),
             role: TranscriptRole::User,
             content: "Question".to_string(),
         });
         app.ui.messages.push_back(Message {
+            images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: "Answer".to_string(),
         });
@@ -1222,10 +1223,12 @@ mod tests {
         let handler = CtrlNHandler;
         let mut app = create_test_app();
         app.ui.messages.push_back(Message {
+            images: Vec::new(),
             role: TranscriptRole::User,
             content: "Question".to_string(),
         });
         app.ui.messages.push_back(Message {
+            images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: "Answer".to_string(),
         });
@@ -1257,6 +1260,7 @@ mod tests {
         let mut app = create_test_app();
         app.session.last_refine_prompt = Some("Polish it".to_string());
         app.ui.messages.push_back(Message {
+            images: Vec::new(),
             role: TranscriptRole::User,
             content: "Question".to_string(),
         });

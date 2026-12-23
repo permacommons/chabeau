@@ -148,6 +148,7 @@ impl KeyFlow {
 fn command_name(cmd: &AppCommand) -> &'static str {
     match cmd {
         AppCommand::SpawnStream(_) => "SpawnStream",
+        AppCommand::GenerateImage(_) => "GenerateImage",
         AppCommand::LoadModelPicker(_) => "LoadModelPicker",
         AppCommand::RunMcpTool(..) => "RunMcpTool",
         AppCommand::RunMcpPrompt(_) => "RunMcpPrompt",
@@ -398,6 +399,7 @@ async fn tab_does_not_switch_focus_in_edit_select_mode() {
     let mut flow = KeyFlow::with_default_app();
     flow.update(|app| {
         app.ui.messages.push_back(Message {
+            images: Vec::new(),
             role: TranscriptRole::User,
             content: "hello".into(),
         });
@@ -420,6 +422,7 @@ async fn tab_does_not_switch_focus_in_assistant_edit_select_mode() {
     let mut flow = KeyFlow::with_default_app();
     flow.update(|app| {
         app.ui.messages.push_back(Message {
+            images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: "response".into(),
         });

@@ -10,6 +10,7 @@
 
 use crate::api::adapters::AdapterKind;
 use crate::core::config::data::Config;
+use crate::core::image_generation::ImageGenerationProtocol;
 use crate::core::keyring::{KeyringAccessError, SharedKeyringAccessError};
 use std::error::Error;
 use std::fmt;
@@ -34,6 +35,8 @@ pub struct ProviderMetadata {
 pub struct ProviderProtocol {
     pub auth_mode: String,
     pub adapter: AdapterKind,
+    #[serde(default)]
+    pub image_protocol: Option<ImageGenerationProtocol>,
 }
 
 impl ProviderProtocol {
@@ -41,6 +44,7 @@ impl ProviderProtocol {
         Self {
             auth_mode: config.provider_auth_mode(provider_id),
             adapter: config.provider_adapter(provider_id),
+            image_protocol: config.provider_image_protocol(provider_id),
         }
     }
 }
@@ -50,6 +54,7 @@ impl Default for ProviderProtocol {
         Self {
             auth_mode: "openai".into(),
             adapter: AdapterKind::default(),
+            image_protocol: None,
         }
     }
 }

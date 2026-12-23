@@ -17,6 +17,7 @@ pub mod appearance;
 pub mod builtin_themes;
 pub mod chat_loop;
 pub mod help;
+pub mod image;
 pub mod layout;
 pub mod markdown;
 pub mod osc;

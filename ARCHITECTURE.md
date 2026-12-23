@@ -265,6 +265,103 @@ The primary renderer is `src/ui/renderer.rs`.
 on activity (typing, animation, idle) to reduce idle CPU usage while preserving
 interactive responsiveness.
 
+## Image model selection and image mode
+Provider models carry a [`ModelKind`] derived from the provider model list
+(`type: "text"` → chat, `type: "image"` → image; missing types default to chat;
+other media types are filtered out of the picker for now). Image-capable
+providers advertise an `image_protocol`; built-in Venice sets
+`image_protocol = "venice"` and custom providers may opt in through the same
+config field.
+
+When a provider supports image generation, the model picker fetches
+`GET /models?type=all` (other providers keep the existing `GET /models`) and
+annotates image entries with `[image]` plus model descriptions from
+`model_spec`. The picker stores each model's kind alongside its items.
+Selecting an image model sets `SessionContext.model_kind = Image` and switches
+the input surface into image mode automatically; selecting a chat model switches
+back. Model kind is saved in `Config.default_model_kinds` for default models and
+in session snapshots, so startup, provider switching, saved sessions, and
+default persistence restore image mode without another network request. Model
+picker cancel/provider-transition revert restores both the previous model ID and
+kind.
+
+In image mode, the input title changes to “Describe an image to generate” (and
+“Generating image” while busy), the main title marks the model with `Image`, and
+ordinary non-command input is routed to `image_generation::submit_description`
+instead of chat streaming. The description is sent as-is in a
+`POST {base_url}/image/generate` body containing only `model`, `prompt`, and
+`format: "png"`; no chat history, character, persona, preset, or MCP context is
+injected. The request runs as a cancellable async executor returning either
+`ImageGenerationCompleted` (images appended through the normal image attachment
+and transcript finalization paths) or `ImageGenerationFailed`/cancellation
+cleanup. Generated images therefore reuse inline rendering, logging/dump
+`[Image]` placeholders, and session persistence as image files in the session
+bundle. In image mode, Ctrl+R retry
+reuses the last user description with the current image model through
+`ConversationController::prepare_image_retry`, clearing/replacing the previous
+assistant image response while preserving log rewrite behavior. `/refine`, MCP
+tools/sampling, and default character/persona/preset loading are disabled or
+bypassed in image mode; `chabeau say` rejects image models until image output
+handling is defined for headless mode. Image options beyond the description are
+intentionally deferred.
+
+## Inline image pipeline
+Image attachments live on `Message.images` as
+`core::image::ImageAttachment` values (`mime_type`, base64 `data`, optional
+`alt`). `src/core/image.rs` owns payload size/dimension limits, whitespace-
+tolerant base64 decoding, PNG IHDR/CRC inspection without the `image` crate,
+content hashing, Markdown data-URI parsing, and extraction of image blocks from
+serialized MCP tool/resource payloads.
+
+Images enter the transcript from three paths:
+
+- Provider adapters decode Anthropic `image` blocks and OpenAI-compatible
+  content arrays/stream deltas into `StreamEvent::Image`, which the chat stream
+  routes as `StreamMessage::Image` to `StreamingAction::AppendResponseImage`.
+- MCP tool/resource results are scanned for `image` content and embedded image
+  resource blobs when recorded in the transcript.
+- Markdown data-URI images are parsed during markdown rendering instead of
+  emitting a remote image link; remote Markdown image ALT links keep their
+  existing OSC 8 behavior.
+
+Non-streaming provider results also carry `ChatCompletionResult.images`, which
+MCP sampling converts into MCP image content blocks alongside any text.
+Image-only assistant turns are retained in history, logged/dumped with an
+`[Image]` placeholder, and represented as `[Image]` when replayed to providers.
+
+Image saving is exposed through the existing file-prompt flow: `FilePromptKind::SaveImage`
+carries the selected attachments, `Ctrl+X` assistant selection accepts `s` to save
+one image directly or all images in a message with numbered names, and
+`FilePromptAction::CompleteSaveImage` handles overwrite prompts and writes raw
+decoded bytes via the shared image save helpers.
+
+Session persistence stores each saved chat as a directory:
+`sessions/<id>/session.json` plus `images/<hash>.<ext>` files. Messages in the
+JSON reference images by relative path and metadata; base64 is only used
+in-memory/transiently for transport and rendering. Saving writes image files
+atomically, deduplicates identical content, removes orphaned images, and drops
+any legacy flat session file after migration. Loading resolves image files back
+into in-memory attachments, keeping placeholder metadata if a file is missing;
+older flat text-only `<id>.json` sessions remain readable.
+
+`UiState.inline_images_enabled` is initialized from terminal capability
+detection (`KITTY_WINDOW_ID`, Kitty/Ghostty/WezTerm/Konsole environment hints,
+with tmux/screen disabled) and is forced off for `chabeau say`. The layout
+engine carries this flag into markdown and attachment rendering. Supported PNGs
+reserve capped blank placeholder rows tagged with `SpanKind::Image(ImageMeta)`
+and globally unique placement IDs across messages and cache splices; other
+formats or disabled graphics render descriptive captions only.
+
+`ui::osc_state::compute_render_state` groups visible placeholder rows into
+`OscImage` placements and skips clipped or partially visible groups.
+`ui::osc_backend::OscBackend` uploads each distinct image once with Kitty APC
+`a=t,f=100` chunks (at most 4096 base64 bytes, continuation chunks carrying only
+`m`/`q`), places images at their cell origin with `a=p` and `C=1`, deletes
+stale placements when images scroll off or change, and frees image data on
+`clear`, terminal restore, and the RAII terminal guard fallback. Scroll
+calculations use the same inline-image flag so wrap heights stay consistent
+with the renderer.
+
 ## Configuration orchestration and test isolation
 Config reads/writes are serialized through `ConfigOrchestrator`
 (`src/core/config/orchestrator.rs`).

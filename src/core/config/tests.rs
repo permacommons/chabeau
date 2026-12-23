@@ -4,6 +4,7 @@ use super::data::{
     Persona,
 };
 use super::orchestrator::ConfigOrchestrator;
+use crate::api::ModelKind;
 use crate::core::persona::PersonaManager;
 use crate::utils::test_utils::TestEnvVarGuard;
 use std::collections::HashMap;
@@ -986,4 +987,25 @@ fn test_overwrite_default_persona() {
         manager.get_default_for_provider_model("openai", "gpt-4"),
         Some("bob-student")
     );
+}
+
+#[test]
+fn default_model_kind_is_persisted_and_cleared_on_model_change() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let config_path = temp_dir.path().join("config.toml");
+    let mut config = Config::default();
+    config.set_default_model("Venice".to_string(), "venice-sd35".to_string());
+    config.set_default_model_kind("Venice".to_string(), ModelKind::Image);
+    assert_eq!(config.get_default_model_kind("venice"), ModelKind::Image);
+    assert_eq!(config.get_default_model_kind("Venice"), ModelKind::Image);
+    config.save_to_path(&config_path).expect("save");
+    let loaded = Config::load_from_path(&config_path).expect("load");
+    assert_eq!(loaded.get_default_model_kind("venice"), ModelKind::Image);
+
+    let mut config = loaded;
+    config.set_default_model("venice".to_string(), "llama-3".to_string());
+    assert_eq!(config.get_default_model_kind("venice"), ModelKind::Chat);
+    config.set_default_model_kind("venice".to_string(), ModelKind::Image);
+    config.unset_default_model("venice");
+    assert_eq!(config.get_default_model_kind("venice"), ModelKind::Chat);
 }

@@ -464,6 +464,7 @@ fn test_message_rendering_with_persona_display_name() {
 
     let theme = Theme::dark_default();
     let message = Message {
+        images: Vec::new(),
         role: TranscriptRole::User,
         content: "Hello world".to_string(),
     };

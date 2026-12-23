@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::core::image::ImageAttachment;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub model: String,
@@ -55,6 +57,7 @@ pub enum ContentPart {
 #[derive(Clone, Debug)]
 pub struct ChatCompletionResult {
     pub content: String,
+    pub images: Vec<ImageAttachment>,
     pub finish_reason: Option<String>,
 }
 
@@ -68,6 +71,7 @@ pub struct Tool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
     TextDelta(String),
+    Image(ImageAttachment),
     ToolCallDelta(ToolCallDelta),
     ReasoningDelta(String),
     AnthropicReplay(Vec<Value>),

@@ -23,6 +23,8 @@ pub mod builtin_presets;
 pub mod builtin_providers;
 pub mod chat_stream;
 pub mod config;
+pub mod image;
+pub mod image_generation;
 pub mod keyring;
 pub mod mcp_auth;
 pub mod mcp_sampling;

@@ -71,6 +71,8 @@ fn model_picker_title_uses_az_when_no_dates() {
             search_filter: String::new(),
             all_items: items,
             before_model: None,
+            before_model_kind: None,
+            model_kinds: Default::default(),
             has_dates: false,
         })),
     });
@@ -100,6 +102,7 @@ fn provider_model_cancel_reverts_base_url_and_state() {
             protocol: Default::default(),
         },
         "old-model".into(),
+        crate::api::ModelKind::Chat,
     ));
 
     // Cancelling model picker should revert provider/model/api_key/base_url
@@ -355,6 +358,8 @@ fn default_sort_mode_helper_behaviour() {
             search_filter: String::new(),
             all_items: Vec::new(),
             before_model: None,
+            before_model_kind: None,
+            model_kinds: Default::default(),
             has_dates: true,
         })),
     });
@@ -771,6 +776,7 @@ fn test_prewrap_cache_reuse_when_unchanged() {
     let mut app = create_test_app();
     for i in 0..50 {
         app.ui.messages.push_back(Message {
+            images: Vec::new(),
             role: if i % 2 == 0 {
                 TranscriptRole::User
             } else {
@@ -940,10 +946,12 @@ fn prewrap_cache_plain_text_last_message_wrapping() {
 
     // Start with two assistant messages
     app.ui.messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: "Short".into(),
     });
     app.ui.messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: "This is a very long plain text line that should wrap when width is small".into(),
     });
@@ -1567,6 +1575,7 @@ fn test_scroll_height_consistency_with_tables_regression() {
 "#;
 
     app.ui.messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: table_content.to_string(),
     });
@@ -1647,6 +1656,7 @@ fn test_scroll_height_consistency_narrow_terminal_regression() {
 Some additional text after the table."#;
 
     app.ui.messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: wide_table.to_string(),
     });

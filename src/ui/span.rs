@@ -44,6 +44,8 @@
 
 use std::sync::Arc;
 
+use crate::core::image::{ImageAttachment, PngInfo};
+
 /// Semantic classification for rendered spans. Enables downstream
 /// consumers (scroll, selection, accessibility) to make decisions
 /// without relying on styling heuristics such as underline detection.
@@ -59,6 +61,8 @@ pub enum SpanKind {
     Link(LinkMeta),
     /// A code block span rendered from a fenced code block.
     CodeBlock(CodeBlockMeta),
+    /// A reserved inline image block rendered through terminal graphics.
+    Image(ImageMeta),
 }
 
 impl SpanKind {
@@ -114,6 +118,85 @@ impl SpanKind {
     #[inline]
     pub fn code_block(language: Option<impl Into<String>>, block_index: usize) -> Self {
         SpanKind::CodeBlock(CodeBlockMeta::new(language, block_index))
+    }
+
+    #[inline]
+    pub fn is_image(&self) -> bool {
+        matches!(self, SpanKind::Image(_))
+    }
+
+    #[inline]
+    pub fn image_meta(&self) -> Option<&ImageMeta> {
+        match self {
+            SpanKind::Image(meta) => Some(meta),
+            _ => None,
+        }
+    }
+}
+
+/// Metadata for one reserved inline image block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageMeta {
+    placement_id: u32,
+    attachment: Arc<ImageAttachment>,
+    info: PngInfo,
+    cols: u16,
+    rows: u16,
+}
+
+impl ImageMeta {
+    pub fn new(
+        placement_id: u32,
+        attachment: ImageAttachment,
+        info: PngInfo,
+        cols: u16,
+        rows: u16,
+    ) -> Self {
+        Self {
+            placement_id,
+            attachment: Arc::new(attachment),
+            info,
+            cols: cols.max(1),
+            rows: rows.max(1),
+        }
+    }
+
+    pub fn placement_id(&self) -> u32 {
+        self.placement_id
+    }
+
+    pub fn with_placement_id(&self, placement_id: u32) -> Self {
+        Self {
+            placement_id,
+            attachment: Arc::clone(&self.attachment),
+            info: self.info,
+            cols: self.cols,
+            rows: self.rows,
+        }
+    }
+
+    pub fn attachment(&self) -> &ImageAttachment {
+        &self.attachment
+    }
+
+    pub fn attachment_arc(&self) -> Arc<ImageAttachment> {
+        Arc::clone(&self.attachment)
+    }
+
+    pub fn content_hash(&self) -> u64 {
+        self.info.content_hash
+    }
+
+    pub fn pixel_dimensions(&self) -> (u32, u32) {
+        (self.info.width, self.info.height)
+    }
+
+    pub fn cols(&self) -> u16 {
+        self.cols
+    }
+
+    pub fn rows(&self) -> u16 {
+        self.rows
     }
 }
 
@@ -582,6 +665,7 @@ mod tests {
             role: TranscriptRole::Assistant,
             content: "1. Step one\n\n   ```python\n   def foo():\n       pass\n   ```\n"
                 .to_string(),
+            images: Vec::new(),
         };
 
         let theme = Theme::dark_default();

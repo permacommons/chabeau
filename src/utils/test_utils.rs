@@ -255,6 +255,7 @@ pub fn create_test_app() -> App {
 #[cfg(test)]
 pub fn create_test_message(role: &str, content: &str) -> Message {
     Message {
+        images: Vec::new(),
         role: crate::core::message::TranscriptRole::try_from(role.to_string())
             .expect("invalid test role"),
         content: content.to_string(),
@@ -267,6 +268,7 @@ pub fn create_test_message_with_role(
     content: &str,
 ) -> Message {
     Message {
+        images: Vec::new(),
         role,
         content: content.to_string(),
     }
@@ -287,3 +289,31 @@ pub fn create_test_messages() -> VecDeque<Message> {
 
 #[cfg(test)]
 pub const SAMPLE_HYPERTEXT_PARAGRAPH: &str = "The story of hypertext begins not with Tim Berners-Lee's World Wide Web, but with Vannevar Bush's 1945 essay \"As We May Think,\" where he envisioned the Memex - a device that would store books, records, and communications, and mechanically link them together by association. Ted Nelson, inspired by Bush's vision, coined the term \"hypertext\" in 1963 and spent decades developing [the original web proposal](https://www.example.com) - a system that would revolutionize how we think about documents, copyright, and knowledge itself. Nelson's Xanadu wasn't just about linking documents; it was about creating a [hypertext dreams](https://docs.hypertext.org) where every quotation would be automatically linked to its source, authors would be compensated for every use of their work, and the sum of human knowledge would be accessible through an elegant web of associations.";
+
+pub fn test_png_bytes(width: u32, height: u32) -> Vec<u8> {
+    const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(PNG_SIGNATURE);
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&bytes[12..29]);
+    bytes.extend_from_slice(&hasher.finalize().to_be_bytes());
+    bytes
+}
+
+pub fn test_png_attachment(width: u32, height: u32) -> crate::core::image::ImageAttachment {
+    use base64::Engine as _;
+    let encoded = base64::prelude::BASE64_STANDARD.encode(test_png_bytes(width, height));
+    crate::core::image::ImageAttachment::new("image/png", encoded)
+}
+
+pub fn test_data_uri_png(width: u32, height: u32) -> String {
+    format!(
+        "data:image/png;base64,{}",
+        test_png_attachment(width, height).data
+    )
+}

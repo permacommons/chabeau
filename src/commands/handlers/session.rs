@@ -111,6 +111,7 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
         &name,
         &app.session.provider_name,
         &app.session.model,
+        app.session.model_kind,
         &app.session.base_url,
         Some(&app.session.provider_protocol),
         app.session.get_character().cloned(),
@@ -302,6 +303,7 @@ pub fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
                 protocol: snapshot.provider_protocol.unwrap_or(auth.protocol),
             });
             app.session.model = snapshot.model;
+            app.session.model_kind = snapshot.model_kind;
             auth.warning
         }
         LoadedSessionProvider::Current { warning } => Some(warning),

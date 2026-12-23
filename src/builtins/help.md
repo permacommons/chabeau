@@ -14,7 +14,7 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+D: Exit when input is empty (prints transcript); otherwise [Del]
 - Ctrl+C: Exit immediately (no transcript)
 - Ctrl+P: Edit previous messages (select mode; C=copy)
-- Ctrl+X: Edit assistant messages (select mode)
+- Ctrl+X: Edit assistant messages (select mode; s=save image(s) when present)
 - Ctrl+B: Select code blocks (copy `c`, save `s`)
 - Ctrl+L: Clear status message
 - Ctrl+O: Inspect tool calls/results (Esc=Close, Tab=Toggle request/response, D=Decode, C=Copy payload)

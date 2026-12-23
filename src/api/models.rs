@@ -9,7 +9,21 @@ pub async fn fetch_models(
     api_key: &str,
     auth_mode: &str,
 ) -> Result<ModelsResponse, Box<dyn std::error::Error>> {
-    let models_url = construct_api_url(base_url, "models");
+    fetch_models_with_type(client, base_url, api_key, auth_mode, None).await
+}
+
+pub async fn fetch_models_with_type(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    auth_mode: &str,
+    model_type: Option<&str>,
+) -> Result<ModelsResponse, Box<dyn std::error::Error>> {
+    let endpoint = match model_type {
+        Some(model_type) => format!("models?type={model_type}"),
+        None => "models".to_string(),
+    };
+    let models_url = construct_api_url(base_url, &endpoint);
     let request = crate::utils::auth::provider_request(
         client,
         reqwest::Method::GET,
@@ -116,5 +130,64 @@ mod tests {
                 assert!(!headers.contains("authorization:"));
             }
         }
+    }
+    #[tokio::test]
+    async fn fetch_models_with_type_requests_all_and_parses_image_metadata() {
+        use crate::api::ModelKind;
+        use crate::utils::test_utils::reply_to_mock_http_get;
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        let response_body = r#"{"data":[{"id":"venice-sd35","type":"image","model_spec":{"name":"Stable Diffusion 3.5","description":"Fast image model"}},{"id":"llama-3","type":"text"},{"id":"tts-model","type":"tts"}]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response_body.len(),
+            response_body
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let response =
+            fetch_models_with_type(&client, &base_url, "test-key", "openai", Some("all"))
+                .await
+                .expect("models");
+        let headers = server.await.unwrap();
+        assert!(
+            headers.starts_with("GET /v1/models?type=all HTTP/1.1"),
+            "{headers}"
+        );
+        assert_eq!(response.data.len(), 3);
+        let image = response
+            .data
+            .iter()
+            .find(|m| m.id == "venice-sd35")
+            .unwrap();
+        assert_eq!(image.kind(), ModelKind::Image);
+        assert_eq!(image.spec_name(), Some("Stable Diffusion 3.5"));
+        assert_eq!(image.description(), Some("Fast image model"));
+        assert_eq!(
+            response
+                .data
+                .iter()
+                .find(|m| m.id == "llama-3")
+                .unwrap()
+                .kind(),
+            ModelKind::Chat
+        );
+        assert_eq!(
+            response
+                .data
+                .iter()
+                .find(|m| m.id == "tts-model")
+                .unwrap()
+                .kind(),
+            ModelKind::Other
+        );
     }
 }

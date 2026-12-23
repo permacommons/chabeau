@@ -8,10 +8,10 @@ use crate::api::ChatRequest;
 use crate::core::app::session::ToolCallRequest;
 use crate::core::app::StreamingAction;
 use crate::core::mcp_auth::McpTokenStore;
-use crate::core::mcp_sampling::map_finish_reason;
+use crate::core::mcp_sampling::{build_sampling_result_content, map_finish_reason};
 use crate::core::message::AppMessageKind;
 use rust_mcp_schema::schema_utils::ResultFromClient;
-use rust_mcp_schema::{CreateMessageContent, CreateMessageResult, Role, TextContent};
+use rust_mcp_schema::{CreateMessageResult, Role};
 
 use super::ExecutorContext;
 
@@ -314,8 +314,7 @@ pub fn spawn_mcp_sampling_call(
         let send_operation = tokio::time::timeout(MCP_SAMPLING_SEND_TIMEOUT, async {
             match completion {
                 Ok(result) => {
-                    let content =
-                        CreateMessageContent::from(TextContent::new(result.content, None, None));
+                    let content = build_sampling_result_content(result.content, result.images);
                     let create_result = CreateMessageResult {
                         content,
                         meta: None,

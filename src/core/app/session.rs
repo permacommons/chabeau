@@ -15,7 +15,7 @@ use rust_mcp_schema::CreateMessageRequest;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::api::{ChatMessage, ChatToolCall, ChatToolDefinition};
+use crate::api::{ChatMessage, ChatToolCall, ChatToolDefinition, ModelKind};
 use crate::auth::AuthManager;
 use crate::character::card::CharacterCard;
 use crate::character::service::CharacterService;
@@ -44,6 +44,7 @@ fn generate_session_id() -> String {
 pub struct SessionContext {
     pub client: Client,
     pub model: String,
+    pub model_kind: ModelKind,
     pub api_key: String,
     pub base_url: String,
     pub provider_name: String,
@@ -248,6 +249,10 @@ pub(crate) struct PrepareWithAuthInput<'a> {
 }
 
 impl SessionContext {
+    pub fn is_image_mode(&self) -> bool {
+        self.model_kind.is_image()
+    }
+
     pub(crate) fn has_stale_stream_origin(&self) -> bool {
         self.tool_pipeline
             .continuation_messages
@@ -327,6 +332,7 @@ impl SessionContext {
         Self {
             client: Client::new(),
             model: model.to_string(),
+            model_kind: ModelKind::Chat,
             api_key: "test-api-key".to_string(),
             base_url: "https://example.invalid".to_string(),
             provider_name: provider_name.to_string(),
@@ -634,32 +640,52 @@ pub(crate) async fn prepare_with_auth(
         protocol,
     } = session;
 
-    let final_model = if model != "default" {
-        model
+    let (final_model, model_kind) = if model != "default" {
+        let kind = if config
+            .get_default_model(&provider_name)
+            .is_some_and(|default_model| default_model == &model)
+        {
+            config.get_default_model_kind(&provider_name)
+        } else {
+            ModelKind::Chat
+        };
+        (model, kind)
     } else if let Some(default_model) = config.get_default_model(&provider_name) {
-        default_model.clone()
+        (
+            default_model.clone(),
+            config.get_default_model_kind(&provider_name),
+        )
     } else {
-        String::new()
+        (String::new(), ModelKind::Chat)
     };
 
     let logging = initialize_logging(log_file)?;
     let resolved_theme = resolve_theme(config);
 
-    // Load character card if specified via CLI or config
+    // Load character card if specified via CLI or config. Image-generation
+    // models use raw descriptions rather than character chat context.
     let CharacterLoadOutcome {
         character: active_character,
         errors: startup_errors,
-    } = load_character_for_session(
-        character.as_deref(),
-        &provider_name,
-        &final_model,
-        config,
-        character_service,
-    )?;
+    } = if model_kind.is_image() {
+        CharacterLoadOutcome {
+            character: None,
+            errors: Vec::new(),
+        }
+    } else {
+        load_character_for_session(
+            character.as_deref(),
+            &provider_name,
+            &final_model,
+            config,
+            character_service,
+        )?
+    };
 
     let session = SessionContext {
         client: Client::new(),
         model: final_model,
+        model_kind,
         api_key,
         base_url,
         provider_name: provider_name.to_string(),
@@ -708,6 +734,7 @@ pub(crate) async fn prepare_uninitialized(
     let session = SessionContext {
         client: Client::new(),
         model: String::new(),
+        model_kind: ModelKind::Chat,
         api_key: String::new(),
         base_url: String::new(),
         provider_name: String::new(),
@@ -1010,6 +1037,7 @@ mod tests {
         let mut session = SessionContext {
             client: Client::new(),
             model: String::new(),
+            model_kind: ModelKind::Chat,
             api_key: String::new(),
             base_url: String::new(),
             provider_name: String::new(),
@@ -1071,6 +1099,7 @@ mod tests {
         let mut session = SessionContext {
             client: Client::new(),
             model: String::new(),
+            model_kind: ModelKind::Chat,
             api_key: String::new(),
             base_url: String::new(),
             provider_name: String::new(),
@@ -1129,6 +1158,7 @@ mod tests {
         let mut session = SessionContext {
             client: Client::new(),
             model: String::new(),
+            model_kind: ModelKind::Chat,
             api_key: String::new(),
             base_url: String::new(),
             provider_name: String::new(),
@@ -1190,6 +1220,7 @@ mod tests {
         let session = SessionContext {
             client: Client::new(),
             model: String::new(),
+            model_kind: ModelKind::Chat,
             api_key: String::new(),
             base_url: String::new(),
             provider_name: String::new(),
@@ -1423,6 +1454,7 @@ mod tests {
         let session = SessionContext {
             client: Client::new(),
             model: String::new(),
+            model_kind: ModelKind::Chat,
             api_key: String::new(),
             base_url: String::new(),
             provider_name: String::new(),
@@ -1462,6 +1494,7 @@ mod tests {
         let mut session = SessionContext {
             client: Client::new(),
             model: String::new(),
+            model_kind: ModelKind::Chat,
             api_key: String::new(),
             base_url: String::new(),
             provider_name: String::new(),
@@ -1539,6 +1572,7 @@ mod tests {
         let mut session = SessionContext {
             client: Client::new(),
             model: String::new(),
+            model_kind: ModelKind::Chat,
             api_key: String::new(),
             base_url: String::new(),
             provider_name: String::new(),
@@ -1608,6 +1642,7 @@ mod tests {
         let mut session = SessionContext {
             client: Client::new(),
             model: String::new(),
+            model_kind: ModelKind::Chat,
             api_key: String::new(),
             base_url: String::new(),
             provider_name: String::new(),
@@ -1687,5 +1722,45 @@ mod tests {
         // Greeting flag should be reset (new character, should show greeting)
         assert!(session.should_show_greeting());
         assert!(!session.character_greeting_shown);
+    }
+    #[test]
+    fn prepare_with_auth_restores_default_image_model_kind() {
+        use crate::api::ModelKind;
+        use crate::core::image_generation::ImageGenerationProtocol;
+
+        let provider_session = ProviderSession {
+            api_key: "test-key".to_string(),
+            base_url: "https://api.venice.ai/api/v1".to_string(),
+            provider_id: "venice".to_string(),
+            provider_display_name: "Venice AI".to_string(),
+            protocol: ProviderProtocol {
+                auth_mode: "openai".to_string(),
+                adapter: crate::api::adapters::AdapterKind::OpenaiChatCompletions,
+                image_protocol: Some(ImageGenerationProtocol::Venice),
+            },
+        };
+        let mut config = Config::default();
+        config.set_default_model("venice".to_string(), "venice-sd35".to_string());
+        config.set_default_model_kind("venice".to_string(), ModelKind::Image);
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let mut service = crate::character::CharacterService::new();
+
+        let bootstrap = runtime
+            .block_on(super::prepare_with_auth(super::PrepareWithAuthInput {
+                model: "default".to_string(),
+                log_file: None,
+                provider: None,
+                env_only: false,
+                config: &config,
+                pre_resolved_session: Some(provider_session),
+                character: None,
+                character_service: &mut service,
+            }))
+            .expect("prepare_with_auth");
+
+        assert_eq!(bootstrap.session.model, "venice-sd35");
+        assert_eq!(bootstrap.session.model_kind, ModelKind::Image);
+        assert!(bootstrap.session.is_image_mode());
+        assert!(bootstrap.session.active_character.is_none());
     }
 }

@@ -16,6 +16,7 @@ Chabeau is a full-screen terminal chat interface that connects to various AI API
 - [Session Management](#session-management)
 - [Configuration](#configuration)
 - [MCP Servers](#mcp-servers)
+- [Built-in Tools](#built-in-tools)
 - [Character Cards](#character-cards)
 - [Personas](#personas)
 - [Presets](#presets)
@@ -64,6 +65,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - On-demand refinements of the last assistant response with `/refine <prompt>`
 - Slash command registry with inline help for faster command discovery
 - Conversation logging with pause/resume; quick `/dump` of contents to a file
+- Optional built-in tools for local files, shell commands, URL fetching, provider/model queries, and global key/value memory, configured with `/tools`
 - Saved chat sessions with `/save`, `/load`, `/sessions`, and startup restore
 - Syntax highlighting for fenced code blocks (Python, Bash, JavaScript, and more)
 - Inline block selection (Ctrl+B) to copy or save fenced code blocks
@@ -189,7 +191,7 @@ chabeau say "What is the capital of France?"
 
 This command sends a single-turn message to the configured model, streams the response directly to your terminal, and exits. It respects your markdown settings, emits OSC8 hyperlinks when your terminal supports them, and uses a monochrome theme for clean, readable output. Image responses are printed as descriptive `[Image ...]` captions instead of terminal graphics. Image-generation models are not supported in `say` mode yet.
 
-MCP is disabled in `chabeau say` mode.
+MCP and built-in tools are disabled in `chabeau say` mode.
 
 When you omit the prompt argument, `chabeau say` will read from piped or redirected stdin (trimming trailing whitespace) before showing the usage message, so `cat prompt.txt | chabeau say` works as expected.
 
@@ -324,6 +326,39 @@ Chabeau lets you connect MCP servers (HTTP or stdio) and use their tools/resourc
 - In the TUI, `/mcp` lists servers and `/mcp <server-id>` shows server info, including whether cached MCP tool schemas have client-side validation available. Toggle with `/mcp <server-id> on|off` (or `chabeau set mcp <server-id> on|off`). To also clear session runtime MCP state, use `/mcp <server-id> forget` instead.
 - If a tool requires approval, Chabeau prompts you; use `/yolo <server-id> on|off` (or `chabeau set mcp <server-id> yolo on|off`) for per-server auto-approve.
 - `--disable-mcp` turns MCP off for a session. `--debug-mcp` writes verbose MCP logs to `mcp.log`.
+
+## Built-in Tools
+
+Chabeau includes a lightweight, opt-in toolbox that works alongside MCP. All built-in tools are **off by default**.
+
+Use `/tools` in the TUI to open a checkbox picker. Press `Space` to toggle the highlighted tool, `Enter` to save, and `Esc` to cancel; `Ctrl+O` inspects the tool schema. Choices persist globally in `config.toml`:
+
+```toml
+[builtin_tools]
+enabled = ["read_file", "fetch_url"]
+yolo = false
+```
+
+Available tools:
+
+- **Read file** — read a local text file, optionally limited with `head` or `tail` lines.
+- **Replace text** — replace exact text in a local file; multiple matches require `replace_all`.
+- **Execute command** — **DANGEROUS:** runs arbitrary shell commands with your user permissions. Runs in the working directory and returns exit code, stdout, and stderr.
+- **Fetch URL** — fetch an HTTP or HTTPS URL and return its response as text (HTML is reduced to readable text).
+- **List providers** — list available providers and mark the current/default provider.
+- **List models** — list models for a provider (defaults to the current provider), with `limit` (default 50, max 200), `offset` pagination, next-page hints, and default/current model markers.
+- **Run prompt** — send a stateless one-shot prompt to another provider/model with its credentials. Image models are detected automatically (or with an optional `model_kind` override) and generated images are returned inline in the tool result. The nested request has no tools and may consume provider credits.
+- **Read memory**, **Write memory**, **List memory keys** — read, upsert, and list keys in a global key/value store.
+
+Global memory is stored as JSON next to the saved-session directory, at `~/.local/share/chabeau/memory.json` on Linux (honoring `CHABEAU_DATA_DIR`). Memory values are strings; keys and values are bounded in size. Memories are only accessed through the memory tools, not injected automatically into prompts.
+
+Only enabled tools are advertised to models that support tool calling. If a provider rejects tool calling, Chabeau retries without tools and disables tool calling for that session until you switch models. Built-in tool calls use the same approval prompts, transcript results, Ctrl+O inspection, and save/load behavior as MCP tools. Whenever any tools are active, `chabeau_instant_recall` is available to recall full prior MCP or built-in tool payloads by call ID.
+
+Approval is controlled separately from enablement:
+
+- Enable or disable tools with `/tools`.
+- If a built-in tool requires approval, Chabeau prompts you. Use `/yolo tools on|off` to auto-approve all enabled built-in tools for this and future sessions; this setting is independent of per-server MCP `/yolo <server-id>` settings.
+- `--disable-tools` turns built-in tools off for a session without changing your saved `/tools` choices. It is independent of `--disable-mcp`.
 
 ## Character Cards
 

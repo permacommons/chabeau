@@ -74,6 +74,10 @@ fn handle_process_command(
             }
             None
         }
+        CommandResult::OpenToolsPicker => {
+            app.open_tools_picker();
+            None
+        }
         CommandResult::OpenCharacterPicker => {
             app.open_character_picker();
             None

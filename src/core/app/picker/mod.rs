@@ -26,12 +26,13 @@ use crate::api::ModelKind;
 use crate::core::providers::ProviderSession;
 use crate::ui::picker::{PickerItem, PickerState, SortMode};
 use crate::ui::theme::Theme;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod inspect;
 mod model_provider;
 mod roleplay;
 mod theme;
+mod tools;
 pub(crate) use inspect::build_inspect_text;
 
 /// Special ID for the "turn off character mode" picker entry
@@ -87,6 +88,7 @@ pub enum PickerMode {
     Persona,
     Preset,
     SavedSession,
+    Tools,
 }
 
 #[derive(Debug, Clone)]
@@ -133,6 +135,24 @@ pub struct PresetPickerState {
 }
 
 /// State for the saved-session picker.
+/// State for the built-in tools checkbox picker.
+#[derive(Debug, Clone)]
+pub struct ToolsPickerState {
+    pub search_filter: String,
+    pub all_items: Vec<PickerItem>,
+    pub enabled: HashSet<String>,
+}
+
+impl ToolsPickerState {
+    pub fn is_enabled(&self, id: &str) -> bool {
+        self.enabled.iter().any(|candidate| candidate == id)
+    }
+
+    pub fn enabled_count(&self) -> usize {
+        self.enabled.len()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SavedSessionPickerState {
     pub sessions: Vec<crate::core::session_store::SessionSummary>,
@@ -150,6 +170,7 @@ pub enum PickerData {
     Persona(PersonaPickerState),
     Preset(PresetPickerState),
     SavedSession(SavedSessionPickerState),
+    Tools(ToolsPickerState),
 }
 
 impl PickerData {
@@ -162,6 +183,7 @@ impl PickerData {
             PickerData::Persona(_) => PickerMode::Persona,
             PickerData::Preset(_) => PickerMode::Preset,
             PickerData::SavedSession(_) => PickerMode::SavedSession,
+            PickerData::Tools(_) => PickerMode::Tools,
         }
     }
 
@@ -173,7 +195,8 @@ impl PickerData {
             | PickerData::Character(_)
             | PickerData::Persona(_)
             | PickerData::Preset(_)
-            | PickerData::SavedSession(_) => true,
+            | PickerData::SavedSession(_)
+            | PickerData::Tools(_) => true,
         }
     }
 
@@ -193,6 +216,7 @@ impl PickerData {
             PickerMode::Persona => "Pick Persona",
             PickerMode::Preset => "Pick Preset",
             PickerMode::SavedSession => "Load Session",
+            PickerMode::Tools => "Built-in Tools",
         }
     }
 
@@ -205,6 +229,7 @@ impl PickerData {
             PickerData::Persona(state) => &state.search_filter,
             PickerData::Preset(state) => &state.search_filter,
             PickerData::SavedSession(state) => &state.search_filter,
+            PickerData::Tools(state) => &state.search_filter,
         }
     }
 
@@ -217,6 +242,7 @@ impl PickerData {
             PickerData::Persona(state) => &state.all_items,
             PickerData::Preset(state) => &state.all_items,
             PickerData::SavedSession(state) => &state.all_items,
+            PickerData::Tools(state) => &state.all_items,
         }
     }
 }
@@ -305,6 +331,7 @@ picker_state_accessors! {
     (Persona, persona_state, persona_state_mut, PersonaPickerState),
     (Preset, preset_state, preset_state_mut, PresetPickerState),
     (SavedSession, saved_session_state, saved_session_state_mut, SavedSessionPickerState),
+    (Tools, tools_state, tools_state_mut, ToolsPickerState),
 }
 
 pub struct PickerController {
@@ -536,7 +563,27 @@ impl PickerController {
         let threshold = session.filter_hint_threshold();
         let search_filter = session.search_filter().clone();
 
+        let mode = session.mode();
+        let enabled_count = session
+            .tools_state()
+            .map(ToolsPickerState::enabled_count)
+            .unwrap_or(0);
+        let filtered_count = session.state.items.len();
         let picker = &mut session.state;
+        if mode == PickerMode::Tools {
+            picker.title = if search_filter.is_empty() {
+                format!(
+                    "{} ({} of {} enabled)",
+                    base_title, enabled_count, item_count
+                )
+            } else {
+                format!(
+                    "{} ({} of {} enabled - filter: '{}' - {} matches)",
+                    base_title, enabled_count, item_count, search_filter, filtered_count
+                )
+            };
+            return;
+        }
         let sort_text = if prefers_alpha {
             match picker.sort_mode {
                 SortMode::Name => "A-Z",

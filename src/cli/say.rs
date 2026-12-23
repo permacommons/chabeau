@@ -321,6 +321,7 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
             persona,
             preset,
             disable_mcp: true,
+            disable_tools: true,
         },
         &config,
         character_service,

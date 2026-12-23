@@ -149,6 +149,23 @@ fn test_disable_mcp_flag_parsing() {
 }
 
 #[test]
+fn test_disable_tools_flag_parsing() {
+    let cases: [(&[&str], bool); 3] = [
+        (&["chabeau", "--disable-tools"], true),
+        (&["chabeau", "--disable-tools", "--disable-mcp"], true),
+        (&["chabeau"], false),
+    ];
+
+    for (argv, expected_disable_tools) in cases {
+        let args = parse_args(argv);
+        assert_eq!(
+            args.disable_tools, expected_disable_tools,
+            "unexpected disable_tools value for argv={argv:?}"
+        );
+    }
+}
+
+#[test]
 fn test_provider_add_command_parsing() {
     let cases: [(&[&str], Option<&str>, bool); 3] = [
         (&["chabeau", "provider", "add"], None, false),

@@ -159,3 +159,8 @@ pre = """
 Be concise and to the point. Avoid unnecessary elaboration.
 """
 # post is optional
+
+# Optional built-in tools (all off by default). Configure in the TUI with /tools.
+# [builtin_tools]
+# enabled = ["read_file", "memory_list"]
+# yolo = false

@@ -86,6 +86,14 @@ pub struct Preset {
     pub post: String,
 }
 
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
+pub struct BuiltinToolsConfig {
+    #[serde(default)]
+    pub enabled: Vec<String>,
+    #[serde(default)]
+    pub yolo: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct McpServerConfig {
     pub id: String,
@@ -153,6 +161,8 @@ pub struct Config {
     pub refine_prefix: Option<String>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
+    #[serde(default)]
+    pub builtin_tools: BuiltinToolsConfig,
 }
 
 pub const DEFAULT_REFINE_INSTRUCTIONS: &str = r#"

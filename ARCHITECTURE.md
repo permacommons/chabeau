@@ -26,8 +26,9 @@ Execution starts in `src/main.rs`, then calls into `cli::run()`.
 
 In `src/cli/mod.rs`, clap-parsed subcommands route to non-UI flows (`auth`,
 `deauth`, `set`, `say`, MCP token ops) or into the interactive chat path. Global
-flags such as `--debug-mcp` and `--disable-mcp` are resolved here and threaded
-forward so behavior is consistent in both one-shot and interactive execution.
+flags such as `--debug-mcp`, `--disable-mcp`, and `--disable-tools` are resolved
+here and threaded forward so behavior is consistent in both one-shot and
+interactive execution.
 
 The `provider` and `mcp` subcommand trees are implemented in
 `src/cli/provider.rs` and `src/cli/mcp.rs` (including MCP OAuth grant flows);
@@ -58,7 +59,8 @@ Notable state domains:
 - Conversation/history and UI mode/input focus.
 - Picker state (model/theme/provider/character/persona/preset/saved session).
 - Streaming lifecycle and pending tool calls.
-- MCP manager, server enablement, and per-tool approval memory.
+- MCP manager, server enablement, built-in toolbox enablement, and per-tool
+  approval memory.
 - Tool inspection overlay state (`src/core/app/inspect.rs`).
 - Saved chat session snapshots in `src/core/session_store.rs`.
 
@@ -109,6 +111,43 @@ Runtime tool execution and follow-up flow are dispatched from
 
 These reducers coordinate permission prompts, MCP calls, sampling handshakes, and
 transcript summary updates.
+
+## Built-in tools subsystem
+Chabeau's optional built-in toolbox lives in `src/core/builtin_tools/` and
+shares the MCP tool-call pipeline while avoiding MCP transport/protocol work:
+
+- `mod.rs` – static tool specifications, JSON schemas, model-facing
+  `builtin_*` definitions, enablement filtering, schema validation, preamble
+  loading, and in-process dispatch. The reserved pseudo-origin is `builtin`.
+- `operations.rs` – file read/replace, shell command execution, HTTP(S)
+  fetching, provider/model listing, and stateless nested prompt requests for
+  chat and image models (image results are returned as MCP-style content blocks
+  for inline transcript display).
+- `memory.rs` – atomic global key/value JSON store (`memory.json` beside the
+  saved-session base directory, honoring `CHABEAU_DATA_DIR`) with key/value
+  size limits.
+
+Configuration lives in `Config::builtin_tools` (`BuiltinToolsConfig` with
+`enabled` tool ids and a global `yolo` flag). `/tools` opens a checkbox-style
+`PickerMode::Tools` picker implemented by `src/core/app/picker/tools.rs`.
+Selections and `/yolo tools on|off` persist to `config.toml`; built-in yolo is
+independent of MCP per-server settings. `--disable-tools` sets
+`SessionContext::tools_disabled` so enabled tools are hidden and rejected for
+that session only.
+
+Tool advertisement happens in `src/core/app/streaming.rs`: enabled built-ins
+are merged with MCP definitions only when tools are not marked unsupported and
+the session is not tools-disabled. Once any MCP or built-in tools are present,
+the shared `chabeau_instant_recall` definition is added once; its dispatch
+shortcut looks up prior payloads across both origins in the shared
+`tool_result_history`. A compact built-in preamble
+(`src/builtins/builtin-tools-preamble.md`) is injected when built-ins are
+present. Calls are parsed/validated alongside MCP calls in
+`src/core/app/actions/streaming.rs`, permission-gated through the shared prompt
+and `ToolPermissionStore`, and dispatched via `AppCommand::RunBuiltinTool` to
+`src/ui/chat_loop/executors/builtin_tools.rs`, which executes in-process and
+returns through `StreamingAction::ToolCallCompleted`. A disabled tool or
+invalid arguments produce tool-error results before any permission prompt.
 
 ## MCP slash commands and prompt invocation
 Slash command routing is defined in `src/commands/mod.rs` with MCP handlers
@@ -169,8 +208,9 @@ Key modules and responsibilities:
   theme/character/persona/preset/saved-session flows and inspect metadata
   backing, plus the shared open/filter/sort/title helpers. Mode-specific
   `PickerController` methods live in sibling files: `model_provider.rs`
-  (model/provider pickers and preview revert), `theme.rs`, and `roleplay.rs`
-  (character/persona/preset pickers).
+  (model/provider pickers and preview revert), `theme.rs`, `roleplay.rs`
+  (character/persona/preset pickers), and `tools.rs` (checkbox-based built-in
+  tool enablement picker).
 - `src/core/app/actions/mod.rs` — root action and command contracts, plus
   top-level reducer fan-out (`apply_action`, `apply_actions`).
 - `src/core/app/actions/streaming.rs` — stream-side reducer entrypoint for

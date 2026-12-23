@@ -2174,3 +2174,87 @@ mod session_tests {
         });
     }
 }
+
+#[test]
+fn tools_command_opens_picker_and_picker_saves_selection() {
+    with_test_config_env(|config_root| {
+        let config_path = config_root.join("chabeau").join("config.toml");
+        let mut app = create_test_app();
+        let result = process_input(&mut app, "/tools");
+        assert!(matches!(result, CommandResult::OpenToolsPicker));
+
+        app.open_tools_picker();
+        let state = app.tools_picker_state().expect("tools picker");
+        assert_eq!(state.enabled_count(), 0);
+        let index = app
+            .picker_state()
+            .expect("picker state")
+            .items
+            .iter()
+            .position(|item| item.id == "read_file")
+            .expect("read_file item");
+        app.picker_state_mut().expect("picker state").selected = index;
+        let ctx = crate::core::app::AppActionContext {
+            term_width: 80,
+            term_height: 24,
+        };
+        crate::core::app::actions::apply_action(
+            &mut app,
+            crate::core::app::AppAction::Picker(
+                crate::core::app::PickerAction::PickerToggleSelection,
+            ),
+            ctx,
+        );
+        assert!(app
+            .tools_picker_state()
+            .expect("tools picker")
+            .is_enabled("read_file"));
+        crate::core::app::actions::apply_action(
+            &mut app,
+            crate::core::app::AppAction::Picker(
+                crate::core::app::PickerAction::PickerApplySelection { persistent: false },
+            ),
+            ctx,
+        );
+        assert_eq!(app.config.builtin_tools.enabled, vec!["read_file"]);
+        assert!(app.active_picker().is_none());
+
+        let saved = Config::load_from_path(&config_path).expect("saved config");
+        assert_eq!(saved.builtin_tools.enabled, vec!["read_file"]);
+    });
+}
+
+#[test]
+fn tools_command_rejects_extra_arguments() {
+    let mut app = create_test_app();
+    let result = process_input(&mut app, "/tools read_file");
+    assert!(matches!(result, CommandResult::Continue));
+    assert_eq!(app.ui.status.as_deref(), Some("Usage: /tools"));
+}
+
+#[test]
+fn yolo_tools_command_shows_and_persists() {
+    with_test_config_env(|config_root| {
+        let config_path = config_root.join("chabeau").join("config.toml");
+        let config = Config::default();
+        config.save().expect("save config");
+
+        let mut app = create_test_app();
+        app.config = config;
+        let result = process_input(&mut app, "/yolo tools");
+        assert!(matches!(result, CommandResult::ContinueWithTranscriptFocus));
+        let last = app.ui.messages.back().expect("app message");
+        assert!(last.content.contains("YOLO: disabled"));
+
+        let result = process_input(&mut app, "/yolo tools on");
+        assert!(matches!(result, CommandResult::Continue));
+        let status = app.ui.status.as_deref().unwrap_or_default();
+        assert!(status.contains("YOLO enabled"));
+        assert!(status.contains("built-in tools"));
+        assert!(status.contains("saved to config.toml"));
+        assert!(app.config.builtin_tools.yolo);
+
+        let saved = Config::load_from_path(&config_path).expect("saved config");
+        assert!(saved.builtin_tools.yolo);
+    });
+}

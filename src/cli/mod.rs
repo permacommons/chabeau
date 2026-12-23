@@ -173,6 +173,10 @@ pub struct Args {
     #[arg(short = 'd', long = "disable-mcp", action = clap::ArgAction::SetTrue)]
     pub disable_mcp: bool,
 
+    /// Disable built-in tools even if enabled in config
+    #[arg(long = "disable-tools", action = clap::ArgAction::SetTrue)]
+    pub disable_tools: bool,
+
     /// Session ID to load on startup
     #[arg(short = 's', long, value_name = "SESSION")]
     pub session: Option<String>,
@@ -623,6 +627,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                                 persona: args.persona,
                                 preset: preset_for_operations.clone(),
                                 disable_mcp: args.disable_mcp,
+                                disable_tools: args.disable_tools,
                                 character_service: service_for_run
                                     .take()
                                     .expect("character service available for run_chat"),
@@ -641,6 +646,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                                 persona: args.persona,
                                 preset: preset_for_operations,
                                 disable_mcp: args.disable_mcp,
+                                disable_tools: args.disable_tools,
                                 character_service: service_for_run
                                     .take()
                                     .expect("character service available for run_chat"),

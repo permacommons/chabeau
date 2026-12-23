@@ -5,7 +5,7 @@ pub(super) fn handle_mcp_init_completed(
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
     let deferred_message = app.session.mcp_init.complete();
-    app.end_mcp_operation_if_active();
+    app.end_tool_operation_if_active();
     if let Some(message) = deferred_message {
         super::stream_lifecycle::spawn_stream_for_message(app, message, ctx)
     } else {
@@ -18,7 +18,7 @@ pub(super) fn handle_mcp_send_without_tools(
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
     if let Some(message) = app.session.mcp_init.deferred_message.take() {
-        app.end_mcp_operation_if_active();
+        app.end_tool_operation_if_active();
         Some(AppCommand::SpawnStream(
             super::prepare_stream_params_for_message(app, message, ctx),
         ))

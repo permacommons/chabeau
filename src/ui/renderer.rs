@@ -520,12 +520,22 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let help_area = chunks[2];
 
         // Items styled to match theme; we render inside inner content area to create whitespace
+        let tools_mode = app.current_picker_mode() == Some(crate::core::app::PickerMode::Tools);
         let items: Vec<ListItem> = picker
             .items
             .iter()
             .map(|it| {
+                let label = if tools_mode {
+                    let checked = app
+                        .tools_picker_state()
+                        .map(|state| state.is_enabled(&it.id))
+                        .unwrap_or(false);
+                    format!("[{}] {}", if checked { "x" } else { " " }, it.label)
+                } else {
+                    it.label.clone()
+                };
                 ListItem::new(Line::from(Span::styled(
-                    it.label.clone(),
+                    label,
                     app.ui.theme.assistant_text_style,
                 )))
             })
@@ -570,6 +580,7 @@ fn suppress_link_rendering(app: &App) -> bool {
 fn activity_indicator_label(app: &App) -> &'static str {
     match app.ui.activity_kind() {
         Some(crate::core::app::ActivityKind::McpOperation) => " [MCP]",
+        Some(crate::core::app::ActivityKind::BuiltinOperation) => " [tool]",
         Some(crate::core::app::ActivityKind::ImageGeneration) => " [image]",
         _ => "",
     }
@@ -649,6 +660,9 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
             Some(crate::core::app::PickerMode::SavedSession) => {
                 Cow::Borrowed("Select a session (Esc=cancel • Ctrl+C=quit)")
             }
+            Some(crate::core::app::PickerMode::Tools) => Cow::Borrowed(
+                "Toggle built-in tools (Space=toggle • Enter=save • Esc=cancel • Ctrl+C=quit)",
+            ),
             _ => Cow::Borrowed("Make a selection (Esc=cancel • Ctrl+C=quit)"),
         }
     } else if let Some(prompt) = app.ui.tool_prompt() {
@@ -860,6 +874,21 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
 
 /// Generate help text for picker dialogs with appropriate shortcuts
 fn generate_picker_help_text(app: &App) -> String {
+    if app.current_picker_mode() == Some(crate::core::app::PickerMode::Tools) {
+        let yolo = if app.config.builtin_tools.yolo {
+            "on"
+        } else {
+            "off"
+        };
+        let disabled_note = if app.session.tools_disabled {
+            " • disabled for this session (--disable-tools)"
+        } else {
+            ""
+        };
+        return format!(
+            "↑/↓=Navigate • Space=Toggle • Type=Filter • Enter=Save • Esc=Cancel\nYOLO: {yolo} (/yolo tools on|off){disabled_note}"
+        );
+    }
     // Check if current selection is a default (has asterisk)
     let selected_is_default = app
         .picker_state()
@@ -1184,6 +1213,17 @@ mod tests {
 
         app.begin_mcp_operation();
         assert_eq!(activity_indicator_label(&app), " [MCP]");
+    }
+
+    #[test]
+    fn activity_indicator_label_marks_builtin_tool_operations() {
+        let mut app = create_test_app();
+
+        app.begin_builtin_operation();
+        assert_eq!(activity_indicator_label(&app), " [tool]");
+
+        app.end_tool_operation_if_active();
+        assert_eq!(activity_indicator_label(&app), "");
     }
 
     #[test]

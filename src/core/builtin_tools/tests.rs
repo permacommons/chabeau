@@ -1,0 +1,433 @@
+use super::*;
+use crate::api::ChatToolDefinition;
+use crate::core::app::session::ToolCallRequest;
+use crate::core::config::data::CustomProvider;
+use crate::core::image::extract_mcp_images_from_payload;
+use crate::core::image_generation::ImageGenerationProtocol;
+use crate::utils::test_utils::{
+    mock_json_http, reply_to_mock_http_get, test_png_attachment, TestEnvVarGuard,
+};
+use serde_json::json;
+use std::time::Duration;
+use tempfile::TempDir;
+
+fn definitions_for_single(name: &str) -> ChatToolDefinition {
+    let spec = find_spec_by_model_name(name).expect("spec");
+    definitions(&[spec.id.to_string()])
+        .into_iter()
+        .next()
+        .expect("definition")
+}
+
+fn tool_request(name: &str, args: Value) -> ToolCallRequest {
+    ToolCallRequest {
+        server_id: BUILTIN_TOOLS_SERVER_ID.to_string(),
+        tool_name: name.to_string(),
+        arguments: args.as_object().cloned(),
+        raw_arguments: args.to_string(),
+        tool_call_id: Some("call-1".to_string()),
+    }
+}
+
+fn test_context(config: Config) -> BuiltinToolContext {
+    BuiltinToolContext {
+        config,
+        client: reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("client"),
+        provider_name: "test-provider".to_string(),
+        model: "test-model".to_string(),
+        model_kind: crate::api::ModelKind::Chat,
+        active_provider: crate::core::providers::ProviderSession {
+            api_key: "test-key".to_string(),
+            base_url: "https://example.invalid/v1".to_string(),
+            provider_id: "test-provider".to_string(),
+            provider_display_name: "Test Provider".to_string(),
+            protocol: crate::core::providers::ProviderProtocol::default(),
+        },
+    }
+}
+
+#[test]
+fn specs_cover_toolbox_and_defaults_are_off() {
+    let specs = tool_specs();
+    assert_eq!(specs.len(), 10);
+    for spec in specs {
+        assert!(spec.name.starts_with(BUILTIN_TOOL_PREFIX));
+        assert!(find_spec_by_model_name(spec.name).is_some());
+        assert!(find_spec_by_id(spec.id).is_some());
+    }
+    let config = Config::default();
+    assert!(definitions(&config.builtin_tools.enabled).is_empty());
+    assert!(enabled_for_config(&config).is_empty());
+
+    let execute = find_spec_by_model_name(EXECUTE_COMMAND_TOOL).expect("execute spec");
+    assert!(execute
+        .warning
+        .expect("execute command warning")
+        .contains("DANGEROUS"));
+    assert!(execute.inspect_text().starts_with("⚠ DANGEROUS:"));
+    assert!(tool_specs()
+        .iter()
+        .filter(|spec| spec.id != "execute_command")
+        .all(|spec| spec.warning.is_none()));
+}
+
+#[test]
+fn definitions_include_only_enabled_tools_in_canonical_order() {
+    let definitions: Vec<ChatToolDefinition> = definitions(&[
+        "memory_list".to_string(),
+        "read_file".to_string(),
+        "unknown".to_string(),
+        "read_file".to_string(),
+    ]);
+    let names: Vec<&str> = definitions
+        .iter()
+        .map(|definition| definition.function.name.as_str())
+        .collect();
+    assert_eq!(names, vec![READ_FILE_TOOL, MEMORY_LIST_TOOL]);
+    assert!(definitions[0]
+        .function
+        .description
+        .as_deref()
+        .expect("description")
+        .starts_with("[Built-in]"));
+    let execute_definition = definitions_for_single(EXECUTE_COMMAND_TOOL);
+    assert!(execute_definition
+        .function
+        .description
+        .as_deref()
+        .expect("execute description")
+        .contains("DANGEROUS"));
+
+    let canonical = canonical_enabled_ids(&[
+        "Memory_List".to_string(),
+        "read_file".to_string(),
+        "unknown".to_string(),
+    ]);
+    assert_eq!(canonical, vec!["read_file", "memory_list"]);
+}
+
+#[test]
+fn validation_rejects_unknown_arguments_and_both_read_limits() {
+    let read = find_spec_by_model_name(READ_FILE_TOOL).expect("read spec");
+    assert!(validate_arguments(read, &json!({"path": "a.txt"})).is_ok());
+    assert!(validate_arguments(read, &json!({"path": "a.txt", "head": 2})).is_ok());
+    assert!(validate_arguments(read, &json!({"path": "a.txt", "head": 2, "tail": 2})).is_err());
+    assert!(validate_arguments(read, &json!({"path": "a.txt", "unknown": true})).is_err());
+
+    let memory = find_spec_by_model_name(MEMORY_WRITE_TOOL).expect("memory spec");
+    assert!(validate_arguments(memory, &json!({"key": "a"})).is_err());
+
+    let models = find_spec_by_model_name(LIST_MODELS_TOOL).expect("models spec");
+    assert!(validate_arguments(models, &json!({})).is_ok());
+    assert!(validate_arguments(models, &json!({"limit": 5, "offset": 10})).is_ok());
+    assert!(validate_arguments(models, &json!({"limit": 0})).is_err());
+    assert!(validate_arguments(models, &json!({"limit": 201})).is_err());
+    assert!(validate_arguments(models, &json!({"offset": -1})).is_err());
+}
+
+#[tokio::test]
+async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let address = listener.local_addr().expect("addr");
+    let body = "<html><body><h1>Hello</h1><p>World &amp; more</p></body></html>";
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+
+    let context = test_context(Config::default());
+    let output = execute_tool(
+        &context,
+        &tool_request(FETCH_URL_TOOL, json!({"url": format!("http://{address}/")})),
+    )
+    .await;
+    server.await.expect("server");
+    assert!(output.contains("Status: 200"));
+    assert!(output.contains("Hello"));
+    assert!(output.contains("World & more"));
+
+    let rejected = execute_tool(
+        &context,
+        &tool_request(FETCH_URL_TOOL, json!({"url": "file:///etc/passwd"})),
+    )
+    .await;
+    let payload: Value = serde_json::from_str(&rejected).expect("error payload");
+    assert_eq!(payload["isError"], Value::Bool(true));
+    assert!(payload["error"].as_str().unwrap_or("").contains("http"));
+}
+
+#[tokio::test]
+async fn list_models_and_run_prompt_use_configured_provider_credentials() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let base_url = format!("http://{}/v1", listener.local_addr().expect("addr"));
+    let body = r#"{"data":[{"id":"model-b"},{"id":"model-a"}]}"#;
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let models_server =
+        tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+    let provider_id = "builtin-models-test";
+    crate::auth::set_test_token(provider_id, "test-key");
+    let mut config = Config::default();
+    config.custom_providers.push(CustomProvider::new(
+        provider_id.to_string(),
+        "Models Test".to_string(),
+        base_url,
+        None,
+    ));
+    let context = test_context(config);
+
+    let output = execute_tool(
+        &context,
+        &tool_request(LIST_MODELS_TOOL, json!({"provider": provider_id})),
+    )
+    .await;
+    models_server.await.expect("models server");
+    assert!(output.contains("model-a"));
+    assert!(output.contains("model-b"));
+
+    let (base_url, prompt_server) = mock_json_http(
+        "application/json",
+        r#"{"choices":[{"message":{"content":"PONG"},"finish_reason":"stop"}]}"#,
+    )
+    .await;
+    let provider_id = "builtin-prompt-test";
+    crate::auth::set_test_token(provider_id, "test-key");
+    let mut config = Config::default();
+    config.custom_providers.push(CustomProvider::new(
+        provider_id.to_string(),
+        "Prompt Test".to_string(),
+        base_url,
+        None,
+    ));
+    let context = test_context(config);
+    let output = execute_tool(
+        &context,
+        &tool_request(
+            RUN_PROMPT_TOOL,
+            json!({"provider": provider_id, "model": "model-x", "prompt": "ping"}),
+        ),
+    )
+    .await;
+    let (headers, body) = prompt_server.await.expect("prompt server");
+    assert!(headers.starts_with("POST /v1/chat/completions"));
+    assert_eq!(body["stream"], Value::Bool(false));
+    assert!(body.get("tools").is_none());
+    assert_eq!(output, "PONG");
+}
+
+#[tokio::test]
+async fn tools_operate_on_temp_files_and_global_memory() {
+    let temp = TempDir::new().expect("tempdir");
+    let file = temp.path().join("note.txt");
+    std::fs::write(&file, "first\nsecond\nthird\n").expect("write");
+
+    let context = test_context(Config::default());
+    let read = execute_tool(
+        &context,
+        &tool_request(READ_FILE_TOOL, json!({"path": file, "tail": 1})),
+    )
+    .await;
+    assert!(read.contains("third"));
+    assert!(!read.contains("first"));
+
+    let replace = execute_tool(
+        &context,
+        &tool_request(
+            REPLACE_TEXT_TOOL,
+            json!({"path": file, "old_text": "second", "new_text": "SECOND"}),
+        ),
+    )
+    .await;
+    assert!(replace.contains("Replaced 1"));
+    assert!(std::fs::read_to_string(&file)
+        .expect("read")
+        .contains("SECOND"));
+
+    let data_dir = TempDir::new().expect("data dir");
+    let mut env = TestEnvVarGuard::new();
+    env.set_var("CHABEAU_DATA_DIR", data_dir.path());
+    let write = execute_tool(
+        &context,
+        &tool_request(
+            MEMORY_WRITE_TOOL,
+            json!({"key": "favorite.color", "value": "blue"}),
+        ),
+    )
+    .await;
+    assert!(write.contains("Stored"));
+    let list = execute_tool(&context, &tool_request(MEMORY_LIST_TOOL, json!({}))).await;
+    assert!(list.contains("favorite.color"));
+    let value = execute_tool(
+        &context,
+        &tool_request(MEMORY_READ_TOOL, json!({"key": "favorite.color"})),
+    )
+    .await;
+    assert_eq!(value, "blue");
+}
+
+#[tokio::test]
+async fn run_prompt_supports_image_models_and_returns_image_blocks() {
+    let image = test_png_attachment(16, 16);
+    let payload = json!({
+        "created": 1,
+        "output_format": "png",
+        "data": [{"b64_json": image.data}],
+    })
+    .to_string();
+    let payload: &'static str = Box::leak(payload.into_boxed_str());
+    let (base_url, image_server) = mock_json_http("application/json", payload).await;
+
+    let provider_id = "builtin-image-test";
+    crate::auth::set_test_token(provider_id, "test-key");
+    let mut config = Config::default();
+    let mut provider = CustomProvider::new(
+        provider_id.to_string(),
+        "Image Test".to_string(),
+        base_url,
+        None,
+    );
+    provider.image_protocol = Some(ImageGenerationProtocol::OpenAiImages);
+    config.custom_providers.push(provider);
+    config.set_default_model(provider_id.to_string(), "gpt-image-test".to_string());
+    config.set_default_model_kind(provider_id.to_string(), crate::api::ModelKind::Image);
+    let context = test_context(config);
+
+    let output = execute_tool(
+        &context,
+        &tool_request(
+            RUN_PROMPT_TOOL,
+            json!({
+                "provider": provider_id,
+                "model": "gpt-image-test",
+                "prompt": "a quiet canal",
+            }),
+        ),
+    )
+    .await;
+    let (headers, body) = image_server.await.expect("image server");
+    assert!(headers.starts_with("POST /v1/images/generations"));
+    assert_eq!(body["prompt"], "a quiet canal");
+    assert_eq!(body["model"], "gpt-image-test");
+
+    let parsed: Value = serde_json::from_str(&output).expect("image result payload");
+    assert_eq!(parsed["isError"], Value::Bool(false));
+    assert_eq!(
+        parsed["content"][1]["type"],
+        Value::String("image".to_string())
+    );
+    assert_eq!(
+        parsed["content"][1]["mimeType"],
+        Value::String("image/png".to_string())
+    );
+    let images = extract_mcp_images_from_payload(&output);
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].data, image.data);
+
+    let no_protocol_provider = "builtin-text-only-test";
+    crate::auth::set_test_token(no_protocol_provider, "test-key");
+    let mut config = Config::default();
+    config.custom_providers.push(CustomProvider::new(
+        no_protocol_provider.to_string(),
+        "Text Only".to_string(),
+        "https://example.invalid/v1".to_string(),
+        None,
+    ));
+    let context = test_context(config);
+    let rejected = execute_tool(
+        &context,
+        &tool_request(
+            RUN_PROMPT_TOOL,
+            json!({
+                "provider": no_protocol_provider,
+                "model": "some-image-model",
+                "prompt": "a quiet canal",
+                "model_kind": "image",
+            }),
+        ),
+    )
+    .await;
+    let parsed: Value = serde_json::from_str(&rejected).expect("error payload");
+    assert_eq!(parsed["isError"], Value::Bool(true));
+    assert!(parsed["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("does not support image generation"));
+}
+
+#[tokio::test]
+async fn list_models_defaults_to_current_provider_and_paginates() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let address = listener.local_addr().expect("addr");
+    let base_url = format!("http://{address}/v1");
+    let body = r#"{"data":[{"id":"m1"},{"id":"m2"},{"id":"m3"}]}"#;
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let server = tokio::spawn(async move {
+        let first = reply_to_mock_http_get(&listener, &reply).await;
+        let second = reply_to_mock_http_get(&listener, &reply).await;
+        (first, second)
+    });
+
+    let provider_id = "paged-test-provider";
+    let mut config = Config::default();
+    config.set_default_model(provider_id.to_string(), "m2".to_string());
+    let mut context = test_context(config);
+    context.provider_name = provider_id.to_string();
+    context.model = "m1".to_string();
+    context.active_provider = crate::core::providers::ProviderSession {
+        api_key: "test-key".to_string(),
+        base_url,
+        provider_id: provider_id.to_string(),
+        provider_display_name: "Paged Test".to_string(),
+        protocol: crate::core::providers::ProviderProtocol::default(),
+    };
+
+    let first_page = execute_tool(
+        &context,
+        &tool_request(LIST_MODELS_TOOL, json!({"limit": 1, "offset": 0})),
+    )
+    .await;
+    assert!(first_page.contains(&format!("Models for {provider_id}")));
+    assert!(first_page.contains("Default model: m2"));
+    assert!(first_page.contains("Page: offset 0 • limit 1 (default 50) • returning 1"));
+    assert!(first_page.contains("Next page: offset=1 (2 remaining)."));
+    assert_eq!(
+        first_page
+            .lines()
+            .filter(|line| line.starts_with("- "))
+            .count(),
+        1
+    );
+
+    let second_page = execute_tool(
+        &context,
+        &tool_request(LIST_MODELS_TOOL, json!({"limit": 1, "offset": 2})),
+    )
+    .await;
+    assert!(second_page.contains("Page: offset 2 • limit 1 (default 50) • returning 1"));
+    assert!(second_page.contains("- m1 (current)"));
+    assert!(second_page.contains("No more models."));
+    assert!(!second_page.contains("Next page:"));
+
+    let (first_headers, second_headers) = server.await.expect("server");
+    assert!(first_headers.starts_with("GET /v1/models HTTP/1.1"));
+    assert!(second_headers.starts_with("GET /v1/models HTTP/1.1"));
+}

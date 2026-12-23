@@ -46,22 +46,32 @@ impl App {
         }
     }
 
-    pub fn begin_mcp_operation(&mut self) -> CancellationToken {
+    fn begin_tool_operation(
+        &mut self,
+        kind: crate::core::app::ui_state::ActivityKind,
+    ) -> CancellationToken {
         let token = CancellationToken::new();
         self.session.stream_cancel_token = Some(token.clone());
         self.ui.stream_interrupted = false;
-        self.ui
-            .begin_activity(crate::core::app::ui_state::ActivityKind::McpOperation);
+        self.ui.begin_activity(kind);
         token
     }
 
-    pub fn end_mcp_operation_if_active(&mut self) {
-        if matches!(
-            self.ui.activity_kind(),
-            Some(crate::core::app::ui_state::ActivityKind::McpOperation)
-        ) {
-            self.ui
-                .end_activity(crate::core::app::ui_state::ActivityKind::McpOperation);
+    pub fn begin_mcp_operation(&mut self) -> CancellationToken {
+        self.begin_tool_operation(crate::core::app::ui_state::ActivityKind::McpOperation)
+    }
+
+    pub fn begin_builtin_operation(&mut self) -> CancellationToken {
+        self.begin_tool_operation(crate::core::app::ui_state::ActivityKind::BuiltinOperation)
+    }
+
+    pub fn end_tool_operation_if_active(&mut self) {
+        if let Some(
+            kind @ (crate::core::app::ui_state::ActivityKind::McpOperation
+            | crate::core::app::ui_state::ActivityKind::BuiltinOperation),
+        ) = self.ui.activity_kind()
+        {
+            self.ui.end_activity(kind);
         }
         self.session.stream_cancel_token = None;
     }
@@ -81,17 +91,20 @@ impl App {
         stream_id: u64,
     ) -> StreamParams {
         let base_messages = api_messages.clone();
-        let tools = if self.session.mcp_tools_unsupported {
-            None
+        let (tools, has_mcp_tools, has_builtin_tools) = if self.session.mcp_tools_unsupported {
+            (None, false, false)
         } else {
-            self.collect_mcp_tools()
+            self.collect_tools()
         };
         let mut api_messages = api_messages;
-        if tools.is_some() {
+        if has_mcp_tools {
             inject_mcp_preamble(&mut api_messages);
             if let Some(resources_text) = self.collect_mcp_resource_list() {
                 inject_mcp_resources(&mut api_messages, &resources_text);
             }
+        }
+        if has_builtin_tools {
+            inject_builtin_tools_preamble(&mut api_messages);
         }
         if let Some(note) = self.build_mcp_payload_note() {
             inject_mcp_payload_note(&mut api_messages, &note);
@@ -146,17 +159,47 @@ impl App {
         self.session.last_retry_time = instant;
     }
 
+    fn collect_tools(&self) -> (Option<Vec<ChatToolDefinition>>, bool, bool) {
+        let mcp_tools = self.collect_mcp_tools();
+        let has_mcp_tools = mcp_tools.is_some();
+
+        let builtin_tools = if self.session.tools_disabled {
+            Vec::new()
+        } else {
+            crate::core::builtin_tools::definitions(&self.config.builtin_tools.enabled)
+        };
+        let has_builtin_tools = !builtin_tools.is_empty();
+
+        let any_mcp_enabled = self.mcp.servers().any(|server| server.config.is_enabled());
+        let has_mcp_tools = has_mcp_tools || any_mcp_enabled;
+
+        let mut combined = match (mcp_tools, builtin_tools.is_empty()) {
+            (Some(mut tools), false) => {
+                tools.extend(builtin_tools);
+                Some(tools)
+            }
+            (Some(tools), true) => Some(tools),
+            (None, false) => Some(builtin_tools),
+            (None, true) => None,
+        };
+        if combined.is_none() && any_mcp_enabled {
+            combined = Some(Vec::new());
+        }
+        if let Some(tools) = combined.as_mut() {
+            tools.push(instant_recall_tool_definition());
+        }
+        (combined, has_mcp_tools, has_builtin_tools)
+    }
+
     fn collect_mcp_tools(&self) -> Option<Vec<ChatToolDefinition>> {
         let mut tools = Vec::new();
         let mut has_resources = false;
         let mut can_list_resources = false;
-        let mut any_enabled = false;
 
         for server in self.mcp.servers() {
             if !server.config.is_enabled() {
                 continue;
             }
-            any_enabled = true;
             if server
                 .server_details
                 .as_ref()
@@ -278,29 +321,6 @@ impl App {
                             "kind": {
                                 "type": "string",
                                 "description": "List type: \"resources\" (default) or \"templates\"."
-                            }
-                        }
-                    }),
-                },
-            });
-        }
-
-        if any_enabled {
-            tools.push(ChatToolDefinition {
-                kind: "function".to_string(),
-                function: ChatToolFunction {
-                    name: crate::mcp::MCP_INSTANT_RECALL_TOOL.to_string(),
-                    description: Some(
-                        "Recall the full payload from a prior MCP tool call using a tool_call_id."
-                            .to_string(),
-                    ),
-                    parameters: json!({
-                        "type": "object",
-                        "required": ["tool_call_id"],
-                        "properties": {
-                            "tool_call_id": {
-                                "type": "string",
-                                "description": "Tool call id to recall."
                             }
                         }
                     }),
@@ -512,8 +532,42 @@ impl App {
     }
 }
 
+fn instant_recall_tool_definition() -> ChatToolDefinition {
+    ChatToolDefinition {
+        kind: "function".to_string(),
+        function: ChatToolFunction {
+            name: crate::core::INSTANT_RECALL_TOOL.to_string(),
+            description: Some(
+                "Recall the full payload from a prior MCP or built-in tool call using a tool_call_id."
+                    .to_string(),
+            ),
+            parameters: json!({
+                "type": "object",
+                "required": ["tool_call_id"],
+                "properties": {
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Tool call id to recall."
+                    }
+                }
+            }),
+        },
+    }
+}
+
 fn inject_mcp_preamble(api_messages: &mut Vec<ChatMessage>) {
-    let preamble = crate::core::builtin_mcp::builtin_mcp_preamble().trim();
+    inject_system_preamble(
+        api_messages,
+        crate::core::builtin_mcp::builtin_mcp_preamble(),
+    );
+}
+
+fn inject_builtin_tools_preamble(api_messages: &mut Vec<ChatMessage>) {
+    inject_system_preamble(api_messages, crate::core::builtin_tools::builtin_preamble());
+}
+
+fn inject_system_preamble(api_messages: &mut Vec<ChatMessage>, preamble: &str) {
+    let preamble = preamble.trim();
     if preamble.is_empty() {
         return;
     }

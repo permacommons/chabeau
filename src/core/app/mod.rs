@@ -80,6 +80,9 @@ pub struct AppInitConfig {
 
     /// Disable MCP for this session even if configured.
     pub disable_mcp: bool,
+
+    /// Disable built-in tools for this session even if enabled in config.
+    pub disable_tools: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -158,6 +161,7 @@ fn build_app(
 ///     persona: None,
 ///     preset: None,
 ///     disable_mcp: false,
+///     disable_tools: false,
 /// };
 ///
 /// let app = new_with_auth(init_config, &config, character_service).await?;
@@ -250,6 +254,7 @@ pub async fn new_with_auth(
         mcp,
     );
     app.session.mcp_disabled = init_config.disable_mcp;
+    app.session.tools_disabled = init_config.disable_tools;
 
     // Add log startup message if logging is active
     if app.session.logging.is_active() {
@@ -297,6 +302,7 @@ pub async fn new_with_auth(
 pub async fn new_uninitialized(
     log_file: Option<String>,
     disable_mcp: bool,
+    disable_tools: bool,
     mut character_service: CharacterService,
 ) -> Result<App, Box<dyn std::error::Error>> {
     let UninitializedSessionBootstrap {
@@ -331,6 +337,7 @@ pub async fn new_uninitialized(
         mcp,
     );
     app.session.mcp_disabled = disable_mcp;
+    app.session.tools_disabled = disable_tools;
 
     if startup_requires_provider {
         app.picker.startup_requires_provider = true;

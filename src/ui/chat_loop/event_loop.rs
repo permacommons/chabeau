@@ -38,6 +38,7 @@ use ratatui::prelude::Size;
 use tokio::sync::mpsc;
 
 use super::event_reader::{spawn_event_reader, EventReaderController, UiEvent};
+use super::executors::builtin_tools::spawn_builtin_tool_call;
 use super::executors::image_generation::spawn_image_generation;
 use super::executors::mcp_init::spawn_mcp_initializer;
 use super::executors::mcp_tools::{
@@ -65,6 +66,7 @@ pub struct RunChatOptions {
     pub persona: Option<String>,
     pub preset: Option<String>,
     pub disable_mcp: bool,
+    pub disable_tools: bool,
     pub character_service: CharacterService,
     pub session: Option<String>,
 }
@@ -543,6 +545,10 @@ async fn drain_action_queue(
             AppCommand::RunMcpTool(request, stream_id) => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
                 spawn_mcp_tool_call(context, request, stream_id);
+            }
+            AppCommand::RunBuiltinTool(request, stream_id) => {
+                let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
+                spawn_builtin_tool_call(context, request, stream_id);
             }
             AppCommand::RunMcpPrompt(request) => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;

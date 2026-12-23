@@ -27,7 +27,8 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 
 ## Picker Navigation
 
-- Enter: Apply selection (session only)
+- Space: Toggle selected built-in tool in the `/tools` picker
+- Enter: Apply selection (session only; saves `/tools` choices)
 - Alt+Enter or Ctrl+J: Apply selection and save to config
 - Ctrl+O: Inspect full details (Esc=Back to picker)
 - Esc: Cancel picker

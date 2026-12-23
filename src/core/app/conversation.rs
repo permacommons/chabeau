@@ -307,7 +307,7 @@ impl<'a> ConversationController<'a> {
             if tool_call
                 .name
                 .as_deref()
-                .is_some_and(|name| name.eq_ignore_ascii_case(crate::mcp::MCP_INSTANT_RECALL_TOOL))
+                .is_some_and(|name| name.eq_ignore_ascii_case(crate::core::INSTANT_RECALL_TOOL))
             {
                 continue;
             }

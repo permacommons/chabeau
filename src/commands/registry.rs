@@ -285,6 +285,15 @@ const COMMANDS: &[Command] = &[
         handler: super::handlers::mcp::handle_mcp,
     },
     Command {
+        name: "tools",
+        usages: &[CommandUsage {
+            syntax: "/tools",
+            description: "Open a checkbox picker to enable or disable built-in tools.",
+        }],
+        extra_help: &[],
+        handler: super::handlers::config::handle_tools,
+    },
+    Command {
         name: "yolo",
         usages: &[
             CommandUsage {
@@ -298,6 +307,14 @@ const COMMANDS: &[Command] = &[
             CommandUsage {
                 syntax: "/yolo <server-id> off",
                 description: "Disable MCP YOLO mode for a server.",
+            },
+            CommandUsage {
+                syntax: "/yolo tools",
+                description: "Show YOLO mode for built-in tools.",
+            },
+            CommandUsage {
+                syntax: "/yolo tools on|off",
+                description: "Enable or disable YOLO mode for built-in tools.",
             },
         ],
         extra_help: &[],

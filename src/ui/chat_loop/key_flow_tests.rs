@@ -152,6 +152,7 @@ fn command_name(cmd: &AppCommand) -> &'static str {
         AppCommand::LoadModelPicker(_) => "LoadModelPicker",
         AppCommand::ResolveModelSelection(..) => "ResolveModelSelection",
         AppCommand::RunMcpTool(..) => "RunMcpTool",
+        AppCommand::RunBuiltinTool(..) => "RunBuiltinTool",
         AppCommand::RunMcpPrompt(_) => "RunMcpPrompt",
         AppCommand::RunMcpSampling(_) => "RunMcpSampling",
         AppCommand::SendMcpServerError { .. } => "SendMcpServerError",

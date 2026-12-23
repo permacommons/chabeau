@@ -41,7 +41,7 @@ fn handle_mcp_unsupported_error(app: &mut App, ctx: AppActionContext) -> Option<
         conversation.clear_pending_tool_calls();
         conversation.add_app_message(
             AppMessageKind::Warning,
-            "MCP tool-calling is enabled, but the currently selected model does not support it. It will be disabled until you switch models."
+            "Tool calling is enabled, but the currently selected model does not support it. It will be disabled until you switch models."
                 .to_string(),
         );
         let available_height =

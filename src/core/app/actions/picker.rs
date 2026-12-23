@@ -60,6 +60,10 @@ pub(super) fn handle_picker_action(
             handle_picker_cycle_sort_mode(app);
             None
         }
+        PickerAction::PickerToggleSelection => {
+            handle_picker_toggle_selection(app);
+            None
+        }
         PickerAction::PickerApplySelection { persistent } => {
             handle_picker_apply_selection(app, persistent, ctx)
         }
@@ -157,6 +161,17 @@ fn handle_picker_movement(app: &mut App, movement: PickerMovement) {
     }
 }
 
+fn handle_picker_toggle_selection(app: &mut App) {
+    if app.inspect_state().is_some() {
+        return;
+    }
+    if app.current_picker_mode() == Some(PickerMode::Tools) {
+        app.toggle_selected_tool();
+    } else {
+        handle_picker_type_char(app, ' ');
+    }
+}
+
 fn handle_picker_cycle_sort_mode(app: &mut App) {
     if app.inspect_state().is_some() {
         return;
@@ -229,6 +244,14 @@ fn handle_picker_backspace(app: &mut App) {
                 }
             }
         }
+        Some(PickerMode::Tools) => {
+            if let Some(state) = app.tools_picker_state_mut() {
+                if !state.search_filter.is_empty() {
+                    state.search_filter.pop();
+                    app.filter_tools();
+                }
+            }
+        }
         None => {}
     }
 }
@@ -282,6 +305,12 @@ fn handle_picker_type_char(app: &mut App, ch: char) {
             if let Some(state) = app.saved_session_picker_state_mut() {
                 state.search_filter.push(ch);
                 app.filter_saved_sessions();
+            }
+        }
+        Some(PickerMode::Tools) => {
+            if let Some(state) = app.tools_picker_state_mut() {
+                state.search_filter.push(ch);
+                app.filter_tools();
             }
         }
         None => {}
@@ -393,6 +422,9 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) {
             app.close_picker();
         }
         Some(PickerMode::SavedSession) => {
+            app.close_picker();
+        }
+        Some(PickerMode::Tools) => {
             app.close_picker();
         }
         None => {}
@@ -559,6 +591,31 @@ fn handle_picker_apply_selection(
                 Ok(()) => input::set_status_message(app, format!("Loaded session: {}", id), ctx),
                 Err(e) => input::set_status_message(app, format!("Load error: {}", e), ctx),
             }
+            app.close_picker();
+            None
+        }
+        Some(PickerMode::Tools) => {
+            let enabled = app.picker.selected_tool_ids();
+            let count = enabled.len();
+            let saved = Config::mutate({
+                let enabled = enabled.clone();
+                move |config| {
+                    config.builtin_tools.enabled = enabled;
+                    Ok(())
+                }
+            })
+            .is_ok();
+            app.config.builtin_tools.enabled = enabled;
+            let persist_note = if saved {
+                "saved to config.toml"
+            } else {
+                "config.toml not saved"
+            };
+            input::set_status_message(
+                app,
+                format!("Built-in tools: {count} enabled ({persist_note})"),
+                ctx,
+            );
             app.close_picker();
             None
         }

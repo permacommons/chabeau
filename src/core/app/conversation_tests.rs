@@ -147,6 +147,7 @@ fn test_prepare_retry_excludes_system_messages() {
     let mut app = create_test_app();
 
     app.ui.messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::User,
         content: "Test question".to_string(),
     });
@@ -165,6 +166,7 @@ fn test_prepare_retry_excludes_system_messages() {
     }
 
     app.ui.messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: "Test response".to_string(),
     });
@@ -1218,4 +1220,170 @@ fn test_persona_with_blank_bio_does_not_add_system_message() {
             "system message injected for persona {persona_id}"
         );
     }
+}
+
+#[test]
+fn image_only_response_is_retained_and_logged_as_image_placeholder() {
+    use crate::utils::test_utils::test_png_attachment;
+
+    let mut app = create_test_app();
+    let temp_dir = tempdir().expect("tempdir");
+    let log_path = temp_dir.path().join("conversation.log");
+    app.session
+        .logging
+        .set_log_file(log_path.to_string_lossy().into_owned())
+        .expect("enable logging");
+
+    {
+        let mut conversation = app.conversation();
+        conversation.add_user_message("Draw a chart".to_string());
+    }
+    let image = test_png_attachment(32, 16);
+    {
+        let mut conversation = app.conversation();
+        conversation.append_image_to_response(image.clone(), 10, 80);
+    }
+    let assistant_index = app.ui.messages.len() - 1;
+    assert_eq!(
+        app.session.active_assistant_message_index,
+        Some(assistant_index)
+    );
+    assert!(app.session.has_received_assistant_message);
+    assert!(app.ui.current_response.is_empty());
+    assert_eq!(app.ui.messages[assistant_index].images, vec![image.clone()]);
+
+    {
+        let mut conversation = app.conversation();
+        conversation.finalize_response();
+    }
+    assert_eq!(app.ui.messages[assistant_index].images, vec![image]);
+    assert!(app.ui.current_response.is_empty());
+    let log = fs::read_to_string(&log_path).expect("read log");
+    assert!(log.contains("[Image]"));
+
+    let api_messages = {
+        let mut conversation = app.conversation();
+        conversation.add_user_message("Again".to_string())
+    };
+    let assistant = api_messages
+        .iter()
+        .find(|message| message.role == "assistant")
+        .expect("assistant history entry");
+    assert_eq!(assistant.content, "[Image]");
+}
+
+#[test]
+fn text_and_image_response_logs_text_content() {
+    use crate::utils::test_utils::test_png_attachment;
+
+    let mut app = create_test_app();
+    let temp_dir = tempdir().expect("tempdir");
+    let log_path = temp_dir.path().join("conversation.log");
+    app.session
+        .logging
+        .set_log_file(log_path.to_string_lossy().into_owned())
+        .expect("enable logging");
+
+    {
+        let mut conversation = app.conversation();
+        conversation.add_user_message("Draw".to_string());
+        conversation.append_image_to_response(test_png_attachment(16, 16), 10, 80);
+        conversation.append_to_response("Here is the chart.", 10, 80);
+        conversation.finalize_response();
+    }
+    let log = fs::read_to_string(&log_path).expect("read log");
+    assert!(log.contains("Here is the chart."));
+    assert!(!log.contains("[Image]"));
+}
+
+#[test]
+fn retry_replaces_previous_images_on_first_response_chunk() {
+    use crate::utils::test_utils::test_png_attachment;
+
+    let mut app = create_test_app();
+    {
+        let mut conversation = app.conversation();
+        conversation.add_user_message("Draw".to_string());
+        conversation.append_image_to_response(test_png_attachment(16, 16), 10, 80);
+    }
+    let old_image = app.ui.messages[1].images[0].clone();
+
+    {
+        let mut conversation = app.conversation();
+        assert!(conversation.prepare_retry(10, 80).is_some());
+    }
+    assert_eq!(app.session.retrying_message_index, Some(1));
+    assert_eq!(app.session.active_assistant_message_index, Some(1));
+    assert!(app.ui.messages[1].images.is_empty());
+    assert!(app.ui.messages[1].content.is_empty());
+
+    let new_image = test_png_attachment(32, 32);
+    assert_ne!(new_image, old_image);
+    {
+        let mut conversation = app.conversation();
+        conversation.append_image_to_response(new_image.clone(), 10, 80);
+        conversation.append_to_response("Updated", 10, 80);
+        conversation.finalize_response();
+    }
+    assert_eq!(app.ui.messages[1].images, vec![new_image]);
+    assert_eq!(app.ui.messages[1].content, "Updated");
+}
+
+#[test]
+fn refine_first_image_chunk_clears_previous_message_and_marks_active() {
+    use crate::utils::test_utils::test_png_attachment;
+
+    let mut app = create_test_app();
+    {
+        let mut conversation = app.conversation();
+        conversation.add_user_message("Draw".to_string());
+        conversation.append_image_to_response(test_png_attachment(16, 16), 10, 80);
+        conversation.append_to_response("Old", 10, 80);
+        conversation.finalize_response();
+    }
+
+    {
+        let mut conversation = app.conversation();
+        assert!(conversation
+            .prepare_refine("Polish it".to_string(), 10, 80, false)
+            .is_some());
+    }
+    assert_eq!(app.session.retrying_message_index, Some(1));
+    assert_eq!(app.session.active_assistant_message_index, Some(1));
+    assert!(app.session.is_refining);
+
+    let refined = test_png_attachment(64, 64);
+    {
+        let mut conversation = app.conversation();
+        conversation.append_image_to_response(refined.clone(), 10, 80);
+        conversation.append_to_response("Better", 10, 80);
+        conversation.finalize_response();
+    }
+    assert_eq!(app.ui.messages[1].content, "Better");
+    assert_eq!(app.ui.messages[1].images, vec![refined]);
+}
+
+#[test]
+fn refine_first_text_chunk_clears_previous_images() {
+    use crate::utils::test_utils::test_png_attachment;
+
+    let mut app = create_test_app();
+    {
+        let mut conversation = app.conversation();
+        conversation.add_user_message("Draw".to_string());
+        conversation.append_image_to_response(test_png_attachment(16, 16), 10, 80);
+        conversation.append_to_response("Old", 10, 80);
+        conversation.finalize_response();
+    }
+
+    {
+        let mut conversation = app.conversation();
+        assert!(conversation
+            .prepare_refine("Describe".to_string(), 10, 80, false)
+            .is_some());
+        conversation.append_to_response("New text", 10, 80);
+        conversation.finalize_response();
+    }
+    assert_eq!(app.ui.messages[1].content, "New text");
+    assert!(app.ui.messages[1].images.is_empty());
 }

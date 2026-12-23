@@ -122,16 +122,19 @@ pub fn dump_conversation_with_overwrite(
     let user_display_name = app.persona_manager.get_display_name();
 
     for msg in conversation_messages {
+        let content = if msg.content.is_empty() && msg.has_images() {
+            "[Image]"
+        } else {
+            msg.content.as_str()
+        };
         match msg.role {
             message::TranscriptRole::User => {
-                writeln!(writer, "{}: {}", user_display_name, msg.content)?
+                writeln!(writer, "{}: {}", user_display_name, content)?
             }
-            message::TranscriptRole::AppLog => writeln!(writer, "## {}", msg.content)?,
-            message::TranscriptRole::ToolCall => writeln!(writer, "Tool call: {}", msg.content)?,
-            message::TranscriptRole::ToolResult => {
-                writeln!(writer, "Tool result: {}", msg.content)?
-            }
-            _ => writeln!(writer, "{}", msg.content)?,
+            message::TranscriptRole::AppLog => writeln!(writer, "## {}", content)?,
+            message::TranscriptRole::ToolCall => writeln!(writer, "Tool call: {}", content)?,
+            message::TranscriptRole::ToolResult => writeln!(writer, "Tool result: {}", content)?,
+            _ => writeln!(writer, "{}", content)?,
         }
         writeln!(writer)?;
     }

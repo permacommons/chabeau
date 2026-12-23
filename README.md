@@ -48,6 +48,8 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 
 - Full-screen terminal UI with real-time streaming responses
 - Markdown rendering in the chat area (headings, lists, quotes, tables, callouts, horizontal rules, superscript/subscript, inline/fenced code) with clickable OSC 8 hyperlinks
+- Inline image display on Kitty-compatible terminals (Kitty, Ghostty, WezTerm, Konsole) and Sixel-capable terminals for PNG, JPEG, and WebP images returned by models, MCP tool results/resources, and Markdown data URIs, with descriptive text fallbacks elsewhere
+- OpenAI, OpenRouter, and Venice AI image models in the model picker: selecting an image model switches Chabeau into image mode, where your input describes an image to generate (description only for now)
 - Modal pickers and inspectors temporarily suspend hyperlink rendering to keep the screen clean
 - Built-in support for many common providers (OpenAI, OpenRouter, Poe, Anthropic, Venice AI, Groq, Mistral, Cerebras)
 - Support for quick custom configuration of new OpenAI-compatible providers
@@ -66,7 +68,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Syntax highlighting for fenced code blocks (Python, Bash, JavaScript, and more)
 - Inline block selection (Ctrl+B) to copy or save fenced code blocks
 - User message selection (Ctrl+P) to revisit and copy prior prompts
-- Assistant message editing (Ctrl+X) to revise or truncate assistant responses without resending, with compose-mode shortcuts available while refining replies
+- Assistant message editing (Ctrl+X) to revise or truncate assistant responses without resending; selected messages containing images can be saved with `s` (single files or numbered multi-image exports)
 - Prettified API error output with Markdown summaries for easier troubleshooting
 
 For features under consideration, see [WISHLIST.md](WISHLIST.md).
@@ -185,7 +187,7 @@ For quick, one-off questions without launching the full TUI, use the `say` comma
 chabeau say "What is the capital of France?"
 ```
 
-This command sends a single-turn message to the configured model, streams the response directly to your terminal, and exits. It respects your markdown settings, emits OSC8 hyperlinks when your terminal supports them, and uses a monochrome theme for clean, readable output.
+This command sends a single-turn message to the configured model, streams the response directly to your terminal, and exits. It respects your markdown settings, emits OSC8 hyperlinks when your terminal supports them, and uses a monochrome theme for clean, readable output. Image responses are printed as descriptive `[Image ...]` captions instead of terminal graphics. Image-generation models are not supported in `say` mode yet.
 
 MCP is disabled in `chabeau say` mode.
 
@@ -203,10 +205,13 @@ Use `/save [name]` to persist the current conversation. Use `/load` or
 `/sessions` to browse saved sessions in a picker, or `/load <session-id>` to
 restore one directly.
 
-Saved sessions are JSON files under Chabeau's data directory, such as
-`~/.local/share/chabeau/sessions/` on Linux. They include transcript and session
-context, but not API keys. Start from a saved session with
-`chabeau --session <session-id>`.
+Saved sessions are directories under Chabeau's data directory, such as
+`~/.local/share/chabeau/sessions/<session-id>/` on Linux. Each contains
+`session.json` and an `images/` directory for image attachments, keeping image
+bytes out of the session JSON. Sessions include transcript and session context,
+but not API keys. Start from a saved session with
+`chabeau --session <session-id>`. Older flat `<session-id>.json` sessions remain
+readable and move to the directory layout when saved again.
 
 ## Configuration
 
@@ -267,6 +272,21 @@ Each provider selects an `auth_mode` for its authentication headers and an
 `api_protocol` for its request and response format. OpenAI, OpenRouter, Poe,
 Venice, Groq, Mistral, and Cerebras use `openai-chat-completions` by default.
 Anthropic uses its native `anthropic-messages` protocol.
+
+OpenAI, OpenRouter, and Venice AI support image generation through their
+`image_protocol` settings: `openai-images`, `openrouter-images`, and `venice`.
+Open `/model` to see both chat and image models (image models are marked
+`[image]`). OpenAI image models are recognized by model ID (`gpt-image*`,
+`chatgpt-image*`, `dall-e*`), OpenRouter models use their advertised output
+modalities, and Venice models use the provider's model type. Selecting an image
+model switches the input into image mode automatically; entering a description
+generates an image through the provider's Images API (`POST /images/generations`
+for OpenAI, `POST /images` for OpenRouter, or `POST /image/generate` for Venice)
+and displays it inline. Selecting a chat model switches back to normal chat.
+Changing `/model` or `/provider` cancels an in-flight image generation. The
+selected image-model kind is remembered when saved as a default or stored in a
+session. Custom providers can opt into the same protocols with
+`image_protocol` in `config.toml`.
 
 Use `chabeau provider add -a` or `chabeau provider edit <id>` to choose both
 settings interactively. Custom providers default to `openai` authentication
@@ -495,7 +515,11 @@ Toggle these features at runtime:
 
  Chabeau persists these preferences to the config file automatically. Syntax colors adapt to the active theme and use the theme’s code block background for consistent contrast.
 
-When markdown is enabled, image ALT text is rendered as an OSC hyperlink pointing to the underlying image URL so you can open assets directly from the transcript.
+When markdown is enabled, image ALT text is rendered as an OSC hyperlink pointing to the underlying image URL so you can open assets directly from the transcript. Base64 Markdown data URI images (`data:image/png`, `data:image/jpeg`, or `data:image/webp`) are rendered inline on Kitty-compatible and Sixel-capable terminals; on other terminals, or for unsupported/malformed formats, Chabeau shows a descriptive caption instead.
+
+Model responses and MCP tool results that include images are shown inline under the same rules. Inline previews support PNG, JPEG, and WebP images up to 16 MiB and 16384 pixels per side, with very tall images capped to a placeholder height; unsupported formats (such as GIF or SVG), excessive payloads, and terminals without inline graphics fall back to descriptive text. Chabeau picks Kitty graphics over Sixel when both are advertised, and `CHABEAU_IMAGE_PROTOCOL=kitty|sixel|off` can force or disable inline graphics. Use `chabeau say` for scripted output without terminal graphics.
+
+When an image model is active, the input title changes to “Describe an image to generate” and the main title marks the model with `Image`. Only the description is sent to the image endpoint for now; sizing, quality, variants, and other image options are not exposed yet. Ctrl+R retries the last image description with the current image model, replacing the previous image response. MCP tools, `/refine`, and character/persona/preset injection remain inactive in image mode. Generated images are stored in the transcript as normal image messages, so they scroll, save/load in sessions, and dump as `[Image]`. In Ctrl+X assistant-selection mode, pressing `s` saves the selected message's image(s) to `chabeau-image-YYYY-MM-DD-HHMMSS.png` (using numbered suffixes for multiple images), with the normal filename/overwrite prompt on conflict. Saved sessions keep image bytes as files under the session's `images/` directory rather than embedding base64 in `session.json`.
 
 ### Color Support
 
@@ -518,6 +542,7 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
 - PgUp/PgDn scroll the focused area — the transcript or the multi-line input — by a page at a time.
 - Ctrl+N repeats your most recent `/refine` prompt on the latest assistant reply.
+- Ctrl+X selects assistant messages; when the selected message has images, press `s` to save them.
 - Tab switches focus between the transcript and input unless the current input starts with `/`. When it does, Tab autocompletes slash commands. The active region shows a `›`; the inactive one shows a `·`.
 - Ctrl+O opens the inspect view for picker items—providers include their ID, base URL, and auth mode; themes show their ID and every color override; character cards expand to the full v2 definition.
 - Ctrl+D on an empty input prints the transcript and exits; Ctrl+C exits immediately.
@@ -610,6 +635,8 @@ Chabeau uses a modular design with focused components:
   - `builtin_presets.rs` – Built-in preset loader
   - `builtin_providers.rs` – Built-in provider configuration (loads from `builtins/models.toml`)
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
+  - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, data-URI parsing, and MCP image extraction helpers
+  - `image_generation.rs` – Image-generation protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
   - `config/` – Configuration data, defaults, caching, and persistence
     - `data.rs` – Configuration data types and pure helpers
     - `defaults.rs` – Default selection helpers and `Config` implementations
@@ -625,7 +652,7 @@ Chabeau uses a modular design with focused components:
   - `persona.rs` – Persona management and variable substitution
   - `preset.rs` – System instruction preset management
   - `providers.rs` – Provider selection and shared provider utilities
-  - `session_store.rs` – Saved chat session JSON persistence
+  - `session_store.rs` – Saved chat session bundle persistence (`session.json` + image files)
   - `shared_selection.rs` – Shared current-selection helpers
   - `text_wrapping.rs` – Text wrapping utilities
 - `mcp/` – Model Context Protocol client integration
@@ -649,7 +676,8 @@ Chabeau uses a modular design with focused components:
   - `chat_loop/` – Mode-aware chat loop orchestrating UI flows, keybindings, and command routing
     - `event_loop.rs` – Async terminal loop orchestration, event polling, terminal handoffs, and stream dispatch
     - `event_reader.rs` – Pausable terminal input reader with acknowledged editor suspend/resume coordination
-    - `executors/` – Background task executors for model loading and MCP operations
+    - `executors/` – Background task executors for model loading, image generation, and MCP operations
+      - `image_generation.rs` – Async cancellable image-generation request executor
       - `mcp_init.rs` – Async MCP server initialization spawner
       - `mcp_tools.rs` – Async MCP tool call executor with sampling support and timeout handling
       - `model_loader.rs` – Async model list fetcher that dispatches picker loaded/failed actions
@@ -660,7 +688,10 @@ Chabeau uses a modular design with focused components:
     - `modes.rs` – Mode-aware key handlers and text interaction utilities
     - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
   - `help.rs` – Help text rendering
-  - `layout.rs` – Shared width-aware layout engine for Markdown and plain text
+  - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
+  - `image_graphics.rs` – Inline image placement state, protocol dispatch, and Kitty upload conversion
+  - `sixel.rs` – Scaling, quantization, and Sixel encoding for inline terminal previews
+  - `layout.rs` – Shared width-aware layout engine for Markdown, plain text, and inline image placeholders
   - `markdown/` – Modular markdown pipeline (parser, renderer, lists, code, metadata, table) plus wrapping helpers
     - `code.rs` – Fenced code block parsing and syntax-highlighted rendering
     - `lists.rs` – List parsing and rendering
@@ -671,7 +702,7 @@ Chabeau uses a modular design with focused components:
     - `tests/` – Markdown rendering test suites (wrapping, lists, tables, syntax spans)
   - `markdown_wrap.rs` – Unicode-aware span wrapping shared between markdown rendering and range computation
   - `mod.rs` – UI module declarations
-  - `osc.rs` / `osc_backend.rs` / `osc_state.rs` – OSC hyperlink and cursor-color support
+  - `osc.rs` / `osc_backend.rs` / `osc_state.rs` – OSC hyperlink support, terminal color sequences, and inline image placement/render state
   - `picker.rs` – Picker controls and rendering
   - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
   - `span.rs` – Span metadata for clickable links

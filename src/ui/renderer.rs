@@ -8,7 +8,7 @@
 //! Scroll state and OSC hyperlink metadata are recomputed only when necessary
 //! to keep redraws responsive.
 
-use crate::core::app::ui_state::{EditSelectTarget, ToolPrompt};
+use crate::core::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt};
 use crate::core::app::App;
 use crate::core::app::InspectMode;
 use crate::core::message::{AppMessageKind, TranscriptRole};
@@ -58,6 +58,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             syntax_enabled: app.ui.syntax_enabled,
             table_overflow_policy: TableOverflowPolicy::WrapCells,
             user_display_name: Some(app.ui.user_display_name.clone()),
+            inline_images: app.ui.inline_images_enabled,
         };
         let layout = LayoutEngine::layout_messages(&app.ui.messages, &app.ui.theme, &layout_cfg);
         (
@@ -83,6 +84,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 syntax_enabled: app.ui.syntax_enabled,
                 terminal_width: Some(chunks[0].width as usize),
                 user_display_name: Some(app.ui.user_display_name.clone()),
+                inline_images: app.ui.inline_images_enabled,
             },
         );
         (layout.lines, layout.span_metadata, None)
@@ -566,13 +568,10 @@ fn suppress_link_rendering(app: &App) -> bool {
 }
 
 fn activity_indicator_label(app: &App) -> &'static str {
-    if matches!(
-        app.ui.activity_kind(),
-        Some(crate::core::app::ActivityKind::McpOperation)
-    ) {
-        " [MCP]"
-    } else {
-        ""
+    match app.ui.activity_kind() {
+        Some(crate::core::app::ActivityKind::McpOperation) => " [MCP]",
+        Some(crate::core::app::ActivityKind::ImageGeneration) => " [image]",
+        _ => "",
     }
 }
 
@@ -580,14 +579,42 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
     if app.ui.in_edit_select_mode() {
         match app.ui.edit_select_target() {
             Some(EditSelectTarget::Assistant) => {
-                Cow::Borrowed(
-                    "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • Esc=Cancel)",
-                )
+                let image_count = app
+                    .ui
+                    .selected_assistant_message_index()
+                    .and_then(|index| app.ui.messages.get(index))
+                    .map(|message| message.images.len())
+                    .unwrap_or(0);
+                match image_count {
+                    0 => Cow::Borrowed(
+                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • Esc=Cancel)",
+                    ),
+                    1 => Cow::Borrowed(
+                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • s=Save image • Del=Truncate • Esc=Cancel)",
+                    ),
+                    _ => Cow::Borrowed(
+                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • s=Save images • Del=Truncate • Esc=Cancel)",
+                    ),
+                }
             }
             _ => {
-                Cow::Borrowed(
-                    "Select user message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • Esc=Cancel)",
-                )
+                let image_count = app
+                    .ui
+                    .selected_user_message_index()
+                    .and_then(|index| app.ui.messages.get(index))
+                    .map(|message| message.images.len())
+                    .unwrap_or(0);
+                match image_count {
+                    0 => Cow::Borrowed(
+                        "Select user message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • Esc=Cancel)",
+                    ),
+                    1 => Cow::Borrowed(
+                        "Select user message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • s=Save image • Esc=Cancel)",
+                    ),
+                    _ => Cow::Borrowed(
+                        "Select user message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • s=Save images • Esc=Cancel)",
+                    ),
+                }
             }
         }
     } else if app.ui.in_block_select_mode() {
@@ -596,7 +623,13 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
         // Show specific prompt for picker mode with global shortcuts
         match app.current_picker_mode() {
             Some(crate::core::app::PickerMode::Model) => {
-                Cow::Borrowed("Select a model (Esc=cancel • Ctrl+C=quit)")
+                if app.session.provider_protocol.image_protocol.is_some() {
+                    Cow::Borrowed(
+                        "Select a model (image models switch to image mode • Esc=cancel • Ctrl+C=quit)",
+                    )
+                } else {
+                    Cow::Borrowed("Select a model (Esc=cancel • Ctrl+C=quit)")
+                }
             }
             Some(crate::core::app::PickerMode::Provider) => {
                 Cow::Borrowed("Select a provider (Esc=cancel • Ctrl+C=quit)")
@@ -646,8 +679,13 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
             "Prompt {} on {}: {} (Enter=Next • Esc=Cancel)",
             prompt.prompt_name, prompt.server_name, label
         ))
-    } else if app.ui.file_prompt().is_some() {
-        Cow::Borrowed("Specify new filename (Esc=Cancel • Alt+Enter=Overwrite)")
+    } else if let Some(prompt) = app.ui.file_prompt() {
+        match prompt.kind {
+            FilePromptKind::SaveImage => {
+                Cow::Borrowed("Save image filename (Esc=Cancel • Alt+Enter=Overwrite)")
+            }
+            _ => Cow::Borrowed("Specify new filename (Esc=Cancel • Alt+Enter=Overwrite)"),
+        }
     } else if let Some(index) = app.ui.in_place_edit_index() {
         let mut title = String::from("Edit in place: Enter=Apply • Esc=Cancel (no send)");
         if app.ui.compose_mode {
@@ -663,6 +701,18 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
             Cow::Owned(String::from("Edit message (F4: toggle compose mode)"))
         } else {
             Cow::Borrowed("Edit message")
+        }
+    } else if app.session.is_image_mode() {
+        if app.ui.compose_mode {
+            Cow::Borrowed(
+                "Describe an image (F4=toggle compose mode, Enter=new line, Alt+Enter=generate)",
+            )
+        } else if app.has_interruptible_activity() {
+            Cow::Borrowed("Generating image (Esc=interrupt)")
+        } else {
+            Cow::Borrowed(
+                "Describe an image to generate (Enter=generate • Alt+Enter=new line • Ctrl+R=retry • /model to switch)",
+            )
         }
     } else if app.ui.compose_mode {
         Cow::Borrowed("Compose a message (F4=toggle compose mode, Enter=new line, Alt+Enter=send)")
@@ -1023,6 +1073,8 @@ mod tests {
                 search_filter: search_filter.to_string(),
                 all_items: items,
                 before_model: None,
+                before_model_kind: None,
+                model_kinds: Default::default(),
                 has_dates,
             })),
         });
@@ -1548,5 +1600,52 @@ mod tests {
         assert!(find_segment(&preset_hidden_title, "Character: ").is_none());
         assert!(find_segment(&preset_hidden_title, "Preset: ").is_none());
         assert!(find_segment(&preset_hidden_title, "Logging: ").is_some());
+    }
+    #[test]
+    fn image_mode_uses_image_input_title_and_activity_label() {
+        let mut app = create_test_app();
+        app.session.model = "venice-sd35".to_string();
+        app.session.model_kind = crate::api::ModelKind::Image;
+        app.session.provider_protocol.image_protocol =
+            Some(crate::core::image_generation::ImageGenerationProtocol::Venice);
+
+        assert!(input_title_base(&app, 80).contains("Describe an image to generate"));
+        let title = build_main_title(&app, 1000);
+        assert!(title.contains("venice-sd35 • Image"));
+
+        app.ui.begin_image_generation();
+        assert!(input_title_base(&app, 80).contains("Generating image"));
+        assert_eq!(activity_indicator_label(&app), " [image]");
+
+        app.ui.end_streaming();
+        assert!(input_title_base(&app, 80).contains("Describe an image to generate"));
+        assert_eq!(activity_indicator_label(&app), "");
+    }
+    #[test]
+    fn edit_select_title_advertises_image_save() {
+        use crate::core::app::ui_state::EditSelectTarget;
+        use crate::core::message::{Message, TranscriptRole};
+        use crate::utils::test_utils::test_png_attachment;
+
+        let mut app = create_test_app();
+        app.ui.messages.push_back(
+            Message::new(TranscriptRole::Assistant, "")
+                .with_images(vec![test_png_attachment(16, 16)]),
+        );
+        app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
+        assert!(input_title_base(&app, 80).contains("s=Save image"));
+        assert!(!input_title_base(&app, 80).contains("s=Save images"));
+
+        app.ui
+            .messages
+            .back_mut()
+            .unwrap()
+            .images
+            .push(test_png_attachment(32, 16));
+        assert!(input_title_base(&app, 80).contains("s=Save images"));
+
+        app.ui
+            .start_file_prompt_save_image("chart.png".into(), vec![test_png_attachment(16, 16)]);
+        assert!(input_title_base(&app, 80).contains("Save image filename"));
     }
 }

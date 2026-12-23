@@ -217,8 +217,11 @@ fn mcp_field(app: &App) -> Option<FieldVariant> {
 pub fn build_main_title(app: &App, available_width: u16) -> String {
     let available_width = available_width as usize;
 
+    let image_mode = app.session.is_image_mode() && !app.picker.in_provider_model_transition;
     let model_display = if app.picker.in_provider_model_transition || app.session.model.is_empty() {
         "no model selected".to_string()
+    } else if image_mode {
+        format!("{} • Image", app.session.model)
     } else {
         app.session.model.clone()
     };
@@ -244,16 +247,22 @@ pub fn build_main_title(app: &App, available_width: u16) -> String {
 
     let logging_variant = FieldVariant::new(format!("Logging: {}", app.get_logging_status()));
 
-    let char_variants = app
-        .session
-        .active_character
-        .as_ref()
-        .map(|character| build_variants("Character: ", character.data.name.as_str()));
-    let preset_variants = app
-        .preset_manager
-        .get_active_preset()
-        .map(|preset| build_variants("Preset: ", preset.id.as_str()));
-    let mcp_variant = mcp_field(app);
+    let char_variants = (!image_mode)
+        .then(|| {
+            app.session
+                .active_character
+                .as_ref()
+                .map(|character| build_variants("Character: ", character.data.name.as_str()))
+        })
+        .flatten();
+    let preset_variants = (!image_mode)
+        .then(|| {
+            app.preset_manager
+                .get_active_preset()
+                .map(|preset| build_variants("Preset: ", preset.id.as_str()))
+        })
+        .flatten();
+    let mcp_variant = (!image_mode).then(|| mcp_field(app)).flatten();
 
     let separator_width = UnicodeWidthStr::width(SEPARATOR);
 

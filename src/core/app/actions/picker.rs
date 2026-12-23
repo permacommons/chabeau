@@ -17,6 +17,7 @@
 //! async model-list fetch.
 
 use super::{input, App, AppActionContext, AppCommand, PickerAction};
+use crate::api::ModelKind;
 use crate::core::app::picker::PickerMode;
 use crate::core::config::data::Config;
 use crate::core::message::AppMessageKind;
@@ -101,6 +102,20 @@ pub(super) fn handle_picker_action(
         PickerAction::ModelPickerLoadFailed { error } => {
             app.fail_model_picker_request();
             input::set_status_message(app, format!("Model picker error: {}", error), ctx);
+            None
+        }
+        PickerAction::ModelSelectionLoaded {
+            model_id,
+            models_response,
+        } => {
+            handle_model_selection_loaded(app, &model_id, &models_response, ctx);
+            None
+        }
+        PickerAction::ModelSelectionLoadFailed { model_id, error } => {
+            let ctx = effective_action_context(app, ctx);
+            app.ui
+                .end_activity(crate::core::app::ActivityKind::ModelRequest);
+            input::set_status_message(app, format!("Model error for {}: {}", model_id, error), ctx);
             None
         }
     }
@@ -419,27 +434,34 @@ fn handle_picker_apply_selection(
             None
         }
         Some(PickerMode::Model) => {
-            let Some(id) = selected_picker_id(app) else {
+            let Some((id, model_kind)) = selected_model_selection(app) else {
                 app.close_picker();
                 return None;
             };
+            app.cancel_image_generation_if_active(ctx);
             let persist_to_config = persistent && !app.session.startup_env_only;
             let result = {
                 let mut controller = app.provider_controller();
                 if persist_to_config {
-                    controller.apply_model_by_id_persistent(&id)
+                    controller.apply_model_selection_persistent(&id, model_kind)
                 } else {
-                    controller.apply_model_by_id(&id);
+                    controller.apply_model_selection(&id, model_kind);
                     Ok(())
                 }
             };
             match result {
                 Ok(_) => {
+                    let mode_suffix = if model_kind.is_image() {
+                        " (image mode)"
+                    } else {
+                        ""
+                    };
                     input::set_status_message(
                         app,
                         format!(
-                            "Model set: {}{}",
+                            "Model set: {}{}{}",
                             id,
+                            mode_suffix,
                             picker_status_suffix(persist_to_config)
                         ),
                         ctx,
@@ -450,9 +472,11 @@ fn handle_picker_apply_selection(
                     if app.picker.startup_requires_model {
                         app.picker.startup_requires_model = false;
                     }
-                    load_default_character_if_configured(app, ctx);
-                    load_default_persona_if_configured(app, ctx);
-                    load_default_preset_if_configured(app, ctx);
+                    if !model_kind.is_image() {
+                        load_default_character_if_configured(app, ctx);
+                        load_default_persona_if_configured(app, ctx);
+                        load_default_preset_if_configured(app, ctx);
+                    }
                 }
                 Err(e) => input::set_status_message(app, format!("Model error: {}", e), ctx),
             }
@@ -464,6 +488,7 @@ fn handle_picker_apply_selection(
                 app.close_picker();
                 return None;
             };
+            app.cancel_image_generation_if_active(ctx);
             let (result, should_open_model_picker) = {
                 let mut controller = app.provider_controller();
                 if persistent {
@@ -703,9 +728,57 @@ fn picker_status_suffix(is_persistent: bool) -> &'static str {
     }
 }
 
+fn effective_action_context(app: &App, ctx: AppActionContext) -> AppActionContext {
+    if ctx.term_width > 0 && ctx.term_height > 0 {
+        return ctx;
+    }
+    let size = app.ui.last_term_size;
+    AppActionContext {
+        term_width: size.width,
+        term_height: size.height,
+    }
+}
+
+fn handle_model_selection_loaded(
+    app: &mut App,
+    model_id: &str,
+    models_response: &crate::api::ModelsResponse,
+    ctx: AppActionContext,
+) {
+    let ctx = effective_action_context(app, ctx);
+    app.ui
+        .end_activity(crate::core::app::ActivityKind::ModelRequest);
+    app.picker
+        .remember_model_kinds(&app.session.provider_name, models_response);
+    let model_kind = app
+        .picker
+        .known_model_kind(&app.session.provider_name, model_id)
+        .unwrap_or_default();
+    app.cancel_image_generation_if_active(ctx);
+    {
+        let mut controller = app.provider_controller();
+        controller.apply_model_selection(model_id, model_kind);
+    }
+    let mode_suffix = if model_kind.is_image() {
+        " (image mode)"
+    } else {
+        ""
+    };
+    input::set_status_message(app, format!("Model set: {}{}", model_id, mode_suffix), ctx);
+}
+
 fn selected_picker_id(app: &App) -> Option<String> {
     app.picker_state()
         .and_then(|state| state.selected_id().map(|id| id.to_string()))
+}
+
+fn selected_model_selection(app: &App) -> Option<(String, ModelKind)> {
+    let id = selected_picker_id(app)?;
+    let kind = app
+        .model_picker_state()
+        .and_then(|state| state.model_kinds.get(&id).copied())
+        .unwrap_or(ModelKind::Chat);
+    Some((id, kind))
 }
 
 fn push_error_app_message(app: &mut App, message: String, ctx: AppActionContext) {
@@ -723,6 +796,9 @@ fn push_error_app_message(app: &mut App, message: String, ctx: AppActionContext)
 }
 
 fn load_default_character_if_configured(app: &mut App, ctx: AppActionContext) {
+    if app.session.is_image_mode() {
+        return;
+    }
     let cfg = match Config::load_test_safe() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -755,7 +831,7 @@ fn load_default_character_if_configured(app: &mut App, ctx: AppActionContext) {
 }
 
 fn load_default_persona_if_configured(app: &mut App, ctx: AppActionContext) {
-    if app.persona_manager.get_active_persona().is_some() {
+    if app.session.is_image_mode() || app.persona_manager.get_active_persona().is_some() {
         return;
     }
 
@@ -782,7 +858,7 @@ fn load_default_persona_if_configured(app: &mut App, ctx: AppActionContext) {
 }
 
 fn load_default_preset_if_configured(app: &mut App, ctx: AppActionContext) {
-    if app.preset_manager.get_active_preset().is_some() {
+    if app.session.is_image_mode() || app.preset_manager.get_active_preset().is_some() {
         return;
     }
 
@@ -859,6 +935,7 @@ mod tests {
                 protocol: Default::default(),
             },
             "old-model".into(),
+            crate::api::ModelKind::Chat,
         ));
 
         let items = vec![PickerItem {
@@ -877,6 +954,8 @@ mod tests {
                 search_filter: String::new(),
                 all_items: items,
                 before_model: Some("old-model".into()),
+                before_model_kind: None,
+                model_kinds: Default::default(),
                 has_dates: false,
             })),
         });
@@ -1158,5 +1237,145 @@ mod tests {
             .get_active_preset()
             .expect("preset active");
         assert_eq!(active.id, "summary");
+    }
+    #[test]
+    fn model_selection_loaded_applies_discovered_model_kind() {
+        use crate::core::app::ActivityKind;
+
+        let mut app = create_test_app();
+        app.session.provider_protocol.image_protocol =
+            Some(crate::core::image_generation::ImageGenerationProtocol::Venice);
+        app.ui.begin_activity(ActivityKind::ModelRequest);
+        let models_response =
+            serde_json::from_str(r#"{"data":[{"id":"venice-sd35","type":"image"}]}"#)
+                .expect("models");
+        handle_picker_action(
+            &mut app,
+            PickerAction::ModelSelectionLoaded {
+                model_id: "venice-sd35".into(),
+                models_response,
+            },
+            default_ctx(),
+        );
+        assert_eq!(app.session.model, "venice-sd35");
+        assert_eq!(app.session.model_kind, ModelKind::Image);
+        assert_eq!(app.ui.activity_kind(), None);
+        assert_eq!(
+            app.picker.known_model_kind("test", "venice-sd35"),
+            Some(ModelKind::Image)
+        );
+        assert!(app
+            .ui
+            .status
+            .as_deref()
+            .is_some_and(|status| status.contains("image mode")));
+    }
+
+    #[test]
+    fn model_picker_selection_switches_image_mode_and_back() {
+        let mut app = create_test_app();
+        let ctx = default_ctx();
+        let items = vec![
+            PickerItem {
+                id: "venice-sd35".into(),
+                label: "venice-sd35 [image]".into(),
+                metadata: Some("Image generation".into()),
+                inspect_metadata: None,
+                sort_key: None,
+            },
+            PickerItem {
+                id: "llama-3".into(),
+                label: "llama-3".into(),
+                metadata: None,
+                inspect_metadata: None,
+                sort_key: None,
+            },
+        ];
+        app.picker.active_picker = Some(ActivePicker {
+            state: PickerState::new("Pick Model", items.clone(), 0),
+            data: PickerData::Model(Box::new(ModelPickerState {
+                search_filter: String::new(),
+                all_items: items.clone(),
+                before_model: Some("test-model".into()),
+                before_model_kind: Some(ModelKind::Chat),
+                model_kinds: std::collections::HashMap::from([
+                    ("venice-sd35".to_string(), ModelKind::Image),
+                    ("llama-3".to_string(), ModelKind::Chat),
+                ]),
+                has_dates: false,
+            })),
+        });
+
+        handle_picker_action(
+            &mut app,
+            PickerAction::PickerApplySelection { persistent: false },
+            ctx,
+        );
+        assert_eq!(app.session.model, "venice-sd35");
+        assert_eq!(app.session.model_kind, ModelKind::Image);
+        assert!(app
+            .ui
+            .status
+            .as_deref()
+            .is_some_and(|status| status.contains("image mode")));
+
+        app.picker.active_picker = Some(ActivePicker {
+            state: PickerState::new("Pick Model", items.clone(), 1),
+            data: PickerData::Model(Box::new(ModelPickerState {
+                search_filter: String::new(),
+                all_items: items,
+                before_model: Some("venice-sd35".into()),
+                before_model_kind: Some(ModelKind::Image),
+                model_kinds: std::collections::HashMap::from([
+                    ("venice-sd35".to_string(), ModelKind::Image),
+                    ("llama-3".to_string(), ModelKind::Chat),
+                ]),
+                has_dates: false,
+            })),
+        });
+        handle_picker_action(
+            &mut app,
+            PickerAction::PickerApplySelection { persistent: false },
+            ctx,
+        );
+        assert_eq!(app.session.model, "llama-3");
+        assert_eq!(app.session.model_kind, ModelKind::Chat);
+        assert!(!app
+            .ui
+            .status
+            .as_deref()
+            .unwrap_or_default()
+            .contains("image mode"));
+    }
+
+    #[test]
+    fn model_picker_escape_restores_previous_model_kind() {
+        let mut app = create_test_app();
+        let ctx = default_ctx();
+        app.session.model = "venice-sd35".into();
+        app.session.model_kind = ModelKind::Image;
+        let items = vec![PickerItem {
+            id: "venice-sd35".into(),
+            label: "venice-sd35 [image]".into(),
+            metadata: None,
+            inspect_metadata: None,
+            sort_key: None,
+        }];
+        app.picker.active_picker = Some(ActivePicker {
+            state: PickerState::new("Pick Model", items.clone(), 0),
+            data: PickerData::Model(Box::new(ModelPickerState {
+                search_filter: String::new(),
+                all_items: items,
+                before_model: Some("llama-3".into()),
+                before_model_kind: Some(ModelKind::Chat),
+                model_kinds: Default::default(),
+                has_dates: false,
+            })),
+        });
+
+        handle_picker_action(&mut app, PickerAction::PickerEscape, ctx);
+
+        assert_eq!(app.session.model, "llama-3");
+        assert_eq!(app.session.model_kind, ModelKind::Chat);
     }
 }

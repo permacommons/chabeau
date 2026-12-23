@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::core::image::ImageAttachment;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum TranscriptRole {
@@ -17,6 +19,8 @@ pub enum TranscriptRole {
 pub struct Message {
     pub role: TranscriptRole,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
 }
 
 impl TranscriptRole {
@@ -151,7 +155,21 @@ impl Message {
         Self {
             role,
             content: content.into(),
+            images: Vec::new(),
         }
+    }
+
+    pub fn with_images(mut self, images: Vec<ImageAttachment>) -> Self {
+        self.images = images;
+        self
+    }
+
+    pub fn has_images(&self) -> bool {
+        !self.images.is_empty()
+    }
+
+    pub fn is_empty_for_history(&self) -> bool {
+        self.content.trim().is_empty() && self.images.is_empty()
     }
 
     pub fn is_user(&self) -> bool {
@@ -232,5 +250,23 @@ mod tests {
     #[test]
     fn invalid_role_strings_are_rejected() {
         assert!(TranscriptRole::try_from("app/unknown").is_err());
+    }
+
+    #[test]
+    fn message_images_default_when_deserializing_legacy_data() {
+        let message: Message =
+            serde_json::from_str(r#"{"role":"assistant","content":"hello"}"#).expect("decode");
+        assert!(message.images.is_empty());
+        let encoded = serde_json::to_string(&message).expect("encode");
+        assert!(!encoded.contains("\"images\""));
+    }
+
+    #[test]
+    fn image_only_assistant_message_is_not_empty_for_history() {
+        let image = crate::utils::test_utils::test_png_attachment(4, 4);
+        let message = Message::new(TranscriptRole::Assistant, "").with_images(vec![image]);
+        assert!(message.has_images());
+        assert!(!message.is_empty_for_history());
+        assert!(Message::new(TranscriptRole::Assistant, " ").is_empty_for_history());
     }
 }

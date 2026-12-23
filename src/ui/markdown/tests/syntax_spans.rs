@@ -6,6 +6,7 @@ use crate::ui::span::SpanKind;
 fn markdown_details_metadata_matches_lines_and_tags() {
     let theme = crate::ui::theme::Theme::dark_default();
     let message = Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: "Testing metadata with a [link](https://example.com) inside.".into(),
     };
@@ -55,6 +56,7 @@ fn markdown_details_metadata_matches_lines_and_tags() {
 fn metadata_marks_user_prefix() {
     let theme = crate::ui::theme::Theme::dark_default();
     let message = Message {
+        images: Vec::new(),
         role: TranscriptRole::User,
         content: "Hello world".into(),
     };

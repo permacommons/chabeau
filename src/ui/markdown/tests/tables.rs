@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 fn metadata_marks_table_links() {
     let theme = crate::ui::theme::Theme::dark_default();
     let message = Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: r"| Label | Value |
 |-------|-------|
@@ -113,6 +114,7 @@ fn table_parser_emits_expected_event_sequence() {
 fn table_rendering_works() {
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: r###"Here's a table:
 
@@ -154,6 +156,7 @@ End of table."###
 fn table_renders_emoji_and_br_correctly() {
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: r"| Header | Data |
 |---|---|
@@ -471,6 +474,7 @@ fn test_table_no_content_truncation_wide_terminal() {
     // This test defines our goal: no content should ever be truncated with ellipsis
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: r"| Short | Medium Content Here | Very Long Column With Lots Of Text That Should Not Be Truncated |
 |-------|---------------------|------------------------------------------------------------------|
@@ -526,6 +530,7 @@ fn test_table_content_wrapping_medium_terminal() {
     // Test that content wraps within cells when terminal is narrower
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: r"| Name | Description |
 |------|-------------|
@@ -581,6 +586,7 @@ fn test_table_should_not_wrap_borders() {
     // This test reproduces the real-world issue where table borders get wrapped
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: r#"| System of Government | Definition | Key Features | Examples |
 |---------------------|------------|--------------|----------|
@@ -638,6 +644,7 @@ fn test_styled_words_wrap_at_boundaries_in_table() {
     // boundaries (including hyphen breaks), not inside the styled words.
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: r#"| Feature | Benefits |
 |---------|----------|
@@ -699,6 +706,7 @@ fn test_table_wrapping_with_mixed_content() {
     // Test wrapping behavior with mixed short and long content
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: r"| ID | Status | Details |
 |----|--------|----------|
@@ -755,6 +763,7 @@ fn test_table_with_emoji_and_unicode_no_truncation() {
     // Test that emoji and Unicode characters are handled without truncation
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: r"| Status | Message | Details |
 |--------|---------|----------|
@@ -804,6 +813,7 @@ fn table_preserves_words_with_available_space() {
 
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
         role: TranscriptRole::Assistant,
         content: markdown.to_string(),
     });
@@ -845,6 +855,7 @@ fn test_government_systems_table_from_testcase() {
     // 2. Vertical borders remain aligned
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: r#"| Government Type | Description | Key Characteristics | Examples |
 |-----------------|-------------|--------------------|---------|
@@ -941,6 +952,7 @@ fn test_table_cell_word_wrapping_regression() {
     // Reproduce the table wrapping issue - test that words wrap within table cells
     let mut messages = VecDeque::new();
     messages.push_back(Message {
+        images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: r###"Here's a table with long content that should wrap:
 

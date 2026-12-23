@@ -146,9 +146,14 @@ impl LoggingState {
                     writeln!(temp_file, "{line}")?;
                 }
                 writeln!(temp_file)?; // Empty line for spacing
-            } else if msg.role == TranscriptRole::Assistant && !msg.content.is_empty() {
+            } else if msg.role == TranscriptRole::Assistant && !msg.is_empty_for_history() {
                 // Write assistant messages as-is (no prefix)
-                for line in msg.content.lines() {
+                let content = if msg.content.is_empty() {
+                    "[Image]"
+                } else {
+                    msg.content.as_str()
+                };
+                for line in content.lines() {
                     writeln!(temp_file, "{line}")?;
                 }
                 writeln!(temp_file)?; // Empty line for spacing

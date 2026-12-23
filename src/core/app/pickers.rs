@@ -4,8 +4,10 @@ use super::picker::{
 };
 use super::ui_state::ActivityKind;
 use super::App;
+use crate::api::models::fetch_models_for_provider;
 use crate::api::ModelsResponse;
 use crate::core::config::data::Config;
+use crate::core::image_generation::ImageGenerationProtocol;
 use crate::ui::picker::PickerState;
 use reqwest::Client;
 
@@ -16,6 +18,7 @@ pub struct ModelPickerRequest {
     pub api_key: String,
     pub auth_mode: String,
     pub default_model_for_provider: Option<String>,
+    pub image_protocol: Option<ImageGenerationProtocol>,
 }
 
 impl App {
@@ -103,10 +106,12 @@ impl App {
             api_key,
             auth_mode,
             default_model_for_provider,
+            image_protocol,
         } = request;
 
         let models_response =
-            crate::api::models::fetch_models(&client, &base_url, &api_key, &auth_mode).await?;
+            fetch_models_for_provider(&client, &base_url, &api_key, &auth_mode, image_protocol)
+                .await?;
 
         self.complete_model_picker_request(default_model_for_provider, models_response)
     }
@@ -125,6 +130,7 @@ impl App {
             api_key: self.session.api_key.clone(),
             auth_mode: self.session.provider_protocol.auth_mode.clone(),
             default_model_for_provider,
+            image_protocol: self.session.provider_protocol.image_protocol,
         })
     }
 

@@ -1,4 +1,6 @@
 use super::*;
+use crate::api::ModelsResponse;
+use crate::core::app::session::SessionContext;
 
 fn picker_item(id: &str, label: &str, metadata: Option<&str>) -> PickerItem {
     let metadata_string = metadata.map(|value| value.to_string());
@@ -29,6 +31,8 @@ fn test_filter_models_resets_selection_and_matches_case_insensitively() {
             search_filter: "GPT".to_string(),
             all_items: items,
             before_model: None,
+            before_model_kind: None,
+            model_kinds: Default::default(),
             has_dates: false,
         })),
     };
@@ -765,4 +769,63 @@ fn test_persona_picker_metadata_defaults_to_no_bio_when_empty() {
         .expect("persona entry present");
 
     assert_eq!(persona_item.metadata.as_deref(), Some("No bio"));
+}
+
+#[test]
+fn populate_model_picker_filters_and_annotates_image_models() {
+    let mut controller = PickerController::new();
+    let response: ModelsResponse = serde_json::from_str(
+        r#"{"data":[
+            {"id":"venice-sd35","type":"image","model_spec":{"name":"Stable Diffusion 3.5","description":"Fast image model"}},
+            {"id":"llama-3","type":"text","model_spec":{"name":"Llama 3"}},
+            {"id":"tts-model","type":"tts"}
+        ]}"#,
+    )
+    .expect("models");
+    let session = SessionContext::for_test("venice", "llama-3");
+
+    controller
+        .populate_model_picker_from_response(&session, None, response)
+        .expect("picker");
+
+    let state = controller
+        .active()
+        .and_then(|picker| picker.model_state())
+        .expect("model picker state");
+    assert_eq!(
+        state.model_kinds.get("venice-sd35"),
+        Some(&ModelKind::Image)
+    );
+    assert_eq!(state.model_kinds.get("llama-3"), Some(&ModelKind::Chat));
+    assert!(!state.model_kinds.contains_key("tts-model"));
+    assert_eq!(
+        controller.known_model_kind("venice", "venice-sd35"),
+        Some(ModelKind::Image)
+    );
+    assert_eq!(
+        controller.known_model_kind("openrouter", "venice-sd35"),
+        None
+    );
+    let items = &controller.active().unwrap().state.items;
+    assert_eq!(items.len(), 2);
+    let image_item = items
+        .iter()
+        .find(|item| item.id == "venice-sd35")
+        .expect("image item");
+    assert!(image_item.label.contains("venice-sd35"));
+    assert!(image_item.label.ends_with("[image]"));
+    let metadata = image_item.metadata.as_deref().expect("metadata");
+    assert!(metadata.contains("Image generation"));
+    assert!(metadata.contains("Fast image model"));
+
+    controller
+        .active_mut()
+        .unwrap()
+        .model_state_mut()
+        .unwrap()
+        .search_filter = "image".to_string();
+    controller.filter_models();
+    let filtered = &controller.active().unwrap().state.items;
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, "venice-sd35");
 }

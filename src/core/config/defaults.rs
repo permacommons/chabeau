@@ -1,3 +1,4 @@
+use crate::api::ModelKind;
 use crate::core::config::data::Config;
 
 impl Config {
@@ -11,16 +12,37 @@ impl Config {
     pub fn set_default_model(&mut self, provider: String, model: String) {
         let normalized = provider.to_lowercase();
         self.default_models.insert(normalized.clone(), model);
+        self.default_model_kinds.remove(&normalized);
         if normalized != provider {
             self.default_models.remove(&provider);
+            self.default_model_kinds.remove(&provider);
         }
     }
 
     pub fn unset_default_model(&mut self, provider: &str) {
         let normalized = provider.to_lowercase();
         self.default_models.remove(&normalized);
+        self.default_model_kinds.remove(&normalized);
         if normalized != provider {
             self.default_models.remove(provider);
+            self.default_model_kinds.remove(provider);
+        }
+    }
+
+    pub fn get_default_model_kind(&self, provider: &str) -> ModelKind {
+        let normalized = provider.to_lowercase();
+        self.default_model_kinds
+            .get(&normalized)
+            .or_else(|| self.default_model_kinds.get(provider))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set_default_model_kind(&mut self, provider: String, kind: ModelKind) {
+        let normalized = provider.to_lowercase();
+        self.default_model_kinds.insert(normalized.clone(), kind);
+        if normalized != provider {
+            self.default_model_kinds.remove(&provider);
         }
     }
 

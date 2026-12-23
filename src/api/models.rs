@@ -1,4 +1,5 @@
 use crate::api::ModelsResponse;
+use crate::core::image_generation::ImageGenerationProtocol;
 use crate::utils::url::construct_api_url;
 
 /// Fetch provider models. Anthropic authentication uses a shared client with
@@ -9,7 +10,20 @@ pub async fn fetch_models(
     api_key: &str,
     auth_mode: &str,
 ) -> Result<ModelsResponse, Box<dyn std::error::Error>> {
-    let models_url = construct_api_url(base_url, "models");
+    fetch_models_for_provider(client, base_url, api_key, auth_mode, None).await
+}
+
+pub async fn fetch_models_for_provider(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    auth_mode: &str,
+    image_protocol: Option<ImageGenerationProtocol>,
+) -> Result<ModelsResponse, Box<dyn std::error::Error>> {
+    let endpoint = image_protocol
+        .map(ImageGenerationProtocol::models_endpoint)
+        .unwrap_or("models");
+    let models_url = construct_api_url(base_url, endpoint);
     let request = crate::utils::auth::provider_request(
         client,
         reqwest::Method::GET,
@@ -29,7 +43,10 @@ pub async fn fetch_models(
         return Err(format!("API request failed with status {status}: {error_text}").into());
     }
 
-    let models_response = response.json::<ModelsResponse>().await?;
+    let mut models_response = response.json::<ModelsResponse>().await?;
+    if let Some(image_protocol) = image_protocol {
+        image_protocol.annotate_models(&mut models_response.data);
+    }
     Ok(models_response)
 }
 
@@ -116,5 +133,174 @@ mod tests {
                 assert!(!headers.contains("authorization:"));
             }
         }
+    }
+    #[tokio::test]
+    async fn fetch_models_for_provider_requests_all_and_parses_image_metadata() {
+        use crate::api::ModelKind;
+        use crate::utils::test_utils::reply_to_mock_http_get;
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        let response_body = r#"{"data":[{"id":"venice-sd35","type":"image","model_spec":{"name":"Stable Diffusion 3.5","description":"Fast image model"}},{"id":"llama-3","type":"text"},{"id":"tts-model","type":"tts"}]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response_body.len(),
+            response_body
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let response = fetch_models_for_provider(
+            &client,
+            &base_url,
+            "test-key",
+            "openai",
+            Some(ImageGenerationProtocol::Venice),
+        )
+        .await
+        .expect("models");
+        let headers = server.await.unwrap();
+        assert!(
+            headers.starts_with("GET /v1/models?type=all HTTP/1.1"),
+            "{headers}"
+        );
+        assert_eq!(response.data.len(), 3);
+        let image = response
+            .data
+            .iter()
+            .find(|m| m.id == "venice-sd35")
+            .unwrap();
+        assert_eq!(image.kind(), ModelKind::Image);
+        assert_eq!(image.spec_name(), Some("Stable Diffusion 3.5"));
+        assert_eq!(image.description(), Some("Fast image model"));
+        assert_eq!(
+            response
+                .data
+                .iter()
+                .find(|m| m.id == "llama-3")
+                .unwrap()
+                .kind(),
+            ModelKind::Chat
+        );
+        assert_eq!(
+            response
+                .data
+                .iter()
+                .find(|m| m.id == "tts-model")
+                .unwrap()
+                .kind(),
+            ModelKind::Other
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_model_discovery_classifies_image_models_by_id() {
+        use crate::api::ModelKind;
+        use crate::utils::test_utils::reply_to_mock_http_get;
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        let response_body = r#"{"data":[{"id":"gpt-image-2.6-flare","created":3},{"id":"gpt-5","created":2},{"id":"dall-e-3","created":1}]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response_body.len(),
+            response_body
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let response = fetch_models_for_provider(
+            &client,
+            &base_url,
+            "test-key",
+            "openai",
+            Some(ImageGenerationProtocol::OpenAiImages),
+        )
+        .await
+        .expect("models");
+        let headers = server.await.unwrap();
+        assert!(headers.starts_with("GET /v1/models HTTP/1.1"), "{headers}");
+        let kind = |id: &str| {
+            response
+                .data
+                .iter()
+                .find(|model| model.id == id)
+                .unwrap()
+                .kind()
+        };
+        assert_eq!(kind("gpt-image-2.6-flare"), ModelKind::Image);
+        assert_eq!(kind("dall-e-3"), ModelKind::Image);
+        assert_eq!(kind("gpt-5"), ModelKind::Chat);
+    }
+
+    #[tokio::test]
+    async fn openrouter_model_discovery_fetches_text_and_image_models() {
+        use crate::api::ModelKind;
+        use crate::utils::test_utils::reply_to_mock_http_get;
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        let response_body = r#"{"data":[
+            {"id":"openai/gpt-image-2.6-sunburst","name":"GPT Image 2.6","description":"Image model","created":2,"architecture":{"output_modalities":["image"]}},
+            {"id":"openai/gpt-5","name":"GPT-5","description":"Chat model","created":1,"architecture":{"output_modalities":["text"]}},
+            {"id":"openai/embed","architecture":{"output_modalities":["embeddings"]}}
+        ]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response_body.len(),
+            response_body
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let response = fetch_models_for_provider(
+            &client,
+            &base_url,
+            "test-key",
+            "openai",
+            Some(ImageGenerationProtocol::OpenRouterImages),
+        )
+        .await
+        .expect("models");
+        let headers = server.await.unwrap();
+        assert!(
+            headers.starts_with("GET /v1/models?output_modalities=text,image HTTP/1.1"),
+            "{headers}"
+        );
+        let model = |id: &str| response.data.iter().find(|model| model.id == id).unwrap();
+        assert_eq!(
+            model("openai/gpt-image-2.6-sunburst").kind(),
+            ModelKind::Image
+        );
+        assert_eq!(
+            model("openai/gpt-image-2.6-sunburst")
+                .display_name
+                .as_deref(),
+            Some("GPT Image 2.6")
+        );
+        assert_eq!(
+            model("openai/gpt-image-2.6-sunburst").description(),
+            Some("Image model")
+        );
+        assert_eq!(model("openai/gpt-5").kind(), ModelKind::Chat);
+        assert_eq!(model("openai/embed").kind(), ModelKind::Other);
     }
 }

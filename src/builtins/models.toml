@@ -6,12 +6,14 @@ id = "openai"
 display_name = "OpenAI"
 base_url = "https://api.openai.com/v1"
 api_protocol = "openai-chat-completions"
+image_protocol = "openai-images"
 
 [[providers]]
 id = "openrouter"
 display_name = "OpenRouter"
 base_url = "https://openrouter.ai/api/v1"
 api_protocol = "openai-chat-completions"
+image_protocol = "openrouter-images"
 
 [[providers]]
 id = "poe"
@@ -31,6 +33,7 @@ id = "venice"
 display_name = "Venice AI"
 base_url = "https://api.venice.ai/api/v1"
 api_protocol = "openai-chat-completions"
+image_protocol = "venice"
 
 [[providers]]
 id = "groq"

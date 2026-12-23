@@ -38,12 +38,13 @@ use ratatui::prelude::Size;
 use tokio::sync::mpsc;
 
 use super::event_reader::{spawn_event_reader, EventReaderController, UiEvent};
+use super::executors::image_generation::spawn_image_generation;
 use super::executors::mcp_init::spawn_mcp_initializer;
 use super::executors::mcp_tools::{
     spawn_mcp_prompt_call, spawn_mcp_refresh, spawn_mcp_sampling_call, spawn_mcp_server_error,
     spawn_mcp_tool_call,
 };
-use super::executors::model_loader::spawn_model_picker_loader;
+use super::executors::model_loader::{spawn_model_picker_loader, spawn_model_selection_loader};
 use super::executors::ExecutorContext;
 use super::keybindings::{
     build_mode_aware_registry, KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult,
@@ -440,6 +441,12 @@ fn process_stream_updates(
                 coalesced_chunks.push_str(&content);
                 chunk_stream_id = Some(msg_stream_id);
             }
+            StreamMessage::Image(image) => {
+                followup_actions.push(StreamingAction::AppendResponseImage {
+                    image,
+                    stream_id: msg_stream_id,
+                });
+            }
             StreamMessage::ToolCallDelta(delta) => {
                 followup_actions.push(StreamingAction::StreamToolCallDelta {
                     delta,
@@ -523,8 +530,15 @@ async fn drain_action_queue(
             AppCommand::SpawnStream(params) => {
                 stream_service.spawn_stream(params);
             }
+            AppCommand::GenerateImage(params) => {
+                let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
+                spawn_image_generation(context, params);
+            }
             AppCommand::LoadModelPicker(request) => {
                 spawn_model_picker_loader(dispatcher.clone(), request);
+            }
+            AppCommand::ResolveModelSelection(request, model_id) => {
+                spawn_model_selection_loader(dispatcher.clone(), request, model_id);
             }
             AppCommand::RunMcpTool(request, stream_id) => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;

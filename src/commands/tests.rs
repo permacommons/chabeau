@@ -421,6 +421,45 @@ fn model_command_with_id_sets_model() {
     assert!(matches!(res, CommandResult::Continue));
     assert_eq!(app.session.model, "gpt-4");
     assert_ne!(app.session.model, original_model);
+    assert_eq!(app.session.model_kind, crate::api::ModelKind::Chat);
+}
+
+#[test]
+fn model_command_with_known_image_model_enters_image_mode() {
+    let mut app = create_test_app();
+    app.session.provider_protocol.image_protocol =
+        Some(crate::core::image_generation::ImageGenerationProtocol::Venice);
+    app.picker.known_model_provider = Some("test".to_string());
+    app.picker
+        .known_model_kinds
+        .insert("venice-sd35".to_string(), crate::api::ModelKind::Image);
+    let res = process_input(&mut app, "/model venice-sd35");
+    assert!(matches!(res, CommandResult::Continue));
+    assert_eq!(app.session.model, "venice-sd35");
+    assert_eq!(app.session.model_kind, crate::api::ModelKind::Image);
+    assert!(app
+        .ui
+        .status
+        .as_deref()
+        .is_some_and(|status| status.contains("image mode")));
+}
+
+#[test]
+fn model_command_resolves_unknown_kind_on_image_provider() {
+    let mut app = create_test_app();
+    app.session.provider_protocol.image_protocol =
+        Some(crate::core::image_generation::ImageGenerationProtocol::Venice);
+    app.picker.known_model_provider = Some("other-provider".to_string());
+    app.picker
+        .known_model_kinds
+        .insert("venice-sd35".to_string(), crate::api::ModelKind::Image);
+    let original_model = app.session.model.clone();
+    let res = process_input(&mut app, "/model venice-sd35");
+    assert!(matches!(
+        res,
+        CommandResult::ResolveModelSelection { model_id } if model_id == "venice-sd35"
+    ));
+    assert_eq!(app.session.model, original_model);
 }
 
 #[test]
@@ -435,6 +474,7 @@ fn provider_command_with_same_id_reuses_session() {
             protocol: Default::default(),
         },
         "prev-model".into(),
+        crate::api::ModelKind::Chat,
     ));
     app.picker.in_provider_model_transition = false;
 
@@ -1358,6 +1398,7 @@ mod session_tests {
             name,
             provider,
             model,
+            crate::api::ModelKind::Chat,
             base_url,
             Some(&crate::core::providers::ProviderProtocol::default()),
             None,
@@ -1428,6 +1469,7 @@ mod session_tests {
             "Settings Test",
             "openai",
             "mod",
+            crate::api::ModelKind::Chat,
             "https://api.openai.com/v1",
             Some(&crate::core::providers::ProviderProtocol::default()),
             None,
@@ -1643,7 +1685,7 @@ mod session_tests {
                 );
                 assert_eq!(app.session.provider_protocol.auth_mode, "openai");
 
-                let path = dir.join("sess-gateway-protocol.json");
+                let path = dir.join("sess-gateway-protocol").join("session.json");
                 let mut legacy: serde_json::Value =
                     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                 let saved = legacy.as_object_mut().unwrap();
@@ -2070,6 +2112,65 @@ mod session_tests {
                 app2.ui.messages[1].content,
                 "Rust is a systems programming language."
             );
+        });
+    }
+    #[test]
+    fn load_session_restores_image_model_kind() {
+        with_session_dir(|_| {
+            crate::auth::set_test_token("openai", "test-openai-key");
+            save_session(
+                "image-kind-session",
+                "Image Kind",
+                "openai",
+                "venice-sd35",
+                crate::api::ModelKind::Image,
+                "https://api.openai.com/v1",
+                Some(&crate::core::providers::ProviderProtocol::default()),
+                None,
+                None,
+                None,
+                &[],
+                &[],
+                &[],
+                &crate::core::app::session::McpInitState::default(),
+                "",
+                "",
+                false,
+                false,
+            )
+            .expect("save session");
+            let mut app = create_test_app();
+            crate::commands::do_load_session(&mut app, "image-kind-session").expect("load session");
+            assert_eq!(app.session.model_kind, crate::api::ModelKind::Image);
+            assert_eq!(app.session.model, "venice-sd35");
+        });
+    }
+    #[test]
+    fn save_and_load_preserves_message_images() {
+        with_session_dir(|_| {
+            crate::auth::set_test_token("openai", "test-openai-key");
+            let mut app = create_test_app();
+            app.session.session_id = "sess-image-save".to_string();
+            app.session.provider_name = "openai".to_string();
+            app.session.api_key = "test-openai-key".to_string();
+            app.session.base_url = "https://api.openai.com/v1".to_string();
+            let image = crate::utils::test_utils::test_png_attachment(24, 16).with_alt("chart");
+            app.ui
+                .messages
+                .push_back(create_test_message("user", "Draw"));
+            app.ui.messages.push_back(
+                Message::new(TranscriptRole::Assistant, "").with_images(vec![image.clone()]),
+            );
+
+            let result = process_input(&mut app, "/save ImageBundle");
+            assert!(matches!(result, CommandResult::ContinueWithTranscriptFocus));
+
+            let mut app2 = create_test_app();
+            super::handlers::session::do_load_session(&mut app2, "sess-image-save").expect("load");
+            assert_eq!(app2.ui.messages.len(), 2);
+            assert_eq!(app2.ui.messages[1].images.len(), 1);
+            assert_eq!(app2.ui.messages[1].images[0].data, image.data);
+            assert_eq!(app2.ui.messages[1].images[0].alt.as_deref(), Some("chart"));
         });
     }
 }

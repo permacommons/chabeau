@@ -4,7 +4,7 @@ use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
 use crate::core::app::App;
 use crate::core::config::data::Config;
-use crate::core::providers::{resolve_env_session, ProviderProtocol, ProviderSession};
+use crate::core::providers::{resolve_env_session_with_config, ProviderProtocol, ProviderSession};
 use crate::core::session_store::{list_sessions, save_session, SessionSummary};
 use crate::ui::picker::PickerItem;
 
@@ -71,9 +71,10 @@ fn resolve_session_provider_after_auth_error(
     snapshot_provider: &str,
     current: &ProviderSession,
     err: String,
+    config: &Config,
 ) -> LoadedSessionProvider {
     if let Some(provider_display_name) = openai_env_fallback_display_name(snapshot_provider) {
-        return match resolve_env_session() {
+        return match resolve_env_session_with_config(config) {
             Ok(session) => LoadedSessionProvider::Restored(RestoredSessionProvider {
                 api_key: session.api_key,
                 provider_display_name: provider_display_name.to_string(),
@@ -111,6 +112,7 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
         &name,
         &app.session.provider_name,
         &app.session.model,
+        app.session.model_kind,
         &app.session.base_url,
         Some(&app.session.provider_protocol),
         app.session.get_character().cloned(),
@@ -212,12 +214,19 @@ fn resolve_session_provider_for_load(
     snapshot_provider: &str,
     current: &ProviderSession,
 ) -> LoadedSessionProvider {
-    let resolved = Config::load().and_then(|config| {
-        let auth_manager = AuthManager::from_config(config.clone(), true);
-        auth_manager.resolve_provider_session(Some(snapshot_provider), &config)
-    });
-
-    match resolved {
+    let config = match Config::load() {
+        Ok(config) => config,
+        Err(err) => {
+            return resolve_session_provider_after_auth_error(
+                snapshot_provider,
+                current,
+                err.to_string(),
+                &Config::default(),
+            );
+        }
+    };
+    let auth_manager = AuthManager::from_config(config.clone(), true);
+    match auth_manager.resolve_provider_session(Some(snapshot_provider), &config) {
         Ok(provider) if provider_ids_match(snapshot_provider, &provider.provider_id) => {
             LoadedSessionProvider::Restored(RestoredSessionProvider {
                 api_key: provider.api_key,
@@ -232,9 +241,12 @@ fn resolve_session_provider_for_load(
             current,
             &format!("resolved credentials for '{}'", provider.provider_id),
         ),
-        Err(err) => {
-            resolve_session_provider_after_auth_error(snapshot_provider, current, err.to_string())
-        }
+        Err(err) => resolve_session_provider_after_auth_error(
+            snapshot_provider,
+            current,
+            err.to_string(),
+            &config,
+        ),
     }
 }
 
@@ -302,6 +314,7 @@ pub fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
                 protocol: snapshot.provider_protocol.unwrap_or(auth.protocol),
             });
             app.session.model = snapshot.model;
+            app.session.model_kind = snapshot.model_kind;
             auth.warning
         }
         LoadedSessionProvider::Current { warning } => Some(warning),

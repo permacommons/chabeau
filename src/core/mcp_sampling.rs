@@ -1,7 +1,8 @@
 use crate::api::ChatMessage;
+use crate::core::image::ImageAttachment;
 use rust_mcp_schema::{
-    CreateMessageRequest, CreateMessageRequestParams, MessageMeta, Role, SamplingMessageContent,
-    SamplingMessageContentBlock, TextContent,
+    CreateMessageContent, CreateMessageRequest, CreateMessageRequestParams, ImageContent,
+    MessageMeta, Role, SamplingMessageContent, SamplingMessageContentBlock, TextContent,
 };
 use std::time::Duration;
 
@@ -110,6 +111,33 @@ fn parse_positive_float(value: &serde_json::Value) -> Option<f64> {
     }
 }
 
+/// Build the MCP sampling result content while preserving any images returned by
+/// the model alongside text.
+pub fn build_sampling_result_content(
+    text: String,
+    images: Vec<ImageAttachment>,
+) -> CreateMessageContent {
+    if images.is_empty() {
+        return CreateMessageContent::from(TextContent::new(text, None, None));
+    }
+
+    let mut blocks = Vec::with_capacity(images.len() + usize::from(!text.is_empty()));
+    if !text.is_empty() {
+        blocks.push(SamplingMessageContentBlock::TextContent(TextContent::new(
+            text, None, None,
+        )));
+    }
+    blocks.extend(images.into_iter().map(|image| {
+        SamplingMessageContentBlock::ImageContent(ImageContent::new(
+            image.data,
+            image.mime_type,
+            None,
+            None,
+        ))
+    }));
+    CreateMessageContent::SamplingMessageContentBlock(blocks)
+}
+
 pub fn map_finish_reason(reason: Option<String>) -> Option<String> {
     let reason = reason?;
     let mapped = match reason.as_str() {
@@ -213,6 +241,45 @@ mod tests {
         let request = base_request(vec![message]);
         let err = build_sampling_messages(&request).expect_err("should reject image");
         assert!(err.contains("text-only"));
+    }
+
+    #[test]
+    fn sampling_result_content_keeps_text_only_shape_without_images() {
+        let content = build_sampling_result_content("Hello".to_string(), Vec::new());
+        match content {
+            CreateMessageContent::TextContent(text) => assert_eq!(text.text, "Hello"),
+            other => panic!("unexpected content: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sampling_result_content_includes_images_and_optional_text() {
+        let image = crate::utils::test_utils::test_png_attachment(4, 4);
+        let with_text = build_sampling_result_content("Rendered".to_string(), vec![image.clone()]);
+        let CreateMessageContent::SamplingMessageContentBlock(blocks) = with_text else {
+            panic!("expected block array");
+        };
+        assert_eq!(blocks.len(), 2);
+        assert!(matches!(
+            &blocks[0],
+            SamplingMessageContentBlock::TextContent(text) if text.text == "Rendered"
+        ));
+        assert!(matches!(
+            &blocks[1],
+            SamplingMessageContentBlock::ImageContent(image_content)
+                if image_content.mime_type == "image/png"
+                    && image_content.data == image.data
+        ));
+
+        let image_only = build_sampling_result_content(String::new(), vec![image]);
+        let CreateMessageContent::SamplingMessageContentBlock(blocks) = image_only else {
+            panic!("expected block array");
+        };
+        assert_eq!(blocks.len(), 1);
+        assert!(matches!(
+            &blocks[0],
+            SamplingMessageContentBlock::ImageContent(_)
+        ));
     }
 
     #[test]

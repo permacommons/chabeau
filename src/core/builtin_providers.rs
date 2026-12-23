@@ -4,6 +4,7 @@
 //! from the builtins/models.toml file at build time.
 
 use crate::api::adapters::AdapterKind;
+use crate::core::image_generation::ImageGenerationProtocol;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
@@ -16,6 +17,8 @@ pub struct BuiltinProvider {
     pub mode: Option<String>,
     #[serde(rename = "api_protocol", alias = "adapter")]
     pub adapter: AdapterKind,
+    #[serde(default, rename = "image_protocol")]
+    pub image_protocol: Option<ImageGenerationProtocol>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -101,6 +104,27 @@ mod tests {
         // Test non-existent provider
         let provider = find_builtin_provider("nonexistent");
         assert!(provider.is_none());
+    }
+
+    #[test]
+    fn test_image_generation_protocols_are_configured_for_supported_builtins() {
+        use crate::core::image_generation::ImageGenerationProtocol;
+        assert_eq!(
+            find_builtin_provider("venice").unwrap().image_protocol,
+            Some(ImageGenerationProtocol::Venice)
+        );
+        assert_eq!(
+            find_builtin_provider("openai").unwrap().image_protocol,
+            Some(ImageGenerationProtocol::OpenAiImages)
+        );
+        assert_eq!(
+            find_builtin_provider("openrouter").unwrap().image_protocol,
+            Some(ImageGenerationProtocol::OpenRouterImages)
+        );
+        assert_eq!(
+            find_builtin_provider("anthropic").unwrap().image_protocol,
+            None
+        );
     }
 
     #[test]

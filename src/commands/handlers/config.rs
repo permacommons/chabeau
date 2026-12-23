@@ -1,7 +1,8 @@
 use super::{required_arg, usage_status};
+use crate::api::ModelKind;
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
-use crate::core::app::App;
+use crate::core::app::{App, AppActionContext};
 
 const USAGE_MARKDOWN: &str = "Usage: /markdown [on|off|toggle]";
 const USAGE_SYNTAX: &str = "Usage: /syntax [on|off|toggle]";
@@ -37,12 +38,41 @@ pub(crate) fn handle_model(app: &mut App, invocation: CommandInvocation<'_>) -> 
         return CommandResult::Continue;
     };
 
+    let term_size = app.ui.last_term_size;
+    app.cancel_image_generation_if_active(AppActionContext {
+        term_width: term_size.width,
+        term_height: term_size.height,
+    });
+    let known_model_kind = app
+        .picker
+        .known_model_kind(&app.session.provider_name, model_id)
+        .or_else(|| {
+            let provider = &app.session.provider_name;
+            app.config
+                .get_default_model(provider)
+                .filter(|default_model| default_model.eq_ignore_ascii_case(model_id))
+                .map(|_| app.config.get_default_model_kind(provider))
+        });
+    let model_kind = match known_model_kind {
+        Some(kind) => kind,
+        None if app.session.provider_protocol.image_protocol.is_some() => {
+            return CommandResult::ResolveModelSelection {
+                model_id: model_id.to_string(),
+            };
+        }
+        None => ModelKind::Chat,
+    };
     {
         let mut controller = app.provider_controller();
-        controller.apply_model_by_id(model_id);
+        controller.apply_model_selection(model_id, model_kind);
     }
+    let mode_suffix = if model_kind.is_image() {
+        " (image mode)"
+    } else {
+        ""
+    };
     app.conversation()
-        .set_status(format!("Model set: {}", model_id));
+        .set_status(format!("Model set: {}{}", model_id, mode_suffix));
     CommandResult::Continue
 }
 
@@ -55,6 +85,11 @@ pub(crate) fn handle_provider(app: &mut App, invocation: CommandInvocation<'_>) 
         return CommandResult::Continue;
     };
 
+    let term_size = app.ui.last_term_size;
+    app.cancel_image_generation_if_active(AppActionContext {
+        term_width: term_size.width,
+        term_height: term_size.height,
+    });
     let (result, should_open_model_picker) = {
         let mut controller = app.provider_controller();
         controller.apply_provider_by_id(provider_id)

@@ -332,6 +332,12 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
         }
     })?;
 
+    app.ui.set_inline_images_enabled(false);
+
+    if app.session.is_image_mode() {
+        return Err("Image models are not supported by `chabeau say` yet. Use the TUI for image generation.".into());
+    }
+
     // The first render needs an initial width to prewrap conversation lines.
     let (term_width, _) = terminal::size().unwrap_or((80, 24));
 
@@ -367,6 +373,17 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
                 }
 
                 output_mode.on_chunk(&content, &mut app, term_width, &mut stdout)?;
+            }
+            Some((StreamMessage::Image(image), _)) => {
+                let (term_width, term_height) = terminal::size().unwrap_or((80, 24));
+                let label =
+                    crate::ui::image::describe_image_attachment(&image, image.alt.as_deref());
+                {
+                    let mut conversation = app.conversation();
+                    let available_height = conversation.calculate_available_height(term_height, 0);
+                    conversation.append_image_to_response(image, available_height, term_width);
+                }
+                output_mode.on_chunk(&format!("\n{label}\n"), &mut app, term_width, &mut stdout)?;
             }
             Some((StreamMessage::Error(err), _)) => {
                 let trimmed = err.trim();

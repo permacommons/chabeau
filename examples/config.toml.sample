@@ -55,6 +55,7 @@ display_name = "My Proxy"
 base_url = "https://api.example.com/v1"
 # auth_mode = "openai"
 # api_protocol = "openai-chat-completions"
+# image_protocol = "openai-images"  # or "openrouter-images" / "venice"
 
 # Configure MCP servers for MCP-over-HTTP access.
 #

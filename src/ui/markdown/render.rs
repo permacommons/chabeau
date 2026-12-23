@@ -6,7 +6,9 @@ use super::metadata::RenderedMessageDetails;
 use super::parser::find_items_needing_blank_lines;
 use super::table::TableRenderer;
 use super::wrap::wrap_spans_to_width_generic_shared;
+use crate::core::image::parse_data_uri_image;
 use crate::core::message::{self, AppMessageKind, Message, TranscriptRole};
+use crate::ui::image::render_image_block;
 use crate::ui::span::SpanKind;
 use crate::ui::theme::Theme;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -88,6 +90,8 @@ pub struct MessageRenderConfig {
     pub terminal_width: Option<usize>,
     pub table_policy: crate::ui::layout::TableOverflowPolicy,
     pub user_display_name: Option<String>,
+    pub inline_images: bool,
+    pub image_placement_start: u32,
 }
 
 impl MessageRenderConfig {
@@ -100,6 +104,8 @@ impl MessageRenderConfig {
                 terminal_width: None,
                 table_policy: crate::ui::layout::TableOverflowPolicy::WrapCells,
                 user_display_name: None,
+                inline_images: false,
+                image_placement_start: 1,
             }
         } else {
             Self {
@@ -109,6 +115,8 @@ impl MessageRenderConfig {
                 terminal_width: None,
                 table_policy: crate::ui::layout::TableOverflowPolicy::WrapCells,
                 user_display_name: None,
+                inline_images: false,
+                image_placement_start: 1,
             }
         }
     }
@@ -132,6 +140,16 @@ impl MessageRenderConfig {
         self.user_display_name = display_name;
         self
     }
+
+    pub fn with_inline_images(mut self, inline_images: bool) -> Self {
+        self.inline_images = inline_images;
+        self
+    }
+
+    pub fn with_image_placement_start(mut self, image_placement_start: u32) -> Self {
+        self.image_placement_start = image_placement_start;
+        self
+    }
 }
 
 /// Configuration options for the markdown renderer abstraction.
@@ -141,6 +159,8 @@ pub(super) struct MarkdownRendererConfig {
     pub(super) syntax_highlighting: bool,
     pub(super) width: Option<MarkdownWidthConfig>,
     pub(super) user_display_name: Option<String>,
+    pub(super) inline_images: bool,
+    pub(super) image_placement_start: u32,
 }
 
 /// Width-aware configuration for optional wrapping and table layout.
@@ -166,6 +186,8 @@ pub fn render_message_with_config(
                 table_policy: config.table_policy,
             }),
             user_display_name: config.user_display_name.clone(),
+            inline_images: config.inline_images,
+            image_placement_start: config.image_placement_start,
         };
         MarkdownRenderer::new(role, &msg.content, theme, renderer_config).render()
     } else {
@@ -208,6 +230,12 @@ pub fn render_message_with_config(
     }
 }
 
+struct PendingDataImage {
+    attachment: crate::core::image::ImageAttachment,
+    title: Option<String>,
+    alt: String,
+}
+
 pub(super) struct MarkdownRenderer<'a> {
     role: RoleKind,
     content: &'a str,
@@ -231,6 +259,8 @@ pub(super) struct MarkdownRenderer<'a> {
     code_block_lines: Vec<String>,
     code_block_count: usize,
     table_renderer: Option<TableRenderer>,
+    pending_data_image: Option<PendingDataImage>,
+    image_sequence: u32,
     did_prefix: bool,
     app_prefix_indent: Option<String>,
 }
@@ -274,6 +304,8 @@ impl<'a> MarkdownRenderer<'a> {
             code_block_lines: Vec::new(),
             code_block_count: 0,
             table_renderer: None,
+            pending_data_image: None,
+            image_sequence: 0,
             did_prefix: !matches!(
                 role,
                 RoleKind::User | RoleKind::App(_) | RoleKind::ToolCall | RoleKind::ToolResult
@@ -538,9 +570,32 @@ impl<'a> MarkdownRenderer<'a> {
                         self.style_stack.push(self.theme.md_link_style());
                         self.kind_stack.push(SpanKind::link(dest_url.as_ref()));
                     }
-                    Tag::Image { dest_url, .. } => {
-                        self.style_stack.push(self.theme.md_link_style());
-                        self.kind_stack.push(SpanKind::link(dest_url.as_ref()));
+                    Tag::Image {
+                        dest_url, title, ..
+                    } => {
+                        if self.table_renderer.is_none() {
+                            if let Some(attachment) = parse_data_uri_image(dest_url.as_ref(), None)
+                            {
+                                self.flush_current_spans(true);
+                                let current_style =
+                                    self.style_stack.last().copied().unwrap_or_default();
+                                let current_kind =
+                                    self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
+                                self.style_stack.push(current_style);
+                                self.kind_stack.push(current_kind);
+                                self.pending_data_image = Some(PendingDataImage {
+                                    attachment,
+                                    title: (!title.is_empty()).then(|| title.to_string()),
+                                    alt: String::new(),
+                                });
+                            } else {
+                                self.style_stack.push(self.theme.md_link_style());
+                                self.kind_stack.push(SpanKind::link(dest_url.as_ref()));
+                            }
+                        } else {
+                            self.style_stack.push(self.theme.md_link_style());
+                            self.kind_stack.push(SpanKind::link(dest_url.as_ref()));
+                        }
                     }
                     Tag::Table(_) => {
                         self.flush_current_spans(true);
@@ -628,11 +683,50 @@ impl<'a> MarkdownRenderer<'a> {
                     | TagEnd::Strong
                     | TagEnd::Strikethrough
                     | TagEnd::Link
-                    | TagEnd::Image
                     | TagEnd::Superscript
                     | TagEnd::Subscript => {
                         self.style_stack.pop();
                         self.kind_stack.pop();
+                    }
+                    TagEnd::Image => {
+                        self.style_stack.pop();
+                        self.kind_stack.pop();
+                        if let Some(pending) = self.pending_data_image.take() {
+                            let placement_id = self
+                                .config
+                                .image_placement_start
+                                .saturating_add(self.image_sequence);
+                            self.image_sequence = self.image_sequence.saturating_add(1);
+                            let available_width = self
+                                .config
+                                .width
+                                .and_then(|width| width.terminal_width)
+                                .unwrap_or(80)
+                                .max(1);
+                            let alt = if pending.alt.trim().is_empty() {
+                                pending.title
+                            } else {
+                                Some(pending.alt)
+                            };
+                            let (lines, metadata) = render_image_block(
+                                &pending.attachment,
+                                alt.as_deref(),
+                                available_width,
+                                self.config.inline_images,
+                                self.config.collect_span_metadata,
+                                base_text_style(self.role, self.theme),
+                                placement_id,
+                            );
+                            if self.config.collect_span_metadata {
+                                for (line, kinds) in lines.into_iter().zip(metadata) {
+                                    self.push_line_direct(line, kinds);
+                                }
+                            } else {
+                                for line in lines {
+                                    self.push_line_direct(line, Vec::new());
+                                }
+                            }
+                        }
                     }
                     TagEnd::Table => {
                         if let Some(table) = self.table_renderer.take() {
@@ -667,7 +761,9 @@ impl<'a> MarkdownRenderer<'a> {
                     _ => {}
                 },
                 Event::Text(text) => {
-                    if self.in_code_block.is_some() {
+                    if let Some(pending) = self.pending_data_image.as_mut() {
+                        pending.alt.push_str(&text);
+                    } else if self.in_code_block.is_some() {
                         push_codeblock_text(&mut self.code_block_lines, &text);
                     } else {
                         let span = Span::styled(
@@ -686,6 +782,10 @@ impl<'a> MarkdownRenderer<'a> {
                     }
                 }
                 Event::Code(code) => {
+                    if let Some(pending) = self.pending_data_image.as_mut() {
+                        pending.alt.push_str(&code);
+                        continue;
+                    }
                     let span = Span::styled(detab(&code), self.theme.md_inline_code_style());
                     let kind = self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
                     if let Some(ref mut table) = self.table_renderer {

@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use ratatui::text::Line;
 
+use super::image::render_image_block;
 use super::span::SpanKind;
 use super::theme::Theme;
 use crate::core::message::Message;
@@ -21,6 +22,7 @@ pub struct LayoutConfig {
     pub syntax_enabled: bool,
     pub table_overflow_policy: TableOverflowPolicy,
     pub user_display_name: Option<String>,
+    pub inline_images: bool,
 }
 
 impl Default for LayoutConfig {
@@ -31,6 +33,7 @@ impl Default for LayoutConfig {
             syntax_enabled: true,
             table_overflow_policy: TableOverflowPolicy::WrapCells,
             user_display_name: None,
+            inline_images: false,
         }
     }
 }
@@ -68,6 +71,7 @@ impl LayoutEngine {
             syntax_enabled,
             table_overflow_policy: TableOverflowPolicy::WrapCells,
             user_display_name: None,
+            inline_images: false,
         };
         Self::layout_messages(messages, theme, &cfg)
     }
@@ -84,6 +88,8 @@ impl LayoutEngine {
         let mut span_metadata = Vec::new();
         let mut message_spans = Vec::with_capacity(messages.len());
         let mut global_block_index = 0usize;
+        let mut next_image_placement_id = 1u32;
+        let available_width = cfg.width.unwrap_or(80).max(1);
 
         for msg in messages {
             let start = lines.len();
@@ -93,7 +99,9 @@ impl LayoutEngine {
             )
             .with_span_metadata()
             .with_terminal_width(cfg.width, cfg.table_overflow_policy)
-            .with_user_display_name(cfg.user_display_name.clone());
+            .with_user_display_name(cfg.user_display_name.clone())
+            .with_inline_images(cfg.inline_images)
+            .with_image_placement_start(next_image_placement_id);
             let crate::ui::markdown::RenderedMessageDetails {
                 lines: mut msg_lines,
                 span_metadata: msg_meta,
@@ -104,6 +112,53 @@ impl LayoutEngine {
                     .map(|line| vec![SpanKind::Text; line.spans.len()])
                     .collect()
             });
+
+            let markdown_image_count = msg_metadata
+                .iter()
+                .flatten()
+                .filter_map(|kind| kind.image_meta())
+                .map(|meta| meta.placement_id())
+                .filter(|id| *id >= next_image_placement_id)
+                .max()
+                .map(|max| max - next_image_placement_id + 1)
+                .unwrap_or(0);
+            let attachment_image_start =
+                next_image_placement_id.saturating_add(markdown_image_count);
+            let image_text_style = match msg.role {
+                crate::core::message::TranscriptRole::User => theme.user_text_style,
+                crate::core::message::TranscriptRole::Assistant => theme.md_paragraph_style(),
+                crate::core::message::TranscriptRole::ToolCall
+                | crate::core::message::TranscriptRole::ToolResult => {
+                    theme
+                        .app_message_style(crate::core::message::AppMessageKind::Info)
+                        .text_style
+                }
+                _ => {
+                    theme
+                        .app_message_style(crate::core::message::AppMessageKind::Info)
+                        .text_style
+                }
+            };
+            for (index, attachment) in msg.images.iter().enumerate() {
+                let placement_id = attachment_image_start.saturating_add(index as u32);
+                let (image_lines, image_metadata) = render_image_block(
+                    attachment,
+                    None,
+                    available_width,
+                    cfg.inline_images,
+                    true,
+                    image_text_style,
+                    placement_id,
+                );
+                msg_lines.extend(image_lines);
+                msg_metadata.extend(image_metadata);
+            }
+            if !msg.images.is_empty() {
+                msg_lines.push(Line::from(""));
+                msg_metadata.push(Vec::new());
+            }
+            next_image_placement_id =
+                attachment_image_start.saturating_add(msg.images.len() as u32);
 
             // Renumber code block indices to be globally unique across all messages
             let mut blocks_in_message = std::collections::HashSet::new();
@@ -170,6 +225,7 @@ mod tests {
     fn markdown_layout_populates_span_metadata() {
         let mut messages = VecDeque::new();
         messages.push_back(Message {
+            images: Vec::new(),
             role: TranscriptRole::Assistant,
             content: "Testing a [link](https://example.com) span.".into(),
         });
@@ -193,6 +249,7 @@ mod tests {
         messages.push_back(Message {
             role: TranscriptRole::User,
             content: "Hello there".into(),
+            images: Vec::new(),
         });
         let theme = Theme::dark_default();
         let layout = LayoutEngine::layout_plain_text(&messages, &theme, Some(10), false);
@@ -216,6 +273,7 @@ mod tests {
         messages.push_back(Message {
             role: TranscriptRole::Assistant,
             content: "[Rust](https://www.rust-lang.org) and [Go](https://go.dev)".into(),
+            images: Vec::new(),
         });
         let theme = Theme::dark_default();
         let layout = LayoutEngine::layout_messages(&messages, &theme, &LayoutConfig::default());
@@ -237,6 +295,7 @@ mod tests {
         messages.push_back(Message {
             role: TranscriptRole::Assistant,
             content: "[associative trails](https://example.com)".into(),
+            images: Vec::new(),
         });
         let theme = Theme::dark_default();
         let layout = LayoutEngine::layout_messages(&messages, &theme, &LayoutConfig::default());
@@ -245,5 +304,51 @@ mod tests {
         let first_meta = layout.span_metadata.first().expect("meta");
         assert_eq!(first_line.spans.len(), first_meta.len());
         assert!(first_meta.iter().all(|kind| kind.is_link()));
+    }
+    #[test]
+    fn inline_images_get_unique_placement_ids_across_messages() {
+        use crate::utils::test_utils::{test_data_uri_png, test_png_attachment};
+
+        let uri = test_data_uri_png(64, 32);
+        let mut messages = VecDeque::new();
+        messages.push_back(
+            Message::new(TranscriptRole::Assistant, format!("![chart]({uri})"))
+                .with_images(vec![test_png_attachment(32, 16)]),
+        );
+        messages.push_back(
+            Message::new(TranscriptRole::User, "Here is another")
+                .with_images(vec![test_png_attachment(16, 16)]),
+        );
+        let theme = Theme::dark_default();
+        let cfg = LayoutConfig {
+            width: Some(80),
+            markdown_enabled: true,
+            syntax_enabled: false,
+            table_overflow_policy: super::TableOverflowPolicy::WrapCells,
+            user_display_name: None,
+            inline_images: true,
+        };
+        let layout = LayoutEngine::layout_messages(&messages, &theme, &cfg);
+        let mut ids: Vec<u32> = layout
+            .span_metadata
+            .iter()
+            .flatten()
+            .filter_map(|kind| kind.image_meta())
+            .map(|meta| meta.placement_id())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids, vec![1, 2, 3]);
+
+        let cfg_no_inline = LayoutConfig {
+            inline_images: false,
+            ..cfg
+        };
+        let layout = LayoutEngine::layout_messages(&messages, &theme, &cfg_no_inline);
+        assert!(layout
+            .span_metadata
+            .iter()
+            .flatten()
+            .all(|kind| kind.image_meta().is_none()));
     }
 }

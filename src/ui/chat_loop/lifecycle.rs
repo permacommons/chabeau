@@ -10,6 +10,7 @@ use ratatui::Terminal;
 use ratatui::{crossterm::style::Print, style::Color};
 use tokio::sync::Mutex;
 
+use crate::ui::image::{detect_image_protocol, ImageProtocol};
 use crate::ui::osc_backend::OscBackend;
 use crate::utils::color::color_to_rgb;
 
@@ -19,11 +20,15 @@ pub type SharedTerminal<W = io::Stdout> = Arc<Mutex<Terminal<OscBackend<W>>>>;
 #[must_use = "the guard restores terminal state when dropped"]
 pub struct TerminalSessionGuard {
     active: bool,
+    image_protocol: Option<ImageProtocol>,
 }
 
 impl TerminalSessionGuard {
-    fn new() -> Self {
-        Self { active: true }
+    fn new(image_protocol: Option<ImageProtocol>) -> Self {
+        Self {
+            active: true,
+            image_protocol,
+        }
     }
 
     /// Marks terminal state as restored without running cleanup again on drop.
@@ -37,6 +42,11 @@ impl Drop for TerminalSessionGuard {
         if self.active {
             // Drop cannot await the terminal mutex. Other cleanup is best-effort so a failed
             // operation cannot prevent raw mode or the remaining terminal state being restored.
+            if self.image_protocol == Some(ImageProtocol::Kitty) {
+                let mut stdout = io::stdout();
+                let _ = stdout.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\");
+                let _ = stdout.flush();
+            }
             let _ = restore_terminal_state(&mut io::stdout(), disable_raw_mode);
             self.active = false;
         }
@@ -47,7 +57,7 @@ pub fn setup_terminal(
     cursor_color: Option<Color>,
 ) -> Result<(SharedTerminal, TerminalSessionGuard), Box<dyn Error>> {
     enable_raw_mode()?;
-    let session_guard = TerminalSessionGuard::new();
+    let session_guard = TerminalSessionGuard::new(detect_image_protocol());
 
     let mut stdout = io::stdout();
     execute!(
@@ -73,7 +83,10 @@ where
     W: Write + Send + 'static,
 {
     let mut guard = terminal.lock().await;
-    restore_terminal_state(guard.backend_mut(), disable_raw_mode)?;
+    let cleanup_result = guard.backend_mut().cleanup_graphics();
+    let restore_result = restore_terminal_state(guard.backend_mut(), disable_raw_mode);
+    cleanup_result?;
+    restore_result?;
     Ok(())
 }
 

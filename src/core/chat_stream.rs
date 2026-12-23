@@ -18,6 +18,7 @@ use crate::api::neutral::{
     ChatCompletionResult, ContentPart, Message, Request, Role, StreamEvent, Tool, Usage,
 };
 use crate::api::{ChatMessage, ChatRequest, ChatToolDefinition};
+use crate::core::image::ImageAttachment;
 use crate::core::message::AppMessageKind;
 use crate::utils::url::construct_api_url;
 
@@ -30,6 +31,9 @@ use crate::utils::url::construct_api_url;
 pub enum StreamMessage {
     /// A content chunk received from the streaming API response.
     Chunk(String),
+
+    /// An image returned by the streaming API response.
+    Image(ImageAttachment),
 
     /// A tool call delta received from the streaming API response.
     ToolCallDelta(ToolCallDelta),
@@ -172,6 +176,7 @@ fn route_normalized_event(
 ) -> bool {
     let message = match event {
         StreamEvent::TextDelta(text) => Some(StreamMessage::Chunk(text)),
+        StreamEvent::Image(image) => Some(StreamMessage::Image(image)),
         StreamEvent::ToolCallDelta(delta) => Some(StreamMessage::ToolCallDelta(ToolCallDelta {
             index: delta.index,
             id: delta.id,
@@ -412,7 +417,7 @@ fn extract_error_summary(value: &serde_json::Value) -> Option<String> {
     })
 }
 
-fn format_api_error(error_text: &str) -> String {
+pub(crate) fn format_api_error(error_text: &str) -> String {
     let trimmed = error_text.trim();
 
     if trimmed.is_empty() {
@@ -573,6 +578,7 @@ impl ChatStreamService {
     /// while let Some((message, stream_id)) = rx.recv().await {
     ///     match message {
     ///         StreamMessage::Chunk(content) => println!("{}", content),
+    ///         StreamMessage::Image(_image) => {}
     ///         StreamMessage::ToolCallDelta(_delta) => {}
     ///         StreamMessage::Usage(_) | StreamMessage::AnthropicReplay(_) => {}
     ///         StreamMessage::End => break,

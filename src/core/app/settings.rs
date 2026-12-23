@@ -1,4 +1,5 @@
 use super::{picker::PickerController, session::SessionContext, ui_state::UiState};
+use crate::api::ModelKind;
 use crate::auth::AuthManager;
 use crate::core::config::data::Config;
 use crate::ui::builtin_themes::{find_builtin_theme, theme_spec_from_custom};
@@ -118,12 +119,18 @@ impl<'a> ProviderController<'a> {
     }
 
     pub fn apply_model_by_id(&mut self, model_id: &str) {
+        self.apply_model_selection(model_id, ModelKind::Chat);
+    }
+
+    pub fn apply_model_selection(&mut self, model_id: &str, model_kind: ModelKind) {
         self.session.model = model_id.to_string();
+        self.session.model_kind = model_kind;
         self.session.mcp_tools_unsupported = false;
         self.session.mcp_tools_enabled = false;
         if let Some(session) = self.picker.active_mut() {
             if let Some(state) = session.model_state_mut() {
                 state.before_model = None;
+                state.before_model_kind = None;
             }
         }
         if self.picker.in_provider_model_transition {
@@ -133,11 +140,20 @@ impl<'a> ProviderController<'a> {
     }
 
     pub fn apply_model_by_id_persistent(&mut self, model_id: &str) -> Result<(), String> {
-        self.apply_model_by_id(model_id);
+        self.apply_model_selection_persistent(model_id, ModelKind::Chat)
+    }
+
+    pub fn apply_model_selection_persistent(
+        &mut self,
+        model_id: &str,
+        model_kind: ModelKind,
+    ) -> Result<(), String> {
+        self.apply_model_selection(model_id, model_kind);
         let provider = self.session.provider_name.clone();
         let model = model_id.to_string();
         Config::mutate(move |config| {
-            config.set_default_model(provider, model);
+            config.set_default_model(provider.clone(), model);
+            config.set_default_model_kind(provider, model_kind);
             Ok(())
         })
         .map_err(|e| e.to_string())
@@ -167,19 +183,24 @@ impl<'a> ProviderController<'a> {
         let auth_manager = AuthManager::from_config(config.clone(), true);
         match auth_manager.resolve_provider_session(Some(provider_id), &config) {
             Ok(provider) => {
-                let open_model_picker =
-                    if let Some(default_model) = config.get_default_model(&provider.provider_id) {
-                        self.picker.in_provider_model_transition = false;
-                        self.picker.provider_model_transition_state = None;
-                        self.session.model = default_model.clone();
-                        false
-                    } else {
-                        self.picker.in_provider_model_transition = true;
-                        self.picker.provider_model_transition_state =
-                            Some((self.session.active_provider(), self.session.model.clone()));
+                let open_model_picker = if let Some(default_model) =
+                    config.get_default_model(&provider.provider_id)
+                {
+                    self.picker.in_provider_model_transition = false;
+                    self.picker.provider_model_transition_state = None;
+                    self.session.model = default_model.clone();
+                    self.session.model_kind = config.get_default_model_kind(&provider.provider_id);
+                    false
+                } else {
+                    self.picker.in_provider_model_transition = true;
+                    self.picker.provider_model_transition_state = Some((
+                        self.session.active_provider(),
+                        self.session.model.clone(),
+                        self.session.model_kind,
+                    ));
 
-                        true
-                    };
+                    true
+                };
                 self.session.set_active_provider(provider);
 
                 if let Some(session) = self.picker.active_mut() {
@@ -322,6 +343,7 @@ mod tests {
                 protocol: Default::default(),
             },
             "prev-model".into(),
+            crate::api::ModelKind::Chat,
         ));
 
         let mut controller = ProviderController::new(&mut app.session, &mut app.picker);
@@ -344,6 +366,7 @@ mod tests {
                 protocol: Default::default(),
             },
             "prev-model".into(),
+            crate::api::ModelKind::Chat,
         ));
         app.picker.in_provider_model_transition = false;
 
@@ -382,5 +405,59 @@ mod tests {
             .and_then(|session| session.provider_state())
             .expect("provider picker state should exist");
         assert!(provider_state.before_provider.is_none());
+    }
+    #[test]
+    fn apply_model_selection_persistent_remembers_image_kind() {
+        use crate::utils::test_utils::with_test_config_env;
+
+        with_test_config_env(|root| {
+            let mut app = create_test_app();
+            {
+                let mut controller = ProviderController::new(&mut app.session, &mut app.picker);
+                controller
+                    .apply_model_selection_persistent("venice-sd35", ModelKind::Image)
+                    .expect("persist model");
+            }
+            assert_eq!(app.session.model, "venice-sd35");
+            assert_eq!(app.session.model_kind, ModelKind::Image);
+            let cfg =
+                Config::load_from_path(&root.join("chabeau/config.toml")).expect("load config");
+            assert_eq!(
+                cfg.get_default_model("test").map(String::as_str),
+                Some("venice-sd35")
+            );
+            assert_eq!(cfg.get_default_model_kind("test"), ModelKind::Image);
+        });
+    }
+
+    #[test]
+    fn provider_switch_restores_default_image_model_kind() {
+        use crate::utils::test_utils::with_test_config_env;
+
+        with_test_config_env(|_| {
+            Config::mutate(|config| {
+                config.add_custom_provider(crate::core::config::data::CustomProvider::new(
+                    "venice-test".into(),
+                    "Venice Test".into(),
+                    "https://api.venice.ai/api/v1".into(),
+                    Some("openai".into()),
+                ));
+                config.set_default_model("venice-test".into(), "venice-sd35".into());
+                config.set_default_model_kind("venice-test".into(), ModelKind::Image);
+                Ok(())
+            })
+            .expect("config");
+            crate::auth::set_test_token("venice-test", "test-key");
+            let mut app = create_test_app();
+            let (result, should_open_model_picker) = {
+                let mut controller = ProviderController::new(&mut app.session, &mut app.picker);
+                controller.apply_provider_by_id("venice-test")
+            };
+            assert!(result.is_ok());
+            assert!(!should_open_model_picker);
+            assert_eq!(app.session.model, "venice-sd35");
+            assert_eq!(app.session.model_kind, ModelKind::Image);
+            crate::auth::clear_test_tokens();
+        });
     }
 }

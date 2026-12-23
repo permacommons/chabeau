@@ -16,6 +16,18 @@ use super::keybindings::{
 };
 use super::AppHandle;
 
+fn default_image_filename(images: &[crate::core::image::ImageAttachment]) -> String {
+    let extension = images
+        .first()
+        .map(|image| crate::core::image::extension_for_mime(&image.mime_type))
+        .unwrap_or("png");
+    format!(
+        "chabeau-image-{}.{}",
+        chrono::Utc::now().format("%Y-%m-%d-%H%M%S"),
+        extension
+    )
+}
+
 pub fn language_to_extension(lang: Option<&str>) -> &'static str {
     if let Some(l) = lang {
         let l = l.trim().to_ascii_lowercase();
@@ -293,7 +305,77 @@ pub async fn handle_edit_select_mode_event(
                 }
                 true
             }
+            KeyCode::Char('s') | KeyCode::Char('S') => {
+                let idx_opt = match target {
+                    EditSelectTarget::User => app.ui.selected_user_message_index(),
+                    EditSelectTarget::Assistant => app.ui.selected_assistant_message_index(),
+                };
+                let Some(idx) = idx_opt else {
+                    return true;
+                };
+                let Some(message) = app.ui.messages.get(idx) else {
+                    return true;
+                };
+                let role_matches = match target {
+                    EditSelectTarget::User => message.is_user(),
+                    EditSelectTarget::Assistant => message.is_assistant(),
+                };
+                if !role_matches {
+                    return true;
+                }
+                let images = message.images.clone();
+                if images.is_empty() {
+                    app.conversation()
+                        .set_status("Selected message has no images");
+                    return true;
+                }
 
+                let filename = default_image_filename(&images);
+                let output_paths = crate::core::image::image_output_paths(&filename, images.len());
+                if output_paths
+                    .iter()
+                    .any(|path| std::path::Path::new(path).exists())
+                {
+                    app.conversation().set_status("File already exists.");
+                    app.ui.start_file_prompt_save_image(filename, images);
+                } else {
+                    match crate::core::image::save_images_to_files(&filename, &images, false) {
+                        Ok(saved_paths) => {
+                            let status = if saved_paths.len() == 1 {
+                                format!("Saved to {}", saved_paths[0])
+                            } else {
+                                format!(
+                                    "Saved {} images: {}",
+                                    saved_paths.len(),
+                                    saved_paths.join(", ")
+                                )
+                            };
+                            app.conversation().set_status(status);
+                        }
+                        Err(crate::core::image::SaveImageError::AlreadyExists) => {
+                            app.conversation().set_status("File already exists.");
+                        }
+                        Err(crate::core::image::SaveImageError::InvalidImage(error)) => {
+                            app.conversation()
+                                .set_status(format!("Image error: {}", error));
+                        }
+                        Err(crate::core::image::SaveImageError::Io(error)) => {
+                            app.conversation()
+                                .set_status(format!("Error saving image: {}", error));
+                        }
+                    }
+                }
+                app.ui.exit_edit_select_mode();
+                app.ui.auto_scroll = true;
+                let input_area_height = app.ui.calculate_input_area_height(term_width);
+                {
+                    let mut conversation = app.conversation();
+                    let available_height =
+                        conversation.calculate_available_height(term_height, input_area_height);
+                    conversation.update_scroll_position(available_height, term_width);
+                }
+                true
+            }
             _ => false,
         }
     })
@@ -665,6 +747,18 @@ pub async fn handle_enter_key(
                     );
                 }
             }
+            FilePromptKind::SaveImage => {
+                if !prompt.images.is_empty() {
+                    dispatcher.dispatch_many(
+                        [FilePromptAction::CompleteSaveImage {
+                            filename,
+                            images: prompt.images,
+                            overwrite,
+                        }],
+                        ctx,
+                    );
+                }
+            }
         }
 
         return Ok(Some(KeyLoopAction::Continue));
@@ -802,6 +896,18 @@ mod tests {
     use tokio::runtime::Runtime;
     use tokio::sync::{mpsc, Mutex};
 
+    static IMAGE_SAVE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct TestFileCleanup(Vec<std::path::PathBuf>);
+
+    impl Drop for TestFileCleanup {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
     fn setup_app() -> AppHandle {
         let app = crate::core::app::App::new_test_app(Theme::dark_default(), true, true);
         AppHandle::new(Arc::new(Mutex::new(app)))
@@ -902,6 +1008,7 @@ mod tests {
             handle
                 .update(|app| {
                     app.ui.messages.push_back(Message {
+                        images: Vec::new(),
                         role: TranscriptRole::User,
                         content: "rewrite me".into(),
                     });
@@ -937,10 +1044,12 @@ mod tests {
             handle
                 .update(|app| {
                     app.ui.messages.push_back(Message {
+                        images: Vec::new(),
                         role: TranscriptRole::User,
                         content: "keep".into(),
                     });
                     app.ui.messages.push_back(Message {
+                        images: Vec::new(),
                         role: TranscriptRole::Assistant,
                         content: "adjust me".into(),
                     });
@@ -979,10 +1088,12 @@ mod tests {
             handle
                 .update(|app| {
                     app.ui.messages.push_back(Message {
+                        images: Vec::new(),
                         role: TranscriptRole::Assistant,
                         content: "to remove".into(),
                     });
                     app.ui.messages.push_back(Message {
+                        images: Vec::new(),
                         role: TranscriptRole::User,
                         content: "later".into(),
                     });
@@ -1054,10 +1165,12 @@ mod tests {
             handle
                 .update(|app| {
                     app.ui.messages.push_back(Message {
+                        images: Vec::new(),
                         role: TranscriptRole::User,
                         content: "keep".into(),
                     });
                     app.ui.messages.push_back(Message {
+                        images: Vec::new(),
                         role: TranscriptRole::Assistant,
                         content: "to edit".into(),
                     });
@@ -1269,14 +1382,17 @@ mod tests {
         app_handle
             .update(|app| {
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::Assistant,
                     content: "First block:\n```rust\nfn first() {}\n```".to_string(),
                 });
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::User,
                     content: "Show me more code".to_string(),
                 });
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::Assistant,
                     content: "Second block:\n```python\ndef second():\n    pass\n```".to_string(),
                 });
@@ -1330,28 +1446,34 @@ mod tests {
             .update(|app| {
                 // Message 1
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::User,
                     content: "Show me Rust code".to_string(),
                 });
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::Assistant,
                     content: "Here it is:\n```rust\nfn first() {}\n```".to_string(),
                 });
                 // Message 2
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::User,
                     content: "Thanks, what about Python?".to_string(),
                 });
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::Assistant,
                     content: "Sure, let me explain first...".to_string(),
                 });
                 // Message 3
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::User,
                     content: "Show me the Python code".to_string(),
                 });
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::Assistant,
                     content: "Here you go:\n```python\ndef second():\n    pass\n```".to_string(),
                 });
@@ -1426,10 +1548,12 @@ mod tests {
         app_handle
             .update(|app| {
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::User,
                     content: "Show me code".to_string(),
                 });
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::Assistant,
                     content: "```rust\nfn first() {}\n```".to_string(),
                 });
@@ -1447,10 +1571,12 @@ mod tests {
         app_handle
             .update(|app| {
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::User,
                     content: "And another".to_string(),
                 });
                 app.ui.messages.push_back(Message {
+                    images: Vec::new(),
                     role: TranscriptRole::Assistant,
                     content: "```python\ndef second():\n    pass\n```".to_string(),
                 });
@@ -1473,5 +1599,225 @@ mod tests {
             "Incremental cache update MUST preserve global uniqueness! Got: {:?}",
             indices
         );
+    }
+    #[test]
+    fn edit_select_s_saves_single_and_multiple_images() {
+        use crate::core::message::TranscriptRole;
+        use crate::utils::test_utils::test_png_attachment;
+        use std::path::PathBuf;
+
+        let _guard = IMAGE_SAVE_TEST_LOCK.lock().unwrap();
+        let runtime = Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let handle = setup_app();
+            let image = test_png_attachment(16, 16);
+            handle
+                .update(|app| {
+                    app.ui.messages.push_back(Message {
+                        images: vec![image.clone()],
+                        role: TranscriptRole::Assistant,
+                        content: String::new(),
+                    });
+                    app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
+                })
+                .await;
+
+            let key = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
+            let filename = handle
+                .read(|app| {
+                    app.ui
+                        .messages
+                        .back()
+                        .map(|message| default_image_filename(&message.images))
+                })
+                .await
+                .expect("filename");
+            let path = PathBuf::from(&filename);
+            let _ = std::fs::remove_file(&path);
+            let cleanup = TestFileCleanup(vec![path.clone()]);
+            let handled = handle_edit_select_mode_event(&handle, &key, 80, 24).await;
+            assert!(handled);
+            assert!(path.exists());
+            assert!(!handle.read(|app| app.ui.in_edit_select_mode()).await);
+            assert_eq!(
+                handle.read(|app| app.ui.status.clone()).await.as_deref(),
+                Some(format!("Saved to {}", filename).as_str())
+            );
+            drop(cleanup);
+
+            let multiple = vec![test_png_attachment(16, 16), test_png_attachment(32, 16)];
+            handle
+                .update(|app| {
+                    app.ui.messages.push_back(Message {
+                        images: multiple,
+                        role: TranscriptRole::Assistant,
+                        content: String::new(),
+                    });
+                    app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
+                })
+                .await;
+            let filename = handle
+                .read(|app| {
+                    app.ui
+                        .messages
+                        .back()
+                        .map(|message| default_image_filename(&message.images))
+                })
+                .await
+                .expect("filename");
+            let paths: Vec<PathBuf> = crate::core::image::image_output_paths(&filename, 2)
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+            for path in &paths {
+                let _ = std::fs::remove_file(path);
+            }
+            let _cleanup = TestFileCleanup(paths.clone());
+            let handled = handle_edit_select_mode_event(&handle, &key, 80, 24).await;
+            assert!(handled);
+            assert!(paths.iter().all(|path| path.exists()));
+            assert!(handle
+                .read(|app| app.ui.status.clone())
+                .await
+                .is_some_and(|status| status.starts_with("Saved 2 images:")));
+        });
+    }
+
+    #[test]
+    fn edit_select_s_opens_overwrite_prompt_on_conflict() {
+        use crate::core::message::TranscriptRole;
+        use crate::utils::test_utils::test_png_attachment;
+        use std::path::PathBuf;
+
+        let _guard = IMAGE_SAVE_TEST_LOCK.lock().unwrap();
+        let runtime = Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let handle = setup_app();
+            let image = test_png_attachment(16, 16);
+            handle
+                .update(|app| {
+                    app.ui.messages.push_back(Message {
+                        images: vec![image],
+                        role: TranscriptRole::Assistant,
+                        content: String::new(),
+                    });
+                    app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
+                })
+                .await;
+            let filename = handle
+                .read(|app| {
+                    app.ui
+                        .messages
+                        .back()
+                        .map(|message| default_image_filename(&message.images))
+                })
+                .await
+                .expect("filename");
+            let path = PathBuf::from(&filename);
+            std::fs::write(&path, b"existing").expect("write existing");
+            let _cleanup = TestFileCleanup(vec![path.clone()]);
+            let handled = handle_edit_select_mode_event(
+                &handle,
+                &KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+                80,
+                24,
+            )
+            .await;
+            assert!(handled);
+            let (mode_is_prompt, status, prompt_images) = handle
+                .read(|app| {
+                    (
+                        app.ui.file_prompt().is_some(),
+                        app.ui.status.clone(),
+                        app.ui
+                            .file_prompt()
+                            .map(|prompt| prompt.images.len())
+                            .unwrap_or(0),
+                    )
+                })
+                .await;
+            assert!(mode_is_prompt);
+            assert_eq!(status.as_deref(), Some("File already exists."));
+            assert_eq!(prompt_images, 1);
+        });
+    }
+
+    #[test]
+    fn edit_select_s_reports_when_selected_message_has_no_images() {
+        use crate::core::message::TranscriptRole;
+
+        let _guard = IMAGE_SAVE_TEST_LOCK.lock().unwrap();
+        let runtime = Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let handle = setup_app();
+            handle
+                .update(|app| {
+                    app.ui.messages.push_back(Message {
+                        images: Vec::new(),
+                        role: TranscriptRole::Assistant,
+                        content: "text only".into(),
+                    });
+                    app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
+                })
+                .await;
+            let handled = handle_edit_select_mode_event(
+                &handle,
+                &KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+                80,
+                24,
+            )
+            .await;
+            assert!(handled);
+            assert!(handle.read(|app| app.ui.in_edit_select_mode()).await);
+            assert_eq!(
+                handle.read(|app| app.ui.status.clone()).await.as_deref(),
+                Some("Selected message has no images")
+            );
+        });
+    }
+    #[test]
+    fn enter_key_completes_file_prompt_save_image() {
+        use crate::core::app::actions::FilePromptAction;
+        use crate::utils::test_utils::test_png_attachment;
+
+        let runtime = Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let handle = setup_app();
+            let image = test_png_attachment(16, 16);
+            handle
+                .update(|app| {
+                    app.ui
+                        .start_file_prompt_save_image("chart.png".into(), vec![image.clone()]);
+                    app.ui.set_input_text("chart.png".into());
+                })
+                .await;
+            let (dispatcher, mut rx) = dispatcher();
+            let (stream_service, _rx) = ChatStreamService::new();
+            let result = handle_enter_key(
+                &dispatcher,
+                &handle,
+                &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                80,
+                24,
+                &stream_service,
+            )
+            .await
+            .expect("enter result");
+            assert_eq!(result, Some(KeyLoopAction::Continue));
+            let envelopes: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            assert_eq!(envelopes.len(), 1);
+            match &envelopes[0].action {
+                AppAction::Prompt(PromptAction::File(FilePromptAction::CompleteSaveImage {
+                    filename,
+                    images,
+                    overwrite,
+                })) => {
+                    assert_eq!(filename, "chart.png");
+                    assert_eq!(images.len(), 1);
+                    assert!(!overwrite);
+                }
+                _ => panic!("unexpected action"),
+            }
+        });
     }
 }

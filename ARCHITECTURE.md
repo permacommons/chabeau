@@ -265,6 +265,146 @@ The primary renderer is `src/ui/renderer.rs`.
 on activity (typing, animation, idle) to reduce idle CPU usage while preserving
 interactive responsiveness.
 
+## Image model selection and image mode
+Provider models carry a [`ModelKind`] derived from the provider model list:
+OpenRouter's `architecture.output_modalities` (`image` → image, `text` →
+chat, other outputs filtered out), Venice's `type` field (`type: "image"` →
+image, `type: "text"` → chat, other media types filtered out), and OpenAI's
+model IDs (since `/models` exposes no modality metadata, `gpt-image*`,
+`chatgpt-image*`, and `dall-e*` are classified as image models). Missing types
+default to chat. Image-capable providers advertise an `image_protocol`; built-in
+OpenAI, OpenRouter, and Venice set `openai-images`, `openrouter-images`, and
+`venice` respectively, and custom providers may opt in through the same config
+field.
+
+The model picker fetches provider-appropriate metadata:
+`GET /models?output_modalities=text,image` for OpenRouter,
+`GET /models?type=all` for Venice, and `GET /models` for OpenAI and other
+providers. OpenAI image IDs are classified after parsing; OpenRouter model
+names, descriptions, and output modalities are read from its model response.
+Image entries are annotated with `[image]` plus model descriptions from
+`model_spec` or the provider's description field. The picker stores each
+model's kind alongside its items, and caches discovered kinds per provider.
+Direct `/model <id>` selection uses that per-provider cache; when the kind is
+unknown on an image-capable provider, the command fetches provider model
+metadata before applying the selection so image models still enter image mode
+without opening the picker. Selecting an image model sets
+`SessionContext.model_kind = Image` and switches
+the input surface into image mode automatically; selecting a chat model switches
+back. Model kind is saved in `Config.default_model_kinds` for default models and
+in session snapshots, so startup, provider switching, saved sessions, and
+default persistence restore image mode without another network request. Model
+picker cancel/provider-transition revert restores both the previous model ID and
+kind.
+
+In image mode, the input title changes to “Describe an image to generate” (and
+“Generating image” while busy), the main title marks the model with `Image`, and
+ordinary non-command input is routed to `image_generation::submit_description`
+instead of chat streaming. The description is sent as-is through the
+provider's image protocol; no chat history, character, persona, preset, or MCP
+context is injected. Venice posts `{model, prompt, format: "png"}` to
+`POST {base_url}/image/generate` and reads `images[]`; OpenAI posts
+`{model, prompt, output_format: "png"}` to `POST {base_url}/images/generations`
+(DALL-E models request `response_format: "b64_json"` instead); OpenRouter posts
+`{model, prompt, response_format: "b64_json"}` to `POST {base_url}/images`.
+OpenAI-compatible image responses decode `data[].b64_json` with optional
+`media_type`/`output_format` MIME hints; URL-only responses are rejected with a
+clear error instead of fetching remote media. The request runs as a cancellable
+async executor returning either `ImageGenerationCompleted` (images appended
+through the normal image attachment and transcript finalization paths) or
+`ImageGenerationFailed`/cancellation cleanup. Generated images therefore reuse inline rendering, logging/dump
+`[Image]` placeholders, and session persistence as image files in the session
+bundle. In image mode, Ctrl+R retry
+reuses the last user description with the current image model through
+`ConversationController::prepare_image_retry`, clearing/replacing the previous
+assistant image response while preserving log rewrite behavior. `/refine`, MCP
+tools/sampling, and default character/persona/preset loading are disabled or
+bypassed in image mode; `chabeau say` rejects image models until image output
+handling is defined for headless mode. Image options beyond the description are
+intentionally deferred.
+
+## Inline image pipeline
+Image attachments live on `Message.images` as
+`core::image::ImageAttachment` values (`mime_type`, base64 `data`, optional
+`alt`). `src/core/image.rs` owns payload size/dimension limits, whitespace-
+tolerant base64 decoding, header-only inspection for PNG (including IHDR CRC),
+JPEG, and WebP, RGBA decoding via `png`, `zune-jpeg`, and `image-webp`, PNG
+encoding for Kitty uploads, content hashing, Markdown data-URI parsing, and
+extraction of image blocks from serialized MCP tool/resource payloads.
+
+Images enter the transcript from three paths:
+
+- Provider adapters decode Anthropic `image` blocks and OpenAI-compatible
+  content arrays/stream deltas into `StreamEvent::Image`, which the chat stream
+  routes as `StreamMessage::Image` to `StreamingAction::AppendResponseImage`.
+- MCP tool/resource results are scanned for `image` content and embedded image
+  resource blobs when recorded in the transcript.
+- Markdown data-URI images are parsed during markdown rendering instead of
+  emitting a remote image link; remote Markdown image ALT links keep their
+  existing OSC 8 behavior.
+
+Non-streaming provider results also carry `ChatCompletionResult.images`, which
+MCP sampling converts into MCP image content blocks alongside any text.
+Image-only assistant turns are retained in history, logged/dumped with an
+`[Image]` placeholder, and represented as `[Image]` when replayed to providers.
+
+Image saving is exposed through the existing file-prompt flow: `FilePromptKind::SaveImage`
+carries the selected attachments, `Ctrl+X` assistant selection accepts `s` to save
+one image directly or all images in a message with numbered names, and
+`FilePromptAction::CompleteSaveImage` handles overwrite prompts and writes raw
+decoded bytes via the shared image save helpers.
+
+Session persistence stores each saved chat as a directory:
+`sessions/<id>/session.json` plus `images/<hash>.<ext>` files. Messages in the
+JSON reference images by relative path and metadata. Serialized MCP tool
+results and tool-payload history also externalize base64 image `data`/`blob`
+fields to session-file markers instead of embedding them in `session.json`;
+base64 is only used in-memory/transiently for transport and rendering. Saving
+writes image files atomically, deduplicates identical content, removes orphaned
+images, and drops any legacy flat session file after migration. Loading resolves
+image files back into in-memory attachments and tool payloads, keeping
+placeholder metadata if a file is missing; older flat text-only `<id>.json`
+sessions remain readable.
+
+`UiState.inline_images_enabled` is initialized from terminal capability
+detection (`ui::image::detect_image_protocol`) and is forced off for
+`chabeau say`. Kitty graphics is preferred when Kitty/Ghostty/WezTerm/Konsole
+environment hints are present; otherwise Sixel is selected for terminals with
+Sixel hints such as foot, mlterm, Contour, or `TERM` containing `sixel`.
+tmux/screen are disabled unless overridden through
+`CHABEAU_IMAGE_PROTOCOL=kitty|sixel|off`. The layout engine carries the inline
+flag into markdown and attachment rendering. Supported PNG, JPEG, and WebP
+images reserve capped blank placeholder rows tagged with
+`SpanKind::Image(ImageMeta)` and globally unique placement IDs across messages
+and cache splices; other formats (such as GIF or SVG) or disabled graphics
+render descriptive captions only.
+
+`ui::osc_state::compute_render_state` groups visible placeholder rows into
+`OscImage` placements and skips clipped or partially visible groups.
+`ui::osc_backend::OscBackend` delegates image lifecycle handling to
+`ui::image_graphics::ImageGraphics`, keyed by the selected `ImageProtocol`:
+
+- Kitty uploads each distinct image once with APC `a=t,f=100` chunks (at most
+  4096 base64 bytes, continuation chunks carrying only `m`/`q`). PNG bytes are
+  uploaded directly; JPEG and WebP attachments are decoded to RGBA and
+  re-encoded as PNG first. Images are placed at their cell origin with `a=p`
+  and `C=1`, stale placements are deleted, and image data is freed on `clear`,
+  terminal restore, and the RAII guard fallback.
+- Sixel decodes supported PNG/JPEG/WebP attachments to RGBA via `core::image`,
+  scales to the placeholder cell rectangle using approximate 8x16 cell pixels,
+  quantizes to a per-image 6x6x6 palette, and emits a transparent-background DCS
+  sequence cached by content hash and cell dimensions. Because Sixel has no
+  placement registry, stale rectangles are cleared by repainting cells,
+  covering cells are redrawn after they change, and placements are re-emitted
+  when moved or re-created. `clear`, `clear_region`, and cleanup erase active
+  Sixel rectangles.
+
+Scroll calculations use the same inline-image flag so wrap heights stay
+consistent with the renderer.
+
+`ui::sixel` owns bilinear scaling, quantization, and Sixel encoding of decoded
+RGBA images; performance-sensitive encoding is covered by a Criterion bench.
+
 ## Configuration orchestration and test isolation
 Config reads/writes are serialized through `ConfigOrchestrator`
 (`src/core/config/orchestrator.rs`).

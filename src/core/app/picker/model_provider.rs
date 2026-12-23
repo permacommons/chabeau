@@ -3,10 +3,11 @@
 
 use super::inspect::{provider_metadata_builtin, provider_metadata_custom};
 use super::{
-    ActivePicker, ModelPickerState, PickerController, PickerData, PickerMode, ProviderPickerState,
+    sanitize_picker_metadata, sanitize_picker_metadata_for_inspect, ActivePicker, ModelPickerState,
+    PickerController, PickerData, PickerMode, ProviderPickerState,
 };
 use crate::api::models::sort_models;
-use crate::api::ModelsResponse;
+use crate::api::{ModelKind, ModelsResponse};
 use crate::auth::AuthManager;
 use crate::core::app::session::SessionContext;
 use crate::core::builtin_providers::load_builtin_providers;
@@ -20,12 +21,19 @@ impl PickerController {
         default_model_for_provider: Option<String>,
         models_response: ModelsResponse,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        if models_response.data.is_empty() {
+        let mut models = models_response.data;
+        models.retain(|model| matches!(model.kind(), ModelKind::Chat | ModelKind::Image));
+        if models.is_empty() {
             return Err("No models available from this provider".into());
         }
-
-        let mut models = models_response.data;
         sort_models(&mut models);
+
+        let model_kinds: std::collections::HashMap<String, ModelKind> = models
+            .iter()
+            .map(|model| (model.id.clone(), model.kind()))
+            .collect();
+        self.known_model_provider = Some(session_context.provider_name.to_lowercase());
+        self.known_model_kinds = model_kinds.clone();
 
         let has_dates = models.iter().any(|m| {
             m.created.map(|v| v > 0).unwrap_or(false)
@@ -38,8 +46,14 @@ impl PickerController {
         let items: Vec<PickerItem> = models
             .into_iter()
             .map(|model| {
-                let mut label = if let Some(display_name) = &model.display_name {
-                    if display_name != &model.id && !display_name.is_empty() {
+                let kind = model.kind();
+                let display_name = model
+                    .display_name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| model.spec_name());
+                let mut label = if let Some(display_name) = display_name {
+                    if display_name != model.id {
                         format!("{} ({})", model.id, display_name)
                     } else {
                         model.id.clone()
@@ -47,14 +61,16 @@ impl PickerController {
                 } else {
                     model.id.clone()
                 };
-
+                if kind.is_image() {
+                    label.push_str(" [image]");
+                }
                 if let Some(ref def) = default_model_for_provider {
                     if def.eq_ignore_ascii_case(&model.id) {
                         label.push('*');
                     }
                 }
 
-                let metadata = if let Some(created) = model.created {
+                let created_metadata = if let Some(created) = model.created {
                     if created > 0 && created < u64::MAX / 1000 {
                         let timestamp_secs = if created > 10_000_000_000 {
                             created / 1000
@@ -96,6 +112,39 @@ impl PickerController {
                         .map(|owner| format!("Owner: {}", owner))
                 };
 
+                let description = model.description().map(str::to_string);
+                let mut summary_parts = Vec::new();
+                if kind.is_image() {
+                    summary_parts.push("Image generation".to_string());
+                }
+                if let Some(description) = description.as_ref() {
+                    summary_parts.push(description.clone());
+                }
+                if let Some(created) = created_metadata.as_ref() {
+                    summary_parts.push(created.clone());
+                }
+                let metadata = (!summary_parts.is_empty())
+                    .then(|| sanitize_picker_metadata(&summary_parts.join(" • ")));
+
+                let mut inspect_lines = Vec::new();
+                inspect_lines.push(format!(
+                    "Type: {}",
+                    if kind.is_image() {
+                        "Image generation"
+                    } else {
+                        "Chat"
+                    }
+                ));
+                if let Some(description) = description.as_ref() {
+                    inspect_lines.push(format!("Description: {description}"));
+                }
+                if let Some(created) = created_metadata.as_ref() {
+                    inspect_lines.push(created.clone());
+                }
+                let inspect_metadata = Some(sanitize_picker_metadata_for_inspect(
+                    &inspect_lines.join("\n"),
+                ));
+
                 let sort_key = if has_dates {
                     model
                         .created
@@ -105,7 +154,6 @@ impl PickerController {
                     None
                 };
 
-                let inspect_metadata = metadata.clone();
                 PickerItem {
                     id: model.id,
                     label,
@@ -132,6 +180,8 @@ impl PickerController {
                 search_filter: String::new(),
                 all_items: items,
                 before_model: Some(session_context.model.clone()),
+                before_model_kind: Some(session_context.model_kind),
+                model_kinds,
                 has_dates,
             })),
         };
@@ -150,22 +200,28 @@ impl PickerController {
     }
 
     pub fn revert_model_preview(&mut self, session: &mut SessionContext) {
-        let previous_model = self
+        let (previous_model, previous_model_kind) = self
             .active()
             .and_then(ActivePicker::model_state)
-            .and_then(|state| state.before_model.clone());
+            .map(|state| (state.before_model.clone(), state.before_model_kind))
+            .unwrap_or((None, None));
 
         if let Some(session) = self.active_mut() {
             if let Some(state) = session.model_state_mut() {
                 state.before_model = None;
+                state.before_model_kind = None;
                 state.search_filter.clear();
                 state.all_items.clear();
+                state.model_kinds.clear();
                 state.has_dates = false;
             }
         }
 
         if let Some(prev) = previous_model {
             session.model = prev;
+        }
+        if let Some(prev_kind) = previous_model_kind {
+            session.model_kind = prev_kind;
         }
 
         if self.in_provider_model_transition {
@@ -194,9 +250,10 @@ impl PickerController {
     }
 
     pub fn revert_provider_model_transition(&mut self, session: &mut SessionContext) {
-        if let Some((provider, model)) = self.provider_model_transition_state.take() {
+        if let Some((provider, model, model_kind)) = self.provider_model_transition_state.take() {
             session.set_active_provider(provider);
             session.model = model;
+            session.model_kind = model_kind;
         }
 
         self.in_provider_model_transition = false;
@@ -260,6 +317,7 @@ impl PickerController {
                             base_url: base_url.clone(),
                             mode: None,
                             adapter: crate::api::adapters::AdapterKind::OpenaiChatCompletions,
+                            image_protocol: None,
                         });
                 let (metadata, inspect_metadata) =
                     provider_metadata_custom(&provider_details, is_default);

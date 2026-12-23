@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::core::image::{parse_data_uri_image, ImageAttachment};
+
 use super::neutral::{
     ChatCompletionResult, ContentPart, FinishReason, ProviderError, Request, Role, StreamEvent,
     ToolCallDelta, Usage,
@@ -132,6 +134,75 @@ fn stream_error(message: &str) -> StreamEvent {
     })
 }
 
+fn image_from_content_part(part: &Value) -> Option<ImageAttachment> {
+    let kind = part.get("type").and_then(Value::as_str).unwrap_or_default();
+    if matches!(kind, "image_url" | "input_image" | "image") {
+        let url = part
+            .get("image_url")
+            .and_then(|image_url| {
+                image_url
+                    .as_str()
+                    .or_else(|| image_url.get("url").and_then(Value::as_str))
+            })
+            .or_else(|| part.get("url").and_then(Value::as_str));
+        let alt = part.get("alt").and_then(Value::as_str);
+        if let Some(url) = url {
+            if let Some(attachment) = parse_data_uri_image(url, alt) {
+                return Some(attachment);
+            }
+        }
+        let data = part.get("data").and_then(Value::as_str)?;
+        let mime = part
+            .get("mimeType")
+            .or_else(|| part.get("mime_type"))
+            .and_then(Value::as_str)
+            .filter(|mime| !mime.trim().is_empty())
+            .unwrap_or("image/png");
+        let mut attachment = ImageAttachment::new(mime.trim(), data.trim());
+        if let Some(alt) = alt {
+            attachment = attachment.with_alt(alt);
+        }
+        return Some(attachment);
+    }
+    None
+}
+
+fn parse_openai_content_parts(parts: &[Value]) -> (String, Vec<ImageAttachment>) {
+    let mut text = String::new();
+    let mut images = Vec::new();
+    for part in parts {
+        if let Some(image) = image_from_content_part(part) {
+            images.push(image);
+            continue;
+        }
+        if let Some(fragment) = part
+            .get("text")
+            .or_else(|| part.get("content"))
+            .and_then(Value::as_str)
+        {
+            text.push_str(fragment);
+        }
+    }
+    (text, images)
+}
+
+fn parse_anthropic_image_block(block: &Value) -> Option<ImageAttachment> {
+    if block.get("type").and_then(Value::as_str) != Some("image") {
+        return None;
+    }
+    let source = block.get("source")?;
+    if source.get("type").and_then(Value::as_str) != Some("base64") {
+        return None;
+    }
+    let mime = source.get("media_type").and_then(Value::as_str)?;
+    let data = source.get("data").and_then(Value::as_str)?;
+    let mut attachment = ImageAttachment::new(mime.trim(), data.trim());
+    if let Some(alt) = block.get("alt").and_then(Value::as_str) {
+        attachment = attachment.with_alt(alt);
+    }
+    Some(attachment)
+}
+
 impl ProviderAdapter for OpenAiAdapter {
     fn endpoint(&self) -> &'static str {
         "chat/completions"
@@ -178,14 +249,23 @@ impl ProviderAdapter for OpenAiAdapter {
             .as_array()
             .and_then(|choices| choices.first())
             .ok_or_else(|| "Completion response missing choices.".to_string())?;
-        let content = first
+        let content_value = first
             .pointer("/message/content")
-            .and_then(Value::as_str)
-            .or_else(|| first.pointer("/delta/content").and_then(Value::as_str))
-            .or_else(|| first.get("text").and_then(Value::as_str))
-            .ok_or_else(|| "Completion response missing content.".to_string())?;
+            .or_else(|| first.pointer("/delta/content"))
+            .or_else(|| first.get("text"));
+        let (content, images) = match content_value {
+            Some(Value::String(content)) => (content.clone(), Vec::new()),
+            Some(Value::Array(parts)) => parse_openai_content_parts(parts),
+            _ => {
+                return Err("Completion response missing content.".to_string());
+            }
+        };
+        if content.is_empty() && images.is_empty() {
+            return Err("Completion response missing content.".to_string());
+        }
         Ok(ChatCompletionResult {
-            content: content.to_owned(),
+            content,
+            images,
             finish_reason: first
                 .get("finish_reason")
                 .and_then(Value::as_str)
@@ -253,8 +333,20 @@ impl ProviderAdapter for OpenAiAdapter {
             let Ok(choice) = ChatResponseChoice::deserialize(choice) else {
                 return vec![stream_error(payload)];
             };
-            if let Some(text) = choice.delta.content {
-                out.push(StreamEvent::TextDelta(text));
+            if let Some(content) = choice.delta.content {
+                match content {
+                    Value::String(text) => out.push(StreamEvent::TextDelta(text)),
+                    Value::Array(parts) => {
+                        let (text, images) = parse_openai_content_parts(&parts);
+                        if !text.is_empty() {
+                            out.push(StreamEvent::TextDelta(text));
+                        }
+                        for image in images {
+                            out.push(StreamEvent::Image(image));
+                        }
+                    }
+                    _ => {}
+                }
             }
             if let Some(text) = reasoning {
                 out.push(StreamEvent::ReasoningDelta(text.into()));
@@ -361,19 +453,23 @@ impl ProviderAdapter for AnthropicAdapter {
 
     fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String> {
         let value: Value = serde_json::from_str(payload).map_err(|err| err.to_string())?;
-        let mut text = value["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|block| block["type"] == "text")
-            .filter_map(|block| block["text"].as_str());
-        let mut content = text
-            .next()
-            .ok_or_else(|| "Completion response missing content.".to_string())?
-            .to_owned();
-        content.extend(text);
+        let mut content = String::new();
+        let mut images = Vec::new();
+        for block in value["content"].as_array().into_iter().flatten() {
+            if block["type"] == "text" {
+                if let Some(text) = block["text"].as_str() {
+                    content.push_str(text);
+                }
+            } else if let Some(image) = parse_anthropic_image_block(block) {
+                images.push(image);
+            }
+        }
+        if content.is_empty() && images.is_empty() {
+            return Err("Completion response missing content.".to_string());
+        }
         Ok(ChatCompletionResult {
             content,
+            images,
             finish_reason: value["stop_reason"].as_str().map(str::to_owned),
         })
     }
@@ -406,6 +502,9 @@ impl ProviderAdapter for AnthropicAdapter {
                     if let Some(text) = content["text"].as_str().filter(|text| !text.is_empty()) {
                         return vec![StreamEvent::TextDelta(text.into())];
                     }
+                }
+                if let Some(image) = parse_anthropic_image_block(content) {
+                    return vec![StreamEvent::Image(image)];
                 }
                 Vec::new()
             }
@@ -1036,5 +1135,117 @@ mod tests {
             adapter.decode_event("[DONE]").as_slice(),
             [StreamEvent::Completed { .. }]
         ));
+    }
+    #[test]
+    fn openai_completion_extracts_content_array_images() {
+        let adapter = AdapterKind::OpenaiChatCompletions.adapter();
+        let payload = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "text", "text": "Rendered"},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:image/png;base64,AAAA"},
+                            "alt": "chart"
+                        }
+                    ]
+                },
+                "finish_reason": "stop"
+            }]
+        })
+        .to_string();
+        let result = adapter.decode_completion(&payload).expect("completion");
+        assert_eq!(result.content, "Rendered");
+        assert_eq!(result.images.len(), 1);
+        assert_eq!(result.images[0].mime_type, "image/png");
+        assert_eq!(result.images[0].data, "AAAA");
+        assert_eq!(result.images[0].alt.as_deref(), Some("chart"));
+    }
+
+    #[test]
+    fn openai_completion_accepts_image_only_content_array() {
+        let adapter = AdapterKind::OpenaiChatCompletions.adapter();
+        let payload = json!({
+            "choices": [{
+                "message": {
+                    "content": [{"type": "image_url", "image_url": "data:image/png;base64,BBBB"}]
+                }
+            }]
+        })
+        .to_string();
+        let result = adapter.decode_completion(&payload).expect("completion");
+        assert!(result.content.is_empty());
+        assert_eq!(result.images.len(), 1);
+        assert_eq!(result.images[0].data, "BBBB");
+    }
+
+    #[test]
+    fn openai_stream_content_array_emits_text_and_image_events() {
+        let payload = json!({
+            "choices": [{
+                "delta": {
+                    "content": [
+                        {"type": "text", "text": "Hi"},
+                        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+                    ]
+                }
+            }]
+        })
+        .to_string();
+        let events = AdapterKind::OpenaiChatCompletions
+            .adapter()
+            .decode_event(&payload);
+        assert!(
+            matches!(events.as_slice(), [StreamEvent::TextDelta(text), StreamEvent::Image(image)]
+                if text == "Hi" && image.data == "AAAA" && image.mime_type == "image/png"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn anthropic_completion_and_stream_extract_image_blocks() {
+        let adapter = AdapterKind::AnthropicMessages.adapter();
+        let payload = json!({
+            "content": [
+                {"type": "text", "text": "Done"},
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": "CCCC"
+                    },
+                    "alt": "diagram"
+                }
+            ],
+            "stop_reason": "end_turn"
+        })
+        .to_string();
+        let result = adapter.decode_completion(&payload).expect("completion");
+        assert_eq!(result.content, "Done");
+        assert_eq!(result.images.len(), 1);
+        assert_eq!(result.images[0].data, "CCCC");
+        assert_eq!(result.images[0].alt.as_deref(), Some("diagram"));
+
+        let start = json!({
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": "DDDD"
+                }
+            }
+        })
+        .to_string();
+        let events = adapter.decode_event(&start);
+        assert!(
+            matches!(events.as_slice(), [StreamEvent::Image(image)] if image.data == "DDDD"),
+            "{events:?}"
+        );
     }
 }

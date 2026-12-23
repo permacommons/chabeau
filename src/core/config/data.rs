@@ -9,6 +9,8 @@
 //! and resolve defaults when user settings are absent.
 
 use crate::api::adapters::AdapterKind;
+use crate::api::ModelKind;
+use crate::core::image_generation::ImageGenerationProtocol;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -32,6 +34,9 @@ pub struct CustomProvider {
     /// Wire protocol. Existing configurations default to OpenAI Chat Completions.
     #[serde(default, rename = "api_protocol", alias = "adapter")]
     pub adapter: AdapterKind,
+    /// Optional image-generation protocol for this provider.
+    #[serde(default, rename = "image_protocol")]
+    pub image_protocol: Option<ImageGenerationProtocol>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -105,6 +110,8 @@ pub struct Config {
     pub default_provider: Option<String>,
     #[serde(default)]
     pub default_models: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub default_model_kinds: HashMap<String, ModelKind>,
     #[serde(default)]
     pub custom_providers: Vec<CustomProvider>,
     /// UI theme name (e.g., "dark", "light", "dracula")
@@ -199,6 +206,15 @@ impl Config {
                     .map(|provider| provider.adapter)
             })
             .unwrap_or_default()
+    }
+
+    pub fn provider_image_protocol(&self, provider_id: &str) -> Option<ImageGenerationProtocol> {
+        crate::core::builtin_providers::find_builtin_provider(provider_id)
+            .and_then(|provider| provider.image_protocol)
+            .or_else(|| {
+                self.get_custom_provider(provider_id)
+                    .and_then(|provider| provider.image_protocol)
+            })
     }
 
     pub fn provider_auth_mode(&self, provider_id: &str) -> String {
@@ -299,6 +315,7 @@ impl CustomProvider {
             base_url,
             mode,
             adapter: AdapterKind::default(),
+            image_protocol: None,
         }
     }
 }

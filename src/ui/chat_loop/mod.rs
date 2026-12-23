@@ -5,6 +5,7 @@
 //! mode-specific behaviour.
 
 mod event_loop;
+mod event_reader;
 mod executors;
 pub mod keybindings;
 mod lifecycle;

@@ -535,7 +535,7 @@ export EDITOR=nano          # or vim, code, etc.
 export EDITOR="code --wait" # VS Code with wait
 ```
 
-Once set, press Ctrl+T in the TUI to launch the external editor.
+Once set, press Ctrl+T in the TUI to launch the external editor. Chabeau parses `EDITOR` as a command plus arguments—quoted paths and arguments are supported—and runs it without invoking a shell. Chabeau suspends its input reader and terminal UI while the editor is open, then restores, refreshes, and redraws the interface when the editor exits. If the editor cannot start or exits with an error, the interface is still restored and the error appears in the status line.
 
 ## Architecture Overview
 
@@ -647,7 +647,8 @@ Chabeau uses a modular design with focused components:
   - `appearance.rs` – Theme and style definitions
   - `builtin_themes.rs` – Built-in theme spec definitions and deserialization
   - `chat_loop/` – Mode-aware chat loop orchestrating UI flows, keybindings, and command routing
-    - `event_loop.rs` – Async terminal loop orchestration, event polling, and stream dispatch
+    - `event_loop.rs` – Async terminal loop orchestration, event polling, terminal handoffs, and stream dispatch
+    - `event_reader.rs` – Pausable terminal input reader with acknowledged editor suspend/resume coordination
     - `executors/` – Background task executors for model loading and MCP operations
       - `mcp_init.rs` – Async MCP server initialization spawner
       - `mcp_tools.rs` – Async MCP tool call executor with sampling support and timeout handling
@@ -680,7 +681,7 @@ Chabeau uses a modular design with focused components:
   - `auth.rs` – Auth and provider utility helpers
   - `clipboard.rs` – Cross-platform clipboard helper
   - `color.rs` – Terminal color detection and palette quantization
-  - `editor.rs` – External editor integration
+  - `editor.rs` – External editor command parsing, terminal handoff guard, and async process execution
   - `input.rs` – Keyboard/input utility helpers
   - `line_editor.rs` – Shared single-line terminal editor for interactive CLI/auth prompts
   - `logging.rs` – Chat logging functionality

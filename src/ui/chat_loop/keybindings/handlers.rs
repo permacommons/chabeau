@@ -19,14 +19,13 @@ use crate::mcp::permissions::ToolPermissionDecision;
 use crate::ui::chat_loop::keybindings::registry::{KeyHandler, KeyResult};
 use crate::ui::chat_loop::modes::{
     handle_block_select_mode_event, handle_ctrl_j_shortcut, handle_edit_select_mode_event,
-    handle_enter_key, handle_external_editor_shortcut, handle_picker_key_event,
+    handle_enter_key, handle_picker_key_event,
 };
 use crate::ui::chat_loop::{AppHandle, KeyLoopAction};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui_textarea::{CursorMove, Input as TAInput, Key as TAKey};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
 use tracing::debug;
 
 // ============================================================================
@@ -934,40 +933,20 @@ impl KeyHandler for CtrlNHandler {
 }
 
 /// Handler for Ctrl+T (external editor)
-pub struct CtrlTHandler {
-    pub terminal:
-        Arc<Mutex<ratatui::Terminal<crate::ui::osc_backend::OscBackend<std::io::Stdout>>>>,
-}
+pub struct CtrlTHandler;
 
 #[async_trait::async_trait]
 impl KeyHandler for CtrlTHandler {
     async fn handle(
         &self,
-        app: &AppHandle,
-        dispatcher: &AppActionDispatcher,
+        _app: &AppHandle,
+        _dispatcher: &AppActionDispatcher,
         _key: &KeyEvent,
-        term_width: u16,
-        term_height: u16,
+        _term_width: u16,
+        _term_height: u16,
         _last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
-        let mut terminal_guard = self.terminal.lock().await;
-        match handle_external_editor_shortcut(
-            dispatcher,
-            app,
-            &mut terminal_guard,
-            term_width,
-            term_height,
-        )
-        .await
-        {
-            Ok(Some(KeyLoopAction::Break)) => KeyResult::Exit,
-            Ok(Some(KeyLoopAction::Continue)) => KeyResult::Continue,
-            Ok(None) => KeyResult::Handled,
-            Err(_e) => {
-                // Error is already handled by handle_external_editor_shortcut
-                KeyResult::Continue
-            }
-        }
+        KeyResult::LaunchExternalEditor
     }
 }
 

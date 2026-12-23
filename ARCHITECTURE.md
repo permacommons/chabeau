@@ -130,9 +130,23 @@ Supporting modules:
 
 - `src/ui/chat_loop/keybindings/` – mode-aware key routing.
 - `src/ui/chat_loop/modes.rs` – mode definitions.
-- `src/ui/chat_loop/lifecycle.rs` – terminal setup/restore and cursor styling.
+- `src/ui/chat_loop/lifecycle.rs` – transactional terminal setup, RAII cleanup,
+  best-effort restoration, and cursor styling.
+- `src/ui/chat_loop/event_reader.rs` – pausable input reader with generation-tagged
+  acknowledgment handshakes so terminal input stays exclusively with the external
+  editor.
+- `src/utils/editor.rs` – external editor command parsing, terminal suspend/resume
+  guard, and async editor process execution.
 - `src/ui/chat_loop/executors/` – background task spawners for model loading,
   MCP init, tool/prompt execution, and sampling callbacks.
+
+When Ctrl+T requests an editor handoff, the loop drains queued input under an
+acknowledged reader pause, suspends raw mode and TUI terminal features, runs the
+editor asynchronously, restores the session terminal state even on failure, drains
+stale input, refreshes terminal dimensions, clears the TUI, dispatches the editor
+outcome, and resumes input for redraw. The event reader runs as a dedicated task,
+so pauses wait for an in-progress native poll/read to finish before the editor takes
+terminal ownership.
 
 `AppActionDispatcher` and reducers live in `src/core/app/actions/` and translate
 UI intents into state mutation plus deferred `AppCommand`s.

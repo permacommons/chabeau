@@ -32,10 +32,12 @@ use crate::core::app::{
 };
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
 use crate::ui::renderer::ui;
+use crate::utils::editor::{launch_external_editor, ExternalEditorError, ExternalEditorOutcome};
 use ratatui::crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
 use ratatui::prelude::Size;
 use tokio::sync::mpsc;
 
+use super::event_reader::{spawn_event_reader, EventReaderController, UiEvent};
 use super::executors::mcp_init::spawn_mcp_initializer;
 use super::executors::mcp_tools::{
     spawn_mcp_prompt_call, spawn_mcp_refresh, spawn_mcp_sampling_call, spawn_mcp_server_error,
@@ -64,11 +66,6 @@ pub struct RunChatOptions {
     pub disable_mcp: bool,
     pub character_service: CharacterService,
     pub session: Option<String>,
-}
-
-#[derive(Debug)]
-pub enum UiEvent {
-    Crossterm(Event),
 }
 
 async fn is_exit_requested(app: &AppHandle) -> bool {
@@ -107,6 +104,7 @@ struct EventProcessingOutcome {
     events_processed: bool,
     request_redraw: bool,
     exit_requested: bool,
+    launch_external_editor: bool,
     resized: bool,
 }
 
@@ -122,6 +120,7 @@ async fn process_ui_events(
         events_processed: false,
         request_redraw: false,
         exit_requested: false,
+        launch_external_editor: false,
         resized: false,
     };
 
@@ -140,6 +139,11 @@ async fn process_ui_events(
                 .await?;
                 if keyboard_outcome.exit_requested {
                     outcome.exit_requested = true;
+                    outcome.request_redraw = true;
+                    break;
+                }
+                if keyboard_outcome.launch_external_editor {
+                    outcome.launch_external_editor = true;
                     outcome.request_redraw = true;
                     break;
                 }
@@ -176,6 +180,7 @@ async fn process_ui_events(
 struct KeyboardEventOutcome {
     request_redraw: bool,
     exit_requested: bool,
+    launch_external_editor: bool,
 }
 
 async fn route_keyboard_event(
@@ -214,6 +219,7 @@ async fn route_keyboard_event(
             return Ok(KeyboardEventOutcome {
                 request_redraw: true,
                 exit_requested: false,
+                launch_external_editor: false,
             });
         }
     }
@@ -238,6 +244,7 @@ async fn route_keyboard_event(
             return Ok(KeyboardEventOutcome {
                 request_redraw: true,
                 exit_requested: false,
+                launch_external_editor: false,
             });
         }
     }
@@ -262,6 +269,7 @@ async fn route_keyboard_event(
             return Ok(KeyboardEventOutcome {
                 request_redraw: true,
                 exit_requested: false,
+                launch_external_editor: false,
             });
         }
     }
@@ -274,6 +282,7 @@ async fn route_keyboard_event(
             return Ok(KeyboardEventOutcome {
                 request_redraw: false,
                 exit_requested: false,
+                launch_external_editor: false,
             });
         }
 
@@ -288,6 +297,7 @@ async fn route_keyboard_event(
             return Ok(KeyboardEventOutcome {
                 request_redraw: handled,
                 exit_requested: false,
+                launch_external_editor: false,
             });
         }
 
@@ -295,6 +305,7 @@ async fn route_keyboard_event(
         return Ok(KeyboardEventOutcome {
             request_redraw: true,
             exit_requested: false,
+            launch_external_editor: false,
         });
     }
 
@@ -326,6 +337,7 @@ async fn route_keyboard_event(
         return Ok(KeyboardEventOutcome {
             request_redraw: true,
             exit_requested: false,
+            launch_external_editor: false,
         });
     }
 
@@ -350,14 +362,22 @@ async fn route_keyboard_event(
         KeyResult::Exit => KeyboardEventOutcome {
             request_redraw: true,
             exit_requested: true,
+            launch_external_editor: false,
+        },
+        KeyResult::LaunchExternalEditor => KeyboardEventOutcome {
+            request_redraw: true,
+            exit_requested: false,
+            launch_external_editor: true,
         },
         KeyResult::Continue | KeyResult::Handled => KeyboardEventOutcome {
             request_redraw: true,
             exit_requested: false,
+            launch_external_editor: false,
         },
         KeyResult::NotHandled => KeyboardEventOutcome {
             request_redraw: false,
             exit_requested: false,
+            launch_external_editor: false,
         },
     };
 
@@ -535,30 +555,45 @@ async fn drain_action_queue(
     true
 }
 
-fn spawn_event_reader(
-    event_tx: mpsc::UnboundedSender<UiEvent>,
-    poll_interval_ms: Arc<AtomicU64>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            let interval = poll_interval_ms.load(Ordering::Relaxed).max(1);
-            if let Ok(true) = event::poll(Duration::from_millis(interval)) {
-                match event::read() {
-                    Ok(ev) => {
-                        if event_tx.send(UiEvent::Crossterm(ev)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        tokio::task::yield_now().await;
-                        continue;
-                    }
-                }
-            } else {
-                tokio::task::yield_now().await;
-            }
+async fn run_external_editor(
+    app: &AppHandle,
+    dispatcher: &AppActionDispatcher,
+    terminal: &SharedTerminal,
+    event_reader: &EventReaderController,
+    event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
+) -> Result<Size, Box<dyn Error>> {
+    // Keep input paused until queued pre-editor input has been discarded and the TUI is ready.
+    let _reader_pause = event_reader.pause().await;
+    drain_pending_input(event_rx);
+    let initial_text = app.read(|app| app.ui.get_input_text().to_string()).await;
+    let outcome = match launch_external_editor(&initial_text).await {
+        Ok(outcome) => outcome,
+        Err(ExternalEditorError::Editor(error)) => ExternalEditorOutcome {
+            message: None,
+            status: Some(format!("Editor error: {error}")),
+            clear_input: false,
+        },
+        Err(ExternalEditorError::Terminal(error)) => return Err(error),
+    };
+
+    drain_pending_input(event_rx);
+    let term_size = {
+        let mut terminal = terminal.lock().await;
+        terminal.autoresize()?;
+        terminal.clear()?;
+        terminal.size()?
+    };
+    super::modes::dispatch_external_editor_outcome(dispatcher, outcome, term_size);
+    Ok(term_size)
+}
+
+fn drain_pending_input(event_rx: &mut mpsc::UnboundedReceiver<UiEvent>) {
+    while matches!(event::poll(Duration::ZERO), Ok(true)) {
+        if event::read().is_err() {
+            break;
         }
-    })
+    }
+    while event_rx.try_recv().is_ok() {}
 }
 
 pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
@@ -616,7 +651,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     );
 
     let initial_cursor_color = app.read(|app| app.ui.theme.input_cursor_color).await;
-    let terminal = setup_terminal(initial_cursor_color)?;
+    let (terminal, terminal_session_guard) = setup_terminal(initial_cursor_color)?;
     let mut active_cursor_color = initial_cursor_color;
 
     let (stream_service, mut rx) = ChatStreamService::new();
@@ -624,9 +659,14 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
 
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<UiEvent>();
     let poll_interval_ms = Arc::new(AtomicU64::new(ACTIVE_POLL_INTERVAL_MS));
-    let event_reader_handle = spawn_event_reader(event_tx.clone(), poll_interval_ms.clone());
+    let event_reader = EventReaderController::default();
+    let event_reader_handle = spawn_event_reader(
+        event_tx.clone(),
+        poll_interval_ms.clone(),
+        event_reader.clone(),
+    );
 
-    let mode_registry = build_mode_aware_registry(stream_service.clone(), terminal.clone());
+    let mode_registry = build_mode_aware_registry(stream_service.clone());
 
     const MAX_FPS: u64 = 60;
     let frame_duration = Duration::from_millis(1000 / MAX_FPS);
@@ -671,6 +711,22 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
 
         if event_outcome.exit_requested {
             break 'main_loop Ok(());
+        }
+
+        if event_outcome.launch_external_editor {
+            term_size = run_external_editor(
+                &app,
+                &action_dispatcher,
+                &terminal,
+                &event_reader,
+                &mut event_rx,
+            )
+            .await?;
+            app.update(|app| {
+                app.ui.last_term_size = term_size;
+            })
+            .await;
+            request_redraw = true;
         }
 
         if event_outcome.events_processed {
@@ -777,6 +833,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     event_reader_handle.abort();
 
     restore_terminal(&terminal).await?;
+    terminal_session_guard.disarm();
 
     let (should_print, last_term_size) = app
         .read(|app| (app.ui.print_transcript_on_exit, app.ui.last_term_size))

@@ -22,9 +22,6 @@ pub enum KeyLoopAction {
 /// Build a complete mode-aware registry with all handlers
 pub fn build_mode_aware_registry(
     stream_service: std::sync::Arc<crate::core::chat_stream::ChatStreamService>,
-    terminal: std::sync::Arc<
-        tokio::sync::Mutex<ratatui::Terminal<crate::ui::osc_backend::OscBackend<std::io::Stdout>>>,
-    >,
 ) -> ModeAwareRegistry {
     use handlers::*;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -501,9 +498,7 @@ pub fn build_mode_aware_registry(
         .register_for_context(
             KeyContext::Typing,
             KeyPattern::ctrl(KeyCode::Char('t')),
-            Box::new(CtrlTHandler {
-                terminal: terminal.clone(),
-            }),
+            Box::new(CtrlTHandler),
         )
         // Mode-specific system handlers (must come before catch-all handlers)
         // Ctrl+C should work in all modes (emergency exit)

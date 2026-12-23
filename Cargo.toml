@@ -45,6 +45,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 getrandom = "0.4"
 jsonschema = { version = "0.61.2", default-features = false }
+shell-words = "1.1"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

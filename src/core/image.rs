@@ -5,6 +5,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 
 /// Maximum decoded image size accepted from remote payloads.
@@ -42,12 +43,39 @@ impl ImageAttachment {
     }
 }
 
-/// Metadata decoded from a PNG header.
+/// Supported inline image formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PngInfo {
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    WebP,
+}
+
+impl ImageFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::WebP => "WebP",
+        }
+    }
+}
+
+/// Metadata inspected from an inline image header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImageInfo {
+    pub format: ImageFormat,
     pub width: u32,
     pub height: u32,
     pub content_hash: u64,
+}
+
+/// Decoded image pixels in row-major RGBA8 order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +83,7 @@ pub enum ImageError {
     TooLarge,
     InvalidBase64,
     UnsupportedFormat(String),
-    InvalidPng,
+    InvalidImage,
 }
 
 impl std::fmt::Display for ImageError {
@@ -66,7 +94,7 @@ impl std::fmt::Display for ImageError {
             ImageError::UnsupportedFormat(mime) => {
                 write!(f, "inline preview is unavailable for {mime}")
             }
-            ImageError::InvalidPng => write!(f, "image data is not a valid PNG"),
+            ImageError::InvalidImage => write!(f, "image data is not valid"),
         }
     }
 }
@@ -96,36 +124,352 @@ pub fn decode_image_bytes(attachment: &ImageAttachment) -> Result<Vec<u8>, Image
     Ok(bytes)
 }
 
-/// Inspect an attachment and return PNG dimensions and a stable content hash.
-pub fn inspect_png(attachment: &ImageAttachment) -> Result<PngInfo, ImageError> {
-    let mime = normalized_mime(&attachment.mime_type);
-    if !mime.is_empty() && !mime.eq_ignore_ascii_case("image/png") {
-        return Err(ImageError::UnsupportedFormat(mime.to_string()));
+fn is_supported_inline_mime(mime: &str) -> bool {
+    matches!(
+        mime.to_ascii_lowercase().as_str(),
+        "image/png" | "image/jpeg" | "image/jpg" | "image/webp"
+    )
+}
+
+/// Detect an inline image format from its leading bytes.
+pub fn detect_image_format(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.starts_with(PNG_SIGNATURE) {
+        Some(ImageFormat::Png)
+    } else if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        Some(ImageFormat::Jpeg)
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(ImageFormat::WebP)
+    } else {
+        None
     }
-    let bytes = decode_image_bytes(attachment)?;
+}
+
+fn inspect_png_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 33 || &bytes[..8] != PNG_SIGNATURE {
-        return Err(ImageError::InvalidPng);
+        return None;
     }
     let chunk_len = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
     if chunk_len != 13 || &bytes[12..16] != b"IHDR" {
-        return Err(ImageError::InvalidPng);
+        return None;
     }
     let stored_crc = u32::from_be_bytes([bytes[29], bytes[30], bytes[31], bytes[32]]);
     let mut hasher = crc32fast::Hasher::new();
     hasher.update(&bytes[12..29]);
     if hasher.finalize() != stored_crc {
-        return Err(ImageError::InvalidPng);
+        return None;
     }
     let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
     let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-    if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
-        return Err(ImageError::InvalidPng);
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+fn inspect_jpeg_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
     }
-    Ok(PngInfo {
+    let mut index = 2usize;
+    while index < bytes.len() {
+        if bytes[index] != 0xFF {
+            return None;
+        }
+        while index < bytes.len() && bytes[index] == 0xFF {
+            index += 1;
+        }
+        let marker = *bytes.get(index)?;
+        index += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            return None;
+        }
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        let segment_length = usize::from(u16::from_be_bytes([
+            *bytes.get(index)?,
+            *bytes.get(index + 1)?,
+        ]));
+        if segment_length < 2 || index.checked_add(segment_length)? > bytes.len() {
+            return None;
+        }
+        if matches!(
+            marker,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+        ) {
+            if segment_length < 7 {
+                return None;
+            }
+            let height = u32::from(u16::from_be_bytes([bytes[index + 3], bytes[index + 4]]));
+            let width = u32::from(u16::from_be_bytes([bytes[index + 5], bytes[index + 6]]));
+            return (width > 0 && height > 0).then_some((width, height));
+        }
+        index += segment_length;
+    }
+    None
+}
+
+fn read_le_u24(bytes: &[u8]) -> u32 {
+    u32::from(bytes[0]) | (u32::from(bytes[1]) << 8) | (u32::from(bytes[2]) << 16)
+}
+
+fn inspect_webp_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 20 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return None;
+    }
+    let chunk = &bytes[12..16];
+    let data = &bytes[20..];
+    let (width, height) = match chunk {
+        b"VP8 " => {
+            if data.len() < 10 || data[3..6] != [0x9D, 0x01, 0x2A] {
+                return None;
+            }
+            let width = u32::from(u16::from_le_bytes([data[6], data[7]]) & 0x3FFF);
+            let height = u32::from(u16::from_le_bytes([data[8], data[9]]) & 0x3FFF);
+            (width, height)
+        }
+        b"VP8L" => {
+            if data.len() < 5 || data[0] != 0x2F {
+                return None;
+            }
+            let bits = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+            ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+        }
+        b"VP8X" => {
+            if data.len() < 10 {
+                return None;
+            }
+            (read_le_u24(&data[4..7]) + 1, read_le_u24(&data[7..10]) + 1)
+        }
+        _ => return None,
+    };
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+fn inspect_format_dimensions(bytes: &[u8], format: ImageFormat) -> Option<(u32, u32)> {
+    match format {
+        ImageFormat::Png => inspect_png_bytes(bytes),
+        ImageFormat::Jpeg => inspect_jpeg_bytes(bytes),
+        ImageFormat::WebP => inspect_webp_bytes(bytes),
+    }
+}
+
+/// Inspect an attachment and return format, dimensions, and a stable content hash.
+pub fn inspect_image(attachment: &ImageAttachment) -> Result<ImageInfo, ImageError> {
+    let mime = normalized_mime(&attachment.mime_type);
+    if !mime.is_empty() && !is_supported_inline_mime(mime) {
+        return Err(ImageError::UnsupportedFormat(mime.to_string()));
+    }
+    let bytes = decode_image_bytes(attachment)?;
+    let format = detect_image_format(&bytes).ok_or(ImageError::InvalidImage)?;
+    let (width, height) =
+        inspect_format_dimensions(&bytes, format).ok_or(ImageError::InvalidImage)?;
+    if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+        return Err(ImageError::InvalidImage);
+    }
+    Ok(ImageInfo {
+        format,
         width,
         height,
         content_hash: fnv1a64(&bytes),
     })
+}
+
+const MAX_DECODE_PIXELS: u64 = 16_777_216;
+
+/// Decode supported image bytes into row-major RGBA8 pixels.
+pub fn decode_rgba_from_bytes(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
+    let format = detect_image_format(bytes).ok_or(ImageError::InvalidImage)?;
+    let (width, height) =
+        inspect_format_dimensions(bytes, format).ok_or(ImageError::InvalidImage)?;
+    if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+        return Err(ImageError::InvalidImage);
+    }
+    if u64::from(width).saturating_mul(u64::from(height)) > MAX_DECODE_PIXELS {
+        return Err(ImageError::TooLarge);
+    }
+    match format {
+        ImageFormat::Png => decode_png_rgba(bytes),
+        ImageFormat::Jpeg => decode_jpeg_rgba(bytes),
+        ImageFormat::WebP => decode_webp_rgba(bytes),
+    }
+}
+
+fn decode_png_rgba(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(
+        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
+    );
+    let mut reader = decoder.read_info().map_err(|_| ImageError::InvalidImage)?;
+    let (width, height) = reader.info().size();
+    if width == 0 || height == 0 {
+        return Err(ImageError::InvalidImage);
+    }
+    if u64::from(width).saturating_mul(u64::from(height)) > MAX_DECODE_PIXELS {
+        return Err(ImageError::TooLarge);
+    }
+    let buffer_size = reader.output_buffer_size().ok_or(ImageError::TooLarge)?;
+    let mut buffer = vec![0u8; buffer_size];
+    let info = reader
+        .next_frame(&mut buffer)
+        .map_err(|_| ImageError::InvalidImage)?;
+    let data = &buffer[..info.buffer_size()];
+    if info.bit_depth != png::BitDepth::Eight {
+        return Err(ImageError::InvalidImage);
+    }
+    let pixel_count = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .ok_or(ImageError::TooLarge)?;
+    let pixels = match info.color_type {
+        png::ColorType::Rgba => {
+            if data.len() < pixel_count.saturating_mul(4) {
+                return Err(ImageError::InvalidImage);
+            }
+            data[..pixel_count * 4].to_vec()
+        }
+        png::ColorType::Rgb => {
+            if data.len() < pixel_count.saturating_mul(3) {
+                return Err(ImageError::InvalidImage);
+            }
+            let mut rgba = Vec::with_capacity(pixel_count * 4);
+            for pixel in data[..pixel_count * 3].as_chunks::<3>().0 {
+                rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], u8::MAX]);
+            }
+            rgba
+        }
+        png::ColorType::Grayscale => {
+            if data.len() < pixel_count {
+                return Err(ImageError::InvalidImage);
+            }
+            let mut rgba = Vec::with_capacity(pixel_count * 4);
+            for &value in &data[..pixel_count] {
+                rgba.extend_from_slice(&[value, value, value, u8::MAX]);
+            }
+            rgba
+        }
+        png::ColorType::GrayscaleAlpha => {
+            if data.len() < pixel_count.saturating_mul(2) {
+                return Err(ImageError::InvalidImage);
+            }
+            let mut rgba = Vec::with_capacity(pixel_count * 4);
+            for pixel in data[..pixel_count * 2].as_chunks::<2>().0 {
+                rgba.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]);
+            }
+            rgba
+        }
+        png::ColorType::Indexed => return Err(ImageError::InvalidImage),
+    };
+    Ok(DecodedImage {
+        width,
+        height,
+        pixels,
+    })
+}
+
+fn decode_jpeg_rgba(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    use zune_jpeg::JpegDecoder;
+
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder
+        .decode_headers()
+        .map_err(|_| ImageError::InvalidImage)?;
+    let info = decoder.info().ok_or(ImageError::InvalidImage)?;
+    let width = u32::from(info.width);
+    let height = u32::from(info.height);
+    if width == 0 || height == 0 {
+        return Err(ImageError::InvalidImage);
+    }
+    if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+        return Err(ImageError::InvalidImage);
+    }
+    if u64::from(width).saturating_mul(u64::from(height)) > MAX_DECODE_PIXELS {
+        return Err(ImageError::TooLarge);
+    }
+    let pixel_count = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .ok_or(ImageError::TooLarge)?;
+    let buffer_size = decoder.output_buffer_size().ok_or(ImageError::TooLarge)?;
+    if buffer_size != pixel_count.saturating_mul(4) {
+        return Err(ImageError::InvalidImage);
+    }
+    let mut pixels = vec![0u8; buffer_size];
+    decoder
+        .decode_into(&mut pixels)
+        .map_err(|_| ImageError::InvalidImage)?;
+    Ok(DecodedImage {
+        width,
+        height,
+        pixels,
+    })
+}
+
+fn decode_webp_rgba(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
+    let mut decoder =
+        image_webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|_| ImageError::InvalidImage)?;
+    decoder.set_memory_limit(
+        usize::try_from(MAX_DECODE_PIXELS)
+            .ok()
+            .and_then(|pixels| pixels.checked_mul(4))
+            .and_then(|bytes| bytes.checked_add(1024 * 1024))
+            .unwrap_or(usize::MAX),
+    );
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return Err(ImageError::InvalidImage);
+    }
+    if u64::from(width).saturating_mul(u64::from(height)) > MAX_DECODE_PIXELS {
+        return Err(ImageError::TooLarge);
+    }
+    let has_alpha = decoder.has_alpha();
+    let pixel_count = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .ok_or(ImageError::TooLarge)?;
+    let buffer_size = decoder.output_buffer_size().ok_or(ImageError::TooLarge)?;
+    let mut buffer = vec![0u8; buffer_size];
+    decoder
+        .read_image(&mut buffer)
+        .map_err(|_| ImageError::InvalidImage)?;
+    let pixels = if has_alpha {
+        if buffer.len() < pixel_count.saturating_mul(4) {
+            return Err(ImageError::InvalidImage);
+        }
+        buffer
+    } else {
+        if buffer.len() < pixel_count.saturating_mul(3) {
+            return Err(ImageError::InvalidImage);
+        }
+        let mut rgba = Vec::with_capacity(pixel_count * 4);
+        for pixel in buffer[..pixel_count * 3].as_chunks::<3>().0 {
+            rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], u8::MAX]);
+        }
+        rgba
+    };
+    Ok(DecodedImage {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Encode RGBA8 pixels as a PNG payload suitable for Kitty graphics uploads.
+pub fn encode_png_rgba(image: &DecodedImage) -> Result<Vec<u8>, ImageError> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, image.width, image.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|_| ImageError::InvalidImage)?;
+        writer
+            .write_image_data(&image.pixels)
+            .map_err(|_| ImageError::InvalidImage)?;
+    }
+    Ok(bytes)
 }
 
 pub fn normalized_mime(mime: &str) -> &str {
@@ -388,29 +732,72 @@ mod tests {
     }
 
     #[test]
-    fn inspect_png_reads_dimensions_and_hash() {
-        let info = inspect_png(&png_attachment(640, 480)).expect("valid png");
+    fn inspect_image_reads_dimensions_and_hash() {
+        let info = inspect_image(&png_attachment(640, 480)).expect("valid png");
         assert_eq!(info.width, 640);
         assert_eq!(info.height, 480);
         assert_ne!(info.content_hash, 0);
     }
 
     #[test]
-    fn inspect_png_rejects_invalid_and_unsupported_images() {
+    fn inspect_image_rejects_invalid_and_unsupported_images() {
         let invalid = ImageAttachment::new("image/png", "not base64!");
-        assert_eq!(inspect_png(&invalid), Err(ImageError::InvalidBase64));
+        assert_eq!(inspect_image(&invalid), Err(ImageError::InvalidBase64));
 
-        let jpeg = ImageAttachment::new(
-            "image/jpeg",
+        let gif = ImageAttachment::new(
+            "image/gif",
             base64::prelude::BASE64_STANDARD.encode([1u8, 2, 3]),
         );
         assert_eq!(
-            inspect_png(&jpeg),
-            Err(ImageError::UnsupportedFormat("image/jpeg".into()))
+            inspect_image(&gif),
+            Err(ImageError::UnsupportedFormat("image/gif".into()))
         );
+        let bad_jpeg = ImageAttachment::new(
+            "image/jpeg",
+            base64::prelude::BASE64_STANDARD.encode([1u8, 2, 3]),
+        );
+        assert_eq!(inspect_image(&bad_jpeg), Err(ImageError::InvalidImage));
 
         let bad_dimensions = png_attachment(0, 10);
-        assert_eq!(inspect_png(&bad_dimensions), Err(ImageError::InvalidPng));
+        assert_eq!(
+            inspect_image(&bad_dimensions),
+            Err(ImageError::InvalidImage)
+        );
+    }
+
+    #[test]
+    fn inspect_and_decode_jpeg_and_webp_images() {
+        use crate::utils::test_utils::{
+            test_jpeg_attachment, test_webp_attachment, test_webp_lossless_attachment,
+        };
+        for (attachment, expected_format, label) in [
+            (test_jpeg_attachment(), ImageFormat::Jpeg, "JPEG"),
+            (test_webp_attachment(), ImageFormat::WebP, "WebP"),
+            (test_webp_lossless_attachment(), ImageFormat::WebP, "WebP"),
+        ] {
+            let info = inspect_image(&attachment).expect("image info");
+            assert_eq!(info.format, expected_format);
+            assert_eq!((info.width, info.height), (4, 2));
+            assert_eq!(info.format.label(), label);
+            assert_ne!(info.content_hash, 0);
+            let bytes = decode_image_bytes(&attachment).expect("image bytes");
+            let decoded = decode_rgba_from_bytes(&bytes).expect("decoded image");
+            assert_eq!((decoded.width, decoded.height), (4, 2));
+            assert_eq!(decoded.pixels.len(), 4 * 2 * 4);
+            assert!(decoded
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[3] == 255));
+            let png = encode_png_rgba(&decoded).expect("png encode");
+            assert_eq!(detect_image_format(&png), Some(ImageFormat::Png));
+            let png_decoded = decode_rgba_from_bytes(&png).expect("png decode");
+            assert_eq!(
+                (png_decoded.width, png_decoded.height),
+                (decoded.width, decoded.height)
+            );
+        }
     }
 
     #[test]
@@ -449,23 +836,23 @@ mod tests {
     }
 
     #[test]
-    fn inspect_png_rejects_corrupt_crc_and_excessive_dimensions() {
+    fn inspect_image_rejects_corrupt_crc_and_excessive_dimensions() {
         let mut bytes = sample_png(16, 16, b"");
         bytes[30] ^= 0xff;
         let corrupt =
             ImageAttachment::new("image/png", base64::prelude::BASE64_STANDARD.encode(bytes));
-        assert_eq!(inspect_png(&corrupt), Err(ImageError::InvalidPng));
+        assert_eq!(inspect_image(&corrupt), Err(ImageError::InvalidImage));
 
         let huge = png_attachment(MAX_IMAGE_DIMENSION + 1, 10);
-        assert_eq!(inspect_png(&huge), Err(ImageError::InvalidPng));
+        assert_eq!(inspect_image(&huge), Err(ImageError::InvalidImage));
     }
 
     #[test]
-    fn inspect_png_accepts_mime_case_and_whitespace_base64() {
+    fn inspect_image_accepts_mime_case_and_whitespace_base64() {
         let encoded = crate::utils::test_utils::test_png_attachment(8, 4).data;
         let wrapped = format!("{}\n{}", &encoded[..8], &encoded[8..]);
         let image = ImageAttachment::new("IMAGE/PNG; charset=binary", wrapped);
-        let info = inspect_png(&image).expect("valid png");
+        let info = inspect_image(&image).expect("valid png");
         assert_eq!((info.width, info.height), (8, 4));
     }
 

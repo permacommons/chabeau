@@ -317,3 +317,20 @@ pub fn test_data_uri_png(width: u32, height: u32) -> String {
         test_png_attachment(width, height).data
     )
 }
+
+const TEST_JPEG_4X2: &str = "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYxLjE5LjEwMQD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABgEBAQAAAAAAAAAAAAAAAAAABgcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAACAAQDASIAAhEAAxEA/9oADAMBAAIRAxEAPwCLAFF/f//Z";
+const TEST_WEBP_LOSSY_4X2: &str =
+    "UklGRjgAAABXRUJQVlA4ICwAAACQAQCdASoEAAIAAgA0JaACdLoAA5gA/vmTb/+QH/+QH/+QH/8gP+IXeyAwAA==";
+const TEST_WEBP_LOSSLESS_4X2: &str = "UklGRhwAAABXRUJQVlA4TA8AAAAvA0AAAAdQwMz+ByKi/wEA";
+
+pub fn test_jpeg_attachment() -> crate::core::image::ImageAttachment {
+    crate::core::image::ImageAttachment::new("image/jpeg", TEST_JPEG_4X2)
+}
+
+pub fn test_webp_attachment() -> crate::core::image::ImageAttachment {
+    crate::core::image::ImageAttachment::new("image/webp", TEST_WEBP_LOSSY_4X2)
+}
+
+pub fn test_webp_lossless_attachment() -> crate::core::image::ImageAttachment {
+    crate::core::image::ImageAttachment::new("image/webp", TEST_WEBP_LOSSLESS_4X2)
+}

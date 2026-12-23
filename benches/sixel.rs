@@ -1,4 +1,4 @@
-use chabeau::ui::sixel::encode_png_to_sixel;
+use chabeau::ui::sixel::encode_image_to_sixel;
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 
 #[cfg(feature = "bench")]
@@ -31,7 +31,7 @@ fn bench_sixel(c: &mut Criterion) {
     let mut group = c.benchmark_group("sixel");
     group.throughput(Throughput::Elements(512 * 256));
     group.bench_function("encode_512x256_to_48x12_cells", |b| {
-        b.iter(|| encode_png_to_sixel(&png, 48, 12).expect("sixel"))
+        b.iter(|| encode_image_to_sixel(&png, 48, 12).expect("sixel"))
     });
     group.finish();
 }

@@ -1,23 +1,15 @@
-//! PNG decoding and Sixel encoding for inline terminal images.
+//! Sixel encoding for inline terminal images.
 
 use std::fmt::Write as _;
-use std::io::Cursor;
 
+use crate::core::image::{decode_rgba_from_bytes, DecodedImage};
 use crate::ui::image::{APPROX_CELL_HEIGHT_PX, APPROX_CELL_WIDTH_PX};
 
 const CHANNEL_LEVELS: usize = 6;
 const PALETTE_BUCKETS: usize = CHANNEL_LEVELS * CHANNEL_LEVELS * CHANNEL_LEVELS;
 const TRANSPARENT: u16 = u16::MAX;
-const MAX_SOURCE_PIXELS: u64 = 16_777_216;
 const MAX_TARGET_PIXELS: u64 = 8_000_000;
 const ALPHA_THRESHOLD: u8 = 128;
-
-#[derive(Debug, Clone)]
-struct RgbaImage {
-    width: u32,
-    height: u32,
-    pixels: Vec<u8>,
-}
 
 #[derive(Debug)]
 struct QuantizedImage {
@@ -27,10 +19,10 @@ struct QuantizedImage {
     palette: Vec<(u8, u8, u8)>,
 }
 
-/// Decode a PNG attachment and encode it as a Sixel sequence sized for a
-/// terminal cell rectangle. The output uses a transparent Sixel background
+/// Decode a supported inline image and encode it as a Sixel sequence sized for
+/// a terminal cell rectangle. The output uses a transparent Sixel background
 /// and a per-image 6x6x6 color palette.
-pub fn encode_png_to_sixel(png_bytes: &[u8], cols: u16, rows: u16) -> Result<String, String> {
+pub fn encode_image_to_sixel(image_bytes: &[u8], cols: u16, rows: u16) -> Result<String, String> {
     if cols == 0 || rows == 0 {
         return Err("Sixel target size must be non-zero.".to_string());
     }
@@ -39,91 +31,13 @@ pub fn encode_png_to_sixel(png_bytes: &[u8], cols: u16, rows: u16) -> Result<Str
     if u64::from(target_width).saturating_mul(u64::from(target_height)) > MAX_TARGET_PIXELS {
         return Err("Sixel target dimensions are too large.".to_string());
     }
-    let source = decode_png_rgba(png_bytes)?;
+    let source = decode_rgba_from_bytes(image_bytes).map_err(|err| err.to_string())?;
     let resized = resize_bilinear(&source, target_width, target_height);
     let quantized = quantize(&resized);
     Ok(encode_sixel(&quantized))
 }
 
-fn decode_png_rgba(png_bytes: &[u8]) -> Result<RgbaImage, String> {
-    let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
-    decoder.set_transformations(
-        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
-    );
-    let mut reader = decoder
-        .read_info()
-        .map_err(|err| format!("PNG decode failed: {err}"))?;
-    let (width, height) = reader.info().size();
-    if width == 0 || height == 0 {
-        return Err("PNG has zero dimensions.".to_string());
-    }
-    if u64::from(width).saturating_mul(u64::from(height)) > MAX_SOURCE_PIXELS {
-        return Err("PNG dimensions are too large for inline rendering.".to_string());
-    }
-    let buffer_size = reader
-        .output_buffer_size()
-        .ok_or_else(|| "PNG dimensions are too large for inline rendering.".to_string())?;
-    let mut buffer = vec![0u8; buffer_size];
-    let info = reader
-        .next_frame(&mut buffer)
-        .map_err(|err| format!("PNG decode failed: {err}"))?;
-    let data = &buffer[..info.buffer_size()];
-    if info.bit_depth != png::BitDepth::Eight {
-        return Err("Unsupported PNG bit depth.".to_string());
-    }
-    let pixel_count = usize::try_from(width)
-        .ok()
-        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
-        .ok_or_else(|| "PNG dimensions are too large for inline rendering.".to_string())?;
-    let pixels = match info.color_type {
-        png::ColorType::Rgba => {
-            if data.len() < pixel_count.saturating_mul(4) {
-                return Err("PNG pixel data is truncated.".to_string());
-            }
-            data[..pixel_count * 4].to_vec()
-        }
-        png::ColorType::Rgb => {
-            if data.len() < pixel_count.saturating_mul(3) {
-                return Err("PNG pixel data is truncated.".to_string());
-            }
-            let mut rgba = Vec::with_capacity(pixel_count * 4);
-            for pixel in data[..pixel_count * 3].as_chunks::<3>().0 {
-                rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], u8::MAX]);
-            }
-            rgba
-        }
-        png::ColorType::Grayscale => {
-            if data.len() < pixel_count {
-                return Err("PNG pixel data is truncated.".to_string());
-            }
-            let mut rgba = Vec::with_capacity(pixel_count * 4);
-            for &value in &data[..pixel_count] {
-                rgba.extend_from_slice(&[value, value, value, u8::MAX]);
-            }
-            rgba
-        }
-        png::ColorType::GrayscaleAlpha => {
-            if data.len() < pixel_count.saturating_mul(2) {
-                return Err("PNG pixel data is truncated.".to_string());
-            }
-            let mut rgba = Vec::with_capacity(pixel_count * 4);
-            for pixel in data[..pixel_count * 2].as_chunks::<2>().0 {
-                rgba.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]);
-            }
-            rgba
-        }
-        png::ColorType::Indexed => {
-            return Err("Indexed PNG output was not expanded.".to_string());
-        }
-    };
-    Ok(RgbaImage {
-        width,
-        height,
-        pixels,
-    })
-}
-
-fn resize_bilinear(source: &RgbaImage, target_width: u32, target_height: u32) -> RgbaImage {
+fn resize_bilinear(source: &DecodedImage, target_width: u32, target_height: u32) -> DecodedImage {
     if source.width == target_width && source.height == target_height {
         return source.clone();
     }
@@ -179,7 +93,7 @@ fn resize_bilinear(source: &RgbaImage, target_width: u32, target_height: u32) ->
             }
         }
     }
-    RgbaImage {
+    DecodedImage {
         width: target_width,
         height: target_height,
         pixels,
@@ -190,7 +104,7 @@ fn channel_bucket(value: u8) -> usize {
     usize::from(value) * CHANNEL_LEVELS / 256
 }
 
-fn quantize(image: &RgbaImage) -> QuantizedImage {
+fn quantize(image: &DecodedImage) -> QuantizedImage {
     let mut sums = [[0u64; 4]; PALETTE_BUCKETS];
     let pixel_count = image.pixels.len() / 4;
     let mut indices = Vec::with_capacity(pixel_count);
@@ -340,7 +254,7 @@ mod tests {
     #[test]
     fn encodes_png_as_rle_sixel_sequence() {
         let png = encode_png(1, 1, &[255, 0, 0, 255]);
-        let sixel = encode_png_to_sixel(&png, 2, 1).expect("sixel");
+        let sixel = encode_image_to_sixel(&png, 2, 1).expect("sixel");
         assert!(sixel.starts_with("\x1bP0;1;0q\"1;1;16;16"));
         assert!(sixel.contains("#0;2;100;0;0"));
         assert!(sixel.contains("!16~$"), "{sixel:?}");
@@ -353,7 +267,7 @@ mod tests {
             255, 0, 0, 255, 0, 255, 0, 0, // opaque red, transparent green
         ];
         let png = encode_png(2, 1, &pixels);
-        let sixel = encode_png_to_sixel(&png, 1, 1).expect("sixel");
+        let sixel = encode_image_to_sixel(&png, 1, 1).expect("sixel");
         assert!(sixel.contains("#0;2;100;0;0"));
         assert!(!sixel.contains(";2;0;100;0"));
         assert!(sixel.contains('?'));
@@ -367,7 +281,7 @@ mod tests {
             }
         }
         let png = encode_png(16, 1, &two_colors);
-        let sixel = encode_png_to_sixel(&png, 2, 1).expect("sixel");
+        let sixel = encode_image_to_sixel(&png, 2, 1).expect("sixel");
         assert!(sixel.contains(";2;100;0;0"), "{sixel:?}");
         assert!(sixel.contains(";2;0;0;100"), "{sixel:?}");
         assert!(sixel.contains("#1"), "{sixel:?}");
@@ -375,8 +289,8 @@ mod tests {
 
     #[test]
     fn rejects_invalid_png_and_zero_dimensions() {
-        assert!(encode_png_to_sixel(b"not png", 1, 1).is_err());
+        assert!(encode_image_to_sixel(b"not png", 1, 1).is_err());
         let png = encode_png(1, 1, &[0, 0, 0, 255]);
-        assert!(encode_png_to_sixel(&png, 0, 1).is_err());
+        assert!(encode_image_to_sixel(&png, 0, 1).is_err());
     }
 }

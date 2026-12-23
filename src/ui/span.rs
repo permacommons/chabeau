@@ -44,7 +44,7 @@
 
 use std::sync::Arc;
 
-use crate::core::image::{ImageAttachment, PngInfo};
+use crate::core::image::{ImageAttachment, ImageInfo};
 
 /// Semantic classification for rendered spans. Enables downstream
 /// consumers (scroll, selection, accessibility) to make decisions
@@ -139,7 +139,7 @@ impl SpanKind {
 pub struct ImageMeta {
     placement_id: u32,
     attachment: Arc<ImageAttachment>,
-    info: PngInfo,
+    info: ImageInfo,
     cols: u16,
     rows: u16,
 }
@@ -148,7 +148,7 @@ impl ImageMeta {
     pub fn new(
         placement_id: u32,
         attachment: ImageAttachment,
-        info: PngInfo,
+        info: ImageInfo,
         cols: u16,
         rows: u16,
     ) -> Self {

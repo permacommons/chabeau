@@ -3,7 +3,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::core::image::{inspect_png, ImageAttachment, ImageError, PngInfo};
+use crate::core::image::{inspect_image, ImageAttachment, ImageError, ImageInfo};
 use crate::ui::span::{ImageMeta, SpanKind};
 use crate::utils::scroll::ScrollCalculator;
 
@@ -110,10 +110,10 @@ where
 
 /// Build rendered lines and metadata for one image attachment.
 ///
-/// When inline graphics are available and the image is a valid PNG, a caption
-/// line is followed by blank placeholder rows carrying [`ImageMeta`] for the
-/// graphics backend. Unsupported formats and terminals receive a descriptive
-/// text fallback instead of blank space.
+/// When inline graphics are available and the image is a supported raster
+/// format, a caption line is followed by blank placeholder rows carrying
+/// [`ImageMeta`] for the graphics backend. Unsupported formats and terminals
+/// receive a descriptive text fallback instead of blank space.
 pub fn render_image_block(
     attachment: &ImageAttachment,
     alt: Option<&str>,
@@ -123,7 +123,7 @@ pub fn render_image_block(
     text_style: Style,
     placement_id: u32,
 ) -> (Vec<Line<'static>>, Vec<Vec<SpanKind>>) {
-    let inspection = inspect_png(attachment);
+    let inspection = inspect_image(attachment);
     let caption = describe_inspected_image(attachment, alt, &inspection);
     let (caption_lines, caption_meta) =
         caption_lines(&caption, text_style, available_width, collect_metadata);
@@ -154,14 +154,14 @@ pub fn render_image_block(
 /// Build the descriptive text shown as an image caption or as fallback when
 /// inline graphics cannot display the image.
 pub fn describe_image_attachment(attachment: &ImageAttachment, alt: Option<&str>) -> String {
-    let inspection = inspect_png(attachment);
+    let inspection = inspect_image(attachment);
     describe_inspected_image(attachment, alt, &inspection)
 }
 
 fn describe_inspected_image(
     attachment: &ImageAttachment,
     alt: Option<&str>,
-    inspection: &Result<PngInfo, ImageError>,
+    inspection: &Result<ImageInfo, ImageError>,
 ) -> String {
     let alt = alt
         .map(str::trim)
@@ -175,12 +175,17 @@ fn describe_inspected_image(
         });
     let subject = alt.map(|alt| format!(": {alt}")).unwrap_or_default();
     match inspection {
-        Ok(info) => format!("[Image{subject} (PNG, {}x{})]", info.width, info.height),
+        Ok(info) => format!(
+            "[Image{subject} ({}, {}x{})]",
+            info.format.label(),
+            info.width,
+            info.height
+        ),
         Err(ImageError::UnsupportedFormat(mime)) => {
             format!("[Image{subject} ({mime}; inline preview unavailable)]")
         }
         Err(ImageError::TooLarge) => format!("[Image{subject} (image too large)]"),
-        Err(ImageError::InvalidBase64 | ImageError::InvalidPng) => {
+        Err(ImageError::InvalidBase64 | ImageError::InvalidImage) => {
             format!("[Image{subject} (invalid image data)]")
         }
     }
@@ -208,7 +213,7 @@ fn caption_lines(
     }
 }
 
-fn display_cell_size(info: PngInfo, available_width: usize) -> (u16, u16) {
+fn display_cell_size(info: ImageInfo, available_width: usize) -> (u16, u16) {
     let available_width = available_width.max(1);
     let natural_cols = info.width.div_ceil(APPROX_CELL_WIDTH_PX).max(1) as usize;
     let mut cols = natural_cols.min(available_width);
@@ -338,6 +343,33 @@ mod tests {
     }
 
     #[test]
+    fn inline_jpeg_and_webp_render_placeholder_rows() {
+        use crate::utils::test_utils::{test_jpeg_attachment, test_webp_attachment};
+        for (attachment, label) in [
+            (test_jpeg_attachment(), "JPEG"),
+            (test_webp_attachment(), "WebP"),
+        ] {
+            let (lines, metadata) = render_image_block(
+                &attachment,
+                Some("chart"),
+                80,
+                true,
+                true,
+                Style::default(),
+                9,
+            );
+            assert_eq!(lines.len(), 2);
+            assert_eq!(
+                lines[0].to_string(),
+                format!("[Image: chart ({label}, 4x2)]")
+            );
+            let meta = metadata[1][0].image_meta().expect("image metadata");
+            assert_eq!(meta.placement_id(), 9);
+            assert_eq!(meta.pixel_dimensions(), (4, 2));
+        }
+    }
+
+    #[test]
     fn unsupported_terminal_uses_text_fallback_only() {
         let attachment = png_attachment(64, 32);
         let (lines, metadata) = render_image_block(
@@ -355,11 +387,11 @@ mod tests {
     }
 
     #[test]
-    fn non_png_image_has_descriptive_fallback() {
-        let attachment = ImageAttachment::new("image/jpeg", "AAAA");
+    fn unsupported_image_has_descriptive_fallback() {
+        let attachment = ImageAttachment::new("image/gif", "AAAA");
         let (lines, _) = render_image_block(&attachment, None, 80, true, true, Style::default(), 1);
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].to_string().contains("image/jpeg"));
+        assert!(lines[0].to_string().contains("image/gif"));
     }
 
     #[test]
@@ -392,8 +424,8 @@ mod tests {
         assert!(
             describe_image_attachment(&malformed, Some("broken")).contains("invalid image data")
         );
-        let jpeg = ImageAttachment::new("image/jpeg", "AAAA");
-        assert!(describe_image_attachment(&jpeg, None).contains("image/jpeg"));
+        let gif = ImageAttachment::new("image/gif", "AAAA");
+        assert!(describe_image_attachment(&gif, None).contains("image/gif"));
     }
 
     #[test]

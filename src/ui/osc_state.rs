@@ -253,7 +253,7 @@ mod tests {
 
     fn image_meta(placement_id: u32, cols: u16, rows: u16) -> ImageMeta {
         let attachment = crate::utils::test_utils::test_png_attachment(64, 32);
-        let info = crate::core::image::inspect_png(&attachment).expect("png");
+        let info = crate::core::image::inspect_image(&attachment).expect("png");
         ImageMeta::new(placement_id, attachment, info, cols, rows)
     }
 
@@ -279,7 +279,7 @@ mod tests {
         assert_eq!((image.cols, image.rows), (8, 2));
         assert_eq!(
             image.content_hash,
-            crate::core::image::inspect_png(&image.attachment)
+            crate::core::image::inspect_image(&image.attachment)
                 .unwrap()
                 .content_hash
         );

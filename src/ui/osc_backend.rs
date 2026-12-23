@@ -902,6 +902,81 @@ mod tests {
     }
 
     #[test]
+    fn kitty_converts_jpeg_to_png_before_upload() {
+        use base64::Engine as _;
+
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        let storage = Rc::new(RefCell::new(Vec::new()));
+        let writer = RecordingWriter(storage.clone());
+        let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
+        let attachment = Arc::new(crate::utils::test_utils::test_jpeg_attachment());
+        let hash = crate::core::image::inspect_image(&attachment)
+            .expect("image info")
+            .content_hash;
+        set_render_state(OscRenderState {
+            spans: Vec::new(),
+            images: vec![OscImage {
+                placement_id: 1,
+                content_hash: hash,
+                attachment,
+                x: 0,
+                y: 0,
+                cols: 1,
+                rows: 1,
+            }],
+        });
+        backend
+            .draw(std::iter::empty::<(u16, u16, &Cell)>())
+            .unwrap();
+        let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        let apcs = apc_sequences(&output);
+        let encoded: String = apcs
+            .iter()
+            .filter(|(_, payload)| !payload.is_empty())
+            .map(|(_, payload)| payload.as_str())
+            .collect();
+        let uploaded = base64::prelude::BASE64_STANDARD
+            .decode(encoded)
+            .expect("uploaded png base64");
+        assert!(uploaded.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        set_render_state(OscRenderState::default());
+    }
+
+    #[test]
+    fn sixel_renders_jpeg_and_webp_attachments() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        let storage = Rc::new(RefCell::new(Vec::new()));
+        let writer = RecordingWriter(storage.clone());
+        let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Sixel));
+        for (hash, attachment) in [
+            (51, crate::utils::test_utils::test_jpeg_attachment()),
+            (52, crate::utils::test_utils::test_webp_attachment()),
+        ] {
+            set_render_state(OscRenderState {
+                spans: Vec::new(),
+                images: vec![OscImage {
+                    placement_id: 1,
+                    content_hash: hash,
+                    attachment: Arc::new(attachment),
+                    x: 0,
+                    y: 0,
+                    cols: 1,
+                    rows: 1,
+                }],
+            });
+            storage.borrow_mut().clear();
+            backend
+                .draw(std::iter::empty::<(u16, u16, &Cell)>())
+                .unwrap();
+            let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
+            assert!(output.contains("\x1bP0;1;0q"), "{output:?}");
+        }
+
+        set_render_state(OscRenderState::default());
+    }
+
+    #[test]
     fn sixel_reemits_when_covering_cells_are_redrawn() {
         let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));

@@ -10,10 +10,12 @@ use std::io::{self, Write};
 use base64::Engine as _;
 use ratatui::crossterm::{cursor::MoveTo, queue, style::Print};
 
-use crate::core::image::decode_image_bytes;
+use crate::core::image::{
+    decode_image_bytes, decode_rgba_from_bytes, detect_image_format, encode_png_rgba, ImageFormat,
+};
 use crate::ui::image::ImageProtocol;
 use crate::ui::osc_state::OscImage;
-use crate::ui::sixel::encode_png_to_sixel;
+use crate::ui::sixel::encode_image_to_sixel;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlacementRect {
@@ -259,8 +261,21 @@ fn apply_kitty<W: Write>(
             let Ok(bytes) = decode_image_bytes(&image.attachment) else {
                 continue;
             };
+            let upload_bytes = match detect_image_format(&bytes) {
+                Some(ImageFormat::Png) => bytes,
+                Some(_) => {
+                    let Ok(decoded) = decode_rgba_from_bytes(&bytes) else {
+                        continue;
+                    };
+                    let Ok(png) = encode_png_rgba(&decoded) else {
+                        continue;
+                    };
+                    png
+                }
+                None => continue,
+            };
             let image_id = allocate_image_id(state);
-            let encoded = base64::prelude::BASE64_STANDARD.encode(bytes);
+            let encoded = base64::prelude::BASE64_STANDARD.encode(upload_bytes);
             queue_image_upload(writer, image_id, &encoded)?;
             state.image_ids.insert(hash, image_id);
             state.uploaded_hashes.insert(hash);
@@ -318,7 +333,7 @@ fn apply_sixel<W: Write>(
                 state.placements.remove(&key);
                 continue;
             };
-            let Ok(sequence) = encode_png_to_sixel(&bytes, image.cols, image.rows) else {
+            let Ok(sequence) = encode_image_to_sixel(&bytes, image.cols, image.rows) else {
                 state.placements.remove(&key);
                 continue;
             };

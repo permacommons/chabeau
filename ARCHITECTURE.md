@@ -323,9 +323,10 @@ intentionally deferred.
 Image attachments live on `Message.images` as
 `core::image::ImageAttachment` values (`mime_type`, base64 `data`, optional
 `alt`). `src/core/image.rs` owns payload size/dimension limits, whitespace-
-tolerant base64 decoding, PNG IHDR/CRC inspection without the `image` crate,
-content hashing, Markdown data-URI parsing, and extraction of image blocks from
-serialized MCP tool/resource payloads.
+tolerant base64 decoding, header-only inspection for PNG (including IHDR CRC),
+JPEG, and WebP, RGBA decoding via `png`, `zune-jpeg`, and `image-webp`, PNG
+encoding for Kitty uploads, content hashing, Markdown data-URI parsing, and
+extraction of image blocks from serialized MCP tool/resource payloads.
 
 Images enter the transcript from three paths:
 
@@ -365,10 +366,11 @@ environment hints are present; otherwise Sixel is selected for terminals with
 Sixel hints such as foot, mlterm, Contour, or `TERM` containing `sixel`.
 tmux/screen are disabled unless overridden through
 `CHABEAU_IMAGE_PROTOCOL=kitty|sixel|off`. The layout engine carries the inline
-flag into markdown and attachment rendering. Supported PNGs reserve capped
-blank placeholder rows tagged with `SpanKind::Image(ImageMeta)` and globally
-unique placement IDs across messages and cache splices; other formats or
-disabled graphics render descriptive captions only.
+flag into markdown and attachment rendering. Supported PNG, JPEG, and WebP
+images reserve capped blank placeholder rows tagged with
+`SpanKind::Image(ImageMeta)` and globally unique placement IDs across messages
+and cache splices; other formats (such as GIF or SVG) or disabled graphics
+render descriptive captions only.
 
 `ui::osc_state::compute_render_state` groups visible placeholder rows into
 `OscImage` placements and skips clipped or partially visible groups.
@@ -376,22 +378,25 @@ disabled graphics render descriptive captions only.
 `ui::image_graphics::ImageGraphics`, keyed by the selected `ImageProtocol`:
 
 - Kitty uploads each distinct image once with APC `a=t,f=100` chunks (at most
-  4096 base64 bytes, continuation chunks carrying only `m`/`q`), places images
-  at their cell origin with `a=p` and `C=1`, deletes stale placements, and frees
-  image data on `clear`, terminal restore, and the RAII guard fallback.
-- Sixel decodes PNG bytes with `png`, scales to the placeholder cell rectangle
-  using approximate 8x16 cell pixels, quantizes to a per-image 6x6x6 palette,
-  and emits a transparent-background DCS sequence cached by content hash and
-  cell dimensions. Because Sixel has no placement registry, stale rectangles are
-  cleared by repainting cells, covering cells are redrawn after they change, and
-  placements are re-emitted when moved or re-created. `clear`, `clear_region`,
-  and cleanup erase active Sixel rectangles.
+  4096 base64 bytes, continuation chunks carrying only `m`/`q`). PNG bytes are
+  uploaded directly; JPEG and WebP attachments are decoded to RGBA and
+  re-encoded as PNG first. Images are placed at their cell origin with `a=p`
+  and `C=1`, stale placements are deleted, and image data is freed on `clear`,
+  terminal restore, and the RAII guard fallback.
+- Sixel decodes supported PNG/JPEG/WebP attachments to RGBA via `core::image`,
+  scales to the placeholder cell rectangle using approximate 8x16 cell pixels,
+  quantizes to a per-image 6x6x6 palette, and emits a transparent-background DCS
+  sequence cached by content hash and cell dimensions. Because Sixel has no
+  placement registry, stale rectangles are cleared by repainting cells,
+  covering cells are redrawn after they change, and placements are re-emitted
+  when moved or re-created. `clear`, `clear_region`, and cleanup erase active
+  Sixel rectangles.
 
 Scroll calculations use the same inline-image flag so wrap heights stay
 consistent with the renderer.
 
-`ui::sixel` owns PNG decoding, bilinear scaling, quantization, and Sixel
-encoding; performance-sensitive encoding is covered by a Criterion bench.
+`ui::sixel` owns bilinear scaling, quantization, and Sixel encoding of decoded
+RGBA images; performance-sensitive encoding is covered by a Criterion bench.
 
 ## Configuration orchestration and test isolation
 Config reads/writes are serialized through `ConfigOrchestrator`

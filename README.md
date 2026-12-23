@@ -49,7 +49,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Full-screen terminal UI with real-time streaming responses
 - Markdown rendering in the chat area (headings, lists, quotes, tables, callouts, horizontal rules, superscript/subscript, inline/fenced code) with clickable OSC 8 hyperlinks
 - Inline image display on Kitty-compatible terminals (Kitty, Ghostty, WezTerm, Konsole) for PNG images returned by models, MCP tool results/resources, and Markdown data URIs, with descriptive text fallbacks elsewhere
-- Venice AI image models in the model picker: selecting an image model switches Chabeau into image mode, where your input describes an image to generate (PNG, description only for now)
+- OpenAI, OpenRouter, and Venice AI image models in the model picker: selecting an image model switches Chabeau into image mode, where your input describes an image to generate (description only for now)
 - Modal pickers and inspectors temporarily suspend hyperlink rendering to keep the screen clean
 - Built-in support for many common providers (OpenAI, OpenRouter, Poe, Anthropic, Venice AI, Groq, Mistral, Cerebras)
 - Support for quick custom configuration of new OpenAI-compatible providers
@@ -273,14 +273,20 @@ Each provider selects an `auth_mode` for its authentication headers and an
 Venice, Groq, Mistral, and Cerebras use `openai-chat-completions` by default.
 Anthropic uses its native `anthropic-messages` protocol.
 
-Venice AI also supports image generation via `image_protocol = "venice"`. Open
-`/model` on Venice to see both chat and image models (image models are marked
-`[image]`). Selecting an image model switches the input into image mode
-automatically; entering a description generates a PNG through
-`POST /image/generate` and displays it inline. Selecting a chat model switches
-back to normal chat. Changing `/model` or `/provider` cancels an in-flight image
-generation. The selected image-model kind is remembered when saved as a
-default or stored in a session.
+OpenAI, OpenRouter, and Venice AI support image generation through their
+`image_protocol` settings: `openai-images`, `openrouter-images`, and `venice`.
+Open `/model` to see both chat and image models (image models are marked
+`[image]`). OpenAI image models are recognized by model ID (`gpt-image*`,
+`chatgpt-image*`, `dall-e*`), OpenRouter models use their advertised output
+modalities, and Venice models use the provider's model type. Selecting an image
+model switches the input into image mode automatically; entering a description
+generates an image through the provider's Images API (`POST /images/generations`
+for OpenAI, `POST /images` for OpenRouter, or `POST /image/generate` for Venice)
+and displays it inline. Selecting a chat model switches back to normal chat.
+Changing `/model` or `/provider` cancels an in-flight image generation. The
+selected image-model kind is remembered when saved as a default or stored in a
+session. Custom providers can opt into the same protocols with
+`image_protocol` in `config.toml`.
 
 Use `chabeau provider add -a` or `chabeau provider edit <id>` to choose both
 settings interactively. Custom providers default to `openai` authentication
@@ -630,7 +636,7 @@ Chabeau uses a modular design with focused components:
   - `builtin_providers.rs` – Built-in provider configuration (loads from `builtins/models.toml`)
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
   - `image.rs` – Image attachment model, PNG inspection/validation, data-URI parsing, and MCP image extraction helpers
-  - `image_generation.rs` – Image-generation protocols, request parameters, and Venice `/image/generate` transport/response decoding
+  - `image_generation.rs` – Image-generation protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
   - `config/` – Configuration data, defaults, caching, and persistence
     - `data.rs` – Configuration data types and pure helpers
     - `defaults.rs` – Default selection helpers and `Config` implementations

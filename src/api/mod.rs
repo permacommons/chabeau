@@ -144,6 +144,25 @@ impl ModelKind {
     pub fn is_image(self) -> bool {
         matches!(self, Self::Image)
     }
+
+    pub fn from_output_modalities(modalities: &[String]) -> Self {
+        let mut has_image = false;
+        let mut has_text = false;
+        for modality in modalities {
+            match modality.trim().to_ascii_lowercase().as_str() {
+                "image" => has_image = true,
+                "text" => has_text = true,
+                _ => {}
+            }
+        }
+        if has_image {
+            Self::Image
+        } else if has_text {
+            Self::Chat
+        } else {
+            Self::Other
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -152,21 +171,37 @@ pub struct ModelSpecInfo {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ModelArchitecture {
+    #[serde(default)]
+    pub output_modalities: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
     pub created: Option<u64>,
     pub created_at: Option<String>,
     pub owned_by: Option<String>,
+    #[serde(alias = "name")]
     pub display_name: Option<String>,
     #[serde(rename = "type", default)]
     pub model_type: Option<String>,
     #[serde(default)]
     pub model_spec: Option<ModelSpecInfo>,
+    #[serde(default)]
+    pub architecture: Option<ModelArchitecture>,
+    #[serde(rename = "description", default)]
+    pub model_description: Option<String>,
 }
 
 impl ModelInfo {
     pub fn kind(&self) -> ModelKind {
+        if let Some(architecture) = &self.architecture {
+            if !architecture.output_modalities.is_empty() {
+                return ModelKind::from_output_modalities(&architecture.output_modalities);
+            }
+        }
         ModelKind::from_api_type(self.model_type.as_deref())
     }
 
@@ -176,6 +211,12 @@ impl ModelInfo {
             .and_then(|spec| spec.description.as_deref())
             .map(str::trim)
             .filter(|description| !description.is_empty())
+            .or_else(|| {
+                self.model_description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|description| !description.is_empty())
+            })
     }
 
     pub fn spec_name(&self) -> Option<&str> {

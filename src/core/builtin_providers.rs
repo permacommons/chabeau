@@ -107,14 +107,22 @@ mod tests {
     }
 
     #[test]
-    fn test_venice_provider_supports_image_generation() {
-        let venice = find_builtin_provider("venice").unwrap();
+    fn test_image_generation_protocols_are_configured_for_supported_builtins() {
+        use crate::core::image_generation::ImageGenerationProtocol;
         assert_eq!(
-            venice.image_protocol,
-            Some(crate::core::image_generation::ImageGenerationProtocol::Venice)
+            find_builtin_provider("venice").unwrap().image_protocol,
+            Some(ImageGenerationProtocol::Venice)
         );
         assert_eq!(
             find_builtin_provider("openai").unwrap().image_protocol,
+            Some(ImageGenerationProtocol::OpenAiImages)
+        );
+        assert_eq!(
+            find_builtin_provider("openrouter").unwrap().image_protocol,
+            Some(ImageGenerationProtocol::OpenRouterImages)
+        );
+        assert_eq!(
+            find_builtin_provider("anthropic").unwrap().image_protocol,
             None
         );
     }

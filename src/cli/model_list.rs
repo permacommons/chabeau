@@ -2,7 +2,7 @@
 //!
 //! This module handles listing available models from various providers.
 
-use crate::api::models::{fetch_models, sort_models};
+use crate::api::models::{fetch_models_for_provider, sort_models};
 use crate::auth::AuthManager;
 use crate::core::config::data::Config;
 use crate::core::providers::ProviderResolutionError;
@@ -45,11 +45,12 @@ pub async fn list_models(provider: Option<String>) -> Result<(), Box<dyn Error>>
     }
 
     let client = reqwest::Client::new();
-    let models_response = fetch_models(
+    let models_response = fetch_models_for_provider(
         &client,
         &provider.base_url,
         &provider.api_key,
         &provider.protocol.auth_mode,
+        provider.protocol.image_protocol,
     )
     .await?;
 

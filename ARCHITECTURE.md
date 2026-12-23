@@ -266,17 +266,25 @@ on activity (typing, animation, idle) to reduce idle CPU usage while preserving
 interactive responsiveness.
 
 ## Image model selection and image mode
-Provider models carry a [`ModelKind`] derived from the provider model list
-(`type: "text"` → chat, `type: "image"` → image; missing types default to chat;
-other media types are filtered out of the picker for now). Image-capable
-providers advertise an `image_protocol`; built-in Venice sets
-`image_protocol = "venice"` and custom providers may opt in through the same
-config field.
+Provider models carry a [`ModelKind`] derived from the provider model list:
+OpenRouter's `architecture.output_modalities` (`image` → image, `text` →
+chat, other outputs filtered out), Venice's `type` field (`type: "image"` →
+image, `type: "text"` → chat, other media types filtered out), and OpenAI's
+model IDs (since `/models` exposes no modality metadata, `gpt-image*`,
+`chatgpt-image*`, and `dall-e*` are classified as image models). Missing types
+default to chat. Image-capable providers advertise an `image_protocol`; built-in
+OpenAI, OpenRouter, and Venice set `openai-images`, `openrouter-images`, and
+`venice` respectively, and custom providers may opt in through the same config
+field.
 
-When a provider supports image generation, the model picker fetches
-`GET /models?type=all` (other providers keep the existing `GET /models`) and
-annotates image entries with `[image]` plus model descriptions from
-`model_spec`. The picker stores each model's kind alongside its items.
+The model picker fetches provider-appropriate metadata:
+`GET /models?output_modalities=text,image` for OpenRouter,
+`GET /models?type=all` for Venice, and `GET /models` for OpenAI and other
+providers. OpenAI image IDs are classified after parsing; OpenRouter model
+names, descriptions, and output modalities are read from its model response.
+Image entries are annotated with `[image]` plus model descriptions from
+`model_spec` or the provider's description field. The picker stores each
+model's kind alongside its items.
 Selecting an image model sets `SessionContext.model_kind = Image` and switches
 the input surface into image mode automatically; selecting a chat model switches
 back. Model kind is saved in `Config.default_model_kinds` for default models and
@@ -288,13 +296,19 @@ kind.
 In image mode, the input title changes to “Describe an image to generate” (and
 “Generating image” while busy), the main title marks the model with `Image`, and
 ordinary non-command input is routed to `image_generation::submit_description`
-instead of chat streaming. The description is sent as-is in a
-`POST {base_url}/image/generate` body containing only `model`, `prompt`, and
-`format: "png"`; no chat history, character, persona, preset, or MCP context is
-injected. The request runs as a cancellable async executor returning either
-`ImageGenerationCompleted` (images appended through the normal image attachment
-and transcript finalization paths) or `ImageGenerationFailed`/cancellation
-cleanup. Generated images therefore reuse inline rendering, logging/dump
+instead of chat streaming. The description is sent as-is through the
+provider's image protocol; no chat history, character, persona, preset, or MCP
+context is injected. Venice posts `{model, prompt, format: "png"}` to
+`POST {base_url}/image/generate` and reads `images[]`; OpenAI posts
+`{model, prompt, output_format: "png"}` to `POST {base_url}/images/generations`
+(DALL-E models request `response_format: "b64_json"` instead); OpenRouter posts
+`{model, prompt, response_format: "b64_json"}` to `POST {base_url}/images`.
+OpenAI-compatible image responses decode `data[].b64_json` with optional
+`media_type`/`output_format` MIME hints; URL-only responses are rejected with a
+clear error instead of fetching remote media. The request runs as a cancellable
+async executor returning either `ImageGenerationCompleted` (images appended
+through the normal image attachment and transcript finalization paths) or
+`ImageGenerationFailed`/cancellation cleanup. Generated images therefore reuse inline rendering, logging/dump
 `[Image]` placeholders, and session persistence as image files in the session
 bundle. In image mode, Ctrl+R retry
 reuses the last user description with the current image model through

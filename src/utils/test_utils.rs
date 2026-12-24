@@ -237,6 +237,17 @@ impl Default for TestEnvVarGuard {
     }
 }
 
+/// Moves a file's modification time forward so mtime-based caches see a change.
+#[cfg(test)]
+pub fn bump_modified_time(path: &Path) {
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(later))
+        .expect("failed to set modification time");
+}
+
 #[cfg(test)]
 pub fn create_test_app() -> App {
     let mut app = App::new_test_app(Theme::dark_default(), true, true);

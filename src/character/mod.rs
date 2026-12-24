@@ -6,7 +6,7 @@ pub mod png_text;
 pub mod service;
 
 #[cfg(test)]
-mod test_helpers;
+pub(crate) mod test_helpers;
 #[cfg(test)]
 mod tests_integration;
 

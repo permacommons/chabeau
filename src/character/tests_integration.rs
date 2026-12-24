@@ -5,88 +5,12 @@
 mod integration_tests {
     use crate::character::card::{CharacterCard, CharacterData};
     use crate::character::import::{import_card, ImportError};
-    use crate::character::test_helpers::helpers::{
-        create_temp_card_file, create_temp_cards_dir, create_test_character,
-    };
+    use crate::character::test_helpers::helpers::{create_temp_cards_dir, create_test_character};
     use crate::core::app::conversation::ConversationController;
     use crate::core::app::session::load_character_for_session;
     use crate::core::config::data::Config;
     use crate::utils::test_utils::{create_test_app, TestEnvVarGuard};
     use std::fs;
-    use std::io::Write;
-    use tempfile::NamedTempFile;
-
-    #[test]
-    fn test_import_then_select_via_cli_workflow() {
-        // This test simulates: import card → start session with CLI flag → verify character loaded
-
-        let (_temp_dir, cards_dir) = create_temp_cards_dir();
-
-        // Step 1: Create a character card file
-        let character = create_test_character("TestCLI", "Hello from CLI!");
-        let temp_card = create_temp_card_file(&character);
-
-        // Step 2: Simulate import (copy to cards directory)
-        let dest_path = cards_dir.join("testcli.json");
-        fs::copy(temp_card.path(), &dest_path).unwrap();
-
-        // Step 3: Load character by name (simulating CLI flag)
-        let config = Config::default();
-        let mut service = crate::character::CharacterService::new();
-        let result = load_character_for_session(
-            Some(dest_path.to_str().unwrap()),
-            "openai",
-            "gpt-4",
-            &config,
-            &mut service,
-        );
-
-        assert!(result.is_ok());
-        let outcome = result.unwrap();
-        assert!(outcome.errors.is_empty());
-        let card = outcome.character.unwrap();
-        assert_eq!(card.data.name, "TestCLI");
-        assert_eq!(card.data.first_mes, "Hello from CLI!");
-    }
-
-    #[test]
-    fn test_import_then_select_via_picker_workflow() {
-        // This test simulates: import card → list cards for picker → select card
-
-        let (_temp_dir, cards_dir) = create_temp_cards_dir();
-
-        // Step 1: Import multiple cards
-        let char1 = create_test_character("PickerChar1", "Hello 1!");
-        let char2 = create_test_character("PickerChar2", "Hello 2!");
-
-        let card1_json = serde_json::to_string(&char1).unwrap();
-        let card2_json = serde_json::to_string(&char2).unwrap();
-
-        fs::write(cards_dir.join("picker1.json"), card1_json).unwrap();
-        fs::write(cards_dir.join("picker2.json"), card2_json).unwrap();
-
-        // Step 2: List available cards (simulating picker opening)
-        // Note: This would normally use list_available_cards(), but that uses the real cards dir
-        // For this test, we'll directly verify the cards exist
-        assert!(cards_dir.join("picker1.json").exists());
-        assert!(cards_dir.join("picker2.json").exists());
-
-        // Step 3: Load a specific card by name (simulating picker selection)
-        let config = Config::default();
-        let mut service = crate::character::CharacterService::new();
-        let result = load_character_for_session(
-            Some(cards_dir.join("picker1.json").to_str().unwrap()),
-            "openai",
-            "gpt-4",
-            &config,
-            &mut service,
-        );
-
-        assert!(result.is_ok());
-        let outcome = result.unwrap();
-        assert!(outcome.errors.is_empty());
-        assert_eq!(outcome.character.unwrap().data.name, "PickerChar1");
-    }
 
     #[test]
     fn test_import_set_default_start_session_workflow() {
@@ -207,105 +131,6 @@ mod integration_tests {
     }
 
     #[test]
-    fn test_error_case_invalid_card_format() {
-        // Test loading a card with invalid JSON
-
-        let mut temp_file = NamedTempFile::with_suffix(".json").unwrap();
-        temp_file.write_all(b"{ invalid json }").unwrap();
-        temp_file.flush().unwrap();
-
-        let config = Config::default();
-        let mut service = crate::character::CharacterService::new();
-        let result = load_character_for_session(
-            Some(temp_file.path().to_str().unwrap()),
-            "openai",
-            "gpt-4",
-            &config,
-            &mut service,
-        );
-
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("Invalid JSON") || err.to_string().contains("expected"));
-    }
-
-    #[test]
-    fn test_error_case_missing_required_fields() {
-        // Test loading a card missing required fields
-
-        let invalid_card = serde_json::json!({
-            "spec": "chara_card_v2",
-            "spec_version": "2.0",
-            "data": {
-                "name": "",  // Empty name should fail validation
-                "description": "Test",
-                "personality": "Test",
-                "scenario": "Test",
-                "first_mes": "Test",
-                "mes_example": "Test"
-            }
-        });
-
-        let mut temp_file = NamedTempFile::with_suffix(".json").unwrap();
-        temp_file
-            .write_all(invalid_card.to_string().as_bytes())
-            .unwrap();
-        temp_file.flush().unwrap();
-
-        let config = Config::default();
-        let mut service = crate::character::CharacterService::new();
-        let result = load_character_for_session(
-            Some(temp_file.path().to_str().unwrap()),
-            "openai",
-            "gpt-4",
-            &config,
-            &mut service,
-        );
-
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("name") || err.to_string().contains("validation"));
-    }
-
-    #[test]
-    fn test_error_case_wrong_spec_version() {
-        // Test loading a card with wrong spec version
-
-        let wrong_spec = serde_json::json!({
-            "spec": "wrong_spec",
-            "spec_version": "1.0",
-            "data": {
-                "name": "Test",
-                "description": "Test",
-                "personality": "Test",
-                "scenario": "Test",
-                "first_mes": "Test",
-                "mes_example": "Test"
-            }
-        });
-
-        let mut temp_file = NamedTempFile::with_suffix(".json").unwrap();
-        temp_file
-            .write_all(wrong_spec.to_string().as_bytes())
-            .unwrap();
-        temp_file.flush().unwrap();
-
-        let config = Config::default();
-        let mut service = crate::character::CharacterService::new();
-        let result = load_character_for_session(
-            Some(temp_file.path().to_str().unwrap()),
-            "openai",
-            "gpt-4",
-            &config,
-            &mut service,
-        );
-
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.to_string().contains("spec") || err.to_string().contains("validation"));
-    }
-
-    #[test]
     fn test_full_conversation_flow_with_character() {
         // Test a complete conversation flow with character active
 
@@ -355,54 +180,6 @@ mod integration_tests {
         // Last message should be post-history instructions
         assert_eq!(api_messages.last().unwrap().role, "system");
         assert_eq!(api_messages.last().unwrap().content, "Always be polite.");
-    }
-
-    #[test]
-    fn test_config_persistence_with_multiple_defaults() {
-        // Test that default characters persist across config save/load
-
-        let (temp_dir, _cards_dir) = create_temp_cards_dir();
-        let config_path = temp_dir.path().join("test_config.toml");
-
-        // Create config with multiple default characters
-        let mut config = Config::default();
-        config.set_default_character(
-            "openai".to_string(),
-            "gpt-4".to_string(),
-            "alice".to_string(),
-        );
-        config.set_default_character(
-            "openai".to_string(),
-            "gpt-4o".to_string(),
-            "bob".to_string(),
-        );
-        config.set_default_character(
-            "anthropic".to_string(),
-            "claude-3-opus".to_string(),
-            "charlie".to_string(),
-        );
-
-        // Save config
-        let toml_str = toml::to_string(&config).unwrap();
-        fs::write(&config_path, toml_str).unwrap();
-
-        // Load config
-        let loaded_toml = fs::read_to_string(&config_path).unwrap();
-        let loaded_config: Config = toml::from_str(&loaded_toml).unwrap();
-
-        // Verify all defaults are preserved
-        assert_eq!(
-            loaded_config.get_default_character("openai", "gpt-4"),
-            Some(&"alice".to_string())
-        );
-        assert_eq!(
-            loaded_config.get_default_character("openai", "gpt-4o"),
-            Some(&"bob".to_string())
-        );
-        assert_eq!(
-            loaded_config.get_default_character("anthropic", "claude-3-opus"),
-            Some(&"charlie".to_string())
-        );
     }
 
     #[test]

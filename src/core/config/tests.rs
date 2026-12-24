@@ -6,10 +6,10 @@ use super::data::{
 use super::orchestrator::ConfigOrchestrator;
 use crate::api::ModelKind;
 use crate::core::persona::PersonaManager;
+use crate::utils::test_utils::bump_modified_time;
 use crate::utils::test_utils::TestEnvVarGuard;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
 use tempfile::TempDir;
 
 #[test]
@@ -31,8 +31,6 @@ fn config_orchestrator_detects_external_updates() {
     let cached = orchestrator.load_with_cache().expect("cached load failed");
     assert_eq!(cached.default_provider.as_deref(), Some("first"));
 
-    std::thread::sleep(Duration::from_millis(1100));
-
     let external = Config {
         default_provider: Some("second".to_string()),
         ..Default::default()
@@ -40,6 +38,7 @@ fn config_orchestrator_detects_external_updates() {
     external
         .save_to_path(&config_path)
         .expect("external save failed");
+    bump_modified_time(&config_path);
 
     let reloaded = orchestrator.load_with_cache().expect("reload failed");
     assert_eq!(reloaded.default_provider.as_deref(), Some("second"));

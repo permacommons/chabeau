@@ -2,7 +2,7 @@
 
 ![Chabeau rendering a complex table](chabeau.png)
 
-Chabeau is a full-screen terminal chat interface that connects to various AI APIs for real-time conversations. Chabeau brings the convenience of modern chat UIs to the terminal with a focus on speed, ergonomics, and sensible defaults. It is not a coding agent, but preliminary support for the Model Context Protocol is in development. This makes it possible to connect Chabeau with various local and remote services as well.
+Chabeau is a full-screen terminal chat interface that connects to various AI APIs for real-time conversations. Chabeau brings the convenience of modern chat UIs to the terminal with a focus on speed, ergonomics, and sensible defaults. It is not primarily a coding agent, though with its built-in toolbox (local files, shell commands, web access) it can function as one. Preliminary support for the Model Context Protocol is in development, making it possible to connect Chabeau with various local and remote services as well.
 
 ![Our friendly mascot](chabeau-mascot-small.png)
 

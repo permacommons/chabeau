@@ -167,6 +167,13 @@ are inspected for `isError` and images, while `Text` output from built-in tools 
 never interpreted. A disabled tool or
 invalid arguments produce tool-error results before any permission prompt.
 
+`prepare_tool_flow` passes each model-issued call to `resolve_tool_call`, which
+picks a resolver by origin (built-in, MCP resource list/read, instant recall, or
+MCP tool) and returns either a queued request or a `PendingToolError`. Built-in
+availability rules live in `builtin_tools::check_available`; they are applied
+there and again at execution time by `check_builtin_tool_gate`, because settings
+can change while a permission prompt is open.
+
 ## MCP slash commands and prompt invocation
 Slash command routing is defined in `src/commands/mod.rs` with MCP handlers
 under `src/commands/handlers/mcp.rs` and prompt parsing in

@@ -393,6 +393,44 @@ pub fn enabled_specs(enabled: &[String]) -> Vec<&'static BuiltinToolSpec> {
         .collect()
 }
 
+/// Reason a known built-in tool cannot run under the current settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinToolUnavailable {
+    SessionDisabled,
+    NotEnabled(&'static str),
+    InteractiveDisabled,
+}
+
+impl std::fmt::Display for BuiltinToolUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SessionDisabled => f.write_str("Built-in tools are disabled for this session."),
+            Self::NotEnabled(id) => write!(
+                f,
+                "Built-in tool is disabled: {id} (enable it with /tools)."
+            ),
+            Self::InteractiveDisabled => f.write_str(
+                "Interactive commands are disabled (enable them in /tools under Permission scopes).",
+            ),
+        }
+    }
+}
+
+/// Check whether session and config settings allow a built-in tool to run.
+pub fn check_available(
+    spec: &BuiltinToolSpec,
+    config: &Config,
+    tools_disabled: bool,
+) -> Result<(), BuiltinToolUnavailable> {
+    if tools_disabled {
+        Err(BuiltinToolUnavailable::SessionDisabled)
+    } else if !is_id_enabled(&config.builtin_tools.enabled, spec.id) {
+        Err(BuiltinToolUnavailable::NotEnabled(spec.id))
+    } else {
+        Ok(())
+    }
+}
+
 fn remove_schema_properties(schema: &mut Value, names: &[&str]) {
     if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         for name in names {

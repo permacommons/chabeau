@@ -41,7 +41,9 @@ use ratatui::prelude::Size;
 use tokio::sync::mpsc;
 
 use super::event_reader::{spawn_event_reader, EventReaderController, UiEvent};
-use super::executors::builtin_tools::spawn_builtin_tool_call;
+use super::executors::builtin_tools::{
+    check_builtin_tool_gate, spawn_builtin_tool_call, BuiltinToolGate,
+};
 use super::executors::image_generation::spawn_image_generation;
 use super::executors::mcp_init::spawn_mcp_initializer;
 use super::executors::mcp_tools::{
@@ -619,12 +621,6 @@ async fn drain_action_queue(
     true
 }
 
-enum InteractiveToolGate {
-    Stale,
-    Unavailable(String),
-    Ready,
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn run_interactive_builtin_tool(
     app: &AppHandle,
@@ -637,30 +633,7 @@ async fn run_interactive_builtin_tool(
     spec: crate::utils::interactive_command::InteractiveCommandRequest,
 ) {
     let gate = app
-        .read(|app| {
-            if !app.is_current_stream(stream_id) || app.session.has_stale_stream_origin() {
-                InteractiveToolGate::Stale
-            } else if app.session.tools_disabled {
-                InteractiveToolGate::Unavailable(
-                    "Built-in tools are disabled for this session.".to_string(),
-                )
-            } else if !crate::core::builtin_tools::is_id_enabled(
-                &app.config.builtin_tools.enabled,
-                "execute_command",
-            ) {
-                InteractiveToolGate::Unavailable(
-                    "Built-in tool is disabled: execute_command (enable it with /tools)."
-                        .to_string(),
-                )
-            } else if !app.config.builtin_tools.allow_interactive_commands {
-                InteractiveToolGate::Unavailable(
-                    "Interactive commands are disabled (enable them in /tools under Permission scopes)."
-                        .to_string(),
-                )
-            } else {
-                InteractiveToolGate::Ready
-            }
-        })
+        .read(|app| check_builtin_tool_gate(app, &request, stream_id))
         .await;
 
     let ctx = {
@@ -671,8 +644,8 @@ async fn run_interactive_builtin_tool(
         }
     };
     match gate {
-        InteractiveToolGate::Stale => return,
-        InteractiveToolGate::Unavailable(message) => {
+        BuiltinToolGate::Stale => return,
+        BuiltinToolGate::Unavailable(message) => {
             dispatcher.dispatch_streaming_many(
                 [StreamingAction::ToolCallCompleted {
                     stream_id,
@@ -684,7 +657,7 @@ async fn run_interactive_builtin_tool(
             );
             return;
         }
-        InteractiveToolGate::Ready => {}
+        BuiltinToolGate::Ready => {}
     }
 
     // Keep terminal input paused until the PTY command has finished and the

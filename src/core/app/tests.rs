@@ -818,6 +818,45 @@ fn test_prewrap_cache_reuse_when_unchanged() {
 }
 
 #[test]
+fn scroll_index_into_view_reuses_cached_layout() {
+    let mut app = create_test_app();
+    for i in 0..6 {
+        app.ui.messages.push_back(Message::new(
+            if i % 2 == 0 {
+                TranscriptRole::User
+            } else {
+                TranscriptRole::Assistant
+            },
+            format!(
+                "Message number {i} with enough words to wrap across several terminal rows when narrow."
+            ),
+        ));
+    }
+    let width = 40u16;
+    let height = 8u16;
+    let lines_ptr = app.get_prewrapped_lines_cached(width).as_ptr();
+    let metadata_ptr = app.get_prewrapped_span_metadata_cached(width) as *const _;
+    let spans = app.get_prewrapped_message_spans_cached(width).clone();
+
+    app.conversation().scroll_index_into_view(3, width, height);
+
+    let input_height = app.ui.calculate_input_area_height(width);
+    let available = app
+        .conversation()
+        .calculate_available_height(height, input_height);
+    let expected = spans[3]
+        .start
+        .saturating_add(spans[3].len)
+        .saturating_sub(available as usize) as u16;
+    assert_eq!(app.ui.scroll_offset, expected);
+    assert_eq!(app.get_prewrapped_lines_cached(width).as_ptr(), lines_ptr);
+    assert_eq!(
+        app.get_prewrapped_span_metadata_cached(width) as *const _,
+        metadata_ptr
+    );
+}
+
+#[test]
 fn test_prewrap_cache_invalidates_on_width_change() {
     use crate::ui::markdown::test_fixtures;
 

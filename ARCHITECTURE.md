@@ -398,6 +398,12 @@ Images enter the transcript from three paths:
   emitting a remote image link; remote Markdown image ALT links keep their
   existing OSC 8 behavior.
 
+After transcript extraction, tool/resource payloads are sanitized once before
+storage: tool results, tool-payload history, instant recall, and inspector views
+replace inline base64 `data`/`blob` fields with short placeholders via
+`sanitize_tool_payload_images`, so returned images stay in the transcript without
+counting against provider text-input limits or bloating the inspector.
+
 Non-streaming provider results also carry `ChatCompletionResult.images`, which
 MCP sampling converts into MCP image content blocks alongside any text.
 Image-only assistant turns are retained in history, logged/dumped with an
@@ -405,7 +411,8 @@ Image-only assistant turns are retained in history, logged/dumped with an
 
 Image saving is exposed through the existing file-prompt flow: `FilePromptKind::SaveImage`
 carries the selected attachments, `Ctrl+X` assistant selection accepts `s` to save
-one image directly or all images in a message with numbered names, and
+one image directly or all images in the selected assistant turn (including
+tool-result images) with numbered names, and
 `FilePromptAction::CompleteSaveImage` handles overwrite prompts and writes raw
 decoded bytes via the shared image save helpers.
 
@@ -417,13 +424,27 @@ fields to session-file markers instead of embedding them in `session.json`;
 base64 is only used in-memory/transiently for transport and rendering. Saving
 writes image files atomically, deduplicates identical content, removes orphaned
 images, and drops any legacy flat session file after migration. Loading resolves
-image files back into in-memory attachments and tool payloads, keeping
-placeholder metadata if a file is missing; older flat text-only `<id>.json`
-sessions remain readable.
+message image files back into in-memory attachments, precomputes their
+inspection metadata from the file bytes, and keeps placeholder metadata if a
+file is missing; tool results and tool-payload history redact image markers on
+load rather than rehydrating base64 image data. Older flat text-only `<id>.json`
+sessions remain readable. `ImageAttachment` lazily caches `inspect_image` results
+so layout, backend upload, and session restoration do not repeatedly decode and
+hash the same image bytes. The interactive TUI prepares terminal image payloads
+on background worker threads (`ui::image_prepare`) and redraws as each cached
+payload becomes ready, so transcript rendering never blocks on JPEG/PNG work;
+when image placement geometry or cropping changes, cached variants are reused.
+Preparation uses reduced-scale JPEG decoding, fastest-compression PNG encoding
+after downscaling, and parallel workers for multiple images. Sixel preparation
+caches resized source frames across crop variants and deduplicates pending work
+per image so scrolling does not build a backlog of obsolete encodings.
 
 `UiState.inline_images_enabled` is initialized from terminal capability
 detection (`ui::image::detect_image_protocol`) and is forced off for
-`chabeau say`. Kitty graphics is preferred when Kitty/Ghostty/WezTerm/Konsole
+`chabeau say`. Startup also detects the terminal cell pixel size via
+`window_size` (falling back to approximate 8x16 cells), and layout, cropping,
+and Kitty/Sixel target dimensions use that same cell geometry so partial image
+placements stay aligned while scrolling. Kitty graphics is preferred when Kitty/Ghostty/WezTerm/Konsole
 environment hints are present; otherwise Sixel is selected for terminals with
 Sixel hints such as foot, mlterm, Contour, or `TERM` containing `sixel`.
 tmux/screen are disabled unless overridden through
@@ -434,25 +455,28 @@ images reserve capped blank placeholder rows tagged with
 and cache splices; other formats (such as GIF or SVG) or disabled graphics
 render descriptive captions only.
 
-`ui::osc_state::compute_render_state` groups visible placeholder rows into
-`OscImage` placements and skips clipped or partially visible groups.
+`ui::osc_state::compute_render_state` validates image placeholder rows across the
+full block and clips them to the visible transcript area, so scrolling keeps
+partially visible images anchored to the correct source region.
 `ui::osc_backend::OscBackend` delegates image lifecycle handling to
 `ui::image_graphics::ImageGraphics`, keyed by the selected `ImageProtocol`:
 
 - Kitty uploads each distinct image once with APC `a=t,f=100` chunks (at most
-  4096 base64 bytes, continuation chunks carrying only `m`/`q`). PNG bytes are
-  uploaded directly; JPEG and WebP attachments are decoded to RGBA and
-  re-encoded as PNG first. Images are placed at their cell origin with `a=p`
-  and `C=1`, stale placements are deleted, and image data is freed on `clear`,
-  terminal restore, and the RAII guard fallback.
+  4096 base64 bytes, continuation chunks carrying only `m`/`q`). PNG attachments
+  reuse their normalized base64 payload directly; JPEG and WebP attachments are
+  decoded to RGBA and re-encoded as PNG first. Images are placed at their visible cell origin with
+  `a=p` and `C=1`, using `x`/`y`/`w`/`h` source rectangles when clipped. Stale
+  placements are deleted, and image data is freed on `clear`, terminal restore,
+  and the RAII guard fallback.
 - Sixel decodes supported PNG/JPEG/WebP attachments to RGBA via `core::image`,
-  scales to the placeholder cell rectangle using approximate 8x16 cell pixels,
-  quantizes to a per-image 6x6x6 palette, and emits a transparent-background DCS
-  sequence cached by content hash and cell dimensions. Because Sixel has no
-  placement registry, stale rectangles are cleared by repainting cells,
-  covering cells are redrawn after they change, and placements are re-emitted
-  when moved or re-created. `clear`, `clear_region`, and cleanup erase active
-  Sixel rectangles.
+  scales to the full placeholder cell rectangle using approximate 8x16 cell
+  pixels, crops to the visible cell region, quantizes to a per-image 6x6x6
+  palette, and emits a transparent-background DCS sequence cached by content
+  hash, crop, and visible dimensions. Because Sixel has no placement registry,
+  stale rectangles are cleared by repainting cells, covering cells are redrawn
+  after they change, and placements are re-emitted when moved, clipped, or
+  re-created. `clear`, `clear_region`, and cleanup erase active Sixel
+  rectangles.
 
 Scroll calculations use the same inline-image flag so wrap heights stay
 consistent with the renderer.

@@ -58,6 +58,7 @@ pub fn setup_terminal(
 ) -> Result<(SharedTerminal, TerminalSessionGuard), Box<dyn Error>> {
     enable_raw_mode()?;
     let session_guard = TerminalSessionGuard::new(detect_image_protocol());
+    crate::ui::image::init_terminal_cell_pixel_size();
 
     let mut stdout = io::stdout();
     execute!(

@@ -6,11 +6,37 @@ use ratatui::text::{Line, Span};
 use crate::core::image::{inspect_image, ImageAttachment, ImageError, ImageInfo};
 use crate::ui::span::{ImageMeta, SpanKind};
 use crate::utils::scroll::ScrollCalculator;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Maximum terminal rows reserved for a single inline image.
 pub const MAX_INLINE_IMAGE_ROWS: usize = 20;
 pub(crate) const APPROX_CELL_WIDTH_PX: u32 = 8;
 pub(crate) const APPROX_CELL_HEIGHT_PX: u32 = 16;
+
+static CELL_WIDTH_PX: AtomicU32 = AtomicU32::new(APPROX_CELL_WIDTH_PX);
+static CELL_HEIGHT_PX: AtomicU32 = AtomicU32::new(APPROX_CELL_HEIGHT_PX);
+
+/// Detect actual terminal cell pixel dimensions for the running TUI. Falls back
+/// to the approximate cell size when the terminal does not report pixels.
+pub fn init_terminal_cell_pixel_size() {
+    let Ok(window) = ratatui::crossterm::terminal::window_size() else {
+        return;
+    };
+    if window.columns == 0 || window.rows == 0 || window.width == 0 || window.height == 0 {
+        return;
+    }
+    let cell_width = (u32::from(window.width) / u32::from(window.columns)).max(1);
+    let cell_height = (u32::from(window.height) / u32::from(window.rows)).max(1);
+    CELL_WIDTH_PX.store(cell_width, Ordering::Relaxed);
+    CELL_HEIGHT_PX.store(cell_height, Ordering::Relaxed);
+}
+
+pub(crate) fn cell_pixel_size() -> (u32, u32) {
+    (
+        CELL_WIDTH_PX.load(Ordering::Relaxed),
+        CELL_HEIGHT_PX.load(Ordering::Relaxed),
+    )
+}
 
 /// Inline image protocol supported by the active terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,13 +241,14 @@ fn caption_lines(
 
 fn display_cell_size(info: ImageInfo, available_width: usize) -> (u16, u16) {
     let available_width = available_width.max(1);
-    let natural_cols = info.width.div_ceil(APPROX_CELL_WIDTH_PX).max(1) as usize;
+    let (cell_width, cell_height) = cell_pixel_size();
+    let natural_cols = info.width.div_ceil(cell_width.max(1)).max(1) as usize;
     let mut cols = natural_cols.min(available_width);
     let pixels_per_row = u64::from(info.width)
-        .saturating_mul(u64::from(APPROX_CELL_HEIGHT_PX))
+        .saturating_mul(u64::from(cell_height))
         .max(1);
     let rows_u64 = (cols as u64)
-        .saturating_mul(u64::from(APPROX_CELL_WIDTH_PX))
+        .saturating_mul(u64::from(cell_width))
         .saturating_mul(u64::from(info.height))
         .div_ceil(pixels_per_row)
         .max(1);

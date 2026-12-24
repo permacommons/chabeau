@@ -501,8 +501,13 @@ impl<'a> ConversationController<'a> {
     pub fn scroll_index_into_view(&mut self, index: usize, term_width: u16, term_height: u16) {
         let input_area_height = self.ui.calculate_input_area_height(term_width);
         let available_height = self.calculate_available_height(term_height, input_area_height);
-        self.ui.scroll_offset =
-            self.calculate_scroll_to_message(index, term_width, available_height);
+        let message_spans = self.ui.get_prewrapped_message_spans_cached(term_width);
+        let end_line = message_spans
+            .get(index)
+            .map(|span| span.start.saturating_add(span.len))
+            .unwrap_or(0);
+        let offset = end_line.saturating_sub(available_height as usize);
+        self.ui.scroll_offset = offset.min(u16::MAX as usize) as u16;
     }
 
     pub fn calculate_available_height(&self, term_height: u16, input_area_height: u16) -> u16 {

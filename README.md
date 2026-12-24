@@ -205,7 +205,8 @@ Environment variable values can make their way into shell histories or other pla
 
 Use `/save [name]` to persist the current conversation. Use `/load` or
 `/sessions` to browse saved sessions in a picker, or `/load <session-id>` to
-restore one directly.
+restore one directly. In the picker, press Del and confirm with `y` to
+permanently delete the selected session; any other key cancels.
 
 Saved sessions are directories under Chabeau's data directory, such as
 `~/.local/share/chabeau/sessions/<session-id>/` on Linux. Each contains

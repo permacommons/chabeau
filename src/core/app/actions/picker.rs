@@ -10,6 +10,8 @@
 //! Movement and typing reducers are no-ops while inspect mode is active.
 //! Selection apply paths keep startup-transition flags consistent when switching
 //! provider/model in guided startup.
+//! While a saved-session deletion awaits confirmation, key-driven actions either
+//! confirm or cancel it and have no other effect.
 //!
 //! # Call flow entrypoints
 //! Called from [`super::apply_action`] for `AppAction::Picker`; may return
@@ -21,12 +23,16 @@ use crate::api::ModelKind;
 use crate::core::app::picker::PickerMode;
 use crate::core::config::data::Config;
 use crate::core::message::AppMessageKind;
+use crate::core::session_store::delete_session;
 
 pub(super) fn handle_picker_action(
     app: &mut App,
     action: PickerAction,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
+    if resolve_pending_session_delete(app, &action, ctx) {
+        return None;
+    }
     match action {
         PickerAction::PickerEscape => {
             handle_picker_escape(app, ctx);
@@ -67,7 +73,7 @@ pub(super) fn handle_picker_action(
         PickerAction::PickerApplySelection { persistent } => {
             handle_picker_apply_selection(app, persistent, ctx)
         }
-        PickerAction::PickerUnsetDefault => handle_picker_unset_default(app, ctx),
+        PickerAction::PickerDelete => handle_picker_delete(app, ctx),
         PickerAction::PickerBackspace => {
             handle_picker_backspace(app);
             None
@@ -122,6 +128,70 @@ pub(super) fn handle_picker_action(
             input::set_status_message(app, format!("Model error for {}: {}", model_id, error), ctx);
             None
         }
+    }
+}
+
+/// Confirms or cancels a pending session deletion. Returns true when the action
+/// was consumed. Repeated Delete presses are ignored so that holding the key
+/// down can neither confirm nor cancel.
+fn resolve_pending_session_delete(
+    app: &mut App,
+    action: &PickerAction,
+    ctx: AppActionContext,
+) -> bool {
+    if matches!(
+        action,
+        PickerAction::ModelPickerLoaded { .. }
+            | PickerAction::ModelPickerLoadFailed { .. }
+            | PickerAction::ModelSelectionLoaded { .. }
+            | PickerAction::ModelSelectionLoadFailed { .. }
+    ) {
+        return false;
+    }
+    let Some(state) = app.saved_session_picker_state_mut() else {
+        return false;
+    };
+    if state.pending_delete.is_none() {
+        return false;
+    }
+    if matches!(action, PickerAction::PickerDelete) {
+        return true;
+    }
+    let Some(item) = state.pending_delete.take() else {
+        return false;
+    };
+
+    if !matches!(action, PickerAction::PickerTypeChar { ch: 'y' | 'Y' }) {
+        input::set_status_message(app, "Deletion cancelled".to_string(), ctx);
+        return true;
+    }
+
+    match delete_session(&item.id) {
+        Ok(()) => {
+            app.picker.remove_saved_session(&item.id);
+            if app
+                .saved_session_picker_state()
+                .is_some_and(|state| state.all_items.is_empty())
+            {
+                app.close_picker();
+            }
+            input::set_status_message(app, format!("Deleted session: {}", item.label), ctx);
+        }
+        Err(err) => input::set_status_message(app, format!("Delete error: {err}"), ctx),
+    }
+    true
+}
+
+fn request_session_delete(app: &mut App) {
+    if app.inspect_state().is_some() {
+        return;
+    }
+    let selected = app
+        .picker_state()
+        .and_then(|state| state.get_selected_item())
+        .cloned();
+    if let Some(state) = app.saved_session_picker_state_mut() {
+        state.pending_delete = selected;
     }
 }
 
@@ -663,8 +733,12 @@ fn handle_picker_apply_selection(
     }
 }
 
-fn handle_picker_unset_default(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
+fn handle_picker_delete(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
     let mode = app.current_picker_mode();
+    if mode == Some(PickerMode::SavedSession) {
+        request_session_delete(app);
+        return None;
+    }
     let (selected_id, selected_label) = app.picker_state().and_then(|state| {
         state
             .get_selected_item()

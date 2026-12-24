@@ -489,7 +489,7 @@ const COMMANDS: &[Command] = &[
         name: "sessions",
         usages: &[CommandUsage {
             syntax: "/sessions",
-            description: "List saved sessions and browse to load one.",
+            description: "Browse saved sessions to load or delete one.",
         }],
         extra_help: &[],
         handler: super::handlers::session::handle_sessions,

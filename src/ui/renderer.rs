@@ -659,9 +659,13 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
             Some(crate::core::app::PickerMode::Preset) => {
                 Cow::Borrowed("Select a preset (Esc=cancel • Ctrl+C=quit)")
             }
-            Some(crate::core::app::PickerMode::SavedSession) => {
-                Cow::Borrowed("Select a session (Esc=cancel • Ctrl+C=quit)")
-            }
+            Some(crate::core::app::PickerMode::SavedSession) => match pending_session_delete(app) {
+                Some(item) => Cow::Owned(format!(
+                    "Delete session \"{}\"? This cannot be undone",
+                    truncate_to_width(&item.label, 30)
+                )),
+                None => Cow::Borrowed("Select a session (Esc=cancel • Ctrl+C=quit)"),
+            },
             Some(crate::core::app::PickerMode::Tools) => Cow::Borrowed(
                 "Toggle built-in tools (Space=toggle • Enter=save • Esc=cancel • Ctrl+C=quit)",
             ),
@@ -874,14 +878,24 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
     truncated
 }
 
+/// The saved session awaiting delete confirmation, if any.
+fn pending_session_delete(app: &App) -> Option<&crate::ui::picker::PickerItem> {
+    app.saved_session_picker_state()?.pending_delete.as_ref()
+}
+
 /// Generate help text for picker dialogs with appropriate shortcuts
 fn generate_picker_help_text(app: &App) -> String {
+    if pending_session_delete(app).is_some() {
+        return "y=Delete session • Any other key=Cancel".to_string();
+    }
+
     // Check if current selection is a default (has asterisk)
     let selected_is_default = app
         .picker_state()
         .and_then(|picker| picker.get_selected_item())
         .map(|item| item.label.ends_with('*'))
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && app.current_picker_mode() != Some(crate::core::app::PickerMode::SavedSession);
 
     let del_help = if selected_is_default {
         " • Del=Remove default"
@@ -934,6 +948,10 @@ fn generate_picker_help_text(app: &App) -> String {
             inspect_help, del_help
         )
     };
+
+    if app.current_picker_mode() == Some(crate::core::app::PickerMode::SavedSession) {
+        return format!("{first_line}\nEnter=Load session • Del=Delete session");
+    }
 
     // Suppress persistent save option during env-only startup model selection
     let show_persist = !(app.session.startup_env_only

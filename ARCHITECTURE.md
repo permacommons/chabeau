@@ -179,7 +179,10 @@ under `src/commands/handlers/mcp.rs` and prompt parsing in
 
 Session commands live in `src/commands/handlers/session.rs`: `/save` writes the
 current `App` state through `session_store`, while `/load` and `/sessions` open
-the saved-session picker or restore by ID.
+the saved-session picker or restore by ID. Deletion is a picker action: the
+reducer in `src/core/app/actions/picker.rs` holds the target in
+`SavedSessionPickerState` and swallows key-driven actions until it is confirmed
+or cancelled.
 
 The chat loop schedules MCP refresh/call work via executor helpers in
 `src/ui/chat_loop/executors/` (`mcp_init.rs`, `mcp_tools.rs`).

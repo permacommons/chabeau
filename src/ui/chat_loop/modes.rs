@@ -542,7 +542,7 @@ pub async fn handle_picker_key_event(
                 let persistent = key.modifiers.contains(event::KeyModifiers::ALT);
                 actions.push(PickerAction::PickerApplySelection { persistent });
             }
-            event::KeyCode::Delete => actions.push(PickerAction::PickerUnsetDefault),
+            event::KeyCode::Delete => actions.push(PickerAction::PickerDelete),
             event::KeyCode::Backspace => actions.push(PickerAction::PickerBackspace),
             event::KeyCode::Char('o') if key.modifiers.contains(event::KeyModifiers::CONTROL) => {
                 actions.push(PickerAction::PickerInspectSelection);

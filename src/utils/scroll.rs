@@ -674,7 +674,6 @@ mod tests {
     use ratatui::style::Style;
     use ratatui::text::Line as TLine;
     use std::collections::VecDeque;
-    use std::time::Instant;
     use unicode_width::UnicodeWidthStr;
 
     #[test]
@@ -1229,94 +1228,6 @@ mod tests {
         }
 
         assert!(changed, "assistant highlight should alter rendered lines");
-    }
-
-    #[test]
-    fn perf_prewrap_short_history() {
-        // Synthetic short history with styled spans to exercise prewrap mapping
-        let theme = Theme::dark_default();
-        let mut messages: VecDeque<Message> = VecDeque::new();
-
-        // Build ~30 lines alternating user/assistant, with words split into separate spans
-        let base = "lorem ipsum dolor sit amet consectetur adipiscing elit";
-        for i in 0..15 {
-            let role = if i % 2 == 0 { "user" } else { "assistant" };
-            messages.push_back(create_test_message(role, base));
-            messages.push_back(create_test_message(role, base));
-        }
-
-        // Render to styled lines (markdown on, syntax off for speed)
-        let lines = ScrollCalculator::build_display_lines_with_theme_and_flags(
-            &messages, &theme, true, false,
-        );
-
-        // Time multiple prewrap passes to smooth out noise
-        let width: u16 = 100;
-        let iters = 50;
-        let start = Instant::now();
-        let mut total_lines = 0usize;
-        for _ in 0..iters {
-            let pre = ScrollCalculator::prewrap_lines(&lines, width);
-            total_lines += pre.len();
-        }
-        let elapsed = start.elapsed();
-
-        // Performance thresholds for short histories (50 iterations):
-        // - Warn at >= 90ms (non-fatal, prints to stderr)
-        // - Fail at >= 200ms
-        let ms = elapsed.as_millis();
-        if ms >= 200 {
-            panic!(
-                "prewrap extremely slow: {:?} for {} total prewrapped lines",
-                elapsed, total_lines
-            );
-        } else if ms >= 90 {
-            eprintln!(
-                "Warning: prewrap moderately slow: {:?} for {} total prewrapped lines",
-                elapsed, total_lines
-            );
-        }
-    }
-
-    #[test]
-    fn perf_prewrap_large_history() {
-        // Larger synthetic history to exercise scaling
-        let theme = Theme::dark_default();
-        let mut messages: VecDeque<Message> = VecDeque::new();
-        let base = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua";
-        for i in 0..100 {
-            let role = if i % 2 == 0 { "user" } else { "assistant" };
-            messages.push_back(create_test_message(role, base));
-            messages.push_back(create_test_message(role, base));
-        }
-
-        let lines = ScrollCalculator::build_display_lines_with_theme_and_flags(
-            &messages, &theme, true, false,
-        );
-
-        let width: u16 = 80;
-        let iters = 20;
-        let start = Instant::now();
-        let mut total_lines = 0usize;
-        for _ in 0..iters {
-            let pre = ScrollCalculator::prewrap_lines(&lines, width);
-            total_lines += pre.len();
-        }
-        let elapsed = start.elapsed();
-
-        // Warn at moderate times, fail at excessive times for larger histories
-        let ms = elapsed.as_millis();
-        if ms >= 1000 {
-            panic!(
-                "prewrap extremely slow (large): {:?} for {} total prewrapped lines",
-                elapsed, total_lines
-            );
-        } else if ms >= 400 {
-            eprintln!(
-                "Warning: prewrap moderately slow (large): {:?} for {} total prewrapped lines",
-                elapsed, total_lines
-            );
-        }
     }
 
     #[test]

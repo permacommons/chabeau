@@ -815,18 +815,13 @@ cargo clippy --all-targets --all-features
 
 ### Performance
 
-Chabeau includes lightweight performance checks in the unit test suite and supports optional Criterion benches.
+Performance is measured with optional Criterion benches (release mode):
 
-- Built-in perf checks (unit tests):
-  - Short history prewrap (50 iters, ~60 lines): warns at ≥ 90ms; fails at ≥ 200ms.
-  - Large history prewrap (20 iters, ~400 lines): warns at ≥ 400ms; fails at ≥ 1000ms.
-  - Run with: `cargo test` (warnings print to stderr; tests only fail past the fail thresholds).
-- Optional benches (release mode) using Criterion 0.7:
-  - A `render_cache` bench validates the cached prewrapped rendering path.
-  - Run: `cargo bench`
-  - Reports live in `target/criterion/` (HTML under `report/index.html`).
-  - To add new benches, create files under `benches/` (e.g., `benches/my_bench.rs`) and use Criterion’s `criterion_group!/criterion_main!`.
-  - Benches import internal modules via `src/lib.rs` (e.g., `use chabeau::...`).
+- The `render_cache` bench covers the cached prewrapped rendering path and prewrapping on its own.
+- Run: `cargo bench --features bench`
+- Reports live in `target/criterion/` (HTML under `report/index.html`).
+- To add new benches, create files under `benches/` (e.g., `benches/my_bench.rs`) and use Criterion’s `criterion_group!/criterion_main!`.
+- Benches import internal modules via `src/lib.rs` (e.g., `use chabeau::...`).
 
 ## License
 

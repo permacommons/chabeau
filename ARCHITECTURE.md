@@ -302,7 +302,7 @@ loop.
 
 The adapter boundary lives under `src/api/`. `neutral.rs` owns the request
 model (including multipart text, tool calls, and tool results) and the event
-model (text/tool/reasoning/status deltas, usage, warnings, completion, and
+model (text/tool/reasoning/status deltas, usage, completion, and
 provider failures). `adapters.rs` owns endpoint selection, request encoding,
 and response decoding. Provider resolution binds the adapter and auth mode to
 the active endpoint and credentials. Chat, headless streams, and MCP sampling
@@ -322,7 +322,7 @@ discards it if the provider connection or model has changed.
 Adapters must emit `Completed` when provider-native completion metadata arrives;
 the transport also closes a stream cleanly at EOF, so protocols do not need an
 OpenAI-style `[DONE]` sentinel. Provider-specific events that do not mutate the
-conversation remain typed status, reasoning, warning, or usage events until the
+conversation remain typed status, reasoning, or usage events until the
 consumer decides how to expose them.
 
 ## UI rendering and performance safeguards

@@ -24,4 +24,4 @@ This repository contains Chabeau, an open source (CC-0) chatbot TUI for remote A
 ## Performance validations
 - When you implement performance-sensitive features (rendering, scrolling, parsing, streaming), validate with Criterion benchmarks in addition to unit tests.
 - See `benches/README.md` for a quick scaffold on adding benches locally (and how to export internal modules temporarily via `src/lib.rs`).
-- Keep unit-test perf checks green (`cargo test`). Use benches to quantify improvements and regressions (`cargo bench`).
+- Prefer deterministic unit tests for performance properties (cache reuse, bounded work). Avoid wall-clock thresholds in `cargo test`; use `cargo bench` to quantify improvements and regressions.

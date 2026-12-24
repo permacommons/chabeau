@@ -2,7 +2,7 @@
 
 This repository ships four benches:
 
-- `render_cache` validates the cached prewrapped rendering path, including inline image layout, cached redraw, and streaming updates.
+- `render_cache` validates the cached prewrapped rendering path, prewrapping on its own, and inline image layout, cached redraw, and streaming updates.
 - `syntax_highlight` measures loading syntect's bundled syntaxes and highlighting code blocks, including a long block that approximates re-highlighting a large fence while a response streams.
 - `api_adapters` measures provider SSE framing and stream-event decoding.
 - `sixel` measures image-to-Sixel encoding for inline terminal image display.

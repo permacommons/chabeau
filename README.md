@@ -773,14 +773,15 @@ Chabeau uses a modular design with focused components:
   - `auth.rs` – Auth and provider utility helpers
   - `clipboard.rs` – Cross-platform clipboard helper
   - `color.rs` – Terminal color detection and palette quantization
-  - `editor.rs` – External editor command parsing, terminal handoff guard, and async process execution
-  - `interactive_command.rs` – PTY-backed interactive command runner, terminal handoff, output capture, and sanitization
+  - `editor.rs` – External editor command parsing and async process execution
+  - `interactive_command.rs` – PTY-backed interactive command runner, output capture, and sanitization
   - `input.rs` – Keyboard/input utility helpers
   - `line_editor.rs` – Shared single-line terminal editor for interactive CLI/auth prompts
   - `logging.rs` – Chat logging functionality
   - `mod.rs` – Utility module declarations
   - `scroll.rs` – Text wrapping and scroll calculations
   - `syntax.rs` – Syntax highlighting support helpers
+  - `terminal_handoff.rs` – Shared guard that suspends and restores the TUI around external programs
   - `url.rs` – URL parsing and normalization helpers
 
 ## Development

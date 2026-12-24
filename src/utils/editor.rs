@@ -5,16 +5,12 @@
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 
-use ratatui::crossterm::{
-    cursor::{SetCursorStyle, Show},
-    event::{DisableBracketedPaste, EnableBracketedPaste},
-    queue,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-};
 use tempfile::NamedTempFile;
 use tokio::process::Command;
+
+use crate::utils::terminal_handoff::{HandoffError, RawMode, TerminalHandoffGuard};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalEditorOutcome {
@@ -78,6 +74,15 @@ impl Error for ExternalEditorError {
 impl From<io::Error> for ExternalEditorError {
     fn from(error: io::Error) -> Self {
         Self::editor(error)
+    }
+}
+
+impl From<HandoffError> for ExternalEditorError {
+    fn from(error: HandoffError) -> Self {
+        match error {
+            HandoffError::Suspend(error) => Self::editor(error),
+            HandoffError::Restore(error) => Self::terminal(error),
+        }
     }
 }
 
@@ -179,112 +184,6 @@ fn split_windows_command_line(value: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-struct EditorTerminalGuard {
-    active: bool,
-}
-
-impl EditorTerminalGuard {
-    fn suspend() -> Result<Self, ExternalEditorError> {
-        let mut guard = Self { active: true };
-        let result = suspend_terminal_state(&mut io::stdout(), disable_raw_mode);
-        if let Err(suspend_error) = result {
-            guard.active = false;
-            return match resume_terminal_state(&mut io::stdout(), enable_raw_mode) {
-                Ok(()) => Err(ExternalEditorError::editor(suspend_error)),
-                Err(restore_error) => Err(ExternalEditorError::terminal(io::Error::other(
-                    format!("{suspend_error}; terminal restore also failed: {restore_error}"),
-                ))),
-            };
-        }
-        Ok(guard)
-    }
-
-    fn resume(mut self) -> Result<(), ExternalEditorError> {
-        self.active = false;
-        resume_terminal_state(&mut io::stdout(), enable_raw_mode)
-            .map_err(ExternalEditorError::terminal)
-    }
-}
-
-impl Drop for EditorTerminalGuard {
-    fn drop(&mut self) {
-        if self.active {
-            let _ = resume_terminal_state(&mut io::stdout(), enable_raw_mode);
-            self.active = false;
-        }
-    }
-}
-
-fn suspend_terminal_state<W, F>(writer: &mut W, mut disable_raw: F) -> io::Result<()>
-where
-    W: Write,
-    F: FnMut() -> io::Result<()>,
-{
-    let mut errors = Vec::new();
-    record_cleanup_error(&mut errors, "disable raw mode", disable_raw());
-    record_cleanup_error(
-        &mut errors,
-        "disable bracketed paste",
-        queue!(writer, DisableBracketedPaste),
-    );
-    record_cleanup_error(
-        &mut errors,
-        "reset cursor style",
-        queue!(writer, SetCursorStyle::DefaultUserShape),
-    );
-    record_cleanup_error(&mut errors, "show cursor", queue!(writer, Show));
-    record_cleanup_error(
-        &mut errors,
-        "leave alternate screen",
-        queue!(writer, LeaveAlternateScreen),
-    );
-    record_cleanup_error(&mut errors, "flush terminal", writer.flush());
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(io::Error::other(errors.join("; ")))
-    }
-}
-
-fn resume_terminal_state<W, F>(writer: &mut W, mut enable_raw: F) -> io::Result<()>
-where
-    W: Write,
-    F: FnMut() -> io::Result<()>,
-{
-    let mut errors = Vec::new();
-    record_cleanup_error(
-        &mut errors,
-        "enter alternate screen",
-        queue!(writer, EnterAlternateScreen),
-    );
-    record_cleanup_error(
-        &mut errors,
-        "enable bracketed paste",
-        queue!(writer, EnableBracketedPaste),
-    );
-    record_cleanup_error(
-        &mut errors,
-        "set input cursor style",
-        queue!(writer, SetCursorStyle::SteadyBar),
-    );
-    record_cleanup_error(&mut errors, "show cursor", queue!(writer, Show));
-    record_cleanup_error(&mut errors, "flush terminal", writer.flush());
-    record_cleanup_error(&mut errors, "enable raw mode", enable_raw());
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(io::Error::other(errors.join("; ")))
-    }
-}
-
-fn record_cleanup_error(errors: &mut Vec<String>, operation: &str, result: io::Result<()>) {
-    if let Err(error) = result {
-        errors.push(format!("{operation}: {error}"));
-    }
-}
-
 pub async fn launch_external_editor(
     initial_text: &str,
 ) -> Result<ExternalEditorOutcome, ExternalEditorError> {
@@ -310,13 +209,13 @@ pub async fn launch_external_editor(
         .arg(&temp_path)
         .kill_on_drop(true);
 
-    let terminal_guard = EditorTerminalGuard::suspend()?;
+    let terminal_guard = TerminalHandoffGuard::suspend(RawMode::Disable)?;
     let status_result = command.status().await;
     let resume_result = terminal_guard.resume();
     let status = match (status_result, resume_result) {
         (Ok(status), Ok(())) => status,
         (Err(editor_error), Ok(())) => return Err(ExternalEditorError::editor(editor_error)),
-        (Ok(_), Err(resume_error)) => return Err(resume_error),
+        (Ok(_), Err(resume_error)) => return Err(ExternalEditorError::terminal(resume_error)),
         (Err(editor_error), Err(resume_error)) => {
             return Err(ExternalEditorError::terminal(io::Error::other(format!(
                 "{editor_error}; terminal restore also failed: {resume_error}"
@@ -415,95 +314,5 @@ mod tests {
         let args = split_windows_editor_command(r"C:\Tools\nano.exe --wait")
             .expect("valid Windows command");
         assert_eq!(args, [r"C:\Tools\nano.exe", "--wait"]);
-    }
-
-    #[test]
-    fn suspend_terminal_state_disables_tui_features() {
-        let mut output = Vec::new();
-        let mut raw_disabled = false;
-        suspend_terminal_state(&mut output, || {
-            raw_disabled = true;
-            Ok(())
-        })
-        .expect("terminal suspend");
-
-        assert!(raw_disabled);
-        assert!(output
-            .windows(b"\x1b[?2004l".len())
-            .any(|window| window == b"\x1b[?2004l"));
-        assert!(output
-            .windows(b"\x1b[?25h".len())
-            .any(|window| window == b"\x1b[?25h"));
-        assert!(output
-            .windows(b"\x1b[?1049l".len())
-            .any(|window| window == b"\x1b[?1049l"));
-    }
-
-    #[test]
-    fn suspend_terminal_state_attempts_every_operation_after_failures() {
-        struct FailingWriter;
-
-        impl Write for FailingWriter {
-            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-                Err(io::Error::other("write failed"))
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                Err(io::Error::other("flush failed"))
-            }
-        }
-
-        let error = suspend_terminal_state(&mut FailingWriter, || {
-            Err(io::Error::other("raw mode failed"))
-        })
-        .expect_err("all suspend operations fail");
-        let message = error.to_string();
-        for operation in [
-            "disable raw mode",
-            "disable bracketed paste",
-            "reset cursor style",
-            "show cursor",
-            "leave alternate screen",
-            "flush terminal",
-        ] {
-            assert!(
-                message.contains(operation),
-                "missing {operation}: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn terminal_resume_attempts_every_operation_after_failures() {
-        struct FailingWriter;
-
-        impl Write for FailingWriter {
-            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-                Err(io::Error::other("write failed"))
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                Err(io::Error::other("flush failed"))
-            }
-        }
-
-        let error = resume_terminal_state(&mut FailingWriter, || {
-            Err(io::Error::other("raw mode failed"))
-        })
-        .expect_err("all resume operations fail");
-        let message = error.to_string();
-        for operation in [
-            "enter alternate screen",
-            "enable bracketed paste",
-            "set input cursor style",
-            "show cursor",
-            "flush terminal",
-            "enable raw mode",
-        ] {
-            assert!(
-                message.contains(operation),
-                "missing {operation}: {message}"
-            );
-        }
     }
 }

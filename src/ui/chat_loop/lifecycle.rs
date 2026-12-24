@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 use crate::ui::image::{detect_image_protocol, ImageProtocol};
 use crate::ui::osc_backend::OscBackend;
 use crate::utils::color::color_to_rgb;
+use crate::utils::terminal_handoff::record_cleanup_error;
 
 pub type SharedTerminal<W = io::Stdout> = Arc<Mutex<Terminal<OscBackend<W>>>>;
 
@@ -126,12 +127,6 @@ where
         Ok(())
     } else {
         Err(io::Error::other(errors.join("; ")))
-    }
-}
-
-fn record_cleanup_error(errors: &mut Vec<String>, operation: &str, result: io::Result<()>) {
-    if let Err(error) = result {
-        errors.push(format!("{operation}: {error}"));
     }
 }
 

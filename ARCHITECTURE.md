@@ -161,8 +161,18 @@ present. Calls are parsed/validated alongside MCP calls in
 `src/core/app/actions/streaming.rs`, permission-gated through the shared prompt
 and `ToolPermissionStore`, and dispatched via `AppCommand::RunBuiltinTool` to
 `src/ui/chat_loop/executors/builtin_tools.rs`, which executes in-process and
-returns through `StreamingAction::ToolCallCompleted`. A disabled tool or
+returns through `StreamingAction::ToolCallCompleted`. Results are typed as
+`ToolCallOutput` (`src/core/app/session.rs`): only `Structured` MCP-style payloads
+are inspected for `isError` and images, while `Text` output from built-in tools is
+never interpreted. A disabled tool or
 invalid arguments produce tool-error results before any permission prompt.
+
+`prepare_tool_flow` passes each model-issued call to `resolve_tool_call`, which
+picks a resolver by origin (built-in, MCP resource list/read, instant recall, or
+MCP tool) and returns either a queued request or a `PendingToolError`. Built-in
+availability rules live in `builtin_tools::check_available`; they are applied
+there and again at execution time by `check_builtin_tool_gate`, because settings
+can change while a permission prompt is open.
 
 ## MCP slash commands and prompt invocation
 Slash command routing is defined in `src/commands/mod.rs` with MCP handlers
@@ -189,16 +199,20 @@ Supporting modules:
 - `src/ui/chat_loop/event_reader.rs` – pausable input reader with generation-tagged
   acknowledgment handshakes so terminal input stays exclusively with the external
   editor.
-- `src/utils/editor.rs` – external editor command parsing, terminal suspend/resume
-  guard, and async editor process execution.
+- `src/utils/editor.rs` – external editor command parsing and async editor
+  process execution.
+- `src/utils/terminal_handoff.rs` – RAII guard that suspends and restores TUI
+  terminal features. Raw mode is disabled for editors and kept for PTY-backed
+  interactive commands, whose input is relayed byte for byte.
 - `src/ui/chat_loop/executors/` – background task spawners for model loading,
   MCP init, tool/prompt execution, and sampling callbacks.
 
-When Ctrl+T requests an editor handoff, the loop drains queued input under an
+Editor (Ctrl+T) and interactive command handoffs share `TerminalHandoff::run` in
+`event_loop.rs`. When Ctrl+T requests an editor handoff, the loop drains queued input under an
 acknowledged reader pause, suspends raw mode and TUI terminal features, runs the
 editor asynchronously, restores the session terminal state even on failure, drains
-stale input, refreshes terminal dimensions, clears the TUI, dispatches the editor
-outcome, and resumes input for redraw. The event reader runs as a dedicated task,
+stale input, refreshes terminal dimensions, clears the TUI, resumes input, and
+dispatches the editor outcome. The event reader runs as a dedicated task,
 so pauses wait for an in-progress native poll/read to finish before the editor takes
 terminal ownership.
 

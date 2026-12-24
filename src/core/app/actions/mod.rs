@@ -33,7 +33,7 @@ use tokio::sync::mpsc;
 
 use super::App;
 use crate::api::ModelsResponse;
-use crate::core::app::session::{McpPromptRequest, ToolCallRequest};
+use crate::core::app::session::{McpPromptRequest, ToolCallOutput, ToolCallRequest};
 use crate::core::app::ModelPickerRequest;
 use crate::core::chat_stream::StreamParams;
 use crate::core::chat_stream::ToolCallDelta;
@@ -90,7 +90,7 @@ pub enum StreamingAction {
         stream_id: u64,
         tool_name: String,
         tool_call_id: Option<String>,
-        result: Result<String, String>,
+        result: Result<ToolCallOutput, String>,
     },
     McpPromptCompleted {
         request: McpPromptRequest,

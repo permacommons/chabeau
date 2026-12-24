@@ -27,8 +27,10 @@ use crate::core::app::session::{
     ToolPayloadHistoryEntry, ToolResultRecord, ToolResultStatus,
 };
 use crate::core::app::ui_state::ToolPromptRequest;
+use crate::core::builtin_tools::{self, BuiltinToolUnavailable};
 use crate::core::chat_stream::StreamParams;
 use crate::core::config::data::McpToolPayloadRetention;
+use crate::core::image::ImageAttachment;
 use crate::core::mcp_sampling::{serialize_sampling_params, summarize_sampling_request};
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::INSTANT_RECALL_TOOL;
@@ -250,6 +252,187 @@ fn prompt_content_to_string(content: &ContentBlock) -> String {
     }
 }
 
+/// One model-issued tool call with its fallback name and ID filled in.
+struct RawToolCall {
+    tool_name: String,
+    tool_call_id: String,
+    raw_arguments: String,
+}
+
+impl RawToolCall {
+    fn request(
+        self,
+        server_id: impl Into<String>,
+        arguments: Option<Map<String, Value>>,
+    ) -> ToolCallRequest {
+        ToolCallRequest {
+            server_id: server_id.into(),
+            tool_name: self.tool_name,
+            arguments,
+            raw_arguments: self.raw_arguments,
+            tool_call_id: Some(self.tool_call_id),
+        }
+    }
+
+    fn error(
+        self,
+        server_id: Option<&str>,
+        error: impl Into<String>,
+        failure_kind: ToolFailureKind,
+    ) -> Box<tool_calls::PendingToolError> {
+        Box::new(tool_calls::PendingToolError {
+            tool_name: self.tool_name,
+            server_id: server_id.map(str::to_string),
+            tool_call_id: Some(self.tool_call_id),
+            raw_arguments: Some(self.raw_arguments),
+            error: error.into(),
+            failure_kind: Some(failure_kind),
+        })
+    }
+}
+
+type ToolCallResolution = Result<ToolCallRequest, Box<tool_calls::PendingToolError>>;
+
+/// Route a tool call to its origin and validate it before it is queued.
+fn resolve_tool_call(app: &App, call: RawToolCall) -> ToolCallResolution {
+    if let Some(spec) = builtin_tools::find_spec_by_model_name(&call.tool_name) {
+        resolve_builtin_tool_call(app, spec, call)
+    } else if call
+        .tool_name
+        .eq_ignore_ascii_case(crate::mcp::MCP_LIST_RESOURCES_TOOL)
+    {
+        resolve_resource_list_call(app, call)
+    } else if call
+        .tool_name
+        .eq_ignore_ascii_case(crate::mcp::MCP_READ_RESOURCE_TOOL)
+    {
+        resolve_resource_read_call(app, call)
+    } else if is_instant_recall_tool(&call.tool_name) {
+        resolve_instant_recall_call(call)
+    } else {
+        resolve_mcp_tool_call(app, call)
+    }
+}
+
+fn resolve_builtin_tool_call(
+    app: &App,
+    spec: &builtin_tools::BuiltinToolSpec,
+    mut call: RawToolCall,
+) -> ToolCallResolution {
+    call.tool_name = spec.name.to_string();
+    if let Err(reason) =
+        builtin_tools::check_available(spec, &app.config, app.session.tools_disabled)
+    {
+        let failure_kind = match reason {
+            BuiltinToolUnavailable::SessionDisabled => ToolFailureKind::ToolCallFailure,
+            BuiltinToolUnavailable::NotEnabled(_) | BuiltinToolUnavailable::InteractiveDisabled => {
+                ToolFailureKind::ToolError
+            }
+        };
+        return Err(call.error(
+            Some(builtin_tools::BUILTIN_TOOLS_SERVER_ID),
+            reason.to_string(),
+            failure_kind,
+        ));
+    }
+    resolve_validated_call(call, builtin_tools::BUILTIN_TOOLS_SERVER_ID, |arguments| {
+        builtin_tools::validate_arguments(spec, arguments, &app.config)
+            .map_err(|err| format!("Invalid tool arguments: {err}"))
+    })
+}
+
+fn resolve_resource_list_call(app: &App, call: RawToolCall) -> ToolCallResolution {
+    let (server_id, _kind, _cursor, arguments) =
+        match parse_resource_list_arguments(&call.raw_arguments) {
+            Ok(parsed) => parsed,
+            Err(err) => return Err(call.error(None, err, ToolFailureKind::ToolCallFailure)),
+        };
+    let availability = enabled_mcp_server(app, &server_id).and_then(|server| {
+        if server_supports_resources(server) {
+            Ok(())
+        } else {
+            Err(format!(
+                "MCP server does not support resources: {server_id}."
+            ))
+        }
+    });
+    match availability {
+        Ok(()) => Ok(call.request(server_id, Some(arguments))),
+        Err(err) => Err(call.error(Some(&server_id), err, ToolFailureKind::ToolCallFailure)),
+    }
+}
+
+fn resolve_resource_read_call(app: &App, call: RawToolCall) -> ToolCallResolution {
+    let (server_id, _uri, arguments) = match parse_resource_read_arguments(&call.raw_arguments) {
+        Ok(parsed) => parsed,
+        Err(err) => return Err(call.error(None, err, ToolFailureKind::ToolCallFailure)),
+    };
+    match enabled_mcp_server(app, &server_id) {
+        Ok(_) => Ok(call.request(server_id, Some(arguments))),
+        Err(err) => Err(call.error(Some(&server_id), err, ToolFailureKind::ToolCallFailure)),
+    }
+}
+
+fn resolve_instant_recall_call(call: RawToolCall) -> ToolCallResolution {
+    match parse_instant_recall_arguments(&call.raw_arguments) {
+        Ok(arguments) => Ok(call.request(MCP_SESSION_MEMORY_SERVER_ID, Some(arguments))),
+        Err(err) => Err(call.error(
+            Some(MCP_SESSION_MEMORY_SERVER_ID),
+            err,
+            ToolFailureKind::ToolCallFailure,
+        )),
+    }
+}
+
+fn resolve_mcp_tool_call(app: &App, call: RawToolCall) -> ToolCallResolution {
+    let server_id = match resolve_tool_server(app, &call.tool_name) {
+        Ok((server_id, _)) => server_id,
+        Err(err) => return Err(call.error(None, err, ToolFailureKind::ToolCallFailure)),
+    };
+    let tool_name = call.tool_name.clone();
+    resolve_validated_call(call, &server_id, |arguments| {
+        validate_mcp_tool_arguments(app, &server_id, &tool_name, arguments)
+    })
+}
+
+/// Parse a call's JSON arguments and apply the origin's schema validation.
+/// `validate` returns the complete error payload to report to the model.
+fn resolve_validated_call(
+    call: RawToolCall,
+    server_id: &str,
+    validate: impl FnOnce(&Value) -> Result<(), String>,
+) -> ToolCallResolution {
+    let parsed = match parse_tool_arguments_value(&call.raw_arguments) {
+        Ok(arguments) => arguments,
+        Err(err) => {
+            return Err(call.error(
+                Some(server_id),
+                format!("Invalid tool arguments: {err}"),
+                ToolFailureKind::ToolCallFailure,
+            ))
+        }
+    };
+    let value = parsed.clone().unwrap_or_else(|| Value::Object(Map::new()));
+    let arguments = validate(&value).and_then(|()| {
+        value_to_argument_map(parsed).map_err(|err| format!("Invalid tool arguments: {err}"))
+    });
+    match arguments {
+        Ok(arguments) => Ok(call.request(server_id, arguments)),
+        Err(err) => Err(call.error(Some(server_id), err, ToolFailureKind::ToolError)),
+    }
+}
+
+fn enabled_mcp_server<'a>(
+    app: &'a App,
+    server_id: &str,
+) -> Result<&'a crate::mcp::client::McpServerState, String> {
+    match app.mcp.server(server_id) {
+        Some(server) if server.config.is_enabled() => Ok(server),
+        Some(_) => Err(format!("MCP server is disabled: {server_id}.")),
+        None => Err(format!("Unknown MCP server id: {server_id}.")),
+    }
+}
+
 fn prepare_tool_flow(
     app: &mut App,
     pending_tool_calls: Vec<(u32, PendingToolCall)>,
@@ -259,336 +442,30 @@ fn prepare_tool_flow(
     let mut pending_queue = VecDeque::new();
     let mut pending_errors: Vec<tool_calls::PendingToolError> = Vec::new();
 
-    for (index, call) in pending_tool_calls {
-        let tool_name = call.name.clone().unwrap_or_else(|| "unknown".to_string());
-        let tool_call_id = call
-            .id
-            .clone()
-            .unwrap_or_else(|| format!("tool-call-{index}"));
-        let raw_arguments = call.arguments.trim().to_string();
-
+    for (index, pending) in pending_tool_calls {
+        let has_name = pending.name.is_some();
+        let call = RawToolCall {
+            tool_name: pending.name.unwrap_or_else(|| "unknown".to_string()),
+            tool_call_id: pending.id.unwrap_or_else(|| format!("tool-call-{index}")),
+            raw_arguments: pending.arguments.trim().to_string(),
+        };
         tool_call_records.push(ChatToolCall {
-            id: tool_call_id.clone(),
+            id: call.tool_call_id.clone(),
             kind: "function".to_string(),
             function: ChatToolCallFunction {
-                name: tool_name.clone(),
-                arguments: raw_arguments.clone(),
+                name: call.tool_name.clone(),
+                arguments: call.raw_arguments.clone(),
             },
         });
 
-        if call.name.is_none() {
-            pending_errors.push(tool_calls::PendingToolError {
-                tool_name: tool_name.clone(),
-                server_id: None,
-                tool_call_id: Some(tool_call_id.clone()),
-                raw_arguments: Some(raw_arguments.clone()),
-                error: "Missing tool name.".to_string(),
-                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-            });
-            continue;
-        }
-
-        if let Some(spec) = crate::core::builtin_tools::find_spec_by_model_name(&tool_name) {
-            if app.session.tools_disabled {
-                pending_errors.push(tool_calls::PendingToolError {
-                    tool_name: spec.name.to_string(),
-                    server_id: Some(
-                        crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                    ),
-                    tool_call_id: Some(tool_call_id.clone()),
-                    raw_arguments: Some(raw_arguments.clone()),
-                    error: "Built-in tools are disabled for this session.".to_string(),
-                    failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                });
-                continue;
-            }
-            if !crate::core::builtin_tools::is_id_enabled(
-                &app.config.builtin_tools.enabled,
-                spec.id,
-            ) {
-                pending_errors.push(tool_calls::PendingToolError {
-                    tool_name: spec.name.to_string(),
-                    server_id: Some(
-                        crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                    ),
-                    tool_call_id: Some(tool_call_id.clone()),
-                    raw_arguments: Some(raw_arguments.clone()),
-                    error: format!(
-                        "Built-in tool is disabled: {} (enable it with /tools).",
-                        spec.id
-                    ),
-                    failure_kind: Some(ToolFailureKind::ToolError),
-                });
-                continue;
-            }
-            let parsed_arguments = match parse_tool_arguments_value(&raw_arguments) {
-                Ok(arguments) => arguments,
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: spec.name.to_string(),
-                        server_id: Some(
-                            crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                        ),
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: format!("Invalid tool arguments: {err}"),
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            };
-            let validation_value = parsed_arguments
-                .clone()
-                .unwrap_or_else(|| Value::Object(Map::new()));
-            if let Err(err) =
-                crate::core::builtin_tools::validate_arguments(spec, &validation_value, &app.config)
-            {
-                pending_errors.push(tool_calls::PendingToolError {
-                    tool_name: spec.name.to_string(),
-                    server_id: Some(
-                        crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                    ),
-                    tool_call_id: Some(tool_call_id.clone()),
-                    raw_arguments: Some(raw_arguments.clone()),
-                    error: format!("Invalid tool arguments: {err}"),
-                    failure_kind: Some(ToolFailureKind::ToolError),
-                });
-                continue;
-            }
-            match value_to_argument_map(parsed_arguments) {
-                Ok(arguments) => {
-                    pending_queue.push_back(ToolCallRequest {
-                        server_id: crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                        tool_name: spec.name.to_string(),
-                        arguments,
-                        raw_arguments,
-                        tool_call_id: Some(tool_call_id),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: spec.name.to_string(),
-                        server_id: Some(
-                            crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                        ),
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: format!("Invalid tool arguments: {err}"),
-                        failure_kind: Some(ToolFailureKind::ToolError),
-                    });
-                    continue;
-                }
-            }
-        }
-
-        if tool_name.eq_ignore_ascii_case(crate::mcp::MCP_LIST_RESOURCES_TOOL) {
-            match parse_resource_list_arguments(&raw_arguments) {
-                Ok((server_id, _kind, _cursor, arguments)) => {
-                    match app.mcp.server(&server_id) {
-                        Some(server) if !server.config.is_enabled() => {
-                            pending_errors.push(tool_calls::PendingToolError {
-                                tool_name: tool_name.clone(),
-                                server_id: Some(server_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                raw_arguments: Some(raw_arguments.clone()),
-                                error: format!("MCP server is disabled: {server_id}."),
-                                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                            });
-                            continue;
-                        }
-                        Some(server) if !server_supports_resources(server) => {
-                            pending_errors.push(tool_calls::PendingToolError {
-                                tool_name: tool_name.clone(),
-                                server_id: Some(server_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                raw_arguments: Some(raw_arguments.clone()),
-                                error: format!(
-                                    "MCP server does not support resources: {server_id}."
-                                ),
-                                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                            });
-                            continue;
-                        }
-                        Some(_) => {}
-                        None => {
-                            pending_errors.push(tool_calls::PendingToolError {
-                                tool_name: tool_name.clone(),
-                                server_id: Some(server_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                raw_arguments: Some(raw_arguments.clone()),
-                                error: format!("Unknown MCP server id: {server_id}."),
-                                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                            });
-                            continue;
-                        }
-                    }
-
-                    pending_queue.push_back(ToolCallRequest {
-                        server_id,
-                        tool_name: tool_name.clone(),
-                        arguments: Some(arguments),
-                        raw_arguments,
-                        tool_call_id: Some(tool_call_id),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: None,
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: err,
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            }
-        } else if tool_name.eq_ignore_ascii_case(crate::mcp::MCP_READ_RESOURCE_TOOL) {
-            match parse_resource_read_arguments(&raw_arguments) {
-                Ok((server_id, _uri, arguments)) => {
-                    match app.mcp.server(&server_id) {
-                        Some(server) if server.config.is_enabled() => {}
-                        Some(_) => {
-                            pending_errors.push(tool_calls::PendingToolError {
-                                tool_name: tool_name.clone(),
-                                server_id: Some(server_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                raw_arguments: Some(raw_arguments.clone()),
-                                error: format!("MCP server is disabled: {server_id}."),
-                                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                            });
-                            continue;
-                        }
-                        None => {
-                            pending_errors.push(tool_calls::PendingToolError {
-                                tool_name: tool_name.clone(),
-                                server_id: Some(server_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                raw_arguments: Some(raw_arguments.clone()),
-                                error: format!("Unknown MCP server id: {server_id}."),
-                                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                            });
-                            continue;
-                        }
-                    }
-                    pending_queue.push_back(ToolCallRequest {
-                        server_id,
-                        tool_name: tool_name.clone(),
-                        arguments: Some(arguments),
-                        raw_arguments,
-                        tool_call_id: Some(tool_call_id),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: None,
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: err,
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            }
-        } else if is_instant_recall_tool(&tool_name) {
-            match parse_instant_recall_arguments(&raw_arguments) {
-                Ok(arguments) => {
-                    pending_queue.push_back(ToolCallRequest {
-                        server_id: MCP_SESSION_MEMORY_SERVER_ID.to_string(),
-                        tool_name: tool_name.clone(),
-                        arguments: Some(arguments),
-                        raw_arguments,
-                        tool_call_id: Some(tool_call_id),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: Some(MCP_SESSION_MEMORY_SERVER_ID.to_string()),
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: err,
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            }
+        let resolution = if has_name {
+            resolve_tool_call(app, call)
         } else {
-            let server_id = match resolve_tool_server(app, &tool_name) {
-                Ok((server_id, _)) => server_id,
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: None,
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: err,
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            };
-
-            let parsed_arguments = match parse_tool_arguments_value(&raw_arguments) {
-                Ok(arguments) => arguments,
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: Some(server_id),
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: format!("Invalid tool arguments: {err}"),
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            };
-
-            let validation_value = parsed_arguments
-                .clone()
-                .unwrap_or_else(|| Value::Object(Map::new()));
-            if let Err(payload) =
-                validate_mcp_tool_arguments(app, &server_id, &tool_name, &validation_value)
-            {
-                pending_errors.push(tool_calls::PendingToolError {
-                    tool_name: tool_name.clone(),
-                    server_id: Some(server_id),
-                    tool_call_id: Some(tool_call_id.clone()),
-                    raw_arguments: Some(raw_arguments.clone()),
-                    error: payload,
-                    failure_kind: Some(ToolFailureKind::ToolError),
-                });
-                continue;
-            }
-
-            match value_to_argument_map(parsed_arguments) {
-                Ok(arguments) => {
-                    pending_queue.push_back(ToolCallRequest {
-                        server_id,
-                        tool_name: tool_name.clone(),
-                        arguments,
-                        raw_arguments,
-                        tool_call_id: Some(tool_call_id),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: Some(server_id),
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: format!("Invalid tool arguments: {err}"),
-                        failure_kind: Some(ToolFailureKind::ToolError),
-                    });
-                    continue;
-                }
-            }
+            Err(call.error(None, "Missing tool name.", ToolFailureKind::ToolCallFailure))
+        };
+        match resolution {
+            Ok(request) => pending_queue.push_back(request),
+            Err(error) => pending_errors.push(*error),
         }
     }
 
@@ -613,6 +490,7 @@ fn prepare_tool_flow(
             &error.tool_name,
             meta,
             error.error,
+            Vec::new(),
             ToolResultStatus::Error,
             ctx,
         );
@@ -638,7 +516,7 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
         return handle_instant_recall_tool_request(app, request, ctx);
     }
 
-    let interactive = crate::core::builtin_tools::is_interactive_command_request(&request);
+    let interactive = builtin_tools::is_interactive_command_request(&request);
 
     if is_mcp_yolo_enabled(app, &request.server_id) {
         app.session.tool_pipeline.active_tool_request = Some(request.clone());
@@ -663,6 +541,7 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
                 &request.tool_name,
                 meta,
                 "Tool blocked by user.".to_string(),
+                Vec::new(),
                 ToolResultStatus::Blocked,
                 ctx,
             );
@@ -691,8 +570,8 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
                 .position(|record| record.id.as_str() == id.as_str())
         })
         .unwrap_or(0);
-    let display_name = if request.server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
-        let label = crate::core::builtin_tools::find_spec_by_model_name(&tool_name)
+    let display_name = if request.server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+        let label = builtin_tools::find_spec_by_model_name(&tool_name)
             .map(|spec| spec.label)
             .unwrap_or(tool_name.as_str());
         if interactive {
@@ -867,7 +746,7 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
 }
 
 pub(super) fn run_tool_command(request: ToolCallRequest, stream_id: u64) -> AppCommand {
-    if request.server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+    if request.server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         AppCommand::RunBuiltinTool(request, stream_id)
     } else {
         AppCommand::RunMcpTool(request, stream_id)
@@ -1533,6 +1412,7 @@ fn record_tool_result(
     tool_name: &str,
     meta: tool_calls::ToolResultMeta,
     payload: String,
+    transcript_images: Vec<ImageAttachment>,
     status: ToolResultStatus,
     ctx: AppActionContext,
 ) {
@@ -1560,7 +1440,6 @@ fn record_tool_result(
     transcript_payload.push_str(status_label);
     transcript_payload.push(')');
 
-    let transcript_images = crate::core::image::extract_mcp_images_from_payload(&payload);
     let input_area_height = app.input_area_height(ctx.term_width);
     {
         let mut conversation = app.conversation();
@@ -1732,7 +1611,7 @@ fn build_tool_result_summary(
 
 fn set_status_for_tool_run(app: &mut App, request: &ToolCallRequest, ctx: AppActionContext) {
     let input_area_height = app.input_area_height(ctx.term_width);
-    let _token = if request.server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+    let _token = if request.server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         app.begin_builtin_operation()
     } else {
         app.begin_mcp_operation()
@@ -1757,7 +1636,7 @@ fn set_status_for_sampling_run(
 }
 
 fn is_mcp_yolo_enabled(app: &App, server_id: &str) -> bool {
-    if server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+    if server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         return app.config.builtin_tools.yolo;
     }
     app.mcp
@@ -1767,7 +1646,7 @@ fn is_mcp_yolo_enabled(app: &App, server_id: &str) -> bool {
 }
 
 fn resolve_server_label(app: &App, server_id: &str) -> String {
-    if server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+    if server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         return "Built-in tools".to_string();
     }
     if server_id.eq_ignore_ascii_case(MCP_SESSION_MEMORY_SERVER_ID) {
@@ -1905,7 +1784,9 @@ mod tests {
                 stream_id: 1,
                 tool_name: "lookup".into(),
                 tool_call_id: Some("reused-id".into()),
-                result: Ok("previous stream result".into()),
+                result: Ok(crate::core::app::session::ToolCallOutput::Text(
+                    "previous stream result".into()
+                )),
             },
             default_ctx(),
         )
@@ -2226,7 +2107,7 @@ mod tests {
                 0,
                 PendingToolCall {
                     id: Some("call-1".to_string()),
-                    name: Some(crate::core::builtin_tools::MODELS_TOOL.to_string()),
+                    name: Some(builtin_tools::MODELS_TOOL.to_string()),
                     arguments: "{}".to_string(),
                 },
             )]
@@ -2277,7 +2158,7 @@ mod tests {
                 0,
                 PendingToolCall {
                     id: Some("call-interactive".to_string()),
-                    name: Some(crate::core::builtin_tools::EXECUTE_COMMAND_TOOL.to_string()),
+                    name: Some(builtin_tools::EXECUTE_COMMAND_TOOL.to_string()),
                     arguments: arguments.to_string(),
                 },
             )]
@@ -2294,8 +2175,8 @@ mod tests {
         app.session.tool_pipeline.active_tool_request = None;
         app.config.builtin_tools.yolo = false;
         app.mcp_permissions.record(
-            crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID,
-            crate::core::builtin_tools::EXECUTE_COMMAND_TOOL,
+            builtin_tools::BUILTIN_TOOLS_SERVER_ID,
+            builtin_tools::EXECUTE_COMMAND_TOOL,
             crate::mcp::permissions::ToolPermissionDecision::AllowSession,
         );
         let command = prepare_tool_flow(
@@ -2320,15 +2201,16 @@ mod tests {
         .to_string();
         let meta = tool_calls::ToolResultMeta::new(
             Some("Built-in".to_string()),
-            Some(crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string()),
+            Some(builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string()),
             Some("call-image".to_string()),
             Some("{}".to_string()),
         );
         record_tool_result(
             &mut app,
-            crate::core::builtin_tools::RUN_PROMPT_TOOL,
+            builtin_tools::RUN_PROMPT_TOOL,
             meta,
-            payload,
+            payload.clone(),
+            crate::core::image::extract_mcp_images_from_payload(&payload),
             ToolResultStatus::Success,
             default_ctx(),
         );
@@ -2350,6 +2232,69 @@ mod tests {
     }
 
     #[test]
+    fn unresolvable_tool_calls_report_origin_and_failure_kind() {
+        use ToolFailureKind::{ToolCallFailure, ToolError};
+        let builtin = Some(builtin_tools::BUILTIN_TOOLS_SERVER_ID);
+        let read_file = Some(builtin_tools::READ_FILE_TOOL);
+        let list = Some(crate::mcp::MCP_LIST_RESOURCES_TOOL);
+        let read = Some(crate::mcp::MCP_READ_RESOURCE_TOOL);
+        let on_ghost = r#"{"server_id":"ghost","uri":"file:///x"}"#;
+        let cases = [
+            (None, "{}", None, "Missing tool name.", ToolCallFailure),
+            (read_file, "{}", builtin, "enable it with /tools", ToolError),
+            (list, "{}", None, "requires server_id", ToolCallFailure),
+            (
+                list,
+                on_ghost,
+                Some("ghost"),
+                "Unknown MCP server id",
+                ToolCallFailure,
+            ),
+            (read, "{}", None, "requires server_id", ToolCallFailure),
+            (
+                read,
+                on_ghost,
+                Some("ghost"),
+                "Unknown MCP server id",
+                ToolCallFailure,
+            ),
+            (
+                Some(INSTANT_RECALL_TOOL),
+                "{}",
+                Some(MCP_SESSION_MEMORY_SERVER_ID),
+                "requires tool_call_id",
+                ToolCallFailure,
+            ),
+        ];
+        for (name, arguments, server_id, message, failure_kind) in cases {
+            let mut app = create_test_app();
+            app.config.builtin_tools.enabled.clear();
+            prepare_tool_flow(
+                &mut app,
+                vec![(
+                    3,
+                    PendingToolCall {
+                        id: None,
+                        name: name.map(str::to_string),
+                        arguments: arguments.to_string(),
+                    },
+                )],
+                default_ctx(),
+            );
+            let record = app
+                .session
+                .tool_pipeline
+                .tool_result_history
+                .last()
+                .expect("error record");
+            assert_eq!(record.server_id.as_deref(), server_id, "{name:?}");
+            assert_eq!(record.failure_kind, Some(failure_kind), "{name:?}");
+            assert_eq!(record.tool_call_id.as_deref(), Some("tool-call-3"));
+            assert!(record.content.contains(message), "{}", record.content);
+        }
+    }
+
+    #[test]
     fn builtin_tool_validation_errors_prevent_permission_prompt() {
         let mut app = create_test_app();
         app.config.builtin_tools.enabled = vec!["memory_write".to_string()];
@@ -2359,7 +2304,7 @@ mod tests {
                 0,
                 PendingToolCall {
                     id: Some("call-1".to_string()),
-                    name: Some(crate::core::builtin_tools::MEMORY_WRITE_TOOL.to_string()),
+                    name: Some(builtin_tools::MEMORY_WRITE_TOOL.to_string()),
                     arguments: r#"{"key":"only-key"}"#.to_string(),
                 },
             )],

@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use crate::api::ChatRequest;
-use crate::core::app::session::ToolCallRequest;
+use crate::core::app::session::{ToolCallOutput, ToolCallRequest};
 use crate::core::app::StreamingAction;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::mcp_sampling::{build_sampling_result_content, map_finish_reason};
@@ -154,7 +154,7 @@ pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest, s
                 stream_id,
                 tool_name: request.tool_name.clone(),
                 tool_call_id: request.tool_call_id.clone(),
-                result,
+                result: result.map(ToolCallOutput::Structured),
             }],
             ctx,
         );

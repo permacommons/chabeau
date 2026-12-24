@@ -4,6 +4,9 @@
 use std::io::{self, Write};
 
 #[cfg(unix)]
+use crate::utils::terminal_handoff::{RawMode, TerminalHandoffGuard};
+
+#[cfg(unix)]
 const MAX_INTERACTIVE_CAPTURE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,73 +23,6 @@ pub struct InteractiveCommandOutcome {
     pub output_truncated: bool,
 }
 
-#[cfg(unix)]
-struct InteractiveTerminalGuard {
-    active: bool,
-}
-
-#[cfg(unix)]
-impl InteractiveTerminalGuard {
-    fn suspend() -> io::Result<Self> {
-        use ratatui::crossterm::{
-            cursor::{SetCursorStyle, Show},
-            event::DisableBracketedPaste,
-            execute,
-            terminal::LeaveAlternateScreen,
-        };
-
-        let mut stdout = io::stdout();
-        let suspend_result = execute!(
-            stdout,
-            DisableBracketedPaste,
-            SetCursorStyle::DefaultUserShape,
-            Show,
-            LeaveAlternateScreen
-        )
-        .and_then(|_| stdout.flush());
-        if let Err(error) = suspend_result {
-            let _ = resume_terminal();
-            return Err(error);
-        }
-        Ok(Self { active: true })
-    }
-
-    fn resume(mut self) -> io::Result<()> {
-        self.active = false;
-        resume_terminal()
-    }
-}
-
-#[cfg(unix)]
-impl Drop for InteractiveTerminalGuard {
-    fn drop(&mut self) {
-        if self.active {
-            let _ = resume_terminal();
-            self.active = false;
-        }
-    }
-}
-
-#[cfg(unix)]
-fn resume_terminal() -> io::Result<()> {
-    use ratatui::crossterm::{
-        cursor::{SetCursorStyle, Show},
-        event::EnableBracketedPaste,
-        execute,
-        terminal::EnterAlternateScreen,
-    };
-
-    let mut stdout = io::stdout();
-    execute!(
-        stdout,
-        EnterAlternateScreen,
-        EnableBracketedPaste,
-        SetCursorStyle::SteadyBar,
-        Show
-    )?;
-    stdout.flush()
-}
-
 /// Run a command with the terminal handed over through a PTY.
 ///
 /// The caller is responsible for pausing the UI event reader and restoring or
@@ -98,7 +34,7 @@ pub async fn run_interactive_command(
 ) -> Result<InteractiveCommandOutcome, String> {
     #[cfg(unix)]
     {
-        let guard = InteractiveTerminalGuard::suspend()
+        let guard = TerminalHandoffGuard::suspend(RawMode::Keep)
             .map_err(|err| format!("Failed to suspend terminal for interactive command: {err}"))?;
         let outcome =
             tokio::task::spawn_blocking(move || run_pty_command(&request, term_width, term_height))

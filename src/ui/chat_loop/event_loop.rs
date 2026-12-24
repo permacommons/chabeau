@@ -10,6 +10,7 @@
 
 use std::{
     error::Error,
+    future::Future,
     io,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -521,9 +522,7 @@ async fn drain_action_queue(
     dispatcher: &AppActionDispatcher,
     stream_service: &ChatStreamService,
     action_rx: &mut mpsc::UnboundedReceiver<AppActionEnvelope>,
-    terminal: &SharedTerminal,
-    event_reader: &EventReaderController,
-    event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
+    handoff: &mut TerminalHandoff<'_>,
 ) -> bool {
     let mut pending = Vec::new();
     while let Ok(envelope) = action_rx.try_recv() {
@@ -557,17 +556,8 @@ async fn drain_action_queue(
             AppCommand::RunBuiltinTool(request, stream_id) => {
                 match crate::core::builtin_tools::interactive_command_request(&request) {
                     Ok(Some(spec)) => {
-                        run_interactive_builtin_tool(
-                            app,
-                            dispatcher,
-                            terminal,
-                            event_reader,
-                            event_rx,
-                            request,
-                            stream_id,
-                            spec,
-                        )
-                        .await;
+                        run_interactive_builtin_tool(handoff, dispatcher, request, stream_id, spec)
+                            .await;
                     }
                     Err(error) => {
                         let ctx = app
@@ -621,17 +611,51 @@ async fn drain_action_queue(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Lends the terminal to another program while the chat loop is running.
+struct TerminalHandoff<'a> {
+    app: &'a AppHandle,
+    terminal: &'a SharedTerminal,
+    event_reader: &'a EventReaderController,
+    event_rx: &'a mut mpsc::UnboundedReceiver<UiEvent>,
+}
+
+impl TerminalHandoff<'_> {
+    /// Run `operation` with terminal input paused, then reclaim the terminal.
+    ///
+    /// Input queued before or during the operation is discarded, including
+    /// resize events, so `last_term_size` is refreshed before input resumes.
+    /// The second value reports whether the TUI could be reset for redrawing.
+    async fn run<T>(&mut self, operation: impl Future<Output = T>) -> (T, io::Result<()>) {
+        let _reader_pause = self.event_reader.pause().await;
+        drain_pending_input(self.event_rx);
+        let output = operation.await;
+        drain_pending_input(self.event_rx);
+
+        let (reset, size) = {
+            let mut terminal = self.terminal.lock().await;
+            let resized = terminal.autoresize();
+            let cleared = terminal.clear();
+            (resized.and(cleared), terminal.size())
+        };
+        let reclaimed = match size {
+            Ok(size) => {
+                self.app.update(|app| app.ui.last_term_size = size).await;
+                reset
+            }
+            Err(error) => reset.and(Err(error)),
+        };
+        (output, reclaimed)
+    }
+}
+
 async fn run_interactive_builtin_tool(
-    app: &AppHandle,
+    handoff: &mut TerminalHandoff<'_>,
     dispatcher: &AppActionDispatcher,
-    terminal: &SharedTerminal,
-    event_reader: &EventReaderController,
-    event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
     request: crate::core::app::session::ToolCallRequest,
     stream_id: u64,
     spec: crate::utils::interactive_command::InteractiveCommandRequest,
 ) {
+    let app = handoff.app;
     let gate = app
         .read(|app| check_builtin_tool_gate(app, &request, stream_id))
         .await;
@@ -660,24 +684,15 @@ async fn run_interactive_builtin_tool(
         BuiltinToolGate::Ready => {}
     }
 
-    // Keep terminal input paused until the PTY command has finished and the
-    // TUI has reclaimed and redrawn the terminal.
-    let reader_pause = event_reader.pause().await;
-    drain_pending_input(event_rx);
-    let term_size = current_terminal_size(terminal).await;
-    let outcome = run_interactive_command(spec, term_size.width, term_size.height).await;
-    drain_pending_input(event_rx);
-    let new_size = {
-        let mut term = terminal.lock().await;
-        let _ = term.autoresize();
-        let _ = term.clear();
-        term.size().unwrap_or(term_size)
-    };
-    app.update(|app| {
-        app.ui.last_term_size = new_size;
-    })
-    .await;
-    drop(reader_pause);
+    let terminal = handoff.terminal;
+    // The command's result is reported even if the TUI could not be fully reset.
+    let (outcome, _) = handoff
+        .run(async {
+            let size = current_terminal_size(terminal).await;
+            run_interactive_command(spec, size.width, size.height).await
+        })
+        .await;
+    let new_size = app.read(|app| app.ui.last_term_size).await;
 
     let result = match outcome {
         Ok(outcome) => {
@@ -703,17 +718,17 @@ async fn run_interactive_builtin_tool(
 }
 
 async fn run_external_editor(
-    app: &AppHandle,
+    handoff: &mut TerminalHandoff<'_>,
     dispatcher: &AppActionDispatcher,
-    terminal: &SharedTerminal,
-    event_reader: &EventReaderController,
-    event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
-) -> Result<Size, Box<dyn Error>> {
-    // Keep input paused until queued pre-editor input has been discarded and the TUI is ready.
-    let _reader_pause = event_reader.pause().await;
-    drain_pending_input(event_rx);
-    let initial_text = app.read(|app| app.ui.get_input_text().to_string()).await;
-    let outcome = match launch_external_editor(&initial_text).await {
+) -> Result<(), Box<dyn Error>> {
+    let app = handoff.app;
+    let (result, reclaimed) = handoff
+        .run(async {
+            let initial_text = app.read(|app| app.ui.get_input_text().to_string()).await;
+            launch_external_editor(&initial_text).await
+        })
+        .await;
+    let outcome = match result {
         Ok(outcome) => outcome,
         Err(ExternalEditorError::Editor(error)) => ExternalEditorOutcome {
             message: None,
@@ -722,16 +737,11 @@ async fn run_external_editor(
         },
         Err(ExternalEditorError::Terminal(error)) => return Err(error),
     };
+    reclaimed?;
 
-    drain_pending_input(event_rx);
-    let term_size = {
-        let mut terminal = terminal.lock().await;
-        terminal.autoresize()?;
-        terminal.clear()?;
-        terminal.size()?
-    };
+    let term_size = app.read(|app| app.ui.last_term_size).await;
     super::modes::dispatch_external_editor_outcome(dispatcher, outcome, term_size);
-    Ok(term_size)
+    Ok(())
 }
 
 fn drain_pending_input(event_rx: &mut mpsc::UnboundedReceiver<UiEvent>) {
@@ -868,18 +878,14 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
         }
 
         if event_outcome.launch_external_editor {
-            term_size = run_external_editor(
-                &app,
-                &action_dispatcher,
-                &terminal,
-                &event_reader,
-                &mut event_rx,
-            )
-            .await?;
-            app.update(|app| {
-                app.ui.last_term_size = term_size;
-            })
-            .await;
+            let mut handoff = TerminalHandoff {
+                app: &app,
+                terminal: &terminal,
+                event_reader: &event_reader,
+                event_rx: &mut event_rx,
+            };
+            run_external_editor(&mut handoff, &action_dispatcher).await?;
+            term_size = app.read(|app| app.ui.last_term_size).await;
             request_redraw = true;
         }
 
@@ -924,9 +930,12 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             &action_dispatcher,
             &stream_service,
             &mut action_rx,
-            &terminal,
-            &event_reader,
-            &mut event_rx,
+            &mut TerminalHandoff {
+                app: &app,
+                terminal: &terminal,
+                event_reader: &event_reader,
+                event_rx: &mut event_rx,
+            },
         )
         .await;
         if actions_applied {

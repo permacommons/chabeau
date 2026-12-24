@@ -913,25 +913,15 @@ pub fn delete_session(id: &str) -> Result<(), SessionError> {
 mod tests {
     use super::*;
     use crate::core::message::{Message, TranscriptRole};
-    use std::env;
-    use std::sync::{LazyLock, Mutex};
-
-    static TEST_ENV_MUTEX: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    use crate::utils::test_utils::TestEnvVarGuard;
 
     fn with_data_dir<F, R>(dir: &Path, f: F) -> R
     where
         F: FnOnce() -> R,
     {
-        let _lock = TEST_ENV_MUTEX.lock().unwrap();
-        let old = env::var("CHABEAU_DATA_DIR").ok();
-        env::set_var("CHABEAU_DATA_DIR", dir);
-        let result = f();
-        if let Some(val) = old {
-            env::set_var("CHABEAU_DATA_DIR", val);
-        } else {
-            env::remove_var("CHABEAU_DATA_DIR");
-        }
-        result
+        let mut env_guard = TestEnvVarGuard::new();
+        env_guard.set_var("CHABEAU_DATA_DIR", dir);
+        f()
     }
 
     fn make_test_messages() -> Vec<Message> {

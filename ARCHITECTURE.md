@@ -473,6 +473,13 @@ render descriptive captions only.
 `ui::osc_state::compute_render_state` validates image placeholder rows across the
 full block and clips them to the visible transcript area, so scrolling keeps
 partially visible images anchored to the correct source region.
+
+`ui::osc_backend::OscBackend` draws a wide glyph and the columns it covers as one
+unit: covered columns are cleared first, then the glyph is printed, then the cursor
+is repositioned explicitly. Terminals disagree on how far emoji presentation
+sequences (U+FE0F) advance the cursor, and writing to a glyph's second column can
+erase it, so output must not depend on either behavior.
+
 `ui::osc_backend::OscBackend` delegates image lifecycle handling to
 `ui::image_graphics::ImageGraphics`, keyed by the selected `ImageProtocol`:
 

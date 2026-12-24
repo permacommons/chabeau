@@ -135,7 +135,8 @@ pub enum PickerAction {
     PickerApplySelection {
         persistent: bool,
     },
-    PickerUnsetDefault,
+    /// Delete key: clears a default, or asks to delete a saved session.
+    PickerDelete,
     PickerBackspace,
     PickerTypeChar {
         ch: char,

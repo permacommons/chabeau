@@ -8,8 +8,9 @@ use crate::core::app::picker::PickerMode;
 use crate::core::app::ui_state::EditSelectTarget;
 use crate::core::app::App;
 use crate::core::message::{Message, TranscriptRole};
+use crate::core::session_store::{save_session, SessionSaveData};
 use crate::ui::picker::PickerItem;
-use crate::utils::test_utils::create_test_app;
+use crate::utils::test_utils::{create_test_app, TestEnvVarGuard};
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
@@ -391,6 +392,99 @@ async fn session_picker_character_keys_do_not_fall_through_to_input() {
 
     assert_eq!(flow.input().await, "");
     assert!(flow.read(|app| app.active_picker().is_some()).await);
+}
+
+fn save_session_fixture(id: &str, name: &str) {
+    save_session(SessionSaveData {
+        session_id: id,
+        name,
+        provider: "test",
+        model: "test-model",
+        base_url: "https://example.invalid",
+        ..Default::default()
+    })
+    .expect("save session");
+}
+
+#[test]
+fn session_picker_deletes_only_after_confirmation() {
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    let mut env_guard = TestEnvVarGuard::new();
+    env_guard.set_var("CHABEAU_DATA_DIR", data_dir.path());
+    save_session_fixture("sess-alpha", "Alpha");
+    save_session_fixture("sess-beta", "Beta");
+    let alpha = data_dir.path().join("sess-alpha");
+    let beta = data_dir.path().join("sess-beta");
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut flow = KeyFlow::with_default_app();
+        flow.type_text("/sessions").await;
+        flow.press(KeyCode::Enter).await;
+        flow.type_text("alpha").await;
+        assert_eq!(flow.selected_label().await.as_deref(), Some("Alpha"));
+        assert!(flow.render().await.contains("Del=Delete session"));
+
+        // Holding Delete never confirms.
+        for _ in 0..3 {
+            flow.press(KeyCode::Delete).await;
+        }
+        let screen = flow.render().await;
+        assert!(screen.contains("Delete session \"Alpha\"?"), "{screen}");
+        assert!(screen.contains("y=Delete session"), "{screen}");
+        assert!(alpha.exists());
+
+        // Enter and Esc cancel without loading a session or closing the picker.
+        for key in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('n')] {
+            flow.press(KeyCode::Delete).await;
+            flow.press(key).await;
+            assert_eq!(flow.status().await.as_deref(), Some("Deletion cancelled"));
+            assert_eq!(flow.selected_label().await.as_deref(), Some("Alpha"));
+            assert!(alpha.exists());
+        }
+
+        flow.press(KeyCode::Delete).await;
+        flow.press(KeyCode::Char('y')).await;
+        assert!(!alpha.exists());
+        assert!(beta.exists());
+        assert_eq!(
+            flow.status().await.as_deref(),
+            Some("Deleted session: Alpha")
+        );
+
+        // The filter survives, so clear it to reach the remaining session.
+        for _ in 0.."alpha".len() {
+            flow.press(KeyCode::Backspace).await;
+        }
+        assert_eq!(flow.selected_label().await.as_deref(), Some("Beta"));
+        flow.press(KeyCode::Delete).await;
+        flow.press(KeyCode::Char('y')).await;
+        assert!(!beta.exists());
+        assert!(flow.read(|app| app.active_picker().is_none()).await);
+    });
+}
+
+#[test]
+fn failed_session_delete_reports_error_and_keeps_picker() {
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    let mut env_guard = TestEnvVarGuard::new();
+    env_guard.set_var("CHABEAU_DATA_DIR", data_dir.path());
+    save_session_fixture("sess-gone", "Gone");
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut flow = KeyFlow::with_default_app();
+        flow.type_text("/sessions").await;
+        flow.press(KeyCode::Enter).await;
+        std::fs::remove_dir_all(data_dir.path().join("sess-gone")).expect("remove session");
+
+        flow.press(KeyCode::Delete).await;
+        flow.press(KeyCode::Char('y')).await;
+
+        let status = flow.status().await.unwrap_or_default();
+        assert!(status.starts_with("Delete error:"), "{status}");
+        assert_eq!(flow.selected_label().await.as_deref(), Some("Gone"));
+    });
 }
 
 #[tokio::test]

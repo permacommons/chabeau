@@ -181,6 +181,8 @@ impl ToolsPickerState {
 
 #[derive(Debug, Clone)]
 pub struct SavedSessionPickerState {
+    /// Session awaiting delete confirmation.
+    pub pending_delete: Option<PickerItem>,
     pub search_filter: String,
     pub all_items: Vec<PickerItem>,
 }
@@ -464,6 +466,7 @@ impl PickerController {
         let active_picker = ActivePicker {
             state: picker_state,
             data: PickerData::SavedSession(SavedSessionPickerState {
+                pending_delete: None,
                 search_filter: String::new(),
                 all_items: items,
             }),
@@ -668,6 +671,20 @@ impl PickerController {
                 sort_text
             )
         };
+    }
+
+    /// Drop a session from the picker, keeping the filter and a nearby selection.
+    pub fn remove_saved_session(&mut self, id: &str) {
+        let Some(picker) = self.active_mut() else {
+            return;
+        };
+        let Some(state) = picker.saved_session_state_mut() else {
+            return;
+        };
+        state.all_items.retain(|item| item.id != id);
+        let last_remaining = picker.state.items.len().saturating_sub(2);
+        picker.state.selected = picker.state.selected.min(last_remaining);
+        self.filter_saved_sessions();
     }
 
     pub fn filter_saved_sessions(&mut self) {

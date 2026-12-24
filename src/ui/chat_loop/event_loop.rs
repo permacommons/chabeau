@@ -54,8 +54,8 @@ use super::executors::mcp_tools::{
 use super::executors::model_loader::{spawn_model_picker_loader, spawn_model_selection_loader};
 use super::executors::ExecutorContext;
 use super::keybindings::{
-    build_mode_aware_registry, KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult,
-    ModeAwareRegistry,
+    build_mode_aware_registry, input_edit_for_key, key_focuses_input, InputCommand, KeyContext,
+    KeyExecutionContext, KeyHandlingContext, KeyResult, ModeAwareRegistry,
 };
 use super::lifecycle::{
     apply_cursor_color_to_terminal, restore_terminal, setup_terminal, SharedTerminal,
@@ -197,6 +197,92 @@ fn inspect_shortcut(key: &event::KeyEvent, mode: InspectMode) -> Option<InspectA
     }
 }
 
+/// Applies a key to the input if it is an editing key for the focused pane.
+async fn edit_input(app: &AppHandle, key: &event::KeyEvent, term_width: u16) -> bool {
+    let Some(edit) = input_edit_for_key(key) else {
+        return false;
+    };
+    app.update(|app| {
+        if key_focuses_input(key) {
+            app.ui.focus_input();
+        } else if !app.ui.is_input_focused() {
+            return false;
+        }
+        app.ui.apply_input_edit(edit, term_width);
+        true
+    })
+    .await
+}
+
+/// Handles Ctrl+G and the key after it, which runs a command on the input.
+/// Returns whether the key was used up. Any key that is not a command cancels,
+/// except Ctrl+C, which always quits.
+async fn handle_input_command_key(
+    app: &AppHandle,
+    key: &event::KeyEvent,
+    accepts_text: bool,
+) -> bool {
+    let is_ctrl = |c| key.code == event::KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
+
+    let was_pending = app
+        .update(|app| std::mem::take(&mut app.ui.input_command_pending))
+        .await;
+    if !accepts_text {
+        return false;
+    }
+    if !was_pending {
+        if is_ctrl('g') {
+            app.update(|app| {
+                app.ui.focus_input();
+                app.ui.input_command_pending = true;
+            })
+            .await;
+            return true;
+        }
+        return false;
+    }
+    if is_ctrl('c') {
+        return false;
+    }
+
+    let Some(command) = InputCommand::for_key(key) else {
+        return true;
+    };
+    let (taken, action) = match command {
+        InputCommand::SelectAll => {
+            app.update(|app| app.ui.select_all_input()).await;
+            return true;
+        }
+        InputCommand::Paste => {
+            app.update(|app| {
+                if !app.ui.paste_input_clipboard() {
+                    app.conversation().set_status("Nothing to paste");
+                }
+            })
+            .await;
+            return true;
+        }
+        InputCommand::Copy => (
+            app.update(|app| app.ui.take_input_selection(false)).await,
+            "Copied",
+        ),
+        InputCommand::Cut => (
+            app.update(|app| app.ui.take_input_selection(true)).await,
+            "Cut",
+        ),
+    };
+    let status = match taken {
+        None => "Nothing selected".to_string(),
+        Some(text) => match crate::utils::clipboard::copy_to_clipboard(&text) {
+            Ok(()) => format!("{action} selection"),
+            Err(_) => format!("{action} selection (Chabeau only: no system clipboard)"),
+        },
+    };
+    app.update(|app| app.conversation().set_status(status))
+        .await;
+    true
+}
+
 async fn route_keyboard_event(
     app: &AppHandle,
     mode_registry: &ModeAwareRegistry,
@@ -222,6 +308,14 @@ async fn route_keyboard_event(
                 term_height: term_size.height,
             },
         );
+        return Ok(KeyboardEventOutcome {
+            request_redraw: true,
+            exit_requested: false,
+            launch_external_editor: false,
+        });
+    }
+
+    if handle_input_command_key(app, &key, context.accepts_text() && inspect_mode.is_none()).await {
         return Ok(KeyboardEventOutcome {
             request_redraw: true,
             exit_requested: false,
@@ -262,36 +356,7 @@ async fn route_keyboard_event(
         });
     }
 
-    let mut handle_as_text_input = mode_registry.should_handle_as_text_input(&key, &context);
-
-    if handle_as_text_input && matches!(context, KeyContext::FilePrompt) {
-        let input_focused = app.read(|app| app.ui.is_input_focused()).await;
-        let is_plain_character = matches!(key.code, event::KeyCode::Char(_))
-            && !key.modifiers.contains(KeyModifiers::CONTROL);
-
-        if !input_focused && !is_plain_character {
-            handle_as_text_input = false;
-        }
-    }
-
-    if app.read(|app| app.inspect_state().is_some()).await {
-        handle_as_text_input = false;
-    }
-
-    if handle_as_text_input {
-        app.update(|app| {
-            app.ui.focus_input();
-            app.ui.apply_textarea_edit(|ta| {
-                ta.input(ratatui_textarea::Input::from(key));
-            });
-        })
-        .await;
-        return Ok(KeyboardEventOutcome {
-            request_redraw: true,
-            exit_requested: false,
-            launch_external_editor: false,
-        });
-    }
+    let accepts_text = context.accepts_text() && inspect_mode.is_none();
 
     let registry_result = mode_registry
         .handle_key_event(
@@ -322,7 +387,7 @@ async fn route_keyboard_event(
             launch_external_editor: false,
         },
         KeyResult::NotHandled => KeyboardEventOutcome {
-            request_redraw: false,
+            request_redraw: accepts_text && edit_input(app, &key, term_size.width).await,
             exit_requested: false,
             launch_external_editor: false,
         },

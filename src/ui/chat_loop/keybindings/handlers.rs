@@ -3,12 +3,11 @@
 //! This module contains all the keybinding handlers organized by functionality:
 //! - Basic system operations (quit, clear, escape)
 //! - Navigation (arrows, home/end, page up/down)
-//! - Text editing (typing, cursor movement, deletion)
 //! - Mode switching (block select, edit select)
 //! - Complex operations (external editor, message submission)
 //! - Mode-specific handlers (picker, edit select, block select)
 
-use crate::core::app::ui_state::{EditSelectTarget, VerticalCursorDirection};
+use crate::core::app::ui_state::EditSelectTarget;
 use crate::core::app::{
     App, AppAction, AppActionContext, AppActionDispatcher, ComposeAction, InputAction,
     InspectAction, InspectMode, PickerAction, StatusAction, StreamingAction,
@@ -23,7 +22,6 @@ use crate::ui::chat_loop::modes::{
 };
 use crate::ui::chat_loop::{AppHandle, KeyLoopAction};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui_textarea::{CursorMove, Input as TAInput, Key as TAKey};
 use std::sync::Arc;
 use tracing::debug;
 
@@ -217,7 +215,7 @@ impl KeyHandler for EscapeHandler {
     }
 }
 
-/// Handler for Ctrl+D
+/// Handler for Ctrl+D (exit when the input is empty; otherwise it edits the text)
 pub struct CtrlDHandler;
 
 #[async_trait::async_trait]
@@ -238,19 +236,7 @@ impl KeyHandler for CtrlDHandler {
             .await;
             KeyLoopAction::Break.into()
         } else {
-            app.update(|app| {
-                app.ui.focus_input();
-                app.ui.apply_textarea_edit(|ta| {
-                    ta.input_without_shortcuts(TAInput {
-                        key: TAKey::Delete,
-                        ctrl: false,
-                        alt: false,
-                        shift: false,
-                    });
-                });
-            })
-            .await;
-            KeyLoopAction::Continue.into()
+            KeyResult::NotHandled
         }
     }
 }
@@ -258,6 +244,13 @@ impl KeyHandler for CtrlDHandler {
 // ============================================================================
 // Navigation Handlers
 // ============================================================================
+
+/// Whether navigation keys belong to the input rather than the transcript. A tool
+/// prompt has no text to edit, so there they always scroll.
+async fn input_takes_navigation(app: &AppHandle) -> bool {
+    app.read(|app| app.ui.is_input_focused() && app.ui.tool_prompt().is_none())
+        .await
+}
 
 /// Handler for navigation keys (Home, End, PageUp, PageDown)
 pub struct NavigationHandler;
@@ -292,52 +285,28 @@ impl KeyHandler for NavigationHandler {
             return KeyResult::Handled;
         }
 
+        if input_takes_navigation(app).await {
+            return KeyResult::NotHandled;
+        }
+
         app.update(|app| match key.code {
             KeyCode::Home => {
-                if app.ui.is_input_focused() {
-                    app.ui.move_cursor_to_visual_line_start(term_width);
-                } else {
-                    app.ui.scroll_to_top();
-                }
+                app.ui.scroll_to_top();
                 KeyResult::Handled
             }
             KeyCode::End => {
-                if app.ui.is_input_focused() {
-                    app.ui.move_cursor_to_visual_line_end(term_width);
-                } else {
-                    let available_height = app.transcript_height(term_width, term_height);
-                    app.ui.scroll_to_bottom_view(available_height, term_width);
-                }
+                let available_height = app.transcript_height(term_width, term_height);
+                app.ui.scroll_to_bottom_view(available_height, term_width);
                 KeyResult::Handled
             }
             KeyCode::PageUp => {
-                if app.ui.is_input_focused() {
-                    let page_height = app.ui.calculate_input_area_height(term_width);
-                    let steps = usize::from(page_height.saturating_sub(1).max(1));
-                    if app.ui.move_cursor_page_in_wrapped_input(
-                        term_width,
-                        VerticalCursorDirection::Up,
-                        steps,
-                    ) {}
-                } else {
-                    let available_height = app.transcript_height(term_width, term_height);
-                    app.ui.page_up(available_height);
-                }
+                let available_height = app.transcript_height(term_width, term_height);
+                app.ui.page_up(available_height);
                 KeyResult::Handled
             }
             KeyCode::PageDown => {
-                if app.ui.is_input_focused() {
-                    let page_height = app.ui.calculate_input_area_height(term_width);
-                    let steps = usize::from(page_height.saturating_sub(1).max(1));
-                    if app.ui.move_cursor_page_in_wrapped_input(
-                        term_width,
-                        VerticalCursorDirection::Down,
-                        steps,
-                    ) {}
-                } else {
-                    let available_height = app.transcript_height(term_width, term_height);
-                    app.ui.page_down(available_height, term_width);
-                }
+                let available_height = app.transcript_height(term_width, term_height);
+                app.ui.page_down(available_height, term_width);
                 KeyResult::Handled
             }
             _ => KeyResult::NotHandled,
@@ -397,132 +366,36 @@ impl KeyHandler for ArrowKeyHandler {
             }
         }
 
+        if input_takes_navigation(app).await {
+            return KeyResult::NotHandled;
+        }
+
         app.update(|app| match key.code {
             KeyCode::Left => {
-                if app.ui.is_input_focused() {
-                    app.ui
-                        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Back));
-                } else {
-                    app.ui.horizontal_scroll_offset =
-                        app.ui.horizontal_scroll_offset.saturating_sub(1);
-                }
+                app.ui.horizontal_scroll_offset = app.ui.horizontal_scroll_offset.saturating_sub(1);
                 KeyResult::Handled
             }
             KeyCode::Right => {
-                if app.ui.is_input_focused() {
-                    app.ui
-                        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Forward));
-                } else {
-                    app.ui.horizontal_scroll_offset =
-                        app.ui.horizontal_scroll_offset.saturating_add(1);
-                }
+                app.ui.horizontal_scroll_offset = app.ui.horizontal_scroll_offset.saturating_add(1);
                 KeyResult::Handled
             }
             KeyCode::Up => {
-                if app.ui.is_input_focused() {
-                    app.ui
-                        .move_cursor_in_wrapped_input(term_width, VerticalCursorDirection::Up);
-                } else {
-                    app.ui.auto_scroll = false;
-                    app.ui.scroll_offset = app.ui.scroll_offset.saturating_sub(1);
-                }
+                app.ui.auto_scroll = false;
+                app.ui.scroll_offset = app.ui.scroll_offset.saturating_sub(1);
                 KeyResult::Handled
             }
             KeyCode::Down => {
-                if app.ui.is_input_focused() {
-                    app.ui
-                        .move_cursor_in_wrapped_input(term_width, VerticalCursorDirection::Down);
-                } else {
-                    app.ui.auto_scroll = false;
-                    let available_height = app.transcript_height(term_width, term_height);
-                    let max_scroll = app
-                        .ui
-                        .calculate_max_scroll_offset(available_height, term_width);
-                    app.ui.scroll_offset = (app.ui.scroll_offset.saturating_add(1)).min(max_scroll);
-                }
+                app.ui.auto_scroll = false;
+                let available_height = app.transcript_height(term_width, term_height);
+                let max_scroll = app
+                    .ui
+                    .calculate_max_scroll_offset(available_height, term_width);
+                app.ui.scroll_offset = (app.ui.scroll_offset.saturating_add(1)).min(max_scroll);
                 KeyResult::Handled
             }
             _ => KeyResult::NotHandled,
         })
         .await
-    }
-}
-
-// ============================================================================
-// Text Editing Handlers
-// ============================================================================
-
-/// Handler for text editing keys
-pub struct TextEditingHandler;
-
-#[async_trait::async_trait]
-impl KeyHandler for TextEditingHandler {
-    async fn handle(
-        &self,
-        app: &AppHandle,
-        _dispatcher: &AppActionDispatcher,
-        key: &KeyEvent,
-        term_width: u16,
-        _term_height: u16,
-    ) -> KeyResult {
-        match key.code {
-            KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                app.update(|app| {
-                    app.ui.focus_input();
-                    app.ui.move_cursor_to_visual_line_start(term_width);
-                    KeyResult::Handled
-                })
-                .await
-            }
-            KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                app.update(|app| {
-                    app.ui.focus_input();
-                    app.ui.move_cursor_to_visual_line_end(term_width);
-                    KeyResult::Handled
-                })
-                .await
-            }
-            KeyCode::Char(c) => {
-                if c == 'j' && key.modifiers.contains(KeyModifiers::CONTROL) {
-                    return KeyResult::NotHandled;
-                }
-                app.update(|app| {
-                    app.ui.focus_input();
-                    app.ui.apply_textarea_edit(|ta| {
-                        ta.input(TAInput::from(*key));
-                    });
-                    KeyResult::Handled
-                })
-                .await
-            }
-            KeyCode::Delete => {
-                app.update(|app| {
-                    app.ui.focus_input();
-                    app.ui.apply_textarea_edit(|ta| {
-                        ta.input_without_shortcuts(TAInput {
-                            key: TAKey::Delete,
-                            ctrl: false,
-                            alt: false,
-                            shift: false,
-                        });
-                    });
-                    KeyResult::Handled
-                })
-                .await
-            }
-            KeyCode::Backspace => {
-                let input = TAInput::from(*key);
-                app.update(|app| {
-                    app.ui.focus_input();
-                    app.ui.apply_textarea_edit(|ta| {
-                        ta.input_without_shortcuts(input);
-                    });
-                    KeyResult::Handled
-                })
-                .await
-            }
-            _ => KeyResult::NotHandled,
-        }
     }
 }
 
@@ -1222,27 +1095,6 @@ mod tests {
         assert_eq!(wrap_next_index(0, 0), None);
         assert_eq!(wrap_next_index(2, 3), Some(0));
         assert_eq!(wrap_next_index(1, 3), Some(2));
-    }
-
-    #[test]
-    fn arrow_key_handler_moves_cursor_when_input_focused() {
-        let handler = ArrowKeyHandler;
-        let mut app = create_test_app();
-        app.ui.set_input_text("hi".to_string());
-        app.ui.focus_input();
-
-        let app = AppHandle::new(Arc::new(Mutex::new(app)));
-        let key_event = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
-
-        let runtime = Runtime::new().unwrap();
-        runtime.block_on(async move {
-            let (dispatcher, _) = test_dispatcher();
-            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
-            assert_eq!(result, KeyResult::Handled);
-
-            let cursor = app.read(|app| app.ui.get_input_cursor_position()).await;
-            assert_eq!(cursor, 1);
-        });
     }
 
     #[test]

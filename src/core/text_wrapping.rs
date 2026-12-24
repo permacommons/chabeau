@@ -1,32 +1,27 @@
 //! Text wrapping utilities for input handling
 //!
-//! This module provides consistent word-wrapping logic that preserves spacing
-//! and handles long words appropriately for terminal display.
+//! Text is wrapped at word boundaries, with spacing preserved and long words
+//! split between graphemes. Ratatui's `Paragraph` can wrap text too, but it does
+//! not expose where the breaks fall, and the input needs them to place the
+//! cursor, move by visual line, scroll, and highlight the selection.
 //!
-//! ## Why We Can't Use Ratatui's Built-in Wrapping
-//!
-//! Ratatui's `Paragraph` widget with `Wrap { trim: false }` cannot be used for
-//! interactive text input because:
-//!
-//! 1. **No cursor position calculation**: Ratatui doesn't expose where text wraps,
-//!    making it impossible to calculate where the cursor should appear.
-//!
-//! 2. **No line count access**: We need to know how many lines text will wrap to
-//!    for input area sizing and scroll calculations.
-//!
-//! 3. **Spacing preservation**: Multiple consecutive spaces must be preserved
-//!    exactly as typed by the user.
-//!
-//! Our solution pre-processes text with explicit line breaks at the correct
-//! positions, then renders it with ratatui's `Paragraph` without wrapping enabled.
-//! This ensures perfect alignment between our cursor calculations and the rendered text.
+//! [`WrappedCursorLayout`] is the single description of a wrapped text: the
+//! renderer draws its lines as they are, so the cursor and the text always agree.
+//! Positions are cursor indices counted in `char`s. A grapheme made of several
+//! `char`s occupies one place on screen, and the indices inside it share the
+//! column where it starts.
 
-use unicode_width::UnicodeWidthChar;
+use ratatui::buffer::CellWidth;
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Spaces drawn in place of a tab character.
+const TAB_DISPLAY: &str = "    ";
 
 /// Configuration for text wrapping behavior
 #[derive(Debug, Clone)]
 pub struct WrapConfig {
-    /// Maximum width for text lines
+    /// Maximum width for text lines; zero disables wrapping
     pub width: usize,
 }
 
@@ -39,53 +34,43 @@ impl WrapConfig {
 /// Text wrapping engine that handles word boundaries while preserving spacing
 pub struct TextWrapper;
 
+/// One line of wrapped text as drawn on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisualLine {
+    /// Cursor indices from the start to the end of the line.
+    pub chars: Range<usize>,
+    /// Byte range of the drawn text in the source.
+    pub bytes: Range<usize>,
+    /// Display width in terminal cells.
+    pub width: usize,
+    /// Whether the next line starts at the very index where this one ends, as
+    /// happens when a long word is split. That index then has two places on screen.
+    pub continues: bool,
+}
+
 /// Layout information for wrapped text.
 #[derive(Debug, Clone)]
 pub struct WrappedCursorLayout {
     position_map: Vec<(usize, usize)>,
-    line_count: usize,
+    lines: Vec<VisualLine>,
 }
 
 impl WrappedCursorLayout {
-    /// Construct a layout from an existing cursor position map and the last line index
-    /// that appeared during wrapping.
-    fn new(position_map: Vec<(usize, usize)>, last_line: usize) -> Self {
-        let line_count = last_line.saturating_add(1).max(1);
-        Self {
-            position_map,
-            line_count,
-        }
-    }
-
     /// Total number of visual lines in the wrapped text.
     pub fn line_count(&self) -> usize {
-        self.line_count
+        self.lines.len()
     }
 
-    /// Borrow the cursor position mapping.
-    pub fn position_map(&self) -> &[(usize, usize)] {
-        &self.position_map
+    /// The visual lines from top to bottom.
+    pub fn lines(&self) -> &[VisualLine] {
+        &self.lines
     }
 
-    /// Returns the index range for the requested visual line if it exists.
-    /// The returned range is expressed in cursor indices (positions between characters)
-    /// and is inclusive on both ends.
+    /// Returns the cursor indices at the start and end of a visual line.
     pub fn line_bounds(&self, line: usize) -> Option<(usize, usize)> {
-        let mut start = None;
-        let mut end = None;
-
-        for (idx, (mapped_line, _)) in self.position_map.iter().enumerate() {
-            if *mapped_line == line {
-                if start.is_none() {
-                    start = Some(idx);
-                }
-                end = Some(idx);
-            } else if *mapped_line > line {
-                break;
-            }
-        }
-
-        start.zip(end)
+        self.lines
+            .get(line)
+            .map(|line| (line.chars.start, line.chars.end))
     }
 
     /// Clamp the requested cursor index into the valid range and return its coordinates.
@@ -94,32 +79,47 @@ impl WrappedCursorLayout {
         self.position_map.get(clamped).copied().unwrap_or((0, 0))
     }
 
-    /// Find the cursor index for the desired visual line and column, returning the closest
-    /// match when the line is shorter than the requested column.
-    pub fn find_index_on_line(&self, target_line: usize, desired_col: usize) -> Option<usize> {
-        let mut candidate = None;
-        let mut fallback = None;
-
-        for (idx, (line, col)) in self.position_map.iter().enumerate() {
-            if *line == target_line {
-                fallback = Some(idx);
-                if *col >= desired_col {
-                    candidate = Some(idx);
-                    break;
-                }
-            } else if *line > target_line {
-                break;
+    /// Coordinates for a cursor that may rest at the end of a split line. With
+    /// `at_line_end`, an index shared by two lines resolves to the upper one.
+    pub fn cursor_coordinates(&self, idx: usize, at_line_end: bool) -> (usize, usize) {
+        let (line, col) = self.coordinates_for_index(idx);
+        if at_line_end && line > 0 {
+            let previous = &self.lines[line - 1];
+            if previous.continues && previous.chars.end == idx {
+                return (line - 1, previous.width);
             }
         }
+        (line, col)
+    }
 
-        candidate.or(fallback)
+    /// Find the cursor index for the desired visual line and column, or the end of
+    /// the line when it is shorter. The flag is the `at_line_end` value that keeps
+    /// the cursor on the requested line.
+    pub fn find_position_on_line(&self, line: usize, col: usize) -> Option<(usize, bool)> {
+        let line = self.lines.get(line)?;
+        if col >= line.width {
+            return Some((line.chars.end, line.continues));
+        }
+        line.chars
+            .clone()
+            .find(|&idx| self.position_map[idx].1 >= col)
+            .map(|idx| (idx, false))
+            .or(Some((line.chars.end, line.continues)))
     }
 }
 
 impl TextWrapper {
     /// Wrap text at word boundaries while preserving all original spacing.
     pub fn wrap_text(text: &str, config: &WrapConfig) -> String {
-        wrap_with_layout(text, config).0
+        let layout = Self::cursor_layout(text, config);
+        let mut wrapped = String::with_capacity(text.len() + layout.line_count());
+        for (i, line) in layout.lines.iter().enumerate() {
+            if i > 0 {
+                wrapped.push('\n');
+            }
+            wrapped.push_str(&display_text(&text[line.bytes.clone()]));
+        }
+        wrapped
     }
 
     /// Count the number of lines that text would wrap to
@@ -129,7 +129,24 @@ impl TextWrapper {
 
     /// Compute the cursor layout for wrapped text, including the position map and total lines.
     pub fn cursor_layout(text: &str, config: &WrapConfig) -> WrappedCursorLayout {
-        wrap_with_layout(text, config).1
+        let mut builder = LayoutBuilder::new(config.width, text.chars().count());
+        let segments = segment_text(text);
+
+        for (i, segment) in segments.iter().enumerate() {
+            match segment {
+                Segment::Word { units, width } => builder.handle_word(units, *width),
+                Segment::Spaces(units) => {
+                    let next_word_width = match segments.get(i + 1) {
+                        Some(Segment::Word { width, .. }) => Some(*width),
+                        _ => None,
+                    };
+                    builder.handle_spaces(units, next_word_width);
+                }
+                Segment::Newline(at) => builder.handle_newline(*at),
+            }
+        }
+
+        builder.finish(text.len())
     }
 
     /// Calculate cursor position within wrapped text using a character-by-character mapping
@@ -142,209 +159,195 @@ impl TextWrapper {
     }
 }
 
-#[derive(Debug)]
-struct WordSegment {
-    chars: Vec<(char, usize, usize)>,
-    total_width: usize,
+/// Text as drawn on screen, with tabs expanded to match their layout width.
+pub fn display_text(text: &str) -> String {
+    text.replace('\t', TAB_DISPLAY)
 }
 
-#[derive(Debug)]
-struct SpaceSegment {
-    chars: Vec<(char, usize, usize)>,
-    total_width: usize,
+/// Columns a grapheme takes when Ratatui draws it. Control characters are not drawn.
+fn grapheme_width(grapheme: &str) -> usize {
+    if grapheme == "\t" {
+        TAB_DISPLAY.len()
+    } else if grapheme.contains(char::is_control) {
+        0
+    } else {
+        usize::from(grapheme.cell_width())
+    }
+}
+
+/// A place in the source text, as a cursor index and a byte offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TextPosition {
+    idx: usize,
+    byte: usize,
+}
+
+/// One grapheme with its place in the source text.
+#[derive(Debug, Clone, Copy)]
+struct Unit {
+    start: TextPosition,
+    end: TextPosition,
+    width: usize,
+    plain_space: bool,
 }
 
 #[derive(Debug)]
 enum Segment {
-    Word(WordSegment),
-    Spaces(SpaceSegment),
-    Newline { idx: usize },
+    Word { units: Vec<Unit>, width: usize },
+    Spaces(Vec<Unit>),
+    Newline(TextPosition),
 }
 
-fn wrap_with_layout(text: &str, config: &WrapConfig) -> (String, WrappedCursorLayout) {
-    let char_count = text.chars().count();
-    let mut builder = LayoutBuilder::new(config.width, char_count);
-
+fn segment_text(text: &str) -> Vec<Segment> {
     let mut segments: Vec<Segment> = Vec::new();
-    let mut iter = text.chars().enumerate().peekable();
+    let mut at = TextPosition { idx: 0, byte: 0 };
 
-    while let Some((idx, ch)) = iter.next() {
-        if ch == '\n' {
-            segments.push(Segment::Newline { idx });
-            continue;
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            segments.push(Segment::Newline(at));
+            at.idx += 1;
+            at.byte += 1;
         }
 
-        let width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        for grapheme in line.graphemes(true) {
+            let end = TextPosition {
+                idx: at.idx + grapheme.chars().count(),
+                byte: at.byte + grapheme.len(),
+            };
+            let unit = Unit {
+                start: at,
+                end,
+                width: grapheme_width(grapheme),
+                plain_space: grapheme == " ",
+            };
+            at = end;
 
-        if ch.is_whitespace() {
-            let mut chars = vec![(ch, idx, width)];
-            while let Some(&(_, next_ch)) = iter.peek() {
-                if next_ch == '\n' || !next_ch.is_whitespace() {
-                    break;
+            if grapheme.chars().all(char::is_whitespace) {
+                match segments.last_mut() {
+                    Some(Segment::Spaces(units)) => units.push(unit),
+                    _ => segments.push(Segment::Spaces(vec![unit])),
                 }
-                let (next_idx, next_char) = iter.next().unwrap();
-                let next_width = UnicodeWidthChar::width(next_char).unwrap_or(0);
-                chars.push((next_char, next_idx, next_width));
-            }
-            let total_width = chars.iter().map(|(_, _, w)| *w).sum();
-            segments.push(Segment::Spaces(SpaceSegment { chars, total_width }));
-            continue;
-        }
-
-        let mut chars = vec![(ch, idx, width)];
-        while let Some(&(_, next_ch)) = iter.peek() {
-            if next_ch == '\n' || next_ch.is_whitespace() {
-                break;
-            }
-            let (next_idx, next_char) = iter.next().unwrap();
-            let next_width = UnicodeWidthChar::width(next_char).unwrap_or(0);
-            chars.push((next_char, next_idx, next_width));
-        }
-        let total_width = chars.iter().map(|(_, _, w)| *w).sum();
-        segments.push(Segment::Word(WordSegment { chars, total_width }));
-    }
-
-    for (i, segment) in segments.iter().enumerate() {
-        match segment {
-            Segment::Word(word) => {
-                if builder.allow_wrap && builder.width > 0 && word.total_width > builder.width {
-                    builder.handle_long_word(&word.chars);
-                } else {
-                    builder.handle_word(&word.chars, word.total_width);
+            } else {
+                match segments.last_mut() {
+                    Some(Segment::Word { units, width }) => {
+                        *width += unit.width;
+                        units.push(unit);
+                    }
+                    _ => segments.push(Segment::Word {
+                        width: unit.width,
+                        units: vec![unit],
+                    }),
                 }
             }
-            Segment::Spaces(spaces) => {
-                let next_word_width = segments.get(i + 1).and_then(|next| match next {
-                    Segment::Word(word) => Some(word.total_width),
-                    _ => None,
-                });
-                builder.handle_space_segment(spaces, next_word_width);
-            }
-            Segment::Newline { idx } => builder.handle_newline(*idx),
         }
     }
 
-    builder.finalize()
+    segments
 }
 
 #[derive(Debug)]
 struct LayoutBuilder {
     width: usize,
-    allow_wrap: bool,
-    wrapped: String,
     position_map: Vec<(usize, usize)>,
-    current_line: usize,
+    lines: Vec<VisualLine>,
+    line_start: TextPosition,
     current_col: usize,
 }
 
 impl LayoutBuilder {
     fn new(width: usize, char_count: usize) -> Self {
-        let allow_wrap = width > 0;
-        let mut position_map = vec![(0, 0); char_count + 1];
-        if char_count == 0 {
-            position_map[0] = (0, 0);
-        }
         Self {
             width,
-            allow_wrap,
-            wrapped: String::new(),
-            position_map,
-            current_line: 0,
+            position_map: vec![(0, 0); char_count + 1],
+            lines: Vec::new(),
+            line_start: TextPosition { idx: 0, byte: 0 },
             current_col: 0,
         }
     }
 
-    fn handle_word(&mut self, word: &[(char, usize, usize)], total_width: usize) {
-        if self.should_wrap_word(total_width) {
-            if let Some(&(_, next_idx, _)) = word.first() {
-                self.push_soft_break(next_idx);
+    /// Whether adding `width` columns would pass the wrap width.
+    fn overflows(&self, width: usize) -> bool {
+        self.width > 0 && width > 0 && self.current_col.saturating_add(width) > self.width
+    }
+
+    fn handle_word(&mut self, units: &[Unit], width: usize) {
+        let split = self.width > 0 && width > self.width;
+        if !split && self.current_col > 0 && self.overflows(width) {
+            self.break_line(units[0].start, units[0].start);
+        }
+        for unit in units {
+            if split && self.current_col > 0 && self.overflows(unit.width) {
+                self.break_line(unit.start, unit.start);
+            }
+            self.push(unit);
+        }
+    }
+
+    fn handle_spaces(&mut self, units: &[Unit], next_word_width: Option<usize>) {
+        if let ([space], Some(next_width)) = (units, next_word_width) {
+            // A single space before a word that moves to the next line is not drawn.
+            if space.plain_space
+                && next_width > 0
+                && self.current_col > 0
+                && self.overflows(space.width.saturating_add(next_width))
+            {
+                self.break_line(space.start, space.end);
+                return;
             }
         }
 
-        for &(ch, idx, width) in word {
-            self.push_text_char(ch, idx, width);
-        }
-    }
-
-    fn handle_long_word(&mut self, word: &[(char, usize, usize)]) {
-        for &(ch, idx, width) in word {
-            if self.should_wrap_char(width) {
-                self.push_soft_break(idx);
+        for unit in units {
+            if self.overflows(unit.width) {
+                self.break_line(unit.start, unit.start);
             }
-            self.push_text_char(ch, idx, width);
+            self.push(unit);
         }
     }
 
-    fn handle_space_segment(&mut self, spaces: &SpaceSegment, next_word_width: Option<usize>) {
-        if self.allow_wrap && spaces.chars.len() == 1 && spaces.chars[0].0 == ' ' {
-            if let Some(next_width) = next_word_width {
-                if next_width > 0
-                    && self.current_col > 0
-                    && self
-                        .current_col
-                        .saturating_add(spaces.total_width)
-                        .saturating_add(next_width)
-                        > self.width
-                {
-                    let (_, idx, _) = spaces.chars[0];
-                    self.push_soft_break(idx + 1);
-                    return;
-                }
-            }
-        }
-
-        for &(ch, idx, width) in &spaces.chars {
-            self.handle_whitespace_char(ch, idx, width);
-        }
+    fn handle_newline(&mut self, at: TextPosition) {
+        let next = TextPosition {
+            idx: at.idx + 1,
+            byte: at.byte + 1,
+        };
+        self.break_line(at, next);
     }
 
-    fn handle_whitespace_char(&mut self, ch: char, idx: usize, width: usize) {
-        if self.allow_wrap && width > 0 && self.current_col.saturating_add(width) > self.width {
-            self.push_soft_break(idx);
+    fn push(&mut self, unit: &Unit) {
+        let line = self.lines.len();
+        for idx in unit.start.idx + 1..unit.end.idx {
+            self.position_map[idx] = (line, self.current_col);
         }
-        self.push_text_char(ch, idx, width);
+        self.current_col = self.current_col.saturating_add(unit.width);
+        self.position_map[unit.end.idx] = (line, self.current_col);
     }
 
-    fn handle_newline(&mut self, idx: usize) {
-        self.wrapped.push('\n');
-        self.current_line = self.current_line.saturating_add(1);
+    /// Ends the current line at `end` and starts the next one at `next`.
+    fn break_line(&mut self, end: TextPosition, next: TextPosition) {
+        self.push_line(end, end == next);
+        self.line_start = next;
         self.current_col = 0;
-        self.position_map[idx + 1] = (self.current_line, 0);
+        self.position_map[next.idx] = (self.lines.len(), 0);
     }
 
-    fn push_text_char(&mut self, ch: char, idx: usize, width: usize) {
-        self.wrapped.push(ch);
-        self.current_col = self.current_col.saturating_add(width);
-        self.position_map[idx + 1] = (self.current_line, self.current_col);
+    fn push_line(&mut self, end: TextPosition, continues: bool) {
+        self.lines.push(VisualLine {
+            chars: self.line_start.idx..end.idx,
+            bytes: self.line_start.byte..end.byte,
+            width: self.current_col,
+            continues,
+        });
     }
 
-    fn push_soft_break(&mut self, next_index: usize) {
-        self.wrapped.push('\n');
-        self.current_line = self.current_line.saturating_add(1);
-        self.current_col = 0;
-        if next_index < self.position_map.len() {
-            self.position_map[next_index] = (self.current_line, 0);
+    fn finish(mut self, byte_len: usize) -> WrappedCursorLayout {
+        let end = TextPosition {
+            idx: self.position_map.len() - 1,
+            byte: byte_len,
+        };
+        self.push_line(end, false);
+        WrappedCursorLayout {
+            position_map: self.position_map,
+            lines: self.lines,
         }
-    }
-
-    fn should_wrap_word(&self, word_width: usize) -> bool {
-        self.allow_wrap
-            && word_width > 0
-            && self.current_col > 0
-            && self.current_col.saturating_add(word_width) > self.width
-    }
-
-    fn should_wrap_char(&self, char_width: usize) -> bool {
-        self.allow_wrap
-            && char_width > 0
-            && self.current_col > 0
-            && self.current_col.saturating_add(char_width) > self.width
-    }
-
-    fn finalize(self) -> (String, WrappedCursorLayout) {
-        let last_line = self.current_line;
-        let layout = WrappedCursorLayout::new(self.position_map, last_line);
-        (self.wrapped, layout)
     }
 }
 
@@ -493,22 +496,25 @@ mod tests {
         let config = WrapConfig::new(4);
         let text = "abcdefgh";
         let layout = TextWrapper::cursor_layout(text, &config);
-        let map = layout.position_map();
 
-        assert_eq!(map[0], (0, 0));
+        assert_eq!(layout.coordinates_for_index(0), (0, 0));
         assert_eq!(
-            map[4],
+            layout.coordinates_for_index(4),
             (1, 0),
             "start of wrapped line should be column zero"
         );
-        assert_eq!(map[8], (1, 4), "cursor after final char stays on last line");
+        assert_eq!(
+            layout.coordinates_for_index(8),
+            (1, 4),
+            "cursor after final char stays on last line"
+        );
     }
 
     #[test]
     fn cursor_layout_tracks_consecutive_blank_lines() {
         let config = WrapConfig::new(20);
         let text = "first line\n\nsecond line";
-        let (_, layout) = super::wrap_with_layout(text, &config);
+        let layout = TextWrapper::cursor_layout(text, &config);
 
         assert_eq!(layout.line_count(), 3);
 
@@ -533,7 +539,8 @@ mod tests {
         let layout = TextWrapper::cursor_layout(text, &config);
 
         let mut last_line = 0usize;
-        for &(line, _) in layout.position_map() {
+        for idx in 0..=text.chars().count() {
+            let (line, _) = layout.coordinates_for_index(idx);
             assert!(
                 line >= last_line,
                 "visual lines should not decrease ({} -> {})",
@@ -552,13 +559,19 @@ mod tests {
         let layout = TextWrapper::cursor_layout(text, &config);
 
         assert_eq!(layout.line_count(), 2);
-        assert_eq!(layout.find_index_on_line(0, 2), Some(2));
+        assert_eq!(layout.find_position_on_line(0, 2), Some((2, false)));
 
         let newline_index = text.chars().position(|c| c == '\n').unwrap();
-        assert_eq!(layout.find_index_on_line(1, 0), Some(newline_index + 1));
+        assert_eq!(
+            layout.find_position_on_line(1, 0),
+            Some((newline_index + 1, false))
+        );
 
         let end_index = text.chars().count();
-        assert_eq!(layout.find_index_on_line(1, 10), Some(end_index));
+        assert_eq!(
+            layout.find_position_on_line(1, 10),
+            Some((end_index, false))
+        );
         assert_eq!(layout.coordinates_for_index(end_index), (1, 5));
     }
 
@@ -578,5 +591,54 @@ mod tests {
             wrapped_spaces <= original_spaces,
             "Wrapped text has extra spaces!"
         );
+    }
+
+    #[test]
+    fn graphemes_are_measured_and_split_whole() {
+        let family = "👨\u{200d}👩\u{200d}👧";
+        for (text, width) in [
+            (family, 2),
+            ("❤\u{fe0f}", 2),
+            ("👍🏽", 2),
+            ("e\u{301}", 1),
+            ("🇩🇪", 2),
+        ] {
+            let layout = TextWrapper::cursor_layout(text, &WrapConfig::new(20));
+            let end = text.chars().count();
+            assert_eq!(layout.coordinates_for_index(end), (0, width), "{text}");
+            for inside in 1..end {
+                assert_eq!(layout.coordinates_for_index(inside), (0, 0), "{text}");
+            }
+        }
+
+        let wrapped = TextWrapper::wrap_text(&family.repeat(3), &WrapConfig::new(4));
+        assert_eq!(wrapped, format!("{family}{family}\n{family}"));
+    }
+
+    #[test]
+    fn split_line_end_keeps_the_cursor_on_the_upper_line() {
+        let layout = TextWrapper::cursor_layout("abcdefgh", &WrapConfig::new(4));
+
+        assert_eq!(layout.find_position_on_line(0, 9), Some((4, true)));
+        assert_eq!(layout.cursor_coordinates(4, true), (0, 4));
+        assert_eq!(layout.cursor_coordinates(4, false), (1, 0));
+        assert_eq!(layout.cursor_coordinates(3, true), (0, 3));
+    }
+
+    #[test]
+    fn tabs_take_the_width_they_are_drawn_with() {
+        let config = WrapConfig::new(20);
+        assert_eq!(TextWrapper::wrap_text("\tx", &config), "    x");
+        assert_eq!(
+            TextWrapper::cursor_layout("\tx", &config).coordinates_for_index(1),
+            (0, 4)
+        );
+    }
+
+    #[test]
+    fn carriage_returns_do_not_hide_line_breaks() {
+        let layout = TextWrapper::cursor_layout("a\r\nb", &WrapConfig::new(20));
+        assert_eq!(layout.line_count(), 2);
+        assert_eq!(layout.coordinates_for_index(4), (1, 1));
     }
 }

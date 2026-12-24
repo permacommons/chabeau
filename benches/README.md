@@ -1,7 +1,8 @@
 # Benchmarks (Criterion 0.7)
 
-This repository ships four benches:
+This repository ships five benches:
 
+- `input_layout` measures wrapping the text input, including long words and wide or multi-codepoint graphemes.
 - `render_cache` validates the cached prewrapped rendering path, prewrapping on its own, and inline image layout, cached redraw, and streaming updates.
 - `syntax_highlight` measures loading syntect's bundled syntaxes and highlighting code blocks, including a long block that approximates re-highlighting a large fence while a response streams.
 - `api_adapters` measures provider SSE framing and stream-event decoding.

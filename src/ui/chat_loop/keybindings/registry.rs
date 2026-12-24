@@ -155,6 +155,19 @@ pub enum KeyContext {
 }
 
 impl KeyContext {
+    /// Contexts where keys can edit the input.
+    pub const TEXT_INPUT: [Self; 4] = [
+        Self::Typing,
+        Self::InPlaceEdit,
+        Self::FilePrompt,
+        Self::McpPromptInput,
+    ];
+
+    /// Whether unhandled keys in this context edit the input.
+    pub fn accepts_text(&self) -> bool {
+        Self::TEXT_INPUT.contains(self)
+    }
+
     /// Convert from UiMode to KeyContext
     pub fn from_ui_mode(ui_mode: &UiMode, picker_open: bool) -> Self {
         if picker_open {
@@ -197,107 +210,6 @@ impl ModeAwareRegistry {
             .entry(context)
             .or_default()
             .insert(pattern, handler);
-    }
-
-    /// Check if a key should be handled as text input (bypass registry)
-    pub fn should_handle_as_text_input(&self, key: &KeyEvent, context: &KeyContext) -> bool {
-        // The textarea treats Shift+Tab as a tab insertion; keep it out of text input.
-        if key.code == KeyCode::BackTab {
-            return false;
-        }
-        match context {
-            KeyContext::Typing => {
-                // In typing mode, only character keys are text input
-                if let KeyCode::Char(c) = key.code {
-                    // System shortcuts should not be treated as text input
-                    if key.modifiers.contains(KeyModifiers::CONTROL) {
-                        // These have dedicated handlers
-                        return !matches!(
-                            c,
-                            'c' | 'l'
-                                | 'd'
-                                | 'b'
-                                | 'p'
-                                | 'j'
-                                | 'r'
-                                | 't'
-                                | 'a'
-                                | 'e'
-                                | 'n'
-                                | 'o'
-                                | 'x'
-                        );
-                    }
-                    // All other character input (regular chars, Shift+chars, Alt+chars, etc.)
-                    return true;
-                }
-                false
-            }
-            KeyContext::ToolPrompt => false,
-            KeyContext::McpPromptInput => {
-                // Treat MCP prompt input like file prompt input.
-                match key.code {
-                    KeyCode::Esc => false,
-                    KeyCode::Enter => false,
-                    KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => !matches!(
-                        c,
-                        'b' | 'p' | 'j' | 'r' | 't' | 'c' | 'l' | 'd' | 'n' | 'o' | 'x'
-                    ),
-                    KeyCode::F(4) => false,
-                    _ if key.modifiers.contains(KeyModifiers::ALT)
-                        && key.code == KeyCode::Enter =>
-                    {
-                        false
-                    }
-                    _ => true,
-                }
-            }
-            KeyContext::InPlaceEdit => {
-                // In in-place edit mode, keep navigation keys routed through handlers
-                match key.code {
-                    // Navigation keys need custom wrapping logic
-                    KeyCode::Left
-                    | KeyCode::Right
-                    | KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::Home
-                    | KeyCode::End
-                    | KeyCode::PageUp
-                    | KeyCode::PageDown => false,
-                    KeyCode::Esc => false,
-                    KeyCode::Enter => false,
-                    KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => !matches!(
-                        c,
-                        'b' | 'p' | 'j' | 'r' | 't' | 'c' | 'l' | 'd' | 'n' | 'o' | 'x'
-                    ),
-                    KeyCode::F(4) => false,
-                    _ if key.modifiers.contains(KeyModifiers::ALT)
-                        && key.code == KeyCode::Enter =>
-                    {
-                        false
-                    }
-                    _ => true,
-                }
-            }
-            KeyContext::FilePrompt => {
-                // In file prompt mode, let the textarea handle most keys
-                match key.code {
-                    KeyCode::Esc => false,
-                    KeyCode::Enter => false,
-                    KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        !matches!(c, 'b' | 'p' | 'j' | 'r' | 't' | 'c' | 'l' | 'd' | 'n' | 'x')
-                    }
-                    KeyCode::F(4) => false,
-                    _ if key.modifiers.contains(KeyModifiers::ALT)
-                        && key.code == KeyCode::Enter =>
-                    {
-                        false
-                    }
-                    _ => true,
-                }
-            }
-            _ => false,
-        }
     }
 
     /// Handle a key event in the given context
@@ -403,24 +315,5 @@ impl ModeAwareBuilder {
 impl Default for ModeAwareBuilder {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn back_tab_is_never_text_input() {
-        let registry = ModeAwareRegistry::new();
-        let key = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
-        for context in [
-            KeyContext::Typing,
-            KeyContext::InPlaceEdit,
-            KeyContext::FilePrompt,
-            KeyContext::McpPromptInput,
-        ] {
-            assert!(!registry.should_handle_as_text_input(&key, &context));
-        }
     }
 }

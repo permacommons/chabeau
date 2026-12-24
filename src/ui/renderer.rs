@@ -12,7 +12,7 @@ use crate::core::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt};
 use crate::core::app::App;
 use crate::core::app::InspectMode;
 use crate::core::message::{AppMessageKind, TranscriptRole};
-use crate::core::text_wrapping::{TextWrapper, WrapConfig};
+use crate::core::text_wrapping::{display_text, TextWrapper, VisualLine, WrapConfig};
 use crate::ui::layout::{LayoutConfig, LayoutEngine, TableOverflowPolicy};
 use crate::ui::osc_state::{compute_render_state, set_render_state, OscRenderState};
 use crate::ui::span::SpanKind;
@@ -27,6 +27,7 @@ use ratatui::{
 };
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -367,35 +368,32 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     // Wrap one character earlier to avoid cursor touching the border
     let available_width = text_area.width.saturating_sub(1);
     if available_width > 0 && text_area.height > 0 {
-        app.ui
-            .update_input_scroll(text_area.height, chunks[1].width);
-        let config = WrapConfig::new(available_width as usize);
-        let wrapped_text = TextWrapper::wrap_text(app.ui.get_input_text(), &config);
-        let paragraph = Paragraph::new(wrapped_text)
-            .style(
-                app.ui
-                    .theme
-                    .input_text_style
-                    .patch(Style::default().bg(app.ui.theme.background_color)),
-            )
-            .wrap(Wrap { trim: false })
-            .scroll((app.ui.input_scroll_offset, 0));
-        f.render_widget(paragraph, text_area);
+        let terminal_width = chunks[1].width;
+        app.ui.update_input_scroll(text_area.height, terminal_width);
+        let layout = app.ui.input_layout(terminal_width);
+        let scroll = app.ui.input_scroll_offset;
+        let style = app
+            .ui
+            .theme
+            .input_text_style
+            .patch(Style::default().bg(app.ui.theme.background_color));
+        let selection = app.ui.input_selection_bytes();
+        let lines: Vec<Line> = layout
+            .lines()
+            .iter()
+            .skip(scroll)
+            .take(usize::from(text_area.height))
+            .map(|line| input_line(app.ui.get_input_text(), line, selection.as_ref(), style))
+            .collect();
+        f.render_widget(Paragraph::new(lines).style(style), text_area);
 
-        // Set cursor based on wrapped text and linear cursor position
         // Suppress cursor when picker is open (like Ctrl+B/Ctrl+P modes)
         if app.ui.is_input_active() && app.ui.is_input_focused() && app.active_picker().is_none() {
-            let (line, col) = TextWrapper::calculate_cursor_position_in_wrapped_text(
-                app.ui.get_input_text(),
-                app.ui.get_input_cursor_position(),
-                &config,
-            );
-            let visible_line = (line as u16).saturating_sub(app.ui.input_scroll_offset);
-            if visible_line < text_area.height {
-                let cursor_x = text_area.x.saturating_add(col as u16);
-                let cursor_y = text_area.y.saturating_add(visible_line);
-                f.set_cursor_position((cursor_x, cursor_y));
-            }
+            let (line, col) = app.ui.input_cursor_coordinates(terminal_width);
+            f.set_cursor_position((
+                text_area.x.saturating_add(col as u16),
+                text_area.y.saturating_add((line - scroll) as u16),
+            ));
         }
     } else if text_area.width > 0 && text_area.height > 0 {
         let blank = Paragraph::new("")
@@ -591,8 +589,41 @@ fn activity_indicator_label(app: &App) -> &'static str {
     }
 }
 
+/// Styles one visual line of the input, with the selected part in reverse video.
+fn input_line<'a>(
+    text: &'a str,
+    line: &VisualLine,
+    selection: Option<&Range<usize>>,
+    style: Style,
+) -> Line<'a> {
+    let Range { start, end } = line.bytes;
+    let (from, to) = selection.map_or((end, end), |selection| {
+        (
+            selection.start.clamp(start, end),
+            selection.end.clamp(start, end),
+        )
+    });
+    let selected_style = style.add_modifier(Modifier::REVERSED);
+
+    let mut spans = vec![
+        Span::styled(display_text(&text[start..from]), style),
+        Span::styled(display_text(&text[from..to]), selected_style),
+        Span::styled(display_text(&text[to..end]), style),
+    ];
+    // Show that a selection includes the line break, so blank lines are visible too.
+    if !line.continues && selection.is_some_and(|range| range.start <= end && range.end > end) {
+        spans.push(Span::styled(" ", selected_style));
+    }
+    Line::from(spans)
+}
+
 fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
-    if app.ui.in_edit_select_mode() {
+    if app.ui.input_command_pending
+        && app.active_picker().is_none()
+        && app.ui.tool_prompt().is_none()
+    {
+        Cow::Borrowed("Input command: c=Copy • x=Cut • v=Paste • a=Select all • Esc=Cancel")
+    } else if app.ui.in_edit_select_mode() {
         match app.ui.edit_select_target() {
             Some(EditSelectTarget::Assistant) => {
                 let image_count = app

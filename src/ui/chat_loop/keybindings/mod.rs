@@ -4,10 +4,12 @@
 //! key events based on the current UI mode.
 
 pub mod handlers;
+pub mod input_keys;
 pub mod registry;
 
 // Public exports
 pub use handlers::{scroll_block_into_view, wrap_next_index, wrap_previous_index};
+pub use input_keys::{input_edit_for_key, key_focuses_input, InputCommand};
 pub use registry::{
     KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult, ModeAwareRegistry,
 };
@@ -27,7 +29,37 @@ pub fn build_mode_aware_registry(
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
     use registry::{KeyContext, KeyPattern, ModeAwareBuilder};
 
-    ModeAwareBuilder::new()
+    // These keys scroll the transcript when it has focus. Otherwise they fall
+    // through to the input's own key map.
+    let mut builder = ModeAwareBuilder::new();
+    for context in KeyContext::TEXT_INPUT
+        .into_iter()
+        .chain([KeyContext::ToolPrompt])
+    {
+        for code in [
+            KeyCode::Home,
+            KeyCode::End,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+        ] {
+            builder = builder.register_for_context(
+                context.clone(),
+                KeyPattern::simple(code),
+                Box::new(NavigationHandler),
+            );
+        }
+        for code in [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right] {
+            for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+                builder = builder.register_for_context(
+                    context.clone(),
+                    KeyPattern::with_modifiers(code, modifiers),
+                    Box::new(ArrowKeyHandler),
+                );
+            }
+        }
+    }
+
+    builder
         // These handlers only work when NOT in picker mode
         .register_for_context(
             KeyContext::Typing,
@@ -118,269 +150,6 @@ pub fn build_mode_aware_registry(
             KeyContext::BlockSelect,
             KeyPattern::ctrl(KeyCode::Char('d')),
             Box::new(CtrlDHandler),
-        )
-        // Navigation handlers for typing mode
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::simple(KeyCode::Home),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::simple(KeyCode::Home),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::simple(KeyCode::Home),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::simple(KeyCode::Home),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::simple(KeyCode::End),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::simple(KeyCode::End),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::simple(KeyCode::End),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::simple(KeyCode::End),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::simple(KeyCode::PageUp),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::simple(KeyCode::PageUp),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::simple(KeyCode::PageUp),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::simple(KeyCode::PageUp),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::simple(KeyCode::PageDown),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::simple(KeyCode::PageDown),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::simple(KeyCode::PageDown),
-            Box::new(NavigationHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::simple(KeyCode::PageDown),
-            Box::new(NavigationHandler),
-        )
-        // Arrow keys for typing mode
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::simple(KeyCode::Up),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::simple(KeyCode::Up),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::simple(KeyCode::Up),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::simple(KeyCode::Up),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::simple(KeyCode::Down),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::simple(KeyCode::Down),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::simple(KeyCode::Down),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::simple(KeyCode::Down),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::simple(KeyCode::Left),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::simple(KeyCode::Left),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::simple(KeyCode::Left),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::simple(KeyCode::Left),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::simple(KeyCode::Right),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::simple(KeyCode::Right),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::simple(KeyCode::Right),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::simple(KeyCode::Right),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::with_modifiers(KeyCode::Up, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::with_modifiers(KeyCode::Up, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::with_modifiers(KeyCode::Up, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::with_modifiers(KeyCode::Up, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::with_modifiers(KeyCode::Down, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::with_modifiers(KeyCode::Down, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::with_modifiers(KeyCode::Down, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::with_modifiers(KeyCode::Down, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::with_modifiers(KeyCode::Left, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::with_modifiers(KeyCode::Left, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::with_modifiers(KeyCode::Left, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::with_modifiers(KeyCode::Left, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::with_modifiers(KeyCode::Right, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::InPlaceEdit,
-            KeyPattern::with_modifiers(KeyCode::Right, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::FilePrompt,
-            KeyPattern::with_modifiers(KeyCode::Right, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        .register_for_context(
-            KeyContext::ToolPrompt,
-            KeyPattern::with_modifiers(KeyCode::Right, KeyModifiers::SHIFT),
-            Box::new(ArrowKeyHandler),
-        )
-        // Text editing keys for typing mode (specific keys only)
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::ctrl(KeyCode::Char('a')),
-            Box::new(TextEditingHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::ctrl(KeyCode::Char('e')),
-            Box::new(TextEditingHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::simple(KeyCode::Delete),
-            Box::new(TextEditingHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::simple(KeyCode::Backspace),
-            Box::new(TextEditingHandler),
         )
         // Mode switching handlers
         .register_for_context(

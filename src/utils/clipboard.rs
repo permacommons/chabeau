@@ -1,6 +1,15 @@
+#[cfg(not(test))]
 use std::io::Write;
+#[cfg(not(test))]
 use std::process::{Command, Stdio};
 
+/// Leaves the developer's clipboard alone while tests run.
+#[cfg(test)]
+pub fn copy_to_clipboard(_text: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(test))]
 pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -25,6 +34,7 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(not(test))]
 fn run_with_stdin(cmd: &str, args: &[&str], input: &str) -> Result<(), String> {
     match Command::new(cmd)
         .args(args)

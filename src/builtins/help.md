@@ -22,8 +22,21 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+T: Open in external editor (requires `$EDITOR` to be set)
 - Esc: Interrupt streaming / cancel modes
 - Arrow keys: Move within the focused area; Up/Down scroll when the transcript is focused
-- PageUp/PageDown: Scroll one page in history
-- Home/End: Jump to top/bottom of history
+- PageUp/PageDown: Move one page in the focused area
+- Home/End: Jump to top/bottom of history, or to the start/end of the line in the input
+
+## Editing Text
+
+- Ctrl+Left/Right (or Alt): Move by word
+- Ctrl+Home/End: Jump to the start/end of the text
+- Ctrl+A/Ctrl+E: Jump to the start/end of the visible line
+- Ctrl+Backspace/Delete (or Alt), Ctrl+W: Delete a word
+- Ctrl+U/Ctrl+K: Delete to the start/end of the line
+- Ctrl+Z/Ctrl+Y: Undo/redo
+- Shift with any movement key: Select text; typing or deleting replaces the selection
+- Ctrl+G, then a key: `c` copies the selection, `x` cuts it, `v` pastes the last copied or cut text, `a` selects everything
+
+Some terminals keep certain combinations for themselves, or send Ctrl+Backspace as a plain Backspace. Alt+Backspace and Ctrl+W work in most of them.
 
 ## Picker Navigation
 

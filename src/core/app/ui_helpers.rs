@@ -27,6 +27,7 @@ impl App {
 
     pub fn insert_into_input(&mut self, text: &str) {
         self.ui.focus_input();
+        self.ui.input_command_pending = false;
         self.ui.apply_textarea_edit(|ta| {
             ta.insert_str(text);
         });
@@ -175,7 +176,7 @@ impl App {
             .update_scroll_position(available_height, term_width);
     }
 
-    pub fn input_area_height(&self, width: u16) -> u16 {
+    pub fn input_area_height(&mut self, width: u16) -> u16 {
         self.ui.calculate_input_area_height(width)
     }
 

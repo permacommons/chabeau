@@ -8,6 +8,7 @@ use crate::core::app::session::{
     ToolResultRecord, ToolResultStatus,
 };
 use crate::core::app::ui_state::VerticalCursorDirection;
+use crate::core::app::InputEdit;
 use crate::core::config::data::McpServerConfig;
 use crate::core::message::{Message, TranscriptRole};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
@@ -15,7 +16,7 @@ use crate::ui::picker::{PickerItem, PickerState};
 use crate::utils::test_utils::{
     create_test_app, create_test_message, create_test_message_with_role,
 };
-use ratatui_textarea::{CursorMove, Input, Key};
+use ratatui_textarea::CursorMove;
 use rust_mcp_schema::{
     ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, Resource, ResourceTemplate,
     Tool, ToolInputSchema,
@@ -986,66 +987,22 @@ fn test_sync_cursor_mapping_single_and_multi_line() {
 }
 
 #[test]
-fn test_backspace_at_start_noop() {
+fn backspace_at_text_start_does_nothing() {
     let mut app = create_test_app();
-    app.ui.set_input_text("abc".to_string());
-    // Move to head of line
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Head));
-    // Simulate backspace (always single-char via input_without_shortcuts)
-    app.ui.apply_textarea_edit(|ta| {
-        ta.input_without_shortcuts(Input {
-            key: Key::Backspace,
-            ctrl: false,
-            alt: false,
-            shift: false,
-        });
-    });
+    app.ui.set_input_text_with_cursor("abc".to_string(), 0);
+    app.ui.apply_input_edit(InputEdit::DeleteBack, 80);
     assert_eq!(app.ui.get_input_text(), "abc");
     assert_eq!(app.ui.get_input_cursor_position(), 0);
 }
 
 #[test]
-fn test_backspace_at_line_start_joins_lines() {
+fn backspace_at_line_start_joins_lines() {
     let mut app = create_test_app();
-    app.ui.set_input_text("hello\nworld".to_string());
-    // Move to start of second line
     app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Jump(1, 0)));
-    // Backspace should join lines; use input_without_shortcuts to ensure single-char delete
-    app.ui.apply_textarea_edit(|ta| {
-        ta.input_without_shortcuts(Input {
-            key: Key::Backspace,
-            ctrl: false,
-            alt: false,
-            shift: false,
-        });
-    });
+        .set_input_text_with_cursor("hello\nworld".to_string(), 6);
+    app.ui.apply_input_edit(InputEdit::DeleteBack, 80);
     assert_eq!(app.ui.get_input_text(), "helloworld");
-    // Cursor should be at end of former first line (index 5)
     assert_eq!(app.ui.get_input_cursor_position(), 5);
-}
-
-#[test]
-fn test_backspace_with_alt_modifier_deletes_single_char() {
-    let mut app = create_test_app();
-    app.ui.set_input_text("hello world".to_string());
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::End));
-    // Simulate Alt+Backspace; with input_without_shortcuts it should still delete one char
-    app.ui.apply_textarea_edit(|ta| {
-        ta.input_without_shortcuts(Input {
-            key: Key::Backspace,
-            ctrl: false,
-            alt: true,
-            shift: false,
-        });
-    });
-    assert_eq!(app.ui.get_input_text(), "hello worl");
-    assert_eq!(
-        app.ui.get_input_cursor_position(),
-        "hello worl".chars().count()
-    );
 }
 
 #[test]
@@ -1177,24 +1134,6 @@ fn test_wrapped_vertical_navigation_keeps_column_zero_on_descend() {
         .move_cursor_in_wrapped_input(9, VerticalCursorDirection::Up);
     assert!(moved_up);
     assert_eq!(app.ui.get_input_cursor_position(), 0);
-}
-
-#[test]
-fn test_shift_like_left_right_moves_one_char() {
-    let mut app = create_test_app();
-    app.ui.set_input_text("hello".to_string());
-    // Move to end, then back by one, then forward by one
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::End));
-    let end_pos = app.ui.get_input_cursor_position();
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Back));
-    let back_pos = app.ui.get_input_cursor_position();
-    assert_eq!(back_pos, end_pos.saturating_sub(1));
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Forward));
-    let forward_pos = app.ui.get_input_cursor_position();
-    assert_eq!(forward_pos, end_pos);
 }
 
 #[test]

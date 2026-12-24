@@ -782,7 +782,7 @@ async fn draft_returns_after_in_place_edit() {
         flow.type_text("!").await;
         assert_eq!(flow.input().await, "my draf!t");
         for _ in 0..2 {
-            flow.press_with(KeyCode::Char('u'), KeyModifiers::CONTROL)
+            flow.press_with(KeyCode::Char('z'), KeyModifiers::CONTROL)
                 .await;
         }
         assert_eq!(flow.input().await, "my draf");
@@ -877,4 +877,368 @@ async fn draft_returns_after_mcp_prompt_arguments() {
     }
 
     assert_eq!(flow.input().await, "my draft");
+}
+
+const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+const ALT: KeyModifiers = KeyModifiers::ALT;
+const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
+
+/// An app in each mode that accepts text, with `text` in the input and the
+/// cursor at `cursor`.
+async fn text_mode_flows(text: &str, cursor: usize) -> Vec<(&'static str, KeyFlow)> {
+    let mut flows = Vec::new();
+    for mode in ["typing", "in-place edit", "file prompt", "mcp prompt"] {
+        let flow = KeyFlow::with_default_app();
+        flow.update(|app| {
+            app.ui.focus_input();
+            match mode {
+                "in-place edit" => {
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::User, "question"));
+                    app.ui.start_in_place_edit(0);
+                }
+                "file prompt" => app.ui.start_file_prompt_dump("dump.txt".into()),
+                "mcp prompt" => app.ui.start_mcp_prompt_input(McpPromptInput {
+                    server_id: "server".into(),
+                    server_name: "Server".into(),
+                    prompt_name: "prompt".into(),
+                    pending_args: Vec::new(),
+                    collected: Default::default(),
+                    next_index: 0,
+                }),
+                _ => {}
+            }
+            app.ui.set_input_text_with_cursor(text.to_string(), cursor);
+        })
+        .await;
+        flows.push((mode, flow));
+    }
+    flows
+}
+
+async fn input_with_cursor(flow: &KeyFlow) -> String {
+    flow.read(|app| {
+        let mut chars: Vec<char> = app.ui.get_input_text().chars().collect();
+        chars.insert(app.ui.get_input_cursor_position(), '|');
+        chars.into_iter().collect()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn editing_keys_work_in_every_text_mode() {
+    let text = "one two\nthree four\nfive six";
+    let cursor = "one two\nthree fo".chars().count();
+    let keys = [
+        (KeyCode::Left, CTRL, "one two\nthree |four\nfive six"),
+        (KeyCode::Left, ALT, "one two\nthree |four\nfive six"),
+        (KeyCode::Char('b'), ALT, "one two\nthree |four\nfive six"),
+        (KeyCode::Right, CTRL, "one two\nthree four\n|five six"),
+        (
+            KeyCode::Backspace,
+            KeyModifiers::NONE,
+            "one two\nthree f|ur\nfive six",
+        ),
+        (KeyCode::Backspace, SHIFT, "one two\nthree f|ur\nfive six"),
+        (KeyCode::Char('h'), CTRL, "one two\nthree f|ur\nfive six"),
+        (KeyCode::Backspace, CTRL, "one two\nthree |ur\nfive six"),
+        (KeyCode::Backspace, ALT, "one two\nthree |ur\nfive six"),
+        (KeyCode::Char('w'), CTRL, "one two\nthree |ur\nfive six"),
+        (
+            KeyCode::Delete,
+            KeyModifiers::NONE,
+            "one two\nthree fo|r\nfive six",
+        ),
+        (KeyCode::Char('d'), CTRL, "one two\nthree fo|r\nfive six"),
+        (KeyCode::Delete, CTRL, "one two\nthree fo|\nfive six"),
+        (
+            KeyCode::Home,
+            KeyModifiers::NONE,
+            "one two\n|three four\nfive six",
+        ),
+        (KeyCode::Char('a'), CTRL, "one two\n|three four\nfive six"),
+        (
+            KeyCode::End,
+            KeyModifiers::NONE,
+            "one two\nthree four|\nfive six",
+        ),
+        (KeyCode::Home, CTRL, "|one two\nthree four\nfive six"),
+        (KeyCode::End, CTRL, "one two\nthree four\nfive six|"),
+        (KeyCode::Char('u'), CTRL, "one two\n|ur\nfive six"),
+        (KeyCode::Char('k'), CTRL, "one two\nthree fo|\nfive six"),
+        (
+            KeyCode::Up,
+            KeyModifiers::NONE,
+            "one two|\nthree four\nfive six",
+        ),
+        (
+            KeyCode::Down,
+            KeyModifiers::NONE,
+            "one two\nthree four\nfive six|",
+        ),
+        (KeyCode::Char('v'), CTRL, "one two\nthree fo|ur\nfive six"),
+        (KeyCode::Char('v'), ALT, "one two\nthree fo|ur\nfive six"),
+    ];
+
+    for (code, modifiers, expected) in keys {
+        for (mode, mut flow) in text_mode_flows(text, cursor).await {
+            flow.press_with(code, modifiers).await;
+            assert_eq!(
+                input_with_cursor(&flow).await,
+                expected,
+                "{modifiers:?}+{code:?} in {mode}"
+            );
+            assert!(!flow.exit_requested);
+        }
+    }
+}
+
+#[tokio::test]
+async fn undo_and_redo_step_through_edits() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text("hi").await;
+    flow.press_with(KeyCode::Char('u'), CTRL).await;
+    assert_eq!(flow.input().await, "");
+
+    for (key, expected) in [('z', "hi"), ('z', "h"), ('y', "hi"), ('y', "")] {
+        flow.press_with(KeyCode::Char(key), CTRL).await;
+        assert_eq!(flow.input().await, expected, "after Ctrl+{key}");
+    }
+}
+
+#[tokio::test]
+async fn shift_movement_selects_and_typing_replaces() {
+    for (mode, mut flow) in text_mode_flows("chat-log.txt", 12).await {
+        for _ in 0..4 {
+            flow.press_with(KeyCode::Left, SHIFT).await;
+        }
+        assert_eq!(
+            flow.read(|app| app.ui.input_selection()).await,
+            Some(8..12),
+            "{mode}"
+        );
+        flow.press(KeyCode::Char('X')).await;
+        assert_eq!(input_with_cursor(&flow).await, "chat-logX|", "{mode}");
+        flow.press_with(KeyCode::Char('z'), CTRL).await;
+        flow.press_with(KeyCode::Char('z'), CTRL).await;
+        assert_eq!(flow.input().await, "chat-log.txt", "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn plain_movement_drops_the_selection() {
+    for (code, expected) in [
+        (KeyCode::Left, "a|bcd"),
+        (KeyCode::Right, "abc|d"),
+        (KeyCode::Home, "|abcd"),
+    ] {
+        let mut flow = KeyFlow::with_default_app();
+        flow.type_text("abcd").await;
+        flow.press(KeyCode::Left).await;
+        for _ in 0..2 {
+            flow.press_with(KeyCode::Left, SHIFT).await;
+        }
+        flow.press(code).await;
+        assert_eq!(input_with_cursor(&flow).await, expected);
+        assert_eq!(flow.read(|app| app.ui.input_selection()).await, None);
+    }
+}
+
+#[tokio::test]
+async fn command_key_copies_cuts_and_pastes() {
+    for (mode, mut flow) in text_mode_flows("one two", 7).await {
+        let command = |c| {
+            [
+                (KeyCode::Char('g'), CTRL),
+                (KeyCode::Char(c), KeyModifiers::NONE),
+            ]
+        };
+        flow.press_with(KeyCode::Left, CTRL | SHIFT).await;
+        for (code, modifiers) in command('c') {
+            flow.press_with(code, modifiers).await;
+        }
+        assert_eq!(flow.status().await.as_deref(), Some("Copied selection"));
+        assert_eq!(input_with_cursor(&flow).await, "one |two", "{mode}");
+
+        for (code, modifiers) in command('v') {
+            flow.press_with(code, modifiers).await;
+        }
+        assert_eq!(input_with_cursor(&flow).await, "one two|two", "{mode}");
+
+        for (code, modifiers) in command('a').into_iter().chain(command('x')) {
+            flow.press_with(code, modifiers).await;
+        }
+        assert_eq!(flow.input().await, "", "{mode}");
+        assert_eq!(flow.status().await.as_deref(), Some("Cut selection"));
+
+        for (code, modifiers) in command('v') {
+            flow.press_with(code, modifiers).await;
+        }
+        assert_eq!(flow.input().await, "one twotwo", "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn command_key_shows_its_options_and_cancels_cleanly() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text("draft").await;
+
+    for cancel in [
+        KeyCode::Esc,
+        KeyCode::Char('q'),
+        KeyCode::Tab,
+        KeyCode::Enter,
+    ] {
+        flow.press_with(KeyCode::Char('g'), CTRL).await;
+        assert!(flow.render().await.contains("a=Select all"));
+        flow.press(cancel).await;
+        assert!(!flow.render().await.contains("a=Select all"));
+        assert_eq!(flow.input().await, "draft", "after {cancel:?}");
+        assert!(flow.read(|app| app.ui.is_input_focused()).await);
+    }
+    assert!(flow.commands.is_empty());
+
+    flow.press_with(KeyCode::Char('g'), CTRL).await;
+    flow.press_with(KeyCode::Char('c'), CTRL).await;
+    assert!(flow.exit_requested);
+}
+
+/// Text drawn in reverse video in the input area, one entry per row.
+async fn highlighted_rows(flow: &KeyFlow) -> Vec<String> {
+    use ratatui::style::Modifier;
+    let mut terminal = Terminal::new(TestBackend::new(40, TERM_HEIGHT)).expect("test terminal");
+    flow.app
+        .update(|app| {
+            terminal.draw(|f| ui(f, app)).expect("frame should render");
+        })
+        .await;
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .chunks(40)
+        .map(|row| {
+            row.iter()
+                .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        })
+        .filter(|row| !row.is_empty())
+        .collect()
+}
+
+#[tokio::test]
+async fn selection_is_highlighted_across_wrapped_and_blank_lines() {
+    let flow = KeyFlow::with_default_app();
+    let text = format!("{}\n\nabc👍🏽def", "x".repeat(40));
+    flow.update(|app| {
+        app.ui.focus_input();
+        app.ui.set_input_text_with_cursor(text, 38);
+        app.ui.start_input_selection();
+        app.ui.set_cursor_position(47);
+    })
+    .await;
+
+    // 35 columns fit: the split line has no break to show, unlike the line end
+    // and the blank line, which each show one extra cell.
+    assert_eq!(
+        highlighted_rows(&flow).await,
+        ["xx ", " ", "abc👍🏽"].map(String::from)
+    );
+}
+
+#[tokio::test]
+async fn cursor_and_deletion_treat_graphemes_as_units() {
+    for (grapheme, width) in [
+        ("👨\u{200d}👩\u{200d}👧", 2),
+        ("❤\u{fe0f}", 2),
+        ("👍🏽", 2),
+        ("e\u{301}", 1),
+    ] {
+        let mut flow = KeyFlow::with_default_app();
+        flow.update(|app| {
+            app.ui.focus_input();
+            app.ui.set_input_text(format!("a{grapheme}b"));
+        })
+        .await;
+        let column = |flow: &KeyFlow| {
+            let app = flow.app.clone();
+            async move {
+                app.update(|app| app.ui.input_cursor_coordinates(TERM_WIDTH).1)
+                    .await
+            }
+        };
+
+        assert_eq!(column(&flow).await, width + 2);
+        flow.press(KeyCode::Left).await;
+        assert_eq!(column(&flow).await, width + 1);
+        flow.press(KeyCode::Left).await;
+        assert_eq!(column(&flow).await, 1);
+        flow.press(KeyCode::Right).await;
+        assert_eq!(column(&flow).await, width + 1);
+
+        flow.press(KeyCode::Backspace).await;
+        assert_eq!(input_with_cursor(&flow).await, "a|b");
+        flow.press_with(KeyCode::Char('z'), CTRL).await;
+        assert_eq!(input_with_cursor(&flow).await, format!("a{grapheme}|b"));
+        flow.press(KeyCode::Left).await;
+        flow.press(KeyCode::Delete).await;
+        assert_eq!(input_with_cursor(&flow).await, "a|b");
+    }
+}
+
+#[tokio::test]
+async fn end_reaches_past_the_last_character_of_a_split_line() {
+    // 75 columns fit at the test width.
+    for (text, per_row) in [("a".repeat(200), 75), ("漢".repeat(100), 37)] {
+        let mut flow = KeyFlow::with_default_app();
+        flow.update(|app| {
+            app.ui.focus_input();
+            app.ui.set_input_text_with_cursor(text, 3);
+        })
+        .await;
+        let start = flow.cursor_at_size(TERM_WIDTH, TERM_HEIGHT).await.unwrap();
+
+        flow.press(KeyCode::End).await;
+        let end = flow.cursor_at_size(TERM_WIDTH, TERM_HEIGHT).await.unwrap();
+        assert_eq!(end.1, start.1, "cursor stays on its row");
+        assert_eq!(
+            flow.read(|app| app.ui.get_input_cursor_position()).await,
+            per_row
+        );
+
+        // Down keeps to the line ends, and Home returns to this row's start.
+        flow.press(KeyCode::Down).await;
+        assert_eq!(
+            flow.read(|app| app.ui.get_input_cursor_position()).await,
+            per_row * 2
+        );
+        flow.press(KeyCode::Home).await;
+        assert_eq!(
+            flow.read(|app| app.ui.get_input_cursor_position()).await,
+            per_row
+        );
+
+        flow.press(KeyCode::End).await;
+        flow.press(KeyCode::Char('X')).await;
+        let typed_at = flow.input().await.chars().position(|c| c == 'X');
+        assert_eq!(typed_at, Some(per_row * 2));
+    }
+}
+
+#[tokio::test]
+async fn cursor_moves_past_the_16_bit_column_limit() {
+    let mut flow = KeyFlow::with_default_app();
+    let len = usize::from(u16::MAX) + 100;
+    flow.update(|app| {
+        app.ui.focus_input();
+        app.ui.set_input_text("a".repeat(len));
+    })
+    .await;
+
+    flow.press(KeyCode::Left).await;
+    flow.press(KeyCode::Char('X')).await;
+
+    assert_eq!(flow.input().await.find('X'), Some(len - 1));
 }

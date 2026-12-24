@@ -880,12 +880,9 @@ fn selected_model_selection(app: &App) -> Option<(String, ModelKind)> {
 
 fn push_error_app_message(app: &mut App, message: String, ctx: AppActionContext) {
     if ctx.term_width > 0 && ctx.term_height > 0 {
-        let input_area_height = app.input_area_height(ctx.term_width);
         let mut conversation = app.conversation();
         conversation.add_app_message(AppMessageKind::Error, message);
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
-        conversation.update_scroll_position(available_height, ctx.term_width);
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
     } else {
         app.conversation()
             .add_app_message(AppMessageKind::Error, message);

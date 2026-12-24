@@ -515,3 +515,34 @@ async fn ctrl_t_requests_editor_handoff_without_launching_it() {
     assert!(outcome.launch_external_editor);
     assert!(!outcome.exit_requested);
 }
+
+#[test]
+fn inspect_shortcuts_apply_only_to_tool_call_views() {
+    use crate::core::app::{ToolInspectKind, ToolInspectView};
+
+    let tool_calls = |kind| InspectMode::ToolCalls {
+        index: 0,
+        view: ToolInspectView::Result,
+        kind,
+    };
+    let result = tool_calls(ToolInspectKind::Result);
+    let shortcut = |code, modifiers, mode| inspect_shortcut(&KeyEvent::new(code, modifiers), mode);
+
+    assert!(matches!(
+        shortcut(KeyCode::Tab, KeyModifiers::NONE, result),
+        Some(InspectAction::ToggleView)
+    ));
+    assert!(matches!(
+        shortcut(KeyCode::Char('c'), KeyModifiers::NONE, result),
+        Some(InspectAction::Copy)
+    ));
+    assert!(matches!(
+        shortcut(KeyCode::Char('D'), KeyModifiers::SHIFT, result),
+        Some(InspectAction::ToggleDecode)
+    ));
+    let pending = tool_calls(ToolInspectKind::Pending);
+    assert!(shortcut(KeyCode::Tab, KeyModifiers::NONE, pending).is_none());
+    assert!(shortcut(KeyCode::Char('c'), KeyModifiers::CONTROL, result).is_none());
+    assert!(shortcut(KeyCode::Char('d'), KeyModifiers::ALT, result).is_none());
+    assert!(shortcut(KeyCode::Char('c'), KeyModifiers::NONE, InspectMode::Static).is_none());
+}

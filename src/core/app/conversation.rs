@@ -168,15 +168,7 @@ impl<'a> ConversationController<'a> {
         }
 
         if !final_system_prompt.is_empty() {
-            api_messages.push(crate::api::ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "system".to_string(),
-                content: final_system_prompt,
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            });
+            api_messages.push(crate::api::ChatMessage::system(final_system_prompt));
         }
 
         for msg in history {
@@ -191,15 +183,7 @@ impl<'a> ConversationController<'a> {
                     } else {
                         msg.content.clone()
                     };
-                api_messages.push(crate::api::ChatMessage {
-                    anthropic_replay: None,
-                    tool_result_is_error: false,
-                    role: msg.role.as_str().to_string(),
-                    content,
-                    name: None,
-                    tool_call_id: None,
-                    tool_calls: None,
-                });
+                api_messages.push(crate::api::ChatMessage::new(msg.role.as_str(), content));
             }
         }
 
@@ -718,15 +702,7 @@ impl<'a> ConversationController<'a> {
                 if trimmed.is_empty() {
                     None
                 } else {
-                    Some(crate::api::ChatMessage {
-                        anthropic_replay: None,
-                        tool_result_is_error: false,
-                        role: "system".to_string(),
-                        content: instructions,
-                        name: None,
-                        tool_call_id: None,
-                        tool_calls: None,
-                    })
+                    Some(crate::api::ChatMessage::system(instructions))
                 }
             })
     }
@@ -850,15 +826,10 @@ impl<'a> ConversationController<'a> {
             let prefix = self.session.refine_prefix.as_str();
             let mut api_messages =
                 self.assemble_api_messages(history_for_api.iter(), Some(instructions));
-            api_messages.push(crate::api::ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "user".to_string(),
-                content: format!("{} {}", prefix, prompt),
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            });
+            api_messages.push(crate::api::ChatMessage::user(format!(
+                "{} {}",
+                prefix, prompt
+            )));
             Some(api_messages)
         } else {
             None

@@ -42,18 +42,11 @@ pub(super) fn refine_last_message(
 
 pub(super) fn finalize_stream(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
     super::discard_stale_tool_flow(app);
-    let input_area_height = app.input_area_height(ctx.term_width);
-    let pending_tool_calls = {
-        let mut conversation = app.conversation();
-        let pending = conversation.take_pending_tool_calls();
-        if !pending.is_empty() {
-            let available_height =
-                conversation.calculate_available_height(ctx.term_height, input_area_height);
-            conversation.update_scroll_position(available_height, ctx.term_width);
-        }
-        conversation.finalize_response();
-        pending
-    };
+    let pending_tool_calls = app.conversation().take_pending_tool_calls();
+    if !pending_tool_calls.is_empty() {
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
+    }
+    app.conversation().finalize_response();
 
     app.end_streaming();
 
@@ -70,18 +63,14 @@ pub(super) fn append_response_chunk(app: &mut App, chunk: &str, ctx: AppActionCo
         return;
     }
 
-    let input_area_height = app.input_area_height(ctx.term_width);
+    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
     let mut conversation = app.conversation();
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
     conversation.append_to_response(chunk, available_height, ctx.term_width);
 }
 
 pub(super) fn append_response_image(app: &mut App, image: ImageAttachment, ctx: AppActionContext) {
-    let input_area_height = app.input_area_height(ctx.term_width);
+    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
     let mut conversation = app.conversation();
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
     conversation.append_image_to_response(image, available_height, ctx.term_width);
 }
 
@@ -96,12 +85,9 @@ pub(super) fn append_stream_app_message(
         return;
     }
 
-    let input_area_height = app.input_area_height(ctx.term_width);
     let mut conversation = app.conversation();
     conversation.add_app_message(kind, trimmed.to_string());
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
-    conversation.update_scroll_position(available_height, ctx.term_width);
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 pub(super) fn append_tool_call_delta(

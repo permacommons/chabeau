@@ -192,6 +192,26 @@ struct KeyboardEventOutcome {
     launch_external_editor: bool,
 }
 
+/// Map a key to its action in the tool-call inspector, if it has one there.
+fn inspect_shortcut(key: &event::KeyEvent, mode: InspectMode) -> Option<InspectAction> {
+    let InspectMode::ToolCalls { kind, .. } = mode else {
+        return None;
+    };
+    let command_modifier = key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    match key.code {
+        event::KeyCode::Tab
+            if key.modifiers.is_empty() && kind == crate::core::app::ToolInspectKind::Result =>
+        {
+            Some(InspectAction::ToggleView)
+        }
+        event::KeyCode::Char('c' | 'C') if !command_modifier => Some(InspectAction::Copy),
+        event::KeyCode::Char('d' | 'D') if !command_modifier => Some(InspectAction::ToggleDecode),
+        _ => None,
+    }
+}
+
 async fn route_keyboard_event(
     app: &AppHandle,
     mode_registry: &ModeAwareRegistry,
@@ -207,80 +227,22 @@ async fn route_keyboard_event(
         })
         .await;
 
-    if key.code == event::KeyCode::Tab && key.modifiers.is_empty() {
-        let inspect_mode = app
-            .read(|app| app.inspect_state().map(|state| state.mode))
-            .await;
-        if matches!(
-            inspect_mode,
-            Some(InspectMode::ToolCalls {
-                kind: crate::core::app::ToolInspectKind::Result,
-                ..
-            })
-        ) {
-            dispatcher.dispatch_input_many(
-                [InspectAction::ToggleView],
-                AppActionContext {
-                    term_width: term_size.width,
-                    term_height: term_size.height,
-                },
-            );
-            return Ok(KeyboardEventOutcome {
-                request_redraw: true,
-                exit_requested: false,
-                launch_external_editor: false,
-            });
-        }
-    }
-
-    if matches!(
-        key.code,
-        event::KeyCode::Char('c') | event::KeyCode::Char('C')
-    ) && !key.modifiers.contains(KeyModifiers::CONTROL)
-        && !key.modifiers.contains(KeyModifiers::ALT)
-    {
-        let inspect_mode = app
-            .read(|app| app.inspect_state().map(|state| state.mode))
-            .await;
-        if matches!(inspect_mode, Some(InspectMode::ToolCalls { .. })) {
-            dispatcher.dispatch_input_many(
-                [InspectAction::Copy],
-                AppActionContext {
-                    term_width: term_size.width,
-                    term_height: term_size.height,
-                },
-            );
-            return Ok(KeyboardEventOutcome {
-                request_redraw: true,
-                exit_requested: false,
-                launch_external_editor: false,
-            });
-        }
-    }
-
-    if matches!(
-        key.code,
-        event::KeyCode::Char('d') | event::KeyCode::Char('D')
-    ) && !key.modifiers.contains(KeyModifiers::CONTROL)
-        && !key.modifiers.contains(KeyModifiers::ALT)
-    {
-        let inspect_mode = app
-            .read(|app| app.inspect_state().map(|state| state.mode))
-            .await;
-        if matches!(inspect_mode, Some(InspectMode::ToolCalls { .. })) {
-            dispatcher.dispatch_input_many(
-                [InspectAction::ToggleDecode],
-                AppActionContext {
-                    term_width: term_size.width,
-                    term_height: term_size.height,
-                },
-            );
-            return Ok(KeyboardEventOutcome {
-                request_redraw: true,
-                exit_requested: false,
-                launch_external_editor: false,
-            });
-        }
+    let inspect_mode = app
+        .read(|app| app.inspect_state().map(|state| state.mode))
+        .await;
+    if let Some(action) = inspect_mode.and_then(|mode| inspect_shortcut(&key, mode)) {
+        dispatcher.dispatch_input_many(
+            [action],
+            AppActionContext {
+                term_width: term_size.width,
+                term_height: term_size.height,
+            },
+        );
+        return Ok(KeyboardEventOutcome {
+            request_redraw: true,
+            exit_requested: false,
+            launch_external_editor: false,
+        });
     }
 
     if key.code == event::KeyCode::Tab

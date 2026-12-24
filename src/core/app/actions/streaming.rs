@@ -200,9 +200,8 @@ fn handle_mcp_prompt_completed(
 
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
-    let input_area_height = app.input_area_height(term_width);
 
-    let (cancel_token, stream_id, api_messages) = {
+    {
         let mut conversation = app.conversation();
         conversation.remove_trailing_empty_assistant_messages();
         for message in prompt_result.messages.iter() {
@@ -221,11 +220,11 @@ fn handle_mcp_prompt_completed(
                 request.server_id, request.prompt_name
             ),
         );
+    }
+    app.scroll_to_latest(term_width, term_height);
 
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
-        conversation.update_scroll_position(available_height, term_width);
-
+    let (cancel_token, stream_id, api_messages) = {
+        let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         let api_messages = conversation.api_messages_from_history();
         (cancel_token, stream_id, api_messages)
@@ -698,12 +697,7 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
     if !pipeline.tool_call_records.is_empty() {
         api_messages.push(ChatMessage {
             anthropic_replay: pipeline.anthropic_replay.take(),
-            tool_result_is_error: false,
-            role: "assistant".to_string(),
-            content: String::new(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: Some(pipeline.tool_call_records.clone()),
+            ..ChatMessage::assistant("").with_tool_calls(pipeline.tool_call_records.clone())
         });
     }
 
@@ -715,14 +709,11 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
     app.ui.focus_transcript();
     app.enable_auto_scroll();
 
-    let input_area_height = app.input_area_height(ctx.term_width);
     let (cancel_token, stream_id) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         conversation.add_assistant_placeholder();
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
-        conversation.update_scroll_position(available_height, ctx.term_width);
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
         (cancel_token, stream_id)
     };
 
@@ -965,15 +956,7 @@ fn handle_instant_recall_tool_request(
         }
     };
 
-    let tool_message = ChatMessage {
-        anthropic_replay: None,
-        tool_result_is_error,
-        role: "tool".to_string(),
-        content: payload,
-        name: None,
-        tool_call_id,
-        tool_calls: None,
-    };
+    let tool_message = ChatMessage::tool_result(tool_call_id, payload, tool_result_is_error);
     app.session.tool_pipeline.tool_results.push(tool_message);
 
     app.clear_status();
@@ -1045,26 +1028,22 @@ fn record_tool_result(
     transcript_payload.push_str(status_label);
     transcript_payload.push(')');
 
-    let input_area_height = app.input_area_height(ctx.term_width);
     {
         let mut conversation = app.conversation();
         conversation.add_tool_result_message(transcript_payload, transcript_images);
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
-        conversation.update_scroll_position(available_height, ctx.term_width);
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
     }
 
     let context_payload = crate::core::image::sanitize_tool_payload_images(&payload);
 
-    app.session.tool_pipeline.tool_results.push(ChatMessage {
-        anthropic_replay: None,
-        tool_result_is_error: status != ToolResultStatus::Success,
-        role: "tool".to_string(),
-        content: context_payload.clone(),
-        name: None,
-        tool_call_id: tool_call_id.clone(),
-        tool_calls: None,
-    });
+    app.session
+        .tool_pipeline
+        .tool_results
+        .push(ChatMessage::tool_result(
+            tool_call_id.clone(),
+            context_payload.clone(),
+            status != ToolResultStatus::Success,
+        ));
 
     app.session
         .tool_pipeline
@@ -1087,31 +1066,20 @@ fn record_tool_result(
         McpToolPayloadRetention::Window | McpToolPayloadRetention::All
     ) {
         if let Some(tool_call_id) = tool_call_id.clone() {
-            let assistant_message = ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "assistant".to_string(),
-                content: String::new(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: Some(vec![ChatToolCall {
+            let assistant_message =
+                ChatMessage::assistant("").with_tool_calls(vec![ChatToolCall {
                     id: tool_call_id.clone(),
                     kind: "function".to_string(),
                     function: ChatToolCallFunction {
                         name: tool_name.to_string(),
                         arguments: raw_arguments.clone().unwrap_or_default(),
                     },
-                }]),
-            };
-            let tool_message = ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: status != ToolResultStatus::Success,
-                role: "tool".to_string(),
-                content: context_payload,
-                name: None,
-                tool_call_id: Some(tool_call_id.clone()),
-                tool_calls: None,
-            };
+                }]);
+            let tool_message = ChatMessage::tool_result(
+                Some(tool_call_id.clone()),
+                context_payload,
+                status != ToolResultStatus::Success,
+            );
             app.session
                 .tool_pipeline
                 .tool_payload_history
@@ -1215,16 +1183,12 @@ fn build_tool_result_summary(
 }
 
 fn set_status_for_tool_run(app: &mut App, request: &ToolCallRequest, ctx: AppActionContext) {
-    let input_area_height = app.input_area_height(ctx.term_width);
     let _token = if request.server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         app.begin_builtin_operation()
     } else {
         app.begin_mcp_operation()
     };
-    let mut conversation = app.conversation();
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
-    conversation.update_scroll_position(available_height, ctx.term_width);
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 fn set_status_for_sampling_run(
@@ -1232,12 +1196,8 @@ fn set_status_for_sampling_run(
     _request: &McpSamplingRequest,
     ctx: AppActionContext,
 ) {
-    let input_area_height = app.input_area_height(ctx.term_width);
     let _token = app.begin_mcp_operation();
-    let mut conversation = app.conversation();
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
-    conversation.update_scroll_position(available_height, ctx.term_width);
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 fn is_mcp_yolo_enabled(app: &App, server_id: &str) -> bool {
@@ -1278,14 +1238,11 @@ fn prepare_stream_params_for_message(
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
     app.enable_auto_scroll();
-    let input_area_height = app.input_area_height(term_width);
     let (cancel_token, stream_id, api_messages) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         let api_messages = conversation.add_user_message(message);
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
-        conversation.update_scroll_position(available_height, term_width);
+        app.scroll_to_latest(term_width, term_height);
         (cancel_token, stream_id, api_messages)
     };
 
@@ -1302,11 +1259,9 @@ fn prepare_retry_stream(app: &mut App, ctx: AppActionContext) -> Option<AppComma
         return None;
     }
 
-    let input_area_height = app.input_area_height(ctx.term_width);
+    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
     let maybe_params = {
         let mut conversation = app.conversation();
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
         conversation
             .prepare_retry(available_height, ctx.term_width)
             .map(|api_messages| {
@@ -1337,11 +1292,9 @@ fn prepare_refine_stream(
         return None;
     }
 
-    let input_area_height = app.input_area_height(ctx.term_width);
+    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
     let maybe_params = {
         let mut conversation = app.conversation();
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
         conversation
             .prepare_refine(prompt, available_height, ctx.term_width, false)
             .map(|api_messages| {

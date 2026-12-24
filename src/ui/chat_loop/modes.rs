@@ -207,13 +207,7 @@ pub async fn handle_edit_select_mode_event(
                             }
                             app.ui.exit_edit_select_mode();
                             app.ui.focus_input();
-                            let input_area_height = app.ui.calculate_input_area_height(term_width);
-                            {
-                                let mut conversation = app.conversation();
-                                let available_height = conversation
-                                    .calculate_available_height(term_height, input_area_height);
-                                conversation.update_scroll_position(available_height, term_width);
-                            }
+                            app.scroll_to_latest(term_width, term_height);
                         }
                     }
                 }
@@ -278,13 +272,7 @@ pub async fn handle_edit_select_mode_event(
                                 &user_display_name,
                             );
                             app.ui.exit_edit_select_mode();
-                            let input_area_height = app.ui.calculate_input_area_height(term_width);
-                            {
-                                let mut conversation = app.conversation();
-                                let available_height = conversation
-                                    .calculate_available_height(term_height, input_area_height);
-                                conversation.update_scroll_position(available_height, term_width);
-                            }
+                            app.scroll_to_latest(term_width, term_height);
                         }
                     }
                 }
@@ -367,13 +355,7 @@ pub async fn handle_edit_select_mode_event(
                 }
                 app.ui.exit_edit_select_mode();
                 app.ui.auto_scroll = true;
-                let input_area_height = app.ui.calculate_input_area_height(term_width);
-                {
-                    let mut conversation = app.conversation();
-                    let available_height =
-                        conversation.calculate_available_height(term_height, input_area_height);
-                    conversation.update_scroll_position(available_height, term_width);
-                }
+                app.scroll_to_latest(term_width, term_height);
                 true
             }
             _ => false,
@@ -455,13 +437,7 @@ pub async fn handle_block_select_mode_event(
                         }
                         app.ui.exit_block_select_mode();
                         app.ui.auto_scroll = true;
-                        let input_area_height = app.ui.calculate_input_area_height(term_width);
-                        {
-                            let mut conversation = app.conversation();
-                            let available_height = conversation
-                                .calculate_available_height(term_height, input_area_height);
-                            conversation.update_scroll_position(available_height, term_width);
-                        }
+                        app.scroll_to_latest(term_width, term_height);
                     }
                 }
                 true
@@ -501,13 +477,7 @@ pub async fn handle_block_select_mode_event(
                         }
                         app.ui.exit_block_select_mode();
                         app.ui.auto_scroll = true;
-                        let input_area_height = app.ui.calculate_input_area_height(term_width);
-                        {
-                            let mut conversation = app.conversation();
-                            let available_height = conversation
-                                .calculate_available_height(term_height, input_area_height);
-                            conversation.update_scroll_position(available_height, term_width);
-                        }
+                        app.scroll_to_latest(term_width, term_height);
                     }
                 }
                 true

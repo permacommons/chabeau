@@ -31,6 +31,49 @@ pub struct ChatMessage {
     pub tool_calls: Option<Vec<ChatToolCall>>,
 }
 
+impl ChatMessage {
+    pub fn new(role: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            anthropic_replay: None,
+            tool_result_is_error: false,
+            role: role.into(),
+            content: content.into(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    pub fn system(content: impl Into<String>) -> Self {
+        Self::new("system", content)
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self::new("user", content)
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self::new("assistant", content)
+    }
+
+    pub fn tool_result(
+        tool_call_id: Option<String>,
+        content: impl Into<String>,
+        is_error: bool,
+    ) -> Self {
+        Self {
+            tool_result_is_error: is_error,
+            tool_call_id,
+            ..Self::new("tool", content)
+        }
+    }
+
+    pub fn with_tool_calls(mut self, tool_calls: Vec<ChatToolCall>) -> Self {
+        self.tool_calls = Some(tool_calls);
+        self
+    }
+}
+
 #[derive(Serialize)]
 pub struct ChatRequest {
     pub model: String,

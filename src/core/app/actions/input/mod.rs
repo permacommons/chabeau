@@ -60,11 +60,7 @@ pub(super) fn update_scroll_after_command(app: &mut App, ctx: AppActionContext) 
         return;
     }
 
-    let input_area_height = app.input_area_height(ctx.term_width);
-    let mut conversation = app.conversation();
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
-    conversation.update_scroll_position(available_height, ctx.term_width);
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 impl From<ComposeAction> for InputAction {

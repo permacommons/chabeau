@@ -16,15 +16,12 @@ pub(super) fn handle_stream_error(
         return handle_mcp_unsupported_error(app, ctx);
     }
 
-    let input_area_height = app.input_area_height(ctx.term_width);
     {
         let mut conversation = app.conversation();
         conversation.remove_trailing_empty_assistant_messages();
         conversation.clear_pending_tool_calls();
         conversation.add_app_message(AppMessageKind::Error, error_message);
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
-        conversation.update_scroll_position(available_height, ctx.term_width);
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
     }
     app.end_streaming();
     None
@@ -34,7 +31,6 @@ fn handle_mcp_unsupported_error(app: &mut App, ctx: AppActionContext) -> Option<
     app.session.mcp_tools_unsupported = true;
     app.session.mcp_tools_enabled = false;
 
-    let input_area_height = app.input_area_height(ctx.term_width);
     {
         let mut conversation = app.conversation();
         conversation.remove_trailing_empty_assistant_messages();
@@ -44,9 +40,7 @@ fn handle_mcp_unsupported_error(app: &mut App, ctx: AppActionContext) -> Option<
             "Tool calling is enabled, but the currently selected model does not support it. It will be disabled until you switch models."
                 .to_string(),
         );
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
-        conversation.update_scroll_position(available_height, ctx.term_width);
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
     }
     app.end_streaming();
 
@@ -64,14 +58,11 @@ fn handle_mcp_unsupported_error(app: &mut App, ctx: AppActionContext) -> Option<
     app.ui.focus_transcript();
     app.enable_auto_scroll();
 
-    let input_area_height = app.input_area_height(ctx.term_width);
     let (cancel_token, stream_id) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         conversation.add_assistant_placeholder();
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
-        conversation.update_scroll_position(available_height, ctx.term_width);
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
         (cancel_token, stream_id)
     };
 

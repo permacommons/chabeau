@@ -1,73 +1,82 @@
 use super::{App, AppActionContext, AppCommand};
 use crate::core::image::ImageAttachment;
-use crate::core::image_generation::ImageGenerationParams;
+use crate::core::image_generation::{ImageGenerationParams, ImageGenerationProtocol};
 use crate::core::message::AppMessageKind;
+use tokio_util::sync::CancellationToken;
+
+/// Returns the image protocol when the session can generate images; otherwise
+/// explains why not in the status line.
+fn ready_image_protocol(app: &mut App) -> Option<ImageGenerationProtocol> {
+    let Some(protocol) = app.session.provider_protocol.image_protocol else {
+        app.conversation()
+            .set_status("Image generation is not supported by this provider.");
+        return None;
+    };
+    if app.session.model.trim().is_empty() {
+        app.conversation()
+            .set_status("Select an image model before generating.");
+        return None;
+    }
+    Some(protocol)
+}
+
+fn generate_image(
+    app: &App,
+    protocol: ImageGenerationProtocol,
+    prompt: String,
+    cancel_token: CancellationToken,
+    stream_id: u64,
+) -> AppCommand {
+    AppCommand::GenerateImage(ImageGenerationParams {
+        client: app.session.client.clone(),
+        base_url: app.session.base_url.clone(),
+        api_key: app.session.api_key.clone(),
+        auth_mode: app.session.provider_protocol.auth_mode.clone(),
+        protocol,
+        model: app.session.model.clone(),
+        prompt,
+        cancel_token,
+        stream_id,
+    })
+}
 
 pub(super) fn submit_description(
     app: &mut App,
     description: String,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
-    let Some(protocol) = app.session.provider_protocol.image_protocol else {
-        app.conversation()
-            .set_status("Image generation is not supported by this provider.");
-        return None;
-    };
-    if app.session.model.trim().is_empty() {
-        app.conversation()
-            .set_status("Select an image model before generating.");
-        return None;
-    }
+    let protocol = ready_image_protocol(app)?;
 
-    let model = app.session.model.clone();
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
     app.ui.focus_transcript();
     app.enable_auto_scroll();
 
-    let input_area_height = app.input_area_height(term_width);
     let (cancel_token, stream_id) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_image_generation();
         let _ = conversation.add_user_message(description.clone());
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
-        conversation.update_scroll_position(available_height, term_width);
+        app.scroll_to_latest(term_width, term_height);
         (cancel_token, stream_id)
     };
 
-    Some(AppCommand::GenerateImage(ImageGenerationParams {
-        client: app.session.client.clone(),
-        base_url: app.session.base_url.clone(),
-        api_key: app.session.api_key.clone(),
-        auth_mode: app.session.provider_protocol.auth_mode.clone(),
+    Some(generate_image(
+        app,
         protocol,
-        model,
-        prompt: description,
+        description,
         cancel_token,
         stream_id,
-    }))
+    ))
 }
 
 pub(super) fn submit_retry(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
-    let Some(protocol) = app.session.provider_protocol.image_protocol else {
-        app.conversation()
-            .set_status("Image generation is not supported by this provider.");
-        return None;
-    };
-    if app.session.model.trim().is_empty() {
-        app.conversation()
-            .set_status("Select an image model before generating.");
-        return None;
-    }
+    let protocol = ready_image_protocol(app)?;
 
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
-    let input_area_height = app.input_area_height(term_width);
+    let available_height = app.transcript_height(term_width, term_height);
     let prompt = {
         let mut conversation = app.conversation();
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
         conversation.prepare_image_retry(available_height, term_width)
     };
     let Some(prompt) = prompt else {
@@ -76,29 +85,22 @@ pub(super) fn submit_retry(app: &mut App, ctx: AppActionContext) -> Option<AppCo
         return None;
     };
 
-    let model = app.session.model.clone();
     app.ui.focus_transcript();
     app.enable_auto_scroll();
     let (cancel_token, stream_id) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_image_generation();
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
-        conversation.update_scroll_position(available_height, term_width);
+        app.scroll_to_latest(term_width, term_height);
         (cancel_token, stream_id)
     };
 
-    Some(AppCommand::GenerateImage(ImageGenerationParams {
-        client: app.session.client.clone(),
-        base_url: app.session.base_url.clone(),
-        api_key: app.session.api_key.clone(),
-        auth_mode: app.session.provider_protocol.auth_mode.clone(),
+    Some(generate_image(
+        app,
         protocol,
-        model,
         prompt,
         cancel_token,
         stream_id,
-    }))
+    ))
 }
 
 pub(super) fn completed(
@@ -116,11 +118,9 @@ pub(super) fn completed(
     }
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
-    let input_area_height = app.input_area_height(term_width);
+    let available_height = app.transcript_height(term_width, term_height);
     {
         let mut conversation = app.conversation();
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
         for image in images {
             conversation.append_image_to_response(image, available_height, term_width);
         }
@@ -145,14 +145,11 @@ pub(super) fn failed(
     }
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
-    let input_area_height = app.input_area_height(term_width);
     {
         let mut conversation = app.conversation();
         conversation.remove_trailing_empty_assistant_messages();
         conversation.add_app_message(AppMessageKind::Error, message);
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
-        conversation.update_scroll_position(available_height, term_width);
+        app.scroll_to_latest(term_width, term_height);
     }
     app.end_streaming();
     None

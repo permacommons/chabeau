@@ -171,10 +171,12 @@ fn expected_label_for_error(kind: &ValidationErrorKind) -> String {
         ValidationErrorKind::ExclusiveMinimum { limit } => format!("exclusiveMinimum {limit}"),
         ValidationErrorKind::FalseSchema => "true".to_string(),
         ValidationErrorKind::Format { format } => format!("format {format}"),
+        ValidationErrorKind::MaxContains { limit } => format!("maxContains {limit}"),
         ValidationErrorKind::MaxItems { limit } => format!("maxItems {limit}"),
         ValidationErrorKind::Maximum { limit } => format!("maximum {limit}"),
         ValidationErrorKind::MaxLength { limit } => format!("maxLength {limit}"),
         ValidationErrorKind::MaxProperties { limit } => format!("maxProperties {limit}"),
+        ValidationErrorKind::MinContains { limit } => format!("minContains {limit}"),
         ValidationErrorKind::MinItems { limit } => format!("minItems {limit}"),
         ValidationErrorKind::Minimum { limit } => format!("minimum {limit}"),
         ValidationErrorKind::MinLength { limit } => format!("minLength {limit}"),
@@ -189,7 +191,6 @@ fn expected_label_for_error(kind: &ValidationErrorKind) -> String {
         ValidationErrorKind::Type { kind } => type_kind_label(kind),
         ValidationErrorKind::Custom { .. } => "custom".to_string(),
         ValidationErrorKind::BacktrackLimitExceeded { .. }
-        | ValidationErrorKind::RegexEngineFailure { .. }
         | ValidationErrorKind::ContentEncoding { .. }
         | ValidationErrorKind::ContentMediaType { .. }
         | ValidationErrorKind::FromUtf8 { .. }
@@ -252,10 +253,16 @@ fn hint_for_error(path: &str, value: &Value, kind: &ValidationErrorKind) -> Stri
         ValidationErrorKind::Format { format } => {
             format!("Provide a value that satisfies the `{format}` format.")
         }
+        ValidationErrorKind::MaxContains { .. } => {
+            "Remove items that match the schema in `contains`.".to_string()
+        }
         ValidationErrorKind::MaxItems { .. } => "Remove items from the array.".to_string(),
         ValidationErrorKind::MaxLength { .. } => "Shorten the string value.".to_string(),
         ValidationErrorKind::MaxProperties { .. } => {
             "Remove properties from the object.".to_string()
+        }
+        ValidationErrorKind::MinContains { .. } => {
+            "Add more items that match the schema in `contains`.".to_string()
         }
         ValidationErrorKind::MinItems { .. } => "Add more items to the array.".to_string(),
         ValidationErrorKind::MinLength { .. } => "Provide a longer string value.".to_string(),
@@ -402,5 +409,47 @@ fn join_json_path(base: &str, segment: &str) -> String {
         format!("/{segment}")
     } else {
         format!("{base}/{segment}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn violation_for(schema: Value, arguments: Value) -> ToolValidationViolation {
+        let validator =
+            crate::mcp::client::build_tool_schema_validator(&schema).expect("valid schema");
+        let mut violations: Vec<_> = validator
+            .iter_errors(&arguments)
+            .flat_map(validation_error_to_violations)
+            .collect();
+        assert_eq!(violations.len(), 1);
+        violations.remove(0)
+    }
+
+    #[test]
+    fn contains_count_violations_report_limits_and_hints() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "tags": {
+                    "type": "array",
+                    "contains": { "type": "string" },
+                    "minContains": 2,
+                    "maxContains": 3
+                }
+            }
+        });
+
+        let too_few = violation_for(schema.clone(), json!({ "tags": ["a", 1] }));
+        assert_eq!(too_few.path, "/tags");
+        assert_eq!(too_few.expected, "minContains 2");
+        assert!(too_few.hint.starts_with("Add more items"));
+
+        let too_many = violation_for(schema, json!({ "tags": ["a", "b", "c", "d"] }));
+        assert_eq!(too_many.path, "/tags");
+        assert_eq!(too_many.expected, "maxContains 3");
+        assert!(too_many.hint.starts_with("Remove items"));
     }
 }

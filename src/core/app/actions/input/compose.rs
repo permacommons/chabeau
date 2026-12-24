@@ -1,10 +1,6 @@
-use super::{App, AppActionContext, AppCommand, ComposeAction};
+use super::{App, AppCommand, ComposeAction};
 
-pub(super) fn handle_compose_action(
-    app: &mut App,
-    action: ComposeAction,
-    ctx: AppActionContext,
-) -> Option<AppCommand> {
+pub(super) fn handle_compose_action(app: &mut App, action: ComposeAction) -> Option<AppCommand> {
     match action {
         ComposeAction::ToggleComposeMode => {
             app.toggle_compose_mode();
@@ -27,14 +23,11 @@ pub(super) fn handle_compose_action(
         }
         ComposeAction::ClearInput => {
             app.clear_input();
-            if ctx.term_width > 0 {
-                app.recompute_input_layout_after_edit(ctx.term_width);
-            }
             None
         }
         ComposeAction::InsertIntoInput { text } => {
             if !text.is_empty() {
-                app.insert_into_input(&text, ctx.term_width);
+                app.insert_into_input(&text);
             }
             None
         }

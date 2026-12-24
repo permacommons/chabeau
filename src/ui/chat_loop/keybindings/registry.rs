@@ -58,7 +58,6 @@ pub trait KeyHandler: Send + Sync {
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult;
 }
 
@@ -73,7 +72,6 @@ pub struct KeyExecutionContext<'a> {
 pub struct KeyHandlingContext {
     pub term_width: u16,
     pub term_height: u16,
-    pub last_input_layout_update: Option<std::time::Instant>,
 }
 
 /// Pattern for matching key events
@@ -309,7 +307,7 @@ impl ModeAwareRegistry {
         context: KeyContext,
         execution: KeyExecutionContext<'_>,
         handling: KeyHandlingContext,
-    ) -> ModeAwareResult {
+    ) -> KeyResult {
         // First try context-specific handlers (they have priority)
         if let Some(context_handlers) = self.handlers.get(&context) {
             // First pass: try exact matches (non-wildcard patterns)
@@ -322,15 +320,11 @@ impl ModeAwareRegistry {
                             key,
                             handling.term_width,
                             handling.term_height,
-                            handling.last_input_layout_update,
                         )
                         .await;
                     // Only return if the handler actually handled the key
                     if result != KeyResult::NotHandled {
-                        return ModeAwareResult {
-                            result,
-                            updated_layout_time: handling.last_input_layout_update,
-                        };
+                        return result;
                     }
                 }
             }
@@ -345,32 +339,19 @@ impl ModeAwareRegistry {
                             key,
                             handling.term_width,
                             handling.term_height,
-                            handling.last_input_layout_update,
                         )
                         .await;
                     // Only return if the handler actually handled the key
                     if result != KeyResult::NotHandled {
-                        return ModeAwareResult {
-                            result,
-                            updated_layout_time: handling.last_input_layout_update,
-                        };
+                        return result;
                     }
                     // If handler returned NotHandled, continue to try other handlers
                 }
             }
         }
 
-        ModeAwareResult {
-            result: KeyResult::NotHandled,
-            updated_layout_time: None,
-        }
+        KeyResult::NotHandled
     }
-}
-
-/// Result from mode-aware key handling
-pub struct ModeAwareResult {
-    pub result: KeyResult,
-    pub updated_layout_time: Option<std::time::Instant>,
 }
 
 /// Helper function to detect wildcard patterns that should have lower priority

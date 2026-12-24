@@ -565,14 +565,9 @@ impl UiState {
         }
     }
 
-    /// Toggles compose mode and recomputes wrapped-input layout when possible.
+    /// Toggles compose mode.
     pub fn toggle_compose_mode(&mut self) {
         self.compose_mode = !self.compose_mode;
-
-        if self.last_term_size.width > 0 {
-            let width = self.last_term_size.width;
-            self.recompute_input_layout_after_edit(width);
-        }
     }
 
     /// Starts a named UI activity indicator pulse.
@@ -858,6 +853,9 @@ impl UiState {
         }
     }
 
+    /// Scrolls the input by the least amount that keeps the cursor inside the
+    /// drawn text area. The renderer calls this each frame, so the offset always
+    /// matches the current text, cursor, and terminal size.
     pub fn update_input_scroll(&mut self, input_area_height: u16, width: u16) {
         let available_width = width.saturating_sub(5) as usize;
         let layout = if let Some(layout) = self.ensure_wrapped_cursor_layout(width) {
@@ -886,11 +884,6 @@ impl UiState {
         }
     }
 
-    pub fn recompute_input_layout_after_edit(&mut self, terminal_width: u16) {
-        let input_area_height = self.calculate_input_area_height(terminal_width);
-        self.update_input_scroll(input_area_height, terminal_width);
-    }
-
     pub fn apply_textarea_edit<F>(&mut self, f: F)
     where
         F: FnOnce(&mut TextArea<'static>),
@@ -898,14 +891,6 @@ impl UiState {
         f(&mut self.textarea);
         self.sync_input_from_textarea();
         self.input_cursor_preferred_column = None;
-    }
-
-    pub fn apply_textarea_edit_and_recompute<F>(&mut self, terminal_width: u16, f: F)
-    where
-        F: FnOnce(&mut TextArea<'static>),
-    {
-        self.apply_textarea_edit(f);
-        self.recompute_input_layout_after_edit(terminal_width);
     }
 
     fn input_wrap_width(&self, terminal_width: u16) -> Option<usize> {

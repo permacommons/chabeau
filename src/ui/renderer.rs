@@ -367,6 +367,8 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     // Wrap one character earlier to avoid cursor touching the border
     let available_width = text_area.width.saturating_sub(1);
     if available_width > 0 && text_area.height > 0 {
+        app.ui
+            .update_input_scroll(text_area.height, chunks[1].width);
         let config = WrapConfig::new(available_width as usize);
         let wrapped_text = TextWrapper::wrap_text(app.ui.get_input_text(), &config);
         let paragraph = Paragraph::new(wrapped_text)

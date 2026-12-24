@@ -329,7 +329,9 @@ conversation remain typed status, reasoning, or usage events until the
 consumer decides how to expose them.
 
 ## UI rendering and performance safeguards
-The primary renderer is `src/ui/renderer.rs`.
+The primary renderer is `src/ui/renderer.rs`. It also updates the
+input scroll offset on every frame from the drawn input height, so edits, text
+replacement, and terminal resizes need no separate scroll bookkeeping.
 
 `src/ui/chat_loop/event_loop.rs` dynamically adjusts polling/sleep behavior based
 on activity (typing, animation, idle) to reduce idle CPU usage while preserving

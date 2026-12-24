@@ -15,7 +15,6 @@ use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use std::sync::Arc;
-use std::time::Instant;
 use tokio::sync::Mutex;
 
 const TERM_WIDTH: u16 = 80;
@@ -33,7 +32,6 @@ struct KeyFlow {
     action_rx: mpsc::UnboundedReceiver<AppActionEnvelope>,
     commands: Vec<&'static str>,
     exit_requested: bool,
-    last_input_layout_update: Instant,
 }
 
 impl KeyFlow {
@@ -47,7 +45,6 @@ impl KeyFlow {
             action_rx,
             commands: Vec::new(),
             exit_requested: false,
-            last_input_layout_update: Instant::now(),
         }
     }
 
@@ -66,7 +63,6 @@ impl KeyFlow {
             &self.dispatcher,
             KeyEvent::new(code, modifiers),
             Size::new(TERM_WIDTH, TERM_HEIGHT),
-            &mut self.last_input_layout_update,
         )
         .await
         .expect("key routing should succeed");
@@ -121,6 +117,21 @@ impl KeyFlow {
                 .map(|item| item.label.clone())
         })
         .await
+    }
+
+    /// Draws one frame at the given size and returns the input cursor position,
+    /// or `None` when the renderer leaves the cursor hidden.
+    async fn cursor_at_size(&self, width: u16, height: u16) -> Option<(u16, u16)> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        self.app
+            .update(|app| {
+                terminal.draw(|f| ui(f, app)).expect("frame should render");
+            })
+            .await;
+        let backend = terminal.backend();
+        backend
+            .cursor_visible()
+            .then(|| (backend.cursor_position().x, backend.cursor_position().y))
     }
 
     /// Draws one frame with the real renderer and returns the screen as text.
@@ -678,4 +689,62 @@ async fn submit_keys_complete_in_place_edit_in_compose_mode() {
         assert_eq!(flow.input().await, "");
         assert!(flow.commands.is_empty(), "{:?}", flow.commands);
     }
+}
+
+fn numbered_lines(count: usize) -> String {
+    (0..count)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn input_cursor_stays_visible_when_terminal_is_resized() {
+    let flow = KeyFlow::with_default_app();
+    flow.update(|app| {
+        app.ui.focus_input();
+        app.ui.set_input_text("word ".repeat(200));
+    })
+    .await;
+
+    for width in [80, 160, 40, 80] {
+        let cursor = flow.cursor_at_size(width, TERM_HEIGHT).await;
+        let (_, row) = cursor.unwrap_or_else(|| panic!("cursor hidden at width {width}"));
+        assert_eq!(row, TERM_HEIGHT - 2, "cursor row at width {width}");
+    }
+}
+
+#[tokio::test]
+async fn editing_a_long_message_scrolls_to_the_cursor() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.update(|app| {
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::User, numbered_lines(14)));
+    })
+    .await;
+
+    flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .await;
+    flow.press(KeyCode::Enter).await;
+
+    assert_eq!(flow.input().await, numbered_lines(14));
+    assert!(flow.cursor_at_size(TERM_WIDTH, TERM_HEIGHT).await.is_some());
+    assert!(flow.render().await.contains("line 13"));
+}
+
+#[tokio::test]
+async fn filename_prompt_is_visible_after_a_scrolled_draft() {
+    let flow = KeyFlow::with_default_app();
+    flow.update(|app| app.ui.set_input_text(numbered_lines(14)))
+        .await;
+    assert!(flow.render().await.contains("line 13"));
+
+    flow.update(|app| {
+        app.ui
+            .start_file_prompt_save_block("block.sh".into(), "ls".into())
+    })
+    .await;
+
+    assert!(flow.render().await.contains("block.sh"));
 }

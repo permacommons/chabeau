@@ -1,5 +1,4 @@
 use std::error::Error;
-use std::time::Instant;
 
 use ratatui::crossterm::event::{self, KeyCode};
 
@@ -751,7 +750,7 @@ pub async fn handle_enter_key(
 
     if should_insert_newline {
         app.update(|app| {
-            app.ui.apply_textarea_edit_and_recompute(term_width, |ta| {
+            app.ui.apply_textarea_edit(|ta| {
                 ta.insert_str("\n");
             });
         })
@@ -824,7 +823,6 @@ pub async fn handle_ctrl_j_shortcut(
     term_width: u16,
     term_height: u16,
     _stream_service: &ChatStreamService,
-    last_input_layout_update: &mut Instant,
 ) -> Result<Option<KeyLoopAction>, Box<dyn Error>> {
     let send_now = app
         .read(|app| app.ui.compose_mode && app.ui.file_prompt().is_none())
@@ -832,12 +830,11 @@ pub async fn handle_ctrl_j_shortcut(
 
     if !send_now {
         app.update(|app| {
-            app.ui.apply_textarea_edit_and_recompute(term_width, |ta| {
+            app.ui.apply_textarea_edit(|ta| {
                 ta.insert_str("\n");
             });
         })
         .await;
-        *last_input_layout_update = Instant::now();
         return Ok(Some(KeyLoopAction::Continue));
     }
 

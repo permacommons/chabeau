@@ -123,7 +123,6 @@ async fn process_ui_events(
     mode_registry: &ModeAwareRegistry,
     dispatcher: &AppActionDispatcher,
     term_size: Size,
-    last_input_layout_update: &mut Instant,
 ) -> Result<EventProcessingOutcome, Box<dyn Error>> {
     let mut outcome = EventProcessingOutcome {
         events_processed: false,
@@ -137,15 +136,8 @@ async fn process_ui_events(
         outcome.events_processed = true;
         match ev {
             UiEvent::Crossterm(Event::Key(key)) if key.kind == KeyEventKind::Press => {
-                let keyboard_outcome = route_keyboard_event(
-                    app,
-                    mode_registry,
-                    dispatcher,
-                    key,
-                    term_size,
-                    last_input_layout_update,
-                )
-                .await?;
+                let keyboard_outcome =
+                    route_keyboard_event(app, mode_registry, dispatcher, key, term_size).await?;
                 if keyboard_outcome.exit_requested {
                     outcome.exit_requested = true;
                     outcome.request_redraw = true;
@@ -161,14 +153,7 @@ async fn process_ui_events(
                 }
             }
             UiEvent::Crossterm(Event::Paste(text)) => {
-                handle_paste_event(
-                    dispatcher,
-                    term_size.width,
-                    term_size.height,
-                    text,
-                    last_input_layout_update,
-                )
-                .await;
+                handle_paste_event(dispatcher, term_size.width, term_size.height, text).await;
                 outcome.request_redraw = true;
             }
             UiEvent::Crossterm(Event::Resize(_, _)) => {
@@ -218,7 +203,6 @@ async fn route_keyboard_event(
     dispatcher: &AppActionDispatcher,
     key: event::KeyEvent,
     term_size: Size,
-    last_input_layout_update: &mut Instant,
 ) -> Result<KeyboardEventOutcome, Box<dyn Error>> {
     let context = app
         .read(|app| {
@@ -262,9 +246,7 @@ async fn route_keyboard_event(
             .await;
 
         if should_complete {
-            let handled = app
-                .update(|app| app.complete_slash_command(term_size.width))
-                .await;
+            let handled = app.update(|app| app.complete_slash_command()).await;
             return Ok(KeyboardEventOutcome {
                 request_redraw: handled,
                 exit_requested: false,
@@ -299,10 +281,9 @@ async fn route_keyboard_event(
     if handle_as_text_input {
         app.update(|app| {
             app.ui.focus_input();
-            app.ui
-                .apply_textarea_edit_and_recompute(term_size.width, |ta| {
-                    ta.input(ratatui_textarea::Input::from(key));
-                });
+            app.ui.apply_textarea_edit(|ta| {
+                ta.input(ratatui_textarea::Input::from(key));
+            });
         })
         .await;
         return Ok(KeyboardEventOutcome {
@@ -320,16 +301,11 @@ async fn route_keyboard_event(
             KeyHandlingContext {
                 term_width: term_size.width,
                 term_height: term_size.height,
-                last_input_layout_update: Some(*last_input_layout_update),
             },
         )
         .await;
 
-    if let Some(updated_time) = registry_result.updated_layout_time {
-        *last_input_layout_update = updated_time;
-    }
-
-    let outcome = match registry_result.result {
+    let outcome = match registry_result {
         KeyResult::Exit => KeyboardEventOutcome {
             request_redraw: true,
             exit_requested: true,
@@ -370,7 +346,6 @@ pub(crate) async fn handle_paste_event(
     term_width: u16,
     term_height: u16,
     text: String,
-    last_input_layout_update: &mut Instant,
 ) {
     let sanitized_text = sanitize_pasted_text(&text);
     if sanitized_text.is_empty() {
@@ -386,7 +361,6 @@ pub(crate) async fn handle_paste_event(
             term_height,
         },
     );
-    *last_input_layout_update = Instant::now();
 }
 
 fn process_stream_updates(
@@ -791,7 +765,6 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let frame_duration = Duration::from_millis(1000 / MAX_FPS);
     let mut last_draw = Instant::now();
     let mut request_redraw = true;
-    let mut last_input_layout_update = Instant::now();
     let mut last_input_event = Instant::now() - Duration::from_millis(INPUT_BURST_WINDOW_MS);
     let mut indicator_visible = false;
     let mut last_indicator_frame = Instant::now() - frame_duration;
@@ -831,7 +804,6 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             &mode_registry,
             &action_dispatcher,
             term_size,
-            &mut last_input_layout_update,
         )
         .await?;
 

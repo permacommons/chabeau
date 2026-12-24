@@ -29,18 +29,14 @@ impl App {
         self.ui.clear_input();
     }
 
-    pub fn recompute_input_layout_after_edit(&mut self, width: u16) {
-        self.ui.recompute_input_layout_after_edit(width);
-    }
-
-    pub fn insert_into_input(&mut self, text: &str, width: u16) {
+    pub fn insert_into_input(&mut self, text: &str) {
         self.ui.focus_input();
-        self.ui.apply_textarea_edit_and_recompute(width, |ta| {
+        self.ui.apply_textarea_edit(|ta| {
             ta.insert_str(text);
         });
     }
 
-    pub fn complete_slash_command(&mut self, term_width: u16) -> bool {
+    pub fn complete_slash_command(&mut self) -> bool {
         if !self.ui.is_input_active() {
             return false;
         }
@@ -69,7 +65,7 @@ impl App {
         }
 
         if cursor > command_end {
-            return self.complete_mcp_server_argument(term_width, &chars, cursor, command_end);
+            return self.complete_mcp_server_argument(&chars, cursor, command_end);
         }
 
         let typed: String = chars[1..cursor].iter().collect();
@@ -95,19 +91,13 @@ impl App {
         let command_names_ref: Vec<&str> = command_names.iter().map(String::as_str).collect();
 
         if command_names_ref.len() == 1 {
-            apply_command_completion(
-                &mut self.ui,
-                command_names_ref[0],
-                &remainder,
-                true,
-                term_width,
-            );
+            apply_command_completion(&mut self.ui, command_names_ref[0], &remainder, true);
             return true;
         }
 
         let prefix = longest_common_prefix(&command_names_ref);
         if prefix.len() > typed.len() {
-            apply_command_completion(&mut self.ui, &prefix, &remainder, false, term_width);
+            apply_command_completion(&mut self.ui, &prefix, &remainder, false);
             return true;
         }
 
@@ -222,7 +212,6 @@ impl App {
 
     fn complete_mcp_server_argument(
         &mut self,
-        term_width: u16,
         chars: &[char],
         cursor: usize,
         command_end: usize,
@@ -286,27 +275,13 @@ impl App {
         let remainder: String = chars[arg_end..].iter().collect();
 
         if matches.len() == 1 {
-            apply_argument_completion(
-                &mut self.ui,
-                &before_arg,
-                matches[0],
-                &remainder,
-                true,
-                term_width,
-            );
+            apply_argument_completion(&mut self.ui, &before_arg, matches[0], &remainder, true);
             return true;
         }
 
         let common = longest_common_prefix(&matches);
         if common.len() > prefix.len() {
-            apply_argument_completion(
-                &mut self.ui,
-                &before_arg,
-                &common,
-                &remainder,
-                false,
-                term_width,
-            );
+            apply_argument_completion(&mut self.ui, &before_arg, &common, &remainder, false);
             return true;
         }
 
@@ -338,7 +313,6 @@ fn apply_command_completion(
     completion: &str,
     remainder: &str,
     add_space: bool,
-    term_width: u16,
 ) {
     let mut new_input = String::new();
     new_input.push('/');
@@ -366,7 +340,6 @@ fn apply_command_completion(
     }
 
     ui.set_input_text_with_cursor(new_input, cursor_chars);
-    ui.recompute_input_layout_after_edit(term_width);
 }
 
 fn apply_argument_completion(
@@ -375,7 +348,6 @@ fn apply_argument_completion(
     completion: &str,
     remainder: &str,
     add_space: bool,
-    term_width: u16,
 ) {
     let mut new_input = String::new();
     new_input.push_str(prefix);
@@ -403,7 +375,6 @@ fn apply_argument_completion(
     }
 
     ui.set_input_text_with_cursor(new_input, cursor_chars);
-    ui.recompute_input_layout_after_edit(term_width);
 }
 
 fn longest_common_prefix(names: &[&str]) -> String {

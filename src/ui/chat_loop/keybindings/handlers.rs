@@ -25,7 +25,6 @@ use crate::ui::chat_loop::{AppHandle, KeyLoopAction};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui_textarea::{CursorMove, Input as TAInput, Key as TAKey};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use tracing::debug;
 
 // ============================================================================
@@ -80,14 +79,6 @@ pub fn scroll_block_into_view(
     app_guard.ui.scroll_offset = desired.min(max_scroll);
 }
 
-/// Helper function to recompute input layout if enough time has passed
-fn recompute_input_layout_if_due(app: &mut App, term_width: u16, last_update: &mut Instant) {
-    if last_update.elapsed() >= Duration::from_millis(16) {
-        app.ui.recompute_input_layout_after_edit(term_width);
-        *last_update = Instant::now();
-    }
-}
-
 // ============================================================================
 // Basic System Handlers
 // ============================================================================
@@ -104,7 +95,6 @@ impl KeyHandler for CtrlCHandler {
         _key: &KeyEvent,
         _term_width: u16,
         _term_height: u16,
-        _last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
         KeyLoopAction::Break.into()
     }
@@ -122,7 +112,6 @@ impl KeyHandler for CtrlLHandler {
         _key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
         let should_clear = app.read(|app| app.ui.status.is_some()).await;
 
@@ -149,7 +138,6 @@ impl KeyHandler for CtrlOHandler {
         _key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
         dispatcher.dispatch_input_many(
             [InspectAction::Open],
@@ -174,7 +162,6 @@ impl KeyHandler for F4Handler {
         _key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
         let ctx = AppActionContext {
             term_width,
@@ -197,7 +184,6 @@ impl KeyHandler for EscapeHandler {
         _key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
         let actions = app
             .read(|app| {
@@ -241,9 +227,8 @@ impl KeyHandler for CtrlDHandler {
         app: &AppHandle,
         _dispatcher: &AppActionDispatcher,
         _key: &KeyEvent,
-        term_width: u16,
+        _term_width: u16,
         _term_height: u16,
-        _last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
         let is_empty = app.read(|app| app.ui.get_input_text().is_empty()).await;
         if is_empty {
@@ -255,7 +240,7 @@ impl KeyHandler for CtrlDHandler {
         } else {
             app.update(|app| {
                 app.ui.focus_input();
-                app.ui.apply_textarea_edit_and_recompute(term_width, |ta| {
+                app.ui.apply_textarea_edit(|ta| {
                     ta.input_without_shortcuts(TAInput {
                         key: TAKey::Delete,
                         ctrl: false,
@@ -286,9 +271,7 @@ impl KeyHandler for NavigationHandler {
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
-        let mut last_update = last_input_layout_update.unwrap_or_else(Instant::now);
         let inspect_active = app.read(|app| app.inspect_state().is_some()).await;
         if inspect_active {
             let page_lines = term_height.saturating_sub(8).max(1) as i32;
@@ -313,7 +296,6 @@ impl KeyHandler for NavigationHandler {
             KeyCode::Home => {
                 if app.ui.is_input_focused() {
                     app.ui.move_cursor_to_visual_line_start(term_width);
-                    recompute_input_layout_if_due(app, term_width, &mut last_update);
                 } else {
                     app.ui.scroll_to_top();
                 }
@@ -322,7 +304,6 @@ impl KeyHandler for NavigationHandler {
             KeyCode::End => {
                 if app.ui.is_input_focused() {
                     app.ui.move_cursor_to_visual_line_end(term_width);
-                    recompute_input_layout_if_due(app, term_width, &mut last_update);
                 } else {
                     let available_height = app.transcript_height(term_width, term_height);
                     app.ui.scroll_to_bottom_view(available_height, term_width);
@@ -337,9 +318,7 @@ impl KeyHandler for NavigationHandler {
                         term_width,
                         VerticalCursorDirection::Up,
                         steps,
-                    ) {
-                        recompute_input_layout_if_due(app, term_width, &mut last_update);
-                    }
+                    ) {}
                 } else {
                     let available_height = app.transcript_height(term_width, term_height);
                     app.ui.page_up(available_height);
@@ -354,9 +333,7 @@ impl KeyHandler for NavigationHandler {
                         term_width,
                         VerticalCursorDirection::Down,
                         steps,
-                    ) {
-                        recompute_input_layout_if_due(app, term_width, &mut last_update);
-                    }
+                    ) {}
                 } else {
                     let available_height = app.transcript_height(term_width, term_height);
                     app.ui.page_down(available_height, term_width);
@@ -381,9 +358,7 @@ impl KeyHandler for ArrowKeyHandler {
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
-        let mut last_update = last_input_layout_update.unwrap_or_else(Instant::now);
         let inspect_mode = app
             .read(|app| app.inspect_state().map(|state| state.mode))
             .await;
@@ -427,7 +402,6 @@ impl KeyHandler for ArrowKeyHandler {
                 if app.ui.is_input_focused() {
                     app.ui
                         .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Back));
-                    recompute_input_layout_if_due(app, term_width, &mut last_update);
                 } else {
                     app.ui.horizontal_scroll_offset =
                         app.ui.horizontal_scroll_offset.saturating_sub(1);
@@ -438,7 +412,6 @@ impl KeyHandler for ArrowKeyHandler {
                 if app.ui.is_input_focused() {
                     app.ui
                         .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Forward));
-                    recompute_input_layout_if_due(app, term_width, &mut last_update);
                 } else {
                     app.ui.horizontal_scroll_offset =
                         app.ui.horizontal_scroll_offset.saturating_add(1);
@@ -449,7 +422,6 @@ impl KeyHandler for ArrowKeyHandler {
                 if app.ui.is_input_focused() {
                     app.ui
                         .move_cursor_in_wrapped_input(term_width, VerticalCursorDirection::Up);
-                    recompute_input_layout_if_due(app, term_width, &mut last_update);
                 } else {
                     app.ui.auto_scroll = false;
                     app.ui.scroll_offset = app.ui.scroll_offset.saturating_sub(1);
@@ -460,7 +432,6 @@ impl KeyHandler for ArrowKeyHandler {
                 if app.ui.is_input_focused() {
                     app.ui
                         .move_cursor_in_wrapped_input(term_width, VerticalCursorDirection::Down);
-                    recompute_input_layout_if_due(app, term_width, &mut last_update);
                 } else {
                     app.ui.auto_scroll = false;
                     let available_height = app.transcript_height(term_width, term_height);
@@ -493,16 +464,12 @@ impl KeyHandler for TextEditingHandler {
         key: &KeyEvent,
         term_width: u16,
         _term_height: u16,
-        last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
-        let mut last_update = last_input_layout_update.unwrap_or_else(Instant::now);
-
         match key.code {
             KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 app.update(|app| {
                     app.ui.focus_input();
                     app.ui.move_cursor_to_visual_line_start(term_width);
-                    recompute_input_layout_if_due(app, term_width, &mut last_update);
                     KeyResult::Handled
                 })
                 .await
@@ -511,7 +478,6 @@ impl KeyHandler for TextEditingHandler {
                 app.update(|app| {
                     app.ui.focus_input();
                     app.ui.move_cursor_to_visual_line_end(term_width);
-                    recompute_input_layout_if_due(app, term_width, &mut last_update);
                     KeyResult::Handled
                 })
                 .await
@@ -522,7 +488,7 @@ impl KeyHandler for TextEditingHandler {
                 }
                 app.update(|app| {
                     app.ui.focus_input();
-                    app.ui.apply_textarea_edit_and_recompute(term_width, |ta| {
+                    app.ui.apply_textarea_edit(|ta| {
                         ta.input(TAInput::from(*key));
                     });
                     KeyResult::Handled
@@ -532,7 +498,7 @@ impl KeyHandler for TextEditingHandler {
             KeyCode::Delete => {
                 app.update(|app| {
                     app.ui.focus_input();
-                    app.ui.apply_textarea_edit_and_recompute(term_width, |ta| {
+                    app.ui.apply_textarea_edit(|ta| {
                         ta.input_without_shortcuts(TAInput {
                             key: TAKey::Delete,
                             ctrl: false,
@@ -551,7 +517,6 @@ impl KeyHandler for TextEditingHandler {
                     app.ui.apply_textarea_edit(|ta| {
                         ta.input_without_shortcuts(input);
                     });
-                    recompute_input_layout_if_due(app, term_width, &mut last_update);
                     KeyResult::Handled
                 })
                 .await
@@ -577,7 +542,6 @@ impl KeyHandler for CtrlBHandler {
         _key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
         app.update(|app| {
             if !app.ui.markdown_enabled {
@@ -628,7 +592,6 @@ impl KeyHandler for CtrlPHandler {
         _key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
         app.update(|app| {
             if app.ui.last_user_message_index().is_none() {
@@ -681,7 +644,6 @@ impl KeyHandler for CtrlXHandler {
         _key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<std::time::Instant>,
     ) -> KeyResult {
         app.update(|app| {
             if app.ui.last_assistant_message_index().is_none() {
@@ -740,17 +702,13 @@ impl KeyHandler for CtrlJHandler {
         _key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
-        let mut layout_time = last_input_layout_update.unwrap_or_else(Instant::now);
-
         match handle_ctrl_j_shortcut(
             dispatcher,
             app,
             term_width,
             term_height,
             &self.stream_service,
-            &mut layout_time,
         )
         .await
         {
@@ -776,7 +734,6 @@ impl KeyHandler for EnterHandler {
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
         match handle_enter_key(
             dispatcher,
@@ -810,7 +767,6 @@ impl KeyHandler for AltEnterHandler {
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
         match handle_enter_key(
             dispatcher,
@@ -842,7 +798,6 @@ impl KeyHandler for CtrlRHandler {
         _key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
         dispatcher.dispatch_many(
             [StreamingAction::RetryLastMessage],
@@ -867,7 +822,6 @@ impl KeyHandler for CtrlNHandler {
         _key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
         let (last_prompt, can_retry) = app
             .read(|app| {
@@ -923,7 +877,6 @@ impl KeyHandler for CtrlTHandler {
         _key: &KeyEvent,
         _term_width: u16,
         _term_height: u16,
-        _last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
         KeyResult::LaunchExternalEditor
     }
@@ -945,7 +898,6 @@ impl KeyHandler for EditSelectHandler {
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
         if handle_edit_select_mode_event(app, key, term_width, term_height).await {
             KeyResult::Continue
@@ -967,7 +919,6 @@ impl KeyHandler for BlockSelectHandler {
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
         if handle_block_select_mode_event(app, key, term_width, term_height).await {
             KeyResult::Continue
@@ -989,7 +940,6 @@ impl KeyHandler for PickerHandler {
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
         // Check if there's a picker session before handling the key
         let had_picker_before = app.read(|app| app.active_picker().is_some()).await;
@@ -1018,7 +968,6 @@ impl KeyHandler for ToolPromptDecisionHandler {
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
-        _last_input_layout_update: Option<Instant>,
     ) -> KeyResult {
         let inspect_active = app.read(|app| app.inspect_state().is_some()).await;
         if inspect_active {
@@ -1183,9 +1132,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, mut action_rx) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Continue);
 
             let envelope = action_rx.try_recv().expect("expected refine action");
@@ -1219,9 +1166,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, mut action_rx) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Handled);
 
             let envelope = action_rx.try_recv().expect("expected status action");
@@ -1252,9 +1197,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, mut action_rx) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Handled);
 
             let envelope = action_rx.try_recv().expect("expected status action");
@@ -1294,9 +1237,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, _) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Handled);
 
             let cursor = app.read(|app| app.ui.get_input_cursor_position()).await;
@@ -1318,9 +1259,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, _) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Handled);
 
             let (cursor, hscroll) = app
@@ -1351,9 +1290,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, mut action_rx) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Handled);
 
             let mut envelopes = Vec::new();
@@ -1385,9 +1322,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, mut action_rx) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Handled);
 
             let mut envelopes = Vec::new();
@@ -1427,9 +1362,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, mut action_rx) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Handled);
 
             let mut envelopes = Vec::new();
@@ -1471,9 +1404,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, mut action_rx) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Handled);
 
             let mut envelopes = Vec::new();
@@ -1515,9 +1446,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, mut action_rx) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Handled);
 
             let mut envelopes = Vec::new();
@@ -1560,9 +1489,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async move {
             let (dispatcher, mut action_rx) = test_dispatcher();
-            let result = handler
-                .handle(&app, &dispatcher, &key_event, 80, 24, None)
-                .await;
+            let result = handler.handle(&app, &dispatcher, &key_event, 80, 24).await;
             assert_eq!(result, KeyResult::Handled);
 
             let mut envelopes = Vec::new();

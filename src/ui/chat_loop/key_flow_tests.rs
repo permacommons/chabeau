@@ -637,3 +637,45 @@ fn inspect_shortcuts_apply_only_to_tool_call_views() {
     assert!(shortcut(KeyCode::Char('d'), KeyModifiers::ALT, result).is_none());
     assert!(shortcut(KeyCode::Char('c'), KeyModifiers::NONE, InspectMode::Static).is_none());
 }
+
+#[tokio::test]
+async fn submit_keys_complete_in_place_edit_in_compose_mode() {
+    for (code, modifiers) in [
+        (KeyCode::Char('j'), KeyModifiers::CONTROL),
+        (KeyCode::Enter, KeyModifiers::ALT),
+    ] {
+        let mut flow = KeyFlow::with_default_app();
+        flow.update(|app| {
+            app.ui.compose_mode = true;
+            app.ui
+                .messages
+                .push_back(Message::new(TranscriptRole::User, "first"));
+            app.ui
+                .messages
+                .push_back(Message::new(TranscriptRole::Assistant, "reply"));
+        })
+        .await;
+
+        flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
+            .await;
+        flow.press(KeyCode::Char('e')).await;
+        flow.type_text("!").await;
+        flow.press_with(code, modifiers).await;
+
+        let (contents, edit_index) = flow
+            .read(|app| {
+                let contents: Vec<String> = app
+                    .ui
+                    .messages
+                    .iter()
+                    .map(|message| message.content.clone())
+                    .collect();
+                (contents, app.ui.in_place_edit_index())
+            })
+            .await;
+        assert_eq!(contents, ["first!", "reply"], "{modifiers:?}+{code:?}");
+        assert_eq!(edit_index, None);
+        assert_eq!(flow.input().await, "");
+        assert!(flow.commands.is_empty(), "{:?}", flow.commands);
+    }
+}

@@ -759,6 +759,18 @@ pub async fn handle_enter_key(
         return Ok(Some(KeyLoopAction::Continue));
     }
 
+    submit_input(dispatcher, app, term_width, term_height).await;
+    Ok(Some(KeyLoopAction::Continue))
+}
+
+/// Submits the input according to the current mode: resumes a message deferred
+/// by MCP startup, completes an in-place edit, or sends the text.
+async fn submit_input(
+    dispatcher: &AppActionDispatcher,
+    app: &AppHandle,
+    term_width: u16,
+    term_height: u16,
+) {
     let should_send_without_tools = app
         .read(|app| {
             app.session.mcp_init.in_progress
@@ -775,7 +787,7 @@ pub async fn handle_enter_key(
                 term_height,
             },
         );
-        return Ok(Some(KeyLoopAction::Continue));
+        return;
     }
 
     let in_place_edit = app
@@ -800,12 +812,10 @@ pub async fn handle_enter_key(
                 term_height,
             },
         );
-        return Ok(Some(KeyLoopAction::Continue));
+        return;
     }
 
     process_input_submission(dispatcher, app, term_width, term_height).await;
-
-    Ok(Some(KeyLoopAction::Continue))
 }
 
 pub async fn handle_ctrl_j_shortcut(
@@ -831,26 +841,7 @@ pub async fn handle_ctrl_j_shortcut(
         return Ok(Some(KeyLoopAction::Continue));
     }
 
-    let should_send_without_tools = app
-        .read(|app| {
-            app.session.mcp_init.in_progress
-                && app.session.mcp_init.deferred_message.is_some()
-                && app.ui.get_input_text().trim().is_empty()
-        })
-        .await;
-
-    if should_send_without_tools {
-        dispatcher.dispatch_many(
-            [StreamingAction::McpSendPendingWithoutTools],
-            AppActionContext {
-                term_width,
-                term_height,
-            },
-        );
-        return Ok(Some(KeyLoopAction::Continue));
-    }
-
-    process_input_submission(dispatcher, app, term_width, term_height).await;
+    submit_input(dispatcher, app, term_width, term_height).await;
     Ok(Some(KeyLoopAction::Continue))
 }
 

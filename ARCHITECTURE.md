@@ -109,6 +109,7 @@ Runtime tool execution and follow-up flow are dispatched from
 
 - `src/core/app/actions/mcp_gate.rs`
 - `src/core/app/actions/tool_calls.rs`
+- `src/core/app/actions/tool_validation.rs`
 - `src/core/app/actions/sampling.rs`
 - `src/core/app/actions/stream_lifecycle.rs`
 - `src/core/app/actions/stream_errors.rs`

@@ -672,6 +672,7 @@ Chabeau uses a modular design with focused components:
       - `stream_lifecycle.rs` – Stream creation, chunk/app-message appends, and finalization
       - `streaming.rs` – Streaming action dispatcher
       - `tool_calls.rs` – Tool permission and tool-result completion handling
+      - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
     - `app.rs` – Main `App` struct and event loop integration
     - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
     - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)

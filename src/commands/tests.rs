@@ -1180,24 +1180,12 @@ fn mcp_command_forget_clears_permissions_and_history() {
             crate::core::app::session::ToolPayloadHistoryEntry {
                 server_id: Some("alpha".to_string()),
                 tool_call_id: Some("1".to_string()),
-                assistant_message: crate::api::ChatMessage {
-                    anthropic_replay: None,
-                    tool_result_is_error: false,
-                    role: "assistant".to_string(),
-                    content: "call".to_string(),
-                    name: None,
-                    tool_call_id: None,
-                    tool_calls: None,
-                },
-                tool_message: crate::api::ChatMessage {
-                    anthropic_replay: None,
-                    tool_result_is_error: false,
-                    role: "tool".to_string(),
-                    content: "result".to_string(),
-                    name: None,
-                    tool_call_id: Some("1".to_string()),
-                    tool_calls: None,
-                },
+                assistant_message: crate::api::ChatMessage::assistant("call"),
+                tool_message: crate::api::ChatMessage::tool_result(
+                    Some("1".to_string()),
+                    "result",
+                    false,
+                ),
                 assistant_message_index: None,
             },
         );
@@ -1205,24 +1193,12 @@ fn mcp_command_forget_clears_permissions_and_history() {
             crate::core::app::session::ToolPayloadHistoryEntry {
                 server_id: Some("beta".to_string()),
                 tool_call_id: Some("2".to_string()),
-                assistant_message: crate::api::ChatMessage {
-                    anthropic_replay: None,
-                    tool_result_is_error: false,
-                    role: "assistant".to_string(),
-                    content: "call".to_string(),
-                    name: None,
-                    tool_call_id: None,
-                    tool_calls: None,
-                },
-                tool_message: crate::api::ChatMessage {
-                    anthropic_replay: None,
-                    tool_result_is_error: false,
-                    role: "tool".to_string(),
-                    content: "result".to_string(),
-                    name: None,
-                    tool_call_id: Some("2".to_string()),
-                    tool_calls: None,
-                },
+                assistant_message: crate::api::ChatMessage::assistant("call"),
+                tool_message: crate::api::ChatMessage::tool_result(
+                    Some("2".to_string()),
+                    "result",
+                    false,
+                ),
                 assistant_message_index: None,
             },
         );
@@ -1393,26 +1369,16 @@ mod session_tests {
         model: &str,
         base_url: &str,
     ) {
-        save_session(
+        save_session(crate::core::session_store::SessionSaveData {
             session_id,
             name,
             provider,
             model,
-            crate::api::ModelKind::Chat,
+            model_kind: crate::api::ModelKind::Chat,
             base_url,
-            Some(&crate::core::providers::ProviderProtocol::default()),
-            None,
-            None,
-            None,
-            &[],
-            &[],
-            &[],
-            &crate::core::app::session::McpInitState::default(),
-            "",
-            "",
-            false,
-            false,
-        )
+            provider_protocol: Some(&crate::core::providers::ProviderProtocol::default()),
+            ..Default::default()
+        })
         .expect("save session fixture");
     }
 
@@ -1464,26 +1430,19 @@ mod session_tests {
     }
 
     fn save_settings_session() {
-        save_session(
-            "sess-settings",
-            "Settings Test",
-            "openai",
-            "mod",
-            crate::api::ModelKind::Chat,
-            "https://api.openai.com/v1",
-            Some(&crate::core::providers::ProviderProtocol::default()),
-            None,
-            None,
-            None,
-            &[],
-            &[],
-            &[],
-            &crate::core::app::session::McpInitState::default(),
-            "custom refine instructions",
-            "custom refine prefix",
-            true,
-            false,
-        )
+        save_session(crate::core::session_store::SessionSaveData {
+            session_id: "sess-settings",
+            name: "Settings Test",
+            provider: "openai",
+            model: "mod",
+            model_kind: crate::api::ModelKind::Chat,
+            base_url: "https://api.openai.com/v1",
+            provider_protocol: Some(&crate::core::providers::ProviderProtocol::default()),
+            refine_instructions: "custom refine instructions",
+            refine_prefix: "custom refine prefix",
+            markdown_enabled: true,
+            ..Default::default()
+        })
         .expect("save settings session");
     }
 
@@ -2118,26 +2077,16 @@ mod session_tests {
     fn load_session_restores_image_model_kind() {
         with_session_dir(|_| {
             crate::auth::set_test_token("openai", "test-openai-key");
-            save_session(
-                "image-kind-session",
-                "Image Kind",
-                "openai",
-                "venice-sd35",
-                crate::api::ModelKind::Image,
-                "https://api.openai.com/v1",
-                Some(&crate::core::providers::ProviderProtocol::default()),
-                None,
-                None,
-                None,
-                &[],
-                &[],
-                &[],
-                &crate::core::app::session::McpInitState::default(),
-                "",
-                "",
-                false,
-                false,
-            )
+            save_session(crate::core::session_store::SessionSaveData {
+                session_id: "image-kind-session",
+                name: "Image Kind",
+                provider: "openai",
+                model: "venice-sd35",
+                model_kind: crate::api::ModelKind::Image,
+                base_url: "https://api.openai.com/v1",
+                provider_protocol: Some(&crate::core::providers::ProviderProtocol::default()),
+                ..Default::default()
+            })
             .expect("save session");
             let mut app = create_test_app();
             crate::commands::do_load_session(&mut app, "image-kind-session").expect("load session");

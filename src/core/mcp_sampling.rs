@@ -26,15 +26,7 @@ pub fn build_sampling_messages(request: &CreateMessageRequest) -> Result<Vec<Cha
     let mut messages = Vec::new();
     if let Some(system_prompt) = request.params.system_prompt.as_ref() {
         if !system_prompt.trim().is_empty() {
-            messages.push(ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "system".to_string(),
-                content: system_prompt.clone(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            });
+            messages.push(ChatMessage::system(system_prompt));
         }
     }
 
@@ -44,15 +36,7 @@ pub fn build_sampling_messages(request: &CreateMessageRequest) -> Result<Vec<Cha
             Role::User => "user",
             Role::Assistant => "assistant",
         };
-        messages.push(ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: role.to_string(),
-            content,
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        });
+        messages.push(ChatMessage::new(role, content));
     }
 
     Ok(messages)

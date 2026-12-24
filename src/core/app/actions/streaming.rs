@@ -36,11 +36,7 @@ use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::INSTANT_RECALL_TOOL;
 use crate::mcp::permissions::ToolPermissionDecision;
 use crate::mcp::MCP_SESSION_MEMORY_SERVER_ID;
-use jsonschema::error::{
-    TypeKind, ValidationError as JsonSchemaValidationError, ValidationErrorKind,
-};
 use rust_mcp_schema::{ContentBlock, PromptMessage, Role, RpcError};
-use serde::Serialize;
 use serde_json::{Map, Value};
 use tracing::debug;
 
@@ -54,6 +50,8 @@ mod stream_errors;
 mod stream_lifecycle;
 #[path = "tool_calls.rs"]
 mod tool_calls;
+#[path = "tool_validation.rs"]
+mod tool_validation;
 
 pub(super) fn handle_streaming_action(
     app: &mut App,
@@ -202,9 +200,8 @@ fn handle_mcp_prompt_completed(
 
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
-    let input_area_height = app.input_area_height(term_width);
 
-    let (cancel_token, stream_id, api_messages) = {
+    {
         let mut conversation = app.conversation();
         conversation.remove_trailing_empty_assistant_messages();
         for message in prompt_result.messages.iter() {
@@ -223,11 +220,11 @@ fn handle_mcp_prompt_completed(
                 request.server_id, request.prompt_name
             ),
         );
+    }
+    app.scroll_to_latest(term_width, term_height);
 
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
-        conversation.update_scroll_position(available_height, term_width);
-
+    let (cancel_token, stream_id, api_messages) = {
+        let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         let api_messages = conversation.api_messages_from_history();
         (cancel_token, stream_id, api_messages)
@@ -391,7 +388,7 @@ fn resolve_mcp_tool_call(app: &App, call: RawToolCall) -> ToolCallResolution {
     };
     let tool_name = call.tool_name.clone();
     resolve_validated_call(call, &server_id, |arguments| {
-        validate_mcp_tool_arguments(app, &server_id, &tool_name, arguments)
+        tool_validation::validate_mcp_tool_arguments(app, &server_id, &tool_name, arguments)
     })
 }
 
@@ -700,12 +697,7 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
     if !pipeline.tool_call_records.is_empty() {
         api_messages.push(ChatMessage {
             anthropic_replay: pipeline.anthropic_replay.take(),
-            tool_result_is_error: false,
-            role: "assistant".to_string(),
-            content: String::new(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: Some(pipeline.tool_call_records.clone()),
+            ..ChatMessage::assistant("").with_tool_calls(pipeline.tool_call_records.clone())
         });
     }
 
@@ -717,14 +709,11 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
     app.ui.focus_transcript();
     app.enable_auto_scroll();
 
-    let input_area_height = app.input_area_height(ctx.term_width);
     let (cancel_token, stream_id) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         conversation.add_assistant_placeholder();
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
-        conversation.update_scroll_position(available_height, ctx.term_width);
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
         (cancel_token, stream_id)
     };
 
@@ -804,32 +793,6 @@ fn resolve_tool_server(app: &App, tool_name: &str) -> Result<(String, String), S
     }
 }
 
-fn find_mcp_tool<'a>(
-    app: &'a App,
-    server_id: &str,
-    tool_name: &str,
-) -> Option<&'a rust_mcp_schema::Tool> {
-    let server = app.mcp.server(server_id)?;
-    let list = server.cached_tools.as_ref()?;
-    let allowed_tools = server.allowed_tools();
-    list.tools.iter().find(|tool| {
-        tool.name.eq_ignore_ascii_case(tool_name)
-            && allowed_tools.is_none_or(|allowed| {
-                allowed
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&tool.name))
-            })
-    })
-}
-
-fn find_mcp_tool_validator<'a>(
-    app: &'a App,
-    server_id: &str,
-    tool_name: &str,
-) -> Option<&'a crate::mcp::client::CachedToolSchemaValidator> {
-    app.mcp.server(server_id)?.tool_validator(tool_name)
-}
-
 fn parse_tool_arguments_value(raw: &str) -> Result<Option<Value>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -850,373 +813,6 @@ fn value_to_argument_map(value: Option<Value>) -> Result<Option<Map<String, Valu
         None => Ok(None),
         Some(Value::Object(map)) => Ok(Some(map)),
         Some(_) => Err("Tool arguments must be a JSON object.".to_string()),
-    }
-}
-
-#[derive(Debug, Serialize)]
-struct ToolValidationErrorPayload {
-    #[serde(rename = "isError")]
-    is_error: bool,
-    error: ToolValidationErrorDetail,
-}
-
-#[derive(Debug, Serialize)]
-struct ToolValidationErrorDetail {
-    kind: &'static str,
-    tool: String,
-    server_id: String,
-    message: &'static str,
-    violations: Vec<ToolValidationViolation>,
-}
-
-#[derive(Debug, Serialize)]
-struct ToolValidationViolation {
-    path: String,
-    expected: String,
-    actual: String,
-    issue: String,
-    hint: String,
-}
-
-fn validate_mcp_tool_arguments(
-    app: &App,
-    server_id: &str,
-    tool_name: &str,
-    arguments: &Value,
-) -> Result<(), String> {
-    let Some(tool) = find_mcp_tool(app, server_id, tool_name) else {
-        return Ok(());
-    };
-    let Some(validation_state) = find_mcp_tool_validator(app, server_id, &tool.name) else {
-        return Ok(());
-    };
-    let Some(validator) = validation_state.validator.as_ref() else {
-        return Ok(());
-    };
-
-    let violations: Vec<_> = validator
-        .iter_errors(arguments)
-        .flat_map(validation_error_to_violations)
-        .collect();
-    if violations.is_empty() {
-        return Ok(());
-    }
-
-    let payload = serde_json::to_string(&ToolValidationErrorPayload {
-        is_error: true,
-        error: ToolValidationErrorDetail {
-            kind: "invalid_arguments",
-            tool: tool.name.clone(),
-            server_id: server_id.to_string(),
-            message: "Tool arguments did not match the expected schema.",
-            violations,
-        },
-    })
-    .map_err(|err| err.to_string())?;
-    Err(payload)
-}
-
-fn validation_error_to_violations(
-    error: JsonSchemaValidationError<'_>,
-) -> Vec<ToolValidationViolation> {
-    let instance = error.instance();
-    let kind = error.kind();
-    let base_path = format_instance_path(error.instance_path());
-    let actual_type = json_type_name(instance).to_string();
-    let issue = error.to_string();
-
-    match kind {
-        ValidationErrorKind::Required { property } => {
-            let name = property.as_str().unwrap_or("value");
-            vec![build_violation(
-                &join_json_path(&base_path, name),
-                "present",
-                "missing",
-                issue,
-                format!("Include `{name}` in the tool arguments object."),
-            )]
-        }
-        ValidationErrorKind::AdditionalProperties { unexpected }
-        | ValidationErrorKind::UnevaluatedProperties { unexpected } => unexpected
-            .iter()
-            .map(|name| {
-                let actual = instance
-                    .as_object()
-                    .and_then(|object: &Map<String, Value>| object.get(name))
-                    .map(json_type_name)
-                    .unwrap_or("missing");
-                build_violation(
-                    &join_json_path(&base_path, name),
-                    "no additional properties",
-                    actual,
-                    format!("Unexpected argument `{name}`."),
-                    format!("Remove `{name}` or add it to the tool schema."),
-                )
-            })
-            .collect(),
-        ValidationErrorKind::Type { kind } => {
-            let expected = type_kind_label(kind);
-            vec![build_violation(
-                &base_path,
-                &expected,
-                &actual_type,
-                type_mismatch_issue(instance, &expected),
-                type_mismatch_hint(&base_path, instance, &expected),
-            )]
-        }
-        _ => vec![build_violation(
-            &base_path,
-            &expected_label_for_error(kind),
-            &actual_label_for_error(instance, &actual_type, kind),
-            issue,
-            hint_for_error(&base_path, instance, kind),
-        )],
-    }
-}
-
-fn expected_label_for_error(kind: &ValidationErrorKind) -> String {
-    match kind {
-        ValidationErrorKind::AdditionalItems { .. }
-        | ValidationErrorKind::UnevaluatedItems { .. } => "no additional items".to_string(),
-        ValidationErrorKind::AnyOf { .. } => "anyOf".to_string(),
-        ValidationErrorKind::Constant { expected_value } => json_value_label(expected_value),
-        ValidationErrorKind::Contains => "contains".to_string(),
-        ValidationErrorKind::Enum { .. } => "enum".to_string(),
-        ValidationErrorKind::ExclusiveMaximum { limit } => format!("exclusiveMaximum {limit}"),
-        ValidationErrorKind::ExclusiveMinimum { limit } => format!("exclusiveMinimum {limit}"),
-        ValidationErrorKind::FalseSchema => "true".to_string(),
-        ValidationErrorKind::Format { format } => format!("format {format}"),
-        ValidationErrorKind::MaxItems { limit } => format!("maxItems {limit}"),
-        ValidationErrorKind::Maximum { limit } => format!("maximum {limit}"),
-        ValidationErrorKind::MaxLength { limit } => format!("maxLength {limit}"),
-        ValidationErrorKind::MaxProperties { limit } => format!("maxProperties {limit}"),
-        ValidationErrorKind::MinItems { limit } => format!("minItems {limit}"),
-        ValidationErrorKind::Minimum { limit } => format!("minimum {limit}"),
-        ValidationErrorKind::MinLength { limit } => format!("minLength {limit}"),
-        ValidationErrorKind::MinProperties { limit } => format!("minProperties {limit}"),
-        ValidationErrorKind::MultipleOf { multiple_of } => format!("multipleOf {multiple_of}"),
-        ValidationErrorKind::Not { .. } => "not".to_string(),
-        ValidationErrorKind::OneOfMultipleValid { .. }
-        | ValidationErrorKind::OneOfNotValid { .. } => "oneOf".to_string(),
-        ValidationErrorKind::Pattern { pattern } => format!("pattern /{pattern}/"),
-        ValidationErrorKind::PropertyNames { .. } => "propertyNames".to_string(),
-        ValidationErrorKind::UniqueItems => "uniqueItems".to_string(),
-        ValidationErrorKind::Type { kind } => type_kind_label(kind),
-        ValidationErrorKind::Custom { .. } => "custom".to_string(),
-        ValidationErrorKind::BacktrackLimitExceeded { .. }
-        | ValidationErrorKind::RegexEngineFailure { .. }
-        | ValidationErrorKind::ContentEncoding { .. }
-        | ValidationErrorKind::ContentMediaType { .. }
-        | ValidationErrorKind::FromUtf8 { .. }
-        | ValidationErrorKind::Referencing(_) => "schema".to_string(),
-        ValidationErrorKind::Required { .. }
-        | ValidationErrorKind::AdditionalProperties { .. }
-        | ValidationErrorKind::UnevaluatedProperties { .. } => unreachable!(),
-    }
-}
-
-fn actual_label_for_error(
-    instance: &Value,
-    actual_type: &str,
-    kind: &ValidationErrorKind,
-) -> String {
-    match kind {
-        ValidationErrorKind::MaxLength { .. } | ValidationErrorKind::MinLength { .. } => instance
-            .as_str()
-            .map(|text| format!("length {}", text.chars().count()))
-            .unwrap_or_else(|| actual_type.to_string()),
-        ValidationErrorKind::MaxItems { .. } | ValidationErrorKind::MinItems { .. } => instance
-            .as_array()
-            .map(|items| format!("{} items", items.len()))
-            .unwrap_or_else(|| actual_type.to_string()),
-        ValidationErrorKind::MaxProperties { .. } | ValidationErrorKind::MinProperties { .. } => {
-            instance
-                .as_object()
-                .map(|object| format!("{} properties", object.len()))
-                .unwrap_or_else(|| actual_type.to_string())
-        }
-        ValidationErrorKind::UniqueItems => "duplicate items".to_string(),
-        _ => actual_type.to_string(),
-    }
-}
-
-fn hint_for_error(path: &str, value: &Value, kind: &ValidationErrorKind) -> String {
-    match kind {
-        ValidationErrorKind::AdditionalItems { .. }
-        | ValidationErrorKind::UnevaluatedItems { .. } => {
-            "Remove the extra item or update the tool schema.".to_string()
-        }
-        ValidationErrorKind::AnyOf { .. } => {
-            "Update the value to match one of the schema alternatives.".to_string()
-        }
-        ValidationErrorKind::Constant { .. } => {
-            "Use the exact value required by the tool schema.".to_string()
-        }
-        ValidationErrorKind::Contains => {
-            "Include at least one item that matches the schema in `contains`.".to_string()
-        }
-        ValidationErrorKind::Enum { .. } => {
-            "Choose one of the enum values declared in the tool schema.".to_string()
-        }
-        ValidationErrorKind::ExclusiveMaximum { .. } | ValidationErrorKind::Maximum { .. } => {
-            "Reduce the value to satisfy the maximum.".to_string()
-        }
-        ValidationErrorKind::ExclusiveMinimum { .. } | ValidationErrorKind::Minimum { .. } => {
-            "Increase the value to satisfy the minimum.".to_string()
-        }
-        ValidationErrorKind::Format { format } => {
-            format!("Provide a value that satisfies the `{format}` format.")
-        }
-        ValidationErrorKind::MaxItems { .. } => "Remove items from the array.".to_string(),
-        ValidationErrorKind::MaxLength { .. } => "Shorten the string value.".to_string(),
-        ValidationErrorKind::MaxProperties { .. } => {
-            "Remove properties from the object.".to_string()
-        }
-        ValidationErrorKind::MinItems { .. } => "Add more items to the array.".to_string(),
-        ValidationErrorKind::MinLength { .. } => "Provide a longer string value.".to_string(),
-        ValidationErrorKind::MinProperties { .. } => {
-            "Add more properties to the object.".to_string()
-        }
-        ValidationErrorKind::MultipleOf { .. } => {
-            "Adjust the value to match the required step size.".to_string()
-        }
-        ValidationErrorKind::OneOfMultipleValid { .. }
-        | ValidationErrorKind::OneOfNotValid { .. } => {
-            "Update the value to satisfy exactly one schema alternative.".to_string()
-        }
-        ValidationErrorKind::Pattern { .. } => {
-            "Update the value to satisfy the pattern declared in the tool schema.".to_string()
-        }
-        ValidationErrorKind::PropertyNames { .. } => {
-            "Rename the object keys to satisfy the schema.".to_string()
-        }
-        ValidationErrorKind::Type { kind } => {
-            let expected = type_kind_label(kind);
-            type_mismatch_hint(path, value, &expected)
-        }
-        ValidationErrorKind::UniqueItems => "Remove duplicate items from the array.".to_string(),
-        _ => "Update the value to satisfy the tool schema.".to_string(),
-    }
-}
-
-fn format_instance_path(path: &impl std::fmt::Display) -> String {
-    let text = path.to_string();
-    if text.is_empty() {
-        "/".to_string()
-    } else {
-        text
-    }
-}
-
-fn type_kind_label(kind: &TypeKind) -> String {
-    match kind {
-        TypeKind::Single(kind) => kind.to_string(),
-        TypeKind::Multiple(kinds) => kinds
-            .iter()
-            .map(|kind| kind.to_string())
-            .collect::<Vec<_>>()
-            .join(" | "),
-    }
-}
-
-fn json_type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(number) if number.is_i64() || number.is_u64() => "integer",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
-fn json_value_label(value: &Value) -> String {
-    match value {
-        Value::String(text) => format!("const {text:?}"),
-        _ => format!("const {}", value),
-    }
-}
-
-fn type_mismatch_issue(value: &Value, expected_types: &str) -> String {
-    if expected_types
-        .split('|')
-        .map(str::trim)
-        .any(|kind| kind == "object")
-        && is_serialized_json_object(value)
-    {
-        "Expected a JSON object, but received a serialized JSON string.".to_string()
-    } else {
-        format!(
-            "Expected {}, but received {}.",
-            expected_types,
-            json_type_name(value)
-        )
-    }
-}
-
-fn type_mismatch_hint(path: &str, value: &Value, expected_types: &str) -> String {
-    let field_name = path.rsplit('/').find(|segment| !segment.is_empty());
-    if expected_types
-        .split('|')
-        .map(str::trim)
-        .any(|kind| kind == "object")
-        && is_serialized_json_object(value)
-    {
-        return field_name.map_or_else(
-            || "Send tool arguments as a JSON object, not as a quoted JSON string.".to_string(),
-            |field| format!("Pass `{field}` as an object, not as a quoted JSON string."),
-        );
-    }
-
-    field_name.map_or_else(
-        || {
-            format!(
-                "Send tool arguments using the expected JSON types: {}.",
-                expected_types
-            )
-        },
-        |field| {
-            format!(
-                "Update `{field}` to use the expected JSON type: {}.",
-                expected_types
-            )
-        },
-    )
-}
-
-fn is_serialized_json_object(value: &Value) -> bool {
-    let Some(text) = value.as_str() else {
-        return false;
-    };
-    matches!(serde_json::from_str::<Value>(text), Ok(Value::Object(_)))
-}
-
-fn build_violation(
-    path: &str,
-    expected: &str,
-    actual: &str,
-    issue: String,
-    hint: String,
-) -> ToolValidationViolation {
-    ToolValidationViolation {
-        path: if path.is_empty() {
-            "/".to_string()
-        } else {
-            path.to_string()
-        },
-        expected: expected.to_string(),
-        actual: actual.to_string(),
-        issue,
-        hint,
-    }
-}
-
-fn join_json_path(base: &str, segment: &str) -> String {
-    if base.is_empty() || base == "/" {
-        format!("/{segment}")
-    } else {
-        format!("{base}/{segment}")
     }
 }
 
@@ -1360,15 +956,7 @@ fn handle_instant_recall_tool_request(
         }
     };
 
-    let tool_message = ChatMessage {
-        anthropic_replay: None,
-        tool_result_is_error,
-        role: "tool".to_string(),
-        content: payload,
-        name: None,
-        tool_call_id,
-        tool_calls: None,
-    };
+    let tool_message = ChatMessage::tool_result(tool_call_id, payload, tool_result_is_error);
     app.session.tool_pipeline.tool_results.push(tool_message);
 
     app.clear_status();
@@ -1440,26 +1028,22 @@ fn record_tool_result(
     transcript_payload.push_str(status_label);
     transcript_payload.push(')');
 
-    let input_area_height = app.input_area_height(ctx.term_width);
     {
         let mut conversation = app.conversation();
         conversation.add_tool_result_message(transcript_payload, transcript_images);
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
-        conversation.update_scroll_position(available_height, ctx.term_width);
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
     }
 
     let context_payload = crate::core::image::sanitize_tool_payload_images(&payload);
 
-    app.session.tool_pipeline.tool_results.push(ChatMessage {
-        anthropic_replay: None,
-        tool_result_is_error: status != ToolResultStatus::Success,
-        role: "tool".to_string(),
-        content: context_payload.clone(),
-        name: None,
-        tool_call_id: tool_call_id.clone(),
-        tool_calls: None,
-    });
+    app.session
+        .tool_pipeline
+        .tool_results
+        .push(ChatMessage::tool_result(
+            tool_call_id.clone(),
+            context_payload.clone(),
+            status != ToolResultStatus::Success,
+        ));
 
     app.session
         .tool_pipeline
@@ -1482,31 +1066,20 @@ fn record_tool_result(
         McpToolPayloadRetention::Window | McpToolPayloadRetention::All
     ) {
         if let Some(tool_call_id) = tool_call_id.clone() {
-            let assistant_message = ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "assistant".to_string(),
-                content: String::new(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: Some(vec![ChatToolCall {
+            let assistant_message =
+                ChatMessage::assistant("").with_tool_calls(vec![ChatToolCall {
                     id: tool_call_id.clone(),
                     kind: "function".to_string(),
                     function: ChatToolCallFunction {
                         name: tool_name.to_string(),
                         arguments: raw_arguments.clone().unwrap_or_default(),
                     },
-                }]),
-            };
-            let tool_message = ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: status != ToolResultStatus::Success,
-                role: "tool".to_string(),
-                content: context_payload,
-                name: None,
-                tool_call_id: Some(tool_call_id.clone()),
-                tool_calls: None,
-            };
+                }]);
+            let tool_message = ChatMessage::tool_result(
+                Some(tool_call_id.clone()),
+                context_payload,
+                status != ToolResultStatus::Success,
+            );
             app.session
                 .tool_pipeline
                 .tool_payload_history
@@ -1610,16 +1183,12 @@ fn build_tool_result_summary(
 }
 
 fn set_status_for_tool_run(app: &mut App, request: &ToolCallRequest, ctx: AppActionContext) {
-    let input_area_height = app.input_area_height(ctx.term_width);
     let _token = if request.server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         app.begin_builtin_operation()
     } else {
         app.begin_mcp_operation()
     };
-    let mut conversation = app.conversation();
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
-    conversation.update_scroll_position(available_height, ctx.term_width);
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 fn set_status_for_sampling_run(
@@ -1627,12 +1196,8 @@ fn set_status_for_sampling_run(
     _request: &McpSamplingRequest,
     ctx: AppActionContext,
 ) {
-    let input_area_height = app.input_area_height(ctx.term_width);
     let _token = app.begin_mcp_operation();
-    let mut conversation = app.conversation();
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
-    conversation.update_scroll_position(available_height, ctx.term_width);
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 fn is_mcp_yolo_enabled(app: &App, server_id: &str) -> bool {
@@ -1673,14 +1238,11 @@ fn prepare_stream_params_for_message(
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
     app.enable_auto_scroll();
-    let input_area_height = app.input_area_height(term_width);
     let (cancel_token, stream_id, api_messages) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         let api_messages = conversation.add_user_message(message);
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
-        conversation.update_scroll_position(available_height, term_width);
+        app.scroll_to_latest(term_width, term_height);
         (cancel_token, stream_id, api_messages)
     };
 
@@ -1697,11 +1259,9 @@ fn prepare_retry_stream(app: &mut App, ctx: AppActionContext) -> Option<AppComma
         return None;
     }
 
-    let input_area_height = app.input_area_height(ctx.term_width);
+    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
     let maybe_params = {
         let mut conversation = app.conversation();
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
         conversation
             .prepare_retry(available_height, ctx.term_width)
             .map(|api_messages| {
@@ -1732,11 +1292,9 @@ fn prepare_refine_stream(
         return None;
     }
 
-    let input_area_height = app.input_area_height(ctx.term_width);
+    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
     let maybe_params = {
         let mut conversation = app.conversation();
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
         conversation
             .prepare_refine(prompt, available_height, ctx.term_width, false)
             .map(|api_messages| {

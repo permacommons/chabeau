@@ -219,25 +219,16 @@ fn start_new_stream_preserves_tool_history_and_clears_transient_state() {
                 arguments: "{\"q\":\"now\"}".to_string(),
             },
         });
-    app.session.tool_pipeline.tool_results.push(ChatMessage {
-        anthropic_replay: None,
-        tool_result_is_error: false,
-        role: "tool".to_string(),
-        content: "{\"ok\":true}".to_string(),
-        name: None,
-        tool_call_id: Some("call-1".to_string()),
-        tool_calls: None,
-    });
+    app.session
+        .tool_pipeline
+        .tool_results
+        .push(ChatMessage::tool_result(
+            Some("call-1".to_string()),
+            "{\"ok\":true}",
+            false,
+        ));
     app.session.tool_pipeline.continuation_messages = Some(StreamContinuation {
-        api_messages: vec![ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "assistant".to_string(),
-            content: "partial".to_string(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        }],
+        api_messages: vec![ChatMessage::assistant("partial")],
         api_messages_base: vec![],
         tools: None,
         origin: app.session.stream_origin(),
@@ -264,31 +255,21 @@ fn start_new_stream_preserves_tool_history_and_clears_transient_state() {
         .push(ToolPayloadHistoryEntry {
             server_id: Some("alpha".to_string()),
             tool_call_id: Some("call-1".to_string()),
-            assistant_message: ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "assistant".to_string(),
-                content: String::new(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: Some(vec![ChatToolCall {
+            assistant_message: ChatMessage::assistant(String::new()).with_tool_calls(vec![
+                ChatToolCall {
                     id: "call-1".to_string(),
                     kind: "function".to_string(),
                     function: ChatToolCallFunction {
                         name: "lookup".to_string(),
                         arguments: "{\"q\":\"now\"}".to_string(),
                     },
-                }]),
-            },
-            tool_message: ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "tool".to_string(),
-                content: "{\"ok\":true}".to_string(),
-                name: None,
-                tool_call_id: Some("call-1".to_string()),
-                tool_calls: None,
-            },
+                },
+            ]),
+            tool_message: ChatMessage::tool_result(
+                Some("call-1".to_string()),
+                "{\"ok\":true}",
+                false,
+            ),
             assistant_message_index: Some(0),
         });
 
@@ -448,15 +429,7 @@ fn build_stream_params_includes_mcp_tools() {
     }
 
     let params = app.build_stream_params(
-        vec![ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "user".to_string(),
-            content: "Hello".to_string(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        }],
+        vec![ChatMessage::user("Hello")],
         CancellationToken::new(),
         1,
     );
@@ -540,15 +513,7 @@ fn build_stream_params_includes_mcp_resources() {
     }
 
     let params = app.build_stream_params(
-        vec![ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "user".to_string(),
-            content: "Hello".to_string(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        }],
+        vec![ChatMessage::user("Hello")],
         CancellationToken::new(),
         1,
     );
@@ -667,31 +632,16 @@ fn build_stream_params_includes_tool_history_and_payloads() {
             assistant_message_index: None,
         });
 
-    let assistant_message = ChatMessage {
-        anthropic_replay: None,
-        tool_result_is_error: false,
-        role: "assistant".to_string(),
-        content: String::new(),
-        name: None,
-        tool_call_id: None,
-        tool_calls: Some(vec![ChatToolCall {
+    let assistant_message =
+        ChatMessage::assistant(String::new()).with_tool_calls(vec![ChatToolCall {
             id: "call-1".to_string(),
             kind: "function".to_string(),
             function: ChatToolCallFunction {
                 name: "lookup".to_string(),
                 arguments: "{\"q\":\"test\"}".to_string(),
             },
-        }]),
-    };
-    let tool_message = ChatMessage {
-        anthropic_replay: None,
-        tool_result_is_error: false,
-        role: "tool".to_string(),
-        content: "{\"ok\":true}".to_string(),
-        name: None,
-        tool_call_id: Some("call-1".to_string()),
-        tool_calls: None,
-    };
+        }]);
+    let tool_message = ChatMessage::tool_result(Some("call-1".to_string()), "{\"ok\":true}", false);
     app.session
         .tool_pipeline
         .tool_payload_history
@@ -704,15 +654,7 @@ fn build_stream_params_includes_tool_history_and_payloads() {
         });
 
     let params = app.build_stream_params(
-        vec![ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "user".to_string(),
-            content: "Hello".to_string(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        }],
+        vec![ChatMessage::user("Hello")],
         CancellationToken::new(),
         1,
     );
@@ -1797,10 +1739,9 @@ fn test_page_up_down_and_home_end_behavior() {
     let width: u16 = 80;
     let input_area_height = 3u16; // pretend a small input area
     let term_height = 24u16;
-    let available_height = {
-        let conversation = app.conversation();
-        conversation.calculate_available_height(term_height, input_area_height)
-    };
+    let available_height = app
+        .conversation()
+        .calculate_available_height(term_height, input_area_height);
 
     // Sanity: have some scrollable height
     let max_scroll = app.ui.calculate_max_scroll_offset(available_height, width);
@@ -2022,17 +1963,7 @@ fn metadata_contains_code_blocks_after_cache() {
 #[test]
 fn builtin_tools_are_advertised_only_when_enabled_and_not_disabled_for_session() {
     let mut app = create_test_app();
-    let user_message = || {
-        vec![ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "user".to_string(),
-            content: "Hello".to_string(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        }]
-    };
+    let user_message = || vec![ChatMessage::user("Hello")];
 
     let params = app.build_stream_params(user_message(), CancellationToken::new(), 1);
     assert!(params.tools.is_none());

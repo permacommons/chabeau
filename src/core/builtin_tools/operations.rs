@@ -1328,15 +1328,7 @@ pub(crate) async fn run_prompt(
     }
     let request = ChatRequest {
         model: model.to_string(),
-        messages: vec![ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "user".to_string(),
-            content: prompt.to_string(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        }],
+        messages: vec![ChatMessage::user(prompt)],
         stream: false,
         tools: None,
         max_tokens: Some(PROMPT_MAX_TOKENS),

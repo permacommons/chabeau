@@ -175,6 +175,20 @@ impl App {
         self.ui.update_user_display_name(name);
     }
 
+    /// Rows available to the transcript above the current input area.
+    pub fn transcript_height(&mut self, term_width: u16, term_height: u16) -> u16 {
+        let input_area_height = self.input_area_height(term_width);
+        self.conversation()
+            .calculate_available_height(term_height, input_area_height)
+    }
+
+    /// Keep the newest transcript content in view while auto-scroll is active.
+    pub fn scroll_to_latest(&mut self, term_width: u16, term_height: u16) {
+        let available_height = self.transcript_height(term_width, term_height);
+        self.conversation()
+            .update_scroll_position(available_height, term_width);
+    }
+
     pub fn input_area_height(&self, width: u16) -> u16 {
         self.ui.calculate_input_area_height(width)
     }

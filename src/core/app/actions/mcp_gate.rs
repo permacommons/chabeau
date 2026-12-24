@@ -36,12 +36,8 @@ pub(super) fn should_defer_for_mcp(app: &App) -> bool {
 }
 
 pub(super) fn set_status_for_mcp_wait(app: &mut App, ctx: AppActionContext) {
-    let input_area_height = app.input_area_height(ctx.term_width);
     app.begin_mcp_operation();
-    let mut conversation = app.conversation();
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
-    conversation.update_scroll_position(available_height, ctx.term_width);
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 #[cfg(test)]

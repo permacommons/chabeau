@@ -11,9 +11,7 @@
 
 use crate::api::{ChatMessage, ModelKind};
 use crate::character::card::CharacterCard;
-use crate::core::app::session::{
-    McpInitState, ToolPayloadHistoryEntry, ToolPipelineState, ToolResultStatus,
-};
+use crate::core::app::session::ToolPayloadHistoryEntry;
 use crate::core::config::data::{Persona, Preset};
 use crate::core::image::{
     content_hash, decode_image_bytes, extension_for_mime, inspect_image_bytes,
@@ -152,6 +150,29 @@ pub struct SessionSummary {
     pub preset: Option<String>,
     pub message_count: usize,
     pub modified_at: chrono::DateTime<Utc>,
+}
+
+/// Borrowed conversation state to persist with [`save_session`].
+#[derive(Default)]
+pub struct SessionSaveData<'a> {
+    pub session_id: &'a str,
+    pub name: &'a str,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub model_kind: ModelKind,
+    pub base_url: &'a str,
+    pub provider_protocol: Option<&'a ProviderProtocol>,
+    pub character: Option<CharacterCard>,
+    pub persona: Option<Persona>,
+    pub preset: Option<Preset>,
+    pub messages: &'a [Message],
+    pub tool_results: &'a [ChatMessage],
+    pub tool_payloads: &'a [ToolPayloadHistoryEntry],
+    pub mcp_init_complete: bool,
+    pub refine_instructions: &'a str,
+    pub refine_prefix: &'a str,
+    pub markdown_enabled: bool,
+    pub syntax_enabled: bool,
 }
 
 /// Full session snapshot — enough to reconstruct an App's conversation state.
@@ -346,162 +367,6 @@ impl From<&ToolPayloadHistoryEntry> for ToolPayload {
             assistant_message: entry.assistant_message.clone(),
             tool_message: entry.tool_message.clone(),
             assistant_message_index: entry.assistant_message_index,
-        }
-    }
-}
-
-/// Serializable wrapper for ToolResultRecord.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SerializableToolResultRecord {
-    pub tool_name: String,
-    pub server_name: Option<String>,
-    pub server_id: Option<String>,
-    pub status: ToolResultStatus,
-    pub content: String,
-    pub summary: String,
-    pub tool_call_id: Option<String>,
-    pub raw_arguments: Option<String>,
-    pub assistant_message_index: Option<usize>,
-}
-
-/// Serializable wrapper for McpSamplingRequest.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SerializableMcpSamplingRequest {
-    pub server_id: String,
-    pub messages: Vec<ChatMessage>,
-}
-
-/// Serializable wrapper for ToolCallRequest.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SerializableToolCallRequest {
-    pub server_id: String,
-    pub tool_name: String,
-    pub raw_arguments: String,
-}
-
-/// Serializable wrapper for PendingToolCall.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SerializablePendingToolCall {
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub arguments: String,
-}
-
-/// Serializable wrapper for ToolPipelineState.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SerializableToolPipeline {
-    pub pending_tool_calls: Vec<(u32, SerializablePendingToolCall)>,
-    pub pending_tool_queue: Vec<SerializableToolCallRequest>,
-    pub active_tool_request: Option<SerializableToolCallRequest>,
-    pub pending_sampling_queue: Vec<SerializableMcpSamplingRequest>,
-    pub active_sampling_request: Option<SerializableMcpSamplingRequest>,
-    pub tool_call_records: Vec<crate::api::ChatToolCall>,
-    pub tool_results: Vec<ChatMessage>,
-    pub tool_result_history: Vec<SerializableToolResultRecord>,
-    pub tool_payload_history: Vec<ToolPayload>,
-    pub continuation_messages: Option<SerializableStreamContinuation>,
-}
-
-/// Serializable wrapper for StreamContinuation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SerializableStreamContinuation {
-    pub api_messages: Vec<ChatMessage>,
-    pub api_messages_base: Vec<ChatMessage>,
-}
-
-impl From<&ToolPipelineState> for SerializableToolPipeline {
-    fn from(state: &ToolPipelineState) -> Self {
-        Self {
-            pending_tool_calls: state
-                .pending_tool_calls
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        *k,
-                        SerializablePendingToolCall {
-                            id: v.id.clone(),
-                            name: v.name.clone(),
-                            arguments: v.arguments.clone(),
-                        },
-                    )
-                })
-                .collect(),
-            pending_tool_queue: state
-                .pending_tool_queue
-                .iter()
-                .map(|r| SerializableToolCallRequest {
-                    server_id: r.server_id.clone(),
-                    tool_name: r.tool_name.clone(),
-                    raw_arguments: r.raw_arguments.clone(),
-                })
-                .collect(),
-            active_tool_request: state.active_tool_request.as_ref().map(|r| {
-                SerializableToolCallRequest {
-                    server_id: r.server_id.clone(),
-                    tool_name: r.tool_name.clone(),
-                    raw_arguments: r.raw_arguments.clone(),
-                }
-            }),
-            pending_sampling_queue: state
-                .pending_sampling_queue
-                .iter()
-                .map(|r| SerializableMcpSamplingRequest {
-                    server_id: r.server_id.clone(),
-                    messages: r.messages.clone(),
-                })
-                .collect(),
-            active_sampling_request: state.active_sampling_request.as_ref().map(|r| {
-                SerializableMcpSamplingRequest {
-                    server_id: r.server_id.clone(),
-                    messages: r.messages.clone(),
-                }
-            }),
-            tool_call_records: state.tool_call_records.clone(),
-            tool_results: state.tool_results.clone(),
-            tool_result_history: state
-                .tool_result_history
-                .iter()
-                .map(|r| SerializableToolResultRecord {
-                    tool_name: r.tool_name.clone(),
-                    server_name: r.server_name.clone(),
-                    server_id: r.server_id.clone(),
-                    status: r.status,
-                    content: r.content.clone(),
-                    summary: r.summary.clone(),
-                    tool_call_id: r.tool_call_id.clone(),
-                    raw_arguments: r.raw_arguments.clone(),
-                    assistant_message_index: r.assistant_message_index,
-                })
-                .collect(),
-            tool_payload_history: state
-                .tool_payload_history
-                .iter()
-                .map(ToolPayload::from)
-                .collect(),
-            continuation_messages: state.continuation_messages.as_ref().map(|c| {
-                SerializableStreamContinuation {
-                    api_messages: c.api_messages.clone(),
-                    api_messages_base: c.api_messages_base.clone(),
-                }
-            }),
-        }
-    }
-}
-
-/// Serializable wrapper for McpInitState.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SerializableMcpInitState {
-    pub in_progress: bool,
-    pub complete: bool,
-    pub deferred_message: Option<String>,
-}
-
-impl From<&McpInitState> for SerializableMcpInitState {
-    fn from(state: &McpInitState) -> Self {
-        Self {
-            in_progress: state.in_progress,
-            complete: state.complete,
-            deferred_message: state.deferred_message.clone(),
         }
     }
 }
@@ -871,39 +736,23 @@ fn write_stored_session(path: &Path, stored: &StoredSession) -> Result<(), Sessi
 /// (provider, model, character, persona, preset). API keys are not included.
 /// Image attachments are written as sibling files under `images/` and referenced
 /// by relative path in `session.json`.
-#[allow(clippy::too_many_arguments)]
-pub fn save_session(
-    session_id: &str,
-    name: &str,
-    provider: &str,
-    model: &str,
-    model_kind: ModelKind,
-    base_url: &str,
-    provider_protocol: Option<&ProviderProtocol>,
-    character: Option<CharacterCard>,
-    persona: Option<Persona>,
-    preset: Option<Preset>,
-    messages: &[Message],
-    tool_results: &[ChatMessage],
-    tool_payloads: &[ToolPayloadHistoryEntry],
-    mcp_init: &McpInitState,
-    refine_instructions: &str,
-    refine_prefix: &str,
-    markdown_enabled: bool,
-    syntax_enabled: bool,
-) -> Result<(), SessionError> {
+pub fn save_session(data: SessionSaveData<'_>) -> Result<(), SessionError> {
+    let session_id = data.session_id;
     let now = Utc::now();
     let bundle_dir = session_bundle_dir(session_id)?;
     fs::create_dir_all(&bundle_dir).map_err(|source| SessionError::CreateDir {
         path: bundle_dir.clone(),
         source,
     })?;
-    let (stored_messages, mut referenced_images) = write_session_images(&bundle_dir, messages)?;
-    let stored_tool_results = tool_results
+    let (stored_messages, mut referenced_images) =
+        write_session_images(&bundle_dir, data.messages)?;
+    let stored_tool_results = data
+        .tool_results
         .iter()
         .map(|message| externalize_chat_message(message, &bundle_dir, &mut referenced_images))
         .collect::<Result<Vec<_>, _>>()?;
-    let stored_tool_payloads = tool_payloads
+    let stored_tool_payloads = data
+        .tool_payloads
         .iter()
         .map(|entry| {
             let payload = ToolPayload::from(entry);
@@ -912,23 +761,23 @@ pub fn save_session(
         .collect::<Result<Vec<_>, _>>()?;
     let stored = StoredSession {
         id: session_id.to_string(),
-        name: name.to_string(),
-        provider: provider.to_string(),
-        model: model.to_string(),
-        model_kind,
-        base_url: base_url.to_string(),
-        provider_protocol: provider_protocol.cloned(),
-        character,
-        persona,
-        preset,
+        name: data.name.to_string(),
+        provider: data.provider.to_string(),
+        model: data.model.to_string(),
+        model_kind: data.model_kind,
+        base_url: data.base_url.to_string(),
+        provider_protocol: data.provider_protocol.cloned(),
+        character: data.character,
+        persona: data.persona,
+        preset: data.preset,
         messages: stored_messages,
         tool_results: stored_tool_results,
         tool_payloads: stored_tool_payloads,
-        mcp_init_complete: mcp_init.complete,
-        refine_instructions: refine_instructions.to_string(),
-        refine_prefix: refine_prefix.to_string(),
-        markdown_enabled,
-        syntax_enabled,
+        mcp_init_complete: data.mcp_init_complete,
+        refine_instructions: data.refine_instructions.to_string(),
+        refine_prefix: data.refine_prefix.to_string(),
+        markdown_enabled: data.markdown_enabled,
+        syntax_enabled: data.syntax_enabled,
         created_at: stored_created_at(session_id).unwrap_or(now),
         modified_at: now,
     };
@@ -1094,39 +943,23 @@ mod tests {
     }
 
     fn make_test_tool_results() -> Vec<ChatMessage> {
-        vec![ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "tool".to_string(),
-            content: "tool output".to_string(),
-            name: None,
-            tool_call_id: Some("call-1".to_string()),
-            tool_calls: None,
-        }]
+        vec![ChatMessage::tool_result(
+            Some("call-1".to_string()),
+            "tool output",
+            false,
+        )]
     }
 
     fn make_test_tool_payloads() -> Vec<ToolPayloadHistoryEntry> {
         vec![ToolPayloadHistoryEntry {
             server_id: Some("test-server".to_string()),
             tool_call_id: Some("call-1".to_string()),
-            assistant_message: ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "assistant".to_string(),
-                content: "calling tool".to_string(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            },
-            tool_message: ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "tool".to_string(),
-                content: "tool result".to_string(),
-                name: None,
-                tool_call_id: Some("call-1".to_string()),
-                tool_calls: None,
-            },
+            assistant_message: ChatMessage::assistant("calling tool"),
+            tool_message: ChatMessage::tool_result(
+                Some("call-1".to_string()),
+                "tool result",
+                false,
+            ),
             assistant_message_index: Some(1),
         }]
     }
@@ -1162,30 +995,26 @@ mod tests {
             post: String::new(),
         });
 
-        save_session(
+        save_session(SessionSaveData {
             session_id,
             name,
-            "test-provider",
-            "test-model",
-            crate::api::ModelKind::Chat,
-            "https://example.com/v1",
-            None,
+            provider: "test-provider",
+            model: "test-model",
+            model_kind: crate::api::ModelKind::Chat,
+            base_url: "https://example.com/v1",
             character,
             persona,
             preset,
-            &make_test_messages(),
-            &make_test_tool_results(),
-            &make_test_tool_payloads(),
-            &McpInitState {
-                in_progress: false,
-                complete: true,
-                deferred_message: None,
-            },
-            "refine instructions",
-            "refine prefix",
-            true,
-            true,
-        )
+            messages: &make_test_messages(),
+            tool_results: &make_test_tool_results(),
+            tool_payloads: &make_test_tool_payloads(),
+            mcp_init_complete: true,
+            refine_instructions: "refine instructions",
+            refine_prefix: "refine prefix",
+            markdown_enabled: true,
+            syntax_enabled: true,
+            ..Default::default()
+        })
         .expect("save");
     }
 
@@ -1285,26 +1114,15 @@ mod tests {
     fn rejected_save_does_not_construct_a_session_path() {
         let dir = tempfile::tempdir().expect("tempdir");
         let result = with_data_dir(dir.path(), || {
-            save_session(
-                "../outside",
-                "Invalid",
-                "provider",
-                "model",
-                crate::api::ModelKind::Chat,
-                "https://example.com/v1",
-                None,
-                None,
-                None,
-                None,
-                &[],
-                &[],
-                &[],
-                &McpInitState::default(),
-                "",
-                "",
-                false,
-                false,
-            )
+            save_session(SessionSaveData {
+                session_id: "../outside",
+                name: "Invalid",
+                provider: "provider",
+                model: "model",
+                model_kind: crate::api::ModelKind::Chat,
+                base_url: "https://example.com/v1",
+                ..Default::default()
+            })
         });
 
         assert!(matches!(result, Err(SessionError::InvalidId { .. })));
@@ -1315,26 +1133,15 @@ mod tests {
     fn session_save_with_optional_none_fields() {
         let dir = tempfile::tempdir().expect("tempdir");
         let snapshot = with_data_dir(dir.path(), || {
-            save_session(
-                "test-none",
-                "No Optionals",
-                "prov",
-                "mod",
-                crate::api::ModelKind::Chat,
-                "https://example.com/v1",
-                None,
-                None,
-                None,
-                None,
-                &[],
-                &[],
-                &[],
-                &McpInitState::default(),
-                "",
-                "",
-                false,
-                false,
-            )
+            save_session(SessionSaveData {
+                session_id: "test-none",
+                name: "No Optionals",
+                provider: "prov",
+                model: "mod",
+                model_kind: crate::api::ModelKind::Chat,
+                base_url: "https://example.com/v1",
+                ..Default::default()
+            })
             .expect("save");
             load_session("test-none").expect("load")
         });
@@ -1486,24 +1293,8 @@ mod tests {
         let entry = ToolPayloadHistoryEntry {
             server_id: Some("srv-1".to_string()),
             tool_call_id: Some("tc-42".to_string()),
-            assistant_message: ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "assistant".to_string(),
-                content: "calling weather".to_string(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            },
-            tool_message: ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "tool".to_string(),
-                content: "sunny, 25C".to_string(),
-                name: None,
-                tool_call_id: Some("tc-42".to_string()),
-                tool_calls: None,
-            },
+            assistant_message: ChatMessage::assistant("calling weather"),
+            tool_message: ChatMessage::tool_result(Some("tc-42".to_string()), "sunny, 25C", false),
             assistant_message_index: Some(3),
         };
 
@@ -1523,92 +1314,20 @@ mod tests {
     }
 
     #[test]
-    fn serializable_tool_pipeline_conversion() {
-        let mut state = ToolPipelineState::default();
-        state.pending_tool_calls.insert(
-            1,
-            crate::core::app::session::PendingToolCall {
-                id: Some("id-1".to_string()),
-                name: Some("weather".to_string()),
-                arguments: "{}".to_string(),
-            },
-        );
-        state
-            .pending_tool_queue
-            .push_back(crate::core::app::session::ToolCallRequest {
-                server_id: "srv".to_string(),
-                tool_name: "lookup".to_string(),
-                arguments: None,
-                raw_arguments: "{}".to_string(),
-                tool_call_id: None,
-            });
-        state.set_continuation(
-            vec![ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "user".to_string(),
-                content: "hi".to_string(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            }],
-            vec![],
-            None,
-            crate::core::app::session::SessionContext::for_test("test", "test").stream_origin(),
-        );
-
-        let serializable = SerializableToolPipeline::from(&state);
-
-        assert_eq!(serializable.pending_tool_calls.len(), 1);
-        assert_eq!(serializable.pending_tool_queue.len(), 1);
-        assert!(serializable.continuation_messages.is_some());
-        assert_eq!(
-            serializable.continuation_messages.unwrap().api_messages[0].content,
-            "hi"
-        );
-    }
-
-    #[test]
-    fn serializable_mcp_init_conversion() {
-        let state = McpInitState {
-            in_progress: true,
-            complete: false,
-            deferred_message: Some("wait for init".to_string()),
-        };
-
-        let serializable = SerializableMcpInitState::from(&state);
-
-        assert!(serializable.in_progress);
-        assert!(!serializable.complete);
-        assert_eq!(
-            serializable.deferred_message,
-            Some("wait for init".to_string())
-        );
-    }
-    #[test]
     fn session_save_load_preserves_image_model_kind() {
         let dir = tempfile::tempdir().expect("tempdir");
         let snapshot = with_data_dir(dir.path(), || {
-            save_session(
-                "image-session",
-                "Image Session",
-                "venice",
-                "venice-sd35",
-                ModelKind::Image,
-                "https://api.venice.ai/api/v1",
-                None,
-                None,
-                None,
-                None,
-                &[],
-                &[],
-                &[],
-                &McpInitState::default(),
-                "",
-                "",
-                true,
-                true,
-            )
+            save_session(SessionSaveData {
+                session_id: "image-session",
+                name: "Image Session",
+                provider: "venice",
+                model: "venice-sd35",
+                model_kind: ModelKind::Image,
+                base_url: "https://api.venice.ai/api/v1",
+                markdown_enabled: true,
+                syntax_enabled: true,
+                ..Default::default()
+            })
             .expect("save");
             load_session("image-session").expect("load")
         });
@@ -1625,26 +1344,18 @@ mod tests {
         ];
 
         with_data_dir(dir.path(), || {
-            save_session(
-                "img-bundle",
-                "Image Bundle",
-                "venice",
-                "venice-sd35",
-                ModelKind::Image,
-                "https://api.venice.ai/api/v1",
-                None,
-                None,
-                None,
-                None,
-                &messages,
-                &[],
-                &[],
-                &McpInitState::default(),
-                "",
-                "",
-                true,
-                true,
-            )
+            save_session(SessionSaveData {
+                session_id: "img-bundle",
+                name: "Image Bundle",
+                provider: "venice",
+                model: "venice-sd35",
+                model_kind: ModelKind::Image,
+                base_url: "https://api.venice.ai/api/v1",
+                messages: &messages,
+                markdown_enabled: true,
+                syntax_enabled: true,
+                ..Default::default()
+            })
             .expect("save");
 
             let bundle = dir.path().join("img-bundle");
@@ -1687,51 +1398,35 @@ mod tests {
         ];
 
         with_data_dir(dir.path(), || {
-            save_session(
-                "dedupe",
-                "Dedupe",
-                "prov",
-                "mod",
-                ModelKind::Chat,
-                "https://example.com/v1",
-                None,
-                None,
-                None,
-                None,
-                &with_images,
-                &[],
-                &[],
-                &McpInitState::default(),
-                "",
-                "",
-                true,
-                true,
-            )
+            save_session(SessionSaveData {
+                session_id: "dedupe",
+                name: "Dedupe",
+                provider: "prov",
+                model: "mod",
+                model_kind: ModelKind::Chat,
+                base_url: "https://example.com/v1",
+                messages: &with_images,
+                markdown_enabled: true,
+                syntax_enabled: true,
+                ..Default::default()
+            })
             .expect("save");
             let images_dir = dir.path().join("dedupe").join("images");
             assert_eq!(fs::read_dir(&images_dir).expect("images").count(), 1);
 
             let without_images = vec![Message::new(TranscriptRole::User, "text only")];
-            save_session(
-                "dedupe",
-                "Dedupe",
-                "prov",
-                "mod",
-                ModelKind::Chat,
-                "https://example.com/v1",
-                None,
-                None,
-                None,
-                None,
-                &without_images,
-                &[],
-                &[],
-                &McpInitState::default(),
-                "",
-                "",
-                true,
-                true,
-            )
+            save_session(SessionSaveData {
+                session_id: "dedupe",
+                name: "Dedupe",
+                provider: "prov",
+                model: "mod",
+                model_kind: ModelKind::Chat,
+                base_url: "https://example.com/v1",
+                messages: &without_images,
+                markdown_enabled: true,
+                syntax_enabled: true,
+                ..Default::default()
+            })
             .expect("resave");
             assert!(
                 !images_dir.exists(),
@@ -1784,26 +1479,18 @@ mod tests {
                 Message::new(TranscriptRole::User, "draw"),
                 Message::new(TranscriptRole::Assistant, "").with_images(vec![image]),
             ];
-            save_session(
-                "legacy-text",
-                "Migrated",
-                "openai",
-                "gpt-4",
-                ModelKind::Chat,
-                "https://api.openai.com/v1",
-                None,
-                None,
-                None,
-                None,
-                &messages,
-                &[],
-                &[],
-                &McpInitState::default(),
-                "",
-                "",
-                true,
-                true,
-            )
+            save_session(SessionSaveData {
+                session_id: "legacy-text",
+                name: "Migrated",
+                provider: "openai",
+                model: "gpt-4",
+                model_kind: ModelKind::Chat,
+                base_url: "https://api.openai.com/v1",
+                messages: &messages,
+                markdown_enabled: true,
+                syntax_enabled: true,
+                ..Default::default()
+            })
             .expect("migrate save");
             assert!(!legacy_path.exists(), "legacy file should be removed");
             assert!(dir.path().join("legacy-text").join("session.json").exists());
@@ -1825,60 +1512,37 @@ mod tests {
             ]
         })
         .to_string();
-        let tool_results = vec![ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "tool".to_string(),
-            content: payload.clone(),
-            name: None,
-            tool_call_id: Some("call-1".to_string()),
-            tool_calls: None,
-        }];
+        let tool_results = vec![ChatMessage::tool_result(
+            Some("call-1".to_string()),
+            payload.clone(),
+            false,
+        )];
         let tool_payloads = vec![ToolPayloadHistoryEntry {
             server_id: Some("chart-server".to_string()),
             tool_call_id: Some("call-1".to_string()),
-            assistant_message: ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "assistant".to_string(),
-                content: "{}".to_string(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            },
-            tool_message: ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "tool".to_string(),
-                content: payload.clone(),
-                name: None,
-                tool_call_id: Some("call-1".to_string()),
-                tool_calls: None,
-            },
+            assistant_message: ChatMessage::assistant("{}"),
+            tool_message: ChatMessage::tool_result(
+                Some("call-1".to_string()),
+                payload.clone(),
+                false,
+            ),
             assistant_message_index: Some(1),
         }];
 
         with_data_dir(dir.path(), || {
-            save_session(
-                "tool-images",
-                "Tool Images",
-                "prov",
-                "mod",
-                ModelKind::Chat,
-                "https://example.com/v1",
-                None,
-                None,
-                None,
-                None,
-                &[],
-                &tool_results,
-                &tool_payloads,
-                &McpInitState::default(),
-                "",
-                "",
-                true,
-                true,
-            )
+            save_session(SessionSaveData {
+                session_id: "tool-images",
+                name: "Tool Images",
+                provider: "prov",
+                model: "mod",
+                model_kind: ModelKind::Chat,
+                base_url: "https://example.com/v1",
+                tool_results: &tool_results,
+                tool_payloads: &tool_payloads,
+                markdown_enabled: true,
+                syntax_enabled: true,
+                ..Default::default()
+            })
             .expect("save");
             let bundle = dir.path().join("tool-images");
             let json = fs::read_to_string(bundle.join("session.json")).expect("json");
@@ -1924,26 +1588,18 @@ mod tests {
         let image = crate::utils::test_utils::test_png_attachment(16, 16).with_alt("missing");
         let messages = vec![Message::new(TranscriptRole::Assistant, "").with_images(vec![image])];
         with_data_dir(dir.path(), || {
-            save_session(
-                "missing-image",
-                "Missing Image",
-                "prov",
-                "mod",
-                ModelKind::Chat,
-                "https://example.com/v1",
-                None,
-                None,
-                None,
-                None,
-                &messages,
-                &[],
-                &[],
-                &McpInitState::default(),
-                "",
-                "",
-                true,
-                true,
-            )
+            save_session(SessionSaveData {
+                session_id: "missing-image",
+                name: "Missing Image",
+                provider: "prov",
+                model: "mod",
+                model_kind: ModelKind::Chat,
+                base_url: "https://example.com/v1",
+                messages: &messages,
+                markdown_enabled: true,
+                syntax_enabled: true,
+                ..Default::default()
+            })
             .expect("save");
             let images_dir = dir.path().join("missing-image").join("images");
             for entry in fs::read_dir(&images_dir).expect("images") {

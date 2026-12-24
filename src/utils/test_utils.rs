@@ -15,7 +15,7 @@ use std::env;
 #[cfg(test)]
 use std::ffi::{OsStr, OsString};
 #[cfg(test)]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(test)]
 use std::sync::{LazyLock, Mutex, MutexGuard};
 #[cfg(test)]
@@ -124,10 +124,6 @@ impl TestConfigEnv {
 
     pub fn config_root(&self) -> &Path {
         self.temp_dir.path()
-    }
-
-    pub fn config_path(&self) -> PathBuf {
-        self.temp_dir.path().join("chabeau").join("config.toml")
     }
 }
 

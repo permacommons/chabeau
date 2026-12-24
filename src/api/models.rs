@@ -4,15 +4,6 @@ use crate::utils::url::construct_api_url;
 
 /// Fetch provider models. Anthropic authentication uses a shared client with
 /// same-origin redirects. Bearer authentication uses the supplied client.
-pub async fn fetch_models(
-    client: &reqwest::Client,
-    base_url: &str,
-    api_key: &str,
-    auth_mode: &str,
-) -> Result<ModelsResponse, Box<dyn std::error::Error>> {
-    fetch_models_for_provider(client, base_url, api_key, auth_mode, None).await
-}
-
 pub async fn fetch_models_for_provider(
     client: &reqwest::Client,
     base_url: &str,
@@ -119,7 +110,8 @@ mod tests {
                 .timeout(Duration::from_secs(5))
                 .build()
                 .unwrap();
-            let result = fetch_models(&client, &base_url, "test-key", auth_mode).await;
+            let result =
+                fetch_models_for_provider(&client, &base_url, "test-key", auth_mode, None).await;
             let (first, second) = server.await.unwrap();
             assert_eq!(first.contains("x-api-key:"), auth_mode == "anthropic");
             assert_eq!(

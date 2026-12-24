@@ -91,7 +91,6 @@ pub(crate) fn handle_prompt_invocation(app: &mut App, input: &str) -> Option<Com
                 server_id: server_id_label.clone(),
                 server_name,
                 prompt_name: prompt.name.clone(),
-                prompt_title: prompt.title.clone(),
                 pending_args: missing,
                 collected,
                 next_index: 0,

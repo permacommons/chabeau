@@ -174,8 +174,6 @@ fn test_filter_sessions_updates_rendered_items_from_source_list() {
     let mut session = ActivePicker {
         state: picker_state,
         data: PickerData::SavedSession(SavedSessionPickerState {
-            sessions: Vec::new(),
-            selected_index: 2,
             search_filter: "claude".to_string(),
             all_items: items,
         }),

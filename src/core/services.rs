@@ -54,10 +54,6 @@ pub struct ServiceTokenStore {
 }
 
 impl ServiceTokenStore {
-    pub fn new() -> Self {
-        Self { use_keyring: true }
-    }
-
     pub fn new_with_keyring(use_keyring: bool) -> Self {
         Self { use_keyring }
     }

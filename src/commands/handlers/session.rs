@@ -150,7 +150,7 @@ pub(crate) fn handle_load(app: &mut App, invocation: CommandInvocation<'_>) -> C
                     app.conversation().set_status("No saved sessions found.");
                     return CommandResult::ContinueWithTranscriptFocus;
                 }
-                show_session_picker(app, sessions);
+                show_session_picker(app, &sessions);
                 CommandResult::Continue
             }
             Err(e) => {
@@ -182,7 +182,7 @@ pub(crate) fn handle_sessions(app: &mut App, _invocation: CommandInvocation<'_>)
                 app.conversation().set_status("No saved sessions found.");
                 return CommandResult::ContinueWithTranscriptFocus;
             }
-            show_session_picker(app, sessions);
+            show_session_picker(app, &sessions);
             CommandResult::Continue
         }
         Err(e) => {
@@ -341,7 +341,7 @@ pub fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn show_session_picker(app: &mut App, sessions: Vec<SessionSummary>) {
+fn show_session_picker(app: &mut App, sessions: &[SessionSummary]) {
     let items: Vec<PickerItem> = sessions
         .iter()
         .map(|s| {
@@ -366,7 +366,7 @@ fn show_session_picker(app: &mut App, sessions: Vec<SessionSummary>) {
         })
         .collect();
 
-    app.picker.open_saved_session_picker(sessions, items);
+    app.picker.open_saved_session_picker(items);
 }
 
 #[cfg(test)]

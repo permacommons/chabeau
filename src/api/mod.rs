@@ -104,11 +104,6 @@ pub struct ChatResponseChoice {
 }
 
 #[derive(Deserialize)]
-pub struct ChatResponse {
-    pub choices: Vec<ChatResponseChoice>,
-}
-
-#[derive(Deserialize)]
 pub struct ChatToolCallFunctionDelta {
     pub name: Option<String>,
     pub arguments: Option<String>,

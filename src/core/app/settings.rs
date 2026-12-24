@@ -118,10 +118,6 @@ impl<'a> ProviderController<'a> {
         Self { session, picker }
     }
 
-    pub fn apply_model_by_id(&mut self, model_id: &str) {
-        self.apply_model_selection(model_id, ModelKind::Chat);
-    }
-
     pub fn apply_model_selection(&mut self, model_id: &str, model_kind: ModelKind) {
         self.session.model = model_id.to_string();
         self.session.model_kind = model_kind;
@@ -137,10 +133,6 @@ impl<'a> ProviderController<'a> {
             self.picker.in_provider_model_transition = false;
             self.picker.provider_model_transition_state = None;
         }
-    }
-
-    pub fn apply_model_by_id_persistent(&mut self, model_id: &str) -> Result<(), String> {
-        self.apply_model_selection_persistent(model_id, ModelKind::Chat)
     }
 
     pub fn apply_model_selection_persistent(
@@ -347,7 +339,7 @@ mod tests {
         ));
 
         let mut controller = ProviderController::new(&mut app.session, &mut app.picker);
-        controller.apply_model_by_id("new-model");
+        controller.apply_model_selection("new-model", ModelKind::Chat);
 
         assert_eq!(app.session.model, "new-model");
         assert!(!app.picker.in_provider_model_transition);

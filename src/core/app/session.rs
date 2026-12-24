@@ -421,29 +421,6 @@ impl ToolPipelineState {
         self.continuation_messages = None;
     }
 
-    pub fn advance_tool_queue(&mut self) -> Option<&ToolCallRequest> {
-        let request = self.pending_tool_queue.pop_front()?;
-        self.active_tool_request = Some(request);
-        self.active_tool_request.as_ref()
-    }
-
-    pub fn advance_sampling_queue(&mut self) -> Option<&McpSamplingRequest> {
-        let request = self.pending_sampling_queue.pop_front()?;
-        self.active_sampling_request = Some(request);
-        self.active_sampling_request.as_ref()
-    }
-
-    pub fn record_result(
-        &mut self,
-        record: ToolResultRecord,
-        payload: Option<ToolPayloadHistoryEntry>,
-    ) {
-        self.tool_result_history.push(record);
-        if let Some(payload) = payload {
-            self.tool_payload_history.push(payload);
-        }
-    }
-
     pub fn prune_for_assistant_index(&mut self, index: usize) {
         self.prune_records(|candidate| candidate == index);
     }
@@ -521,12 +498,6 @@ impl McpInitState {
 
     pub fn should_defer(&self) -> bool {
         self.in_progress && !self.complete
-    }
-
-    pub fn reset(&mut self) {
-        self.in_progress = false;
-        self.complete = false;
-        self.deferred_message = None;
     }
 }
 
@@ -973,24 +944,6 @@ mod tests {
     }
 
     #[test]
-    fn tool_pipeline_advance_tool_queue_handles_empty_and_item() {
-        let mut pipeline = ToolPipelineState::default();
-        assert!(pipeline.advance_tool_queue().is_none());
-
-        pipeline.pending_tool_queue.push_back(ToolCallRequest {
-            server_id: "s".into(),
-            tool_name: "t".into(),
-            arguments: None,
-            raw_arguments: "{}".into(),
-            tool_call_id: None,
-        });
-
-        let request = pipeline.advance_tool_queue().expect("advanced");
-        assert_eq!(request.tool_name, "t");
-        assert!(pipeline.pending_tool_queue.is_empty());
-    }
-
-    #[test]
     fn tool_pipeline_prune_for_assistant_index_removes_matching_records() {
         let mut pipeline = ToolPipelineState::default();
         pipeline.tool_result_history.push(ToolResultRecord {
@@ -1062,21 +1015,6 @@ mod tests {
 
         state.complete();
         assert!(!state.should_defer());
-    }
-
-    #[test]
-    fn mcp_init_state_reset_restores_default() {
-        let mut state = McpInitState {
-            in_progress: true,
-            complete: true,
-            deferred_message: Some("queued".into()),
-        };
-
-        state.reset();
-
-        assert!(!state.in_progress);
-        assert!(!state.complete);
-        assert!(state.deferred_message.is_none());
     }
     #[test]
     fn session_context_set_character() {

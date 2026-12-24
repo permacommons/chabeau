@@ -5,8 +5,6 @@ use std::fmt;
 /// Errors that can occur when modifying configuration settings.
 #[derive(Debug)]
 pub enum SettingError {
-    /// The provided setting key is not recognized.
-    UnknownKey(String),
     /// The provided provider identifier was not found.
     UnknownProvider { input: String },
     /// The provided theme identifier was not found.
@@ -32,9 +30,6 @@ impl SettingError {
     /// Print the error message to stderr with appropriate formatting.
     pub fn print(&self) {
         match self {
-            SettingError::UnknownKey(key) => {
-                eprintln!("❌ Unknown config key: {key}");
-            }
             SettingError::UnknownProvider { input } => {
                 eprintln!(
                     "❌ Unknown provider: {input}. Run 'chabeau -p' to list available providers."
@@ -74,7 +69,6 @@ impl SettingError {
 impl fmt::Display for SettingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SettingError::UnknownKey(key) => write!(f, "Unknown config key: {key}"),
             SettingError::UnknownProvider { input } => write!(f, "Unknown provider: {input}"),
             SettingError::UnknownTheme { input } => write!(f, "Unknown theme: {input}"),
             SettingError::UnknownItem { kind, input, .. } => {

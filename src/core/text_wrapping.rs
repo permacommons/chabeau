@@ -67,11 +67,6 @@ impl WrappedCursorLayout {
         &self.position_map
     }
 
-    /// Consume the layout and return the mapping vector.
-    pub fn into_position_map(self) -> Vec<(usize, usize)> {
-        self.position_map
-    }
-
     /// Returns the index range for the requested visual line if it exists.
     /// The returned range is expressed in cursor indices (positions between characters)
     /// and is inclusive on both ends.
@@ -130,18 +125,6 @@ impl TextWrapper {
     /// Count the number of lines that text would wrap to
     pub fn count_wrapped_lines(text: &str, config: &WrapConfig) -> usize {
         Self::cursor_layout(text, config).line_count()
-    }
-
-    /// Calculate which line a cursor position would be on after wrapping
-    pub fn calculate_cursor_line(text: &str, cursor_position: usize, config: &WrapConfig) -> usize {
-        Self::cursor_layout(text, config)
-            .coordinates_for_index(cursor_position)
-            .0
-    }
-
-    /// Build a mapping of cursor positions to wrapped line/column coordinates
-    pub fn cursor_position_map(text: &str, config: &WrapConfig) -> Vec<(usize, usize)> {
-        Self::cursor_layout(text, config).into_position_map()
     }
 
     /// Compute the cursor layout for wrapped text, including the position map and total lines.
@@ -509,7 +492,8 @@ mod tests {
     fn test_cursor_position_map_soft_wrap_column_zero() {
         let config = WrapConfig::new(4);
         let text = "abcdefgh";
-        let map = TextWrapper::cursor_position_map(text, &config);
+        let layout = TextWrapper::cursor_layout(text, &config);
+        let map = layout.position_map();
 
         assert_eq!(map[0], (0, 0));
         assert_eq!(

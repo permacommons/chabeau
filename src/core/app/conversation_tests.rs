@@ -9,10 +9,10 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
-fn headless_stream_uses_the_session_provider_protocol() {
+fn stream_params_use_the_session_provider_protocol() {
     let mut app = create_test_app();
     app.session = SessionContext::for_test("anthropic", "claude");
-    let params = app.conversation().stream_parameters(Vec::new(), None);
+    let params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
     assert_eq!(
         (params.adapter, params.auth_mode.as_str()),
         (

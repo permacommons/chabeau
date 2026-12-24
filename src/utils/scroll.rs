@@ -1,4 +1,4 @@
-use crate::core::message::{Message, TranscriptRole};
+use crate::core::message::Message;
 #[cfg(test)]
 use crate::ui::markdown::build_markdown_display_lines;
 use crate::ui::span::SpanKind;
@@ -48,16 +48,6 @@ impl LineEmitState {
         self.emitted_any = true;
         self.cur_len = 0;
     }
-}
-
-pub struct SelectionLayoutInput {
-    pub selected_index: Option<usize>,
-    pub highlight: ratatui::style::Style,
-    pub markdown_enabled: bool,
-    pub syntax_enabled: bool,
-    pub terminal_width: Option<usize>,
-    pub user_display_name: Option<String>,
-    pub inline_images: bool,
 }
 
 impl ScrollCalculator {
@@ -362,23 +352,6 @@ impl ScrollCalculator {
         .lines
     }
 
-    pub fn build_layout_with_theme_and_flags_and_width(
-        messages: &VecDeque<Message>,
-        theme: &Theme,
-        markdown_enabled: bool,
-        syntax_enabled: bool,
-        terminal_width: Option<usize>,
-    ) -> crate::ui::layout::Layout {
-        Self::build_layout_with_theme_and_flags_and_width_and_inline_images(
-            messages,
-            theme,
-            markdown_enabled,
-            syntax_enabled,
-            terminal_width,
-            false,
-        )
-    }
-
     pub fn build_layout_with_theme_and_flags_and_width_and_inline_images(
         messages: &VecDeque<Message>,
         theme: &Theme,
@@ -396,60 +369,6 @@ impl ScrollCalculator {
             inline_images,
         };
         crate::ui::layout::LayoutEngine::layout_messages(messages, theme, &cfg)
-    }
-
-    /// Build display lines with selection highlighting and terminal width for table balancing
-    #[cfg(test)]
-    pub fn build_display_lines_with_theme_and_selection_and_flags_and_width(
-        messages: &VecDeque<Message>,
-        theme: &Theme,
-        input: SelectionLayoutInput,
-    ) -> Vec<Line<'static>> {
-        Self::build_layout_with_theme_and_selection_and_flags_and_width(messages, theme, input)
-            .lines
-    }
-
-    pub fn build_layout_with_theme_and_selection_and_flags_and_width(
-        messages: &VecDeque<Message>,
-        theme: &Theme,
-        input: SelectionLayoutInput,
-    ) -> crate::ui::layout::Layout {
-        let SelectionLayoutInput {
-            selected_index,
-            highlight,
-            markdown_enabled,
-            syntax_enabled,
-            terminal_width,
-            user_display_name,
-            inline_images,
-        } = input;
-
-        let cfg = crate::ui::layout::LayoutConfig {
-            width: terminal_width,
-            markdown_enabled,
-            syntax_enabled,
-            table_overflow_policy: crate::ui::layout::TableOverflowPolicy::WrapCells,
-            user_display_name,
-            inline_images,
-        };
-        let mut layout = crate::ui::layout::LayoutEngine::layout_messages(messages, theme, &cfg);
-
-        let highlightable_selection = selected_index.filter(|&sel| {
-            messages.get(sel).is_some_and(|msg| {
-                msg.role == TranscriptRole::User || msg.role == TranscriptRole::Assistant
-            })
-        });
-        Self::apply_edit_selection_highlight(
-            &mut layout.lines,
-            &layout.span_metadata,
-            &layout.message_spans,
-            highlightable_selection,
-            highlight,
-            cfg.width,
-            theme,
-        );
-
-        layout
     }
 
     /// Apply edit-selection highlighting to already cached layout output.
@@ -511,45 +430,6 @@ impl ScrollCalculator {
         } else {
             wrapped_to_start
         }
-    }
-
-    /// Build display lines up to a specific message index with flags (test-only)
-    #[cfg(test)]
-    pub fn build_display_lines_up_to_with_flags(
-        messages: &VecDeque<Message>,
-        theme: &Theme,
-        markdown_enabled: bool,
-        syntax_enabled: bool,
-        up_to_index: usize,
-    ) -> Vec<Line<'static>> {
-        Self::build_display_lines_up_to_with_flags_and_width(
-            messages,
-            theme,
-            markdown_enabled,
-            syntax_enabled,
-            up_to_index,
-            None,
-        )
-    }
-
-    /// Build display lines up to a specific message index with terminal width for table balancing
-    pub fn build_display_lines_up_to_with_flags_and_width(
-        messages: &VecDeque<Message>,
-        theme: &Theme,
-        markdown_enabled: bool,
-        syntax_enabled: bool,
-        max_index: usize,
-        terminal_width: Option<usize>,
-    ) -> Vec<Line<'static>> {
-        Self::build_display_lines_up_to_with_flags_and_width_and_inline_images(
-            messages,
-            theme,
-            markdown_enabled,
-            syntax_enabled,
-            max_index,
-            terminal_width,
-            false,
-        )
     }
 
     pub fn build_display_lines_up_to_with_flags_and_width_and_inline_images(
@@ -681,28 +561,6 @@ impl ScrollCalculator {
         }
     }
 
-    /// Calculate scroll offset to show a specific message with exact display flags
-    pub fn calculate_scroll_to_message_with_flags(
-        messages: &VecDeque<Message>,
-        theme: &Theme,
-        markdown_enabled: bool,
-        syntax_enabled: bool,
-        message_index: usize,
-        terminal_width: u16,
-        available_height: u16,
-    ) -> u16 {
-        Self::calculate_scroll_to_message_with_flags_and_inline_images(
-            messages,
-            theme,
-            markdown_enabled,
-            syntax_enabled,
-            message_index,
-            terminal_width,
-            available_height,
-            false,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn calculate_scroll_to_message_with_flags_and_inline_images(
         messages: &VecDeque<Message>,
@@ -806,6 +664,7 @@ impl ScrollCalculator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::message::TranscriptRole;
     use crate::ui::span::SpanKind;
     use crate::ui::theme::Theme;
     use crate::utils::test_utils::{
@@ -840,9 +699,10 @@ mod tests {
     fn test_build_display_lines_up_to() {
         let messages = create_test_messages();
         let theme = Theme::dark_default();
-        let lines = ScrollCalculator::build_display_lines_up_to_with_flags(
-            &messages, &theme, true, true, 1,
-        );
+        let lines =
+            ScrollCalculator::build_display_lines_up_to_with_flags_and_width_and_inline_images(
+                &messages, &theme, true, true, 1, None, false,
+            );
 
         // Should only include first 2 messages (indices 0 and 1)
         assert_eq!(lines.len(), 4); // 2 messages * 2 lines each
@@ -1156,15 +1016,17 @@ mod tests {
 
         // Scroll to first message should be 0
         let theme = Theme::dark_default();
-        let scroll_first = ScrollCalculator::calculate_scroll_to_message_with_flags(
-            &messages, &theme, true, true, 0, 80, 10,
-        );
+        let scroll_first =
+            ScrollCalculator::calculate_scroll_to_message_with_flags_and_inline_images(
+                &messages, &theme, true, true, 0, 80, 10, false,
+            );
         assert_eq!(scroll_first, 0);
 
         // Scroll to later message might require scrolling
-        let scroll_later = ScrollCalculator::calculate_scroll_to_message_with_flags(
-            &messages, &theme, true, true, 3, 80, 2,
-        );
+        let scroll_later =
+            ScrollCalculator::calculate_scroll_to_message_with_flags_and_inline_images(
+                &messages, &theme, true, true, 3, 80, 2, false,
+            );
         assert!(scroll_later > 0);
     }
 
@@ -1322,32 +1184,27 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_selection_highlight_builds_same_number_of_lines() {
-        let mut messages = VecDeque::new();
-        messages.push_back(create_test_message("user", "Hello"));
-        messages.push_back(create_test_message("assistant", "Hi there!"));
-        messages.push_back(create_test_message("user", "How are you?"));
+    /// Lay out `messages` before and after highlighting the message at `selected`.
+    fn layouts_around_selection(
+        messages: &VecDeque<Message>,
+        selected: usize,
+    ) -> (crate::ui::layout::Layout, crate::ui::layout::Layout) {
         let theme = Theme::dark_default();
-        let highlight = Style::default();
-
-        let normal = ScrollCalculator::build_display_lines_with_theme(&messages, &theme);
-        let highlighted =
-            ScrollCalculator::build_display_lines_with_theme_and_selection_and_flags_and_width(
-                &messages,
-                &theme,
-                SelectionLayoutInput {
-                    selected_index: Some(0),
-                    highlight,
-                    markdown_enabled: true,
-                    syntax_enabled: true,
-                    terminal_width: None,
-                    user_display_name: None,
-                    inline_images: false,
-                },
-            );
-
-        assert_eq!(normal.len(), highlighted.len());
+        let width = Some(80);
+        let base = ScrollCalculator::build_layout_with_theme_and_flags_and_width_and_inline_images(
+            messages, &theme, true, true, width, false,
+        );
+        let mut highlighted = base.clone();
+        ScrollCalculator::apply_edit_selection_highlight(
+            &mut highlighted.lines,
+            &highlighted.span_metadata,
+            &highlighted.message_spans,
+            Some(selected),
+            Style::default(),
+            width,
+            &theme,
+        );
+        (base, highlighted)
     }
 
     #[test]
@@ -1355,38 +1212,7 @@ mod tests {
         let mut messages = VecDeque::new();
         messages.push_back(create_test_message("user", "Hello"));
         messages.push_back(create_test_message("assistant", "Line 1\nLine 2"));
-        let theme = Theme::dark_default();
-        let highlight = Style::default();
-
-        let base_layout =
-            ScrollCalculator::build_layout_with_theme_and_selection_and_flags_and_width(
-                &messages,
-                &theme,
-                SelectionLayoutInput {
-                    selected_index: None,
-                    highlight,
-                    markdown_enabled: true,
-                    syntax_enabled: true,
-                    terminal_width: Some(80),
-                    user_display_name: None,
-                    inline_images: false,
-                },
-            );
-
-        let highlighted_layout =
-            ScrollCalculator::build_layout_with_theme_and_selection_and_flags_and_width(
-                &messages,
-                &theme,
-                SelectionLayoutInput {
-                    selected_index: Some(1),
-                    highlight,
-                    markdown_enabled: true,
-                    syntax_enabled: true,
-                    terminal_width: Some(80),
-                    user_display_name: None,
-                    inline_images: false,
-                },
-            );
+        let (base_layout, highlighted_layout) = layouts_around_selection(&messages, 1);
 
         let span = highlighted_layout
             .message_spans

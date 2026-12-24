@@ -32,7 +32,6 @@ impl LineEditorState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MaskMode {
     None,
-    Hidden,
     RevealTail { tail_chars: usize },
 }
 
@@ -225,7 +224,6 @@ fn redraw_line(
 fn display_text(state: &LineEditorState, options: &LineEditorOptions) -> String {
     match &options.mask_mode {
         MaskMode::None => state.text.clone(),
-        MaskMode::Hidden => "*".repeat(state.text.chars().count()),
         MaskMode::RevealTail { tail_chars } => {
             let text_len = state.text.chars().count();
             if state.reveal_mask_tail && text_len >= *tail_chars {

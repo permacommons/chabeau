@@ -120,7 +120,6 @@ pub struct McpPromptInput {
     pub server_id: String,
     pub server_name: String,
     pub prompt_name: String,
-    pub prompt_title: Option<String>,
     pub pending_args: Vec<McpPromptArgument>,
     pub collected: std::collections::HashMap<String, String>,
     pub next_index: usize,
@@ -295,12 +294,6 @@ impl UiState {
             Some(selected_index)
         } else {
             None
-        }
-    }
-
-    pub fn set_selected_edit_message_index(&mut self, index: usize) {
-        if let UiMode::EditSelect { selected_index, .. } = &mut self.mode {
-            *selected_index = index;
         }
     }
 

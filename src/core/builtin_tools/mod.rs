@@ -16,7 +16,6 @@ use crate::core::app::session::{ToolCallOutput, ToolCallRequest};
 use crate::core::config::data::Config;
 
 pub const BUILTIN_TOOLS_SERVER_ID: &str = "builtin";
-pub const BUILTIN_TOOL_PREFIX: &str = "builtin_";
 
 pub const READ_FILE_TOOL: &str = "builtin_read_file";
 pub const WRITE_TEXT_TOOL: &str = "builtin_write_text";
@@ -368,10 +367,6 @@ pub fn find_spec_by_model_name(name: &str) -> Option<&'static BuiltinToolSpec> {
         .find(|spec| spec.name.eq_ignore_ascii_case(name.trim()))
 }
 
-pub fn is_builtin_tool_name(name: &str) -> bool {
-    find_spec_by_model_name(name).is_some()
-}
-
 pub fn canonical_enabled_ids(enabled: &[String]) -> Vec<String> {
     tool_specs()
         .iter()
@@ -494,10 +489,6 @@ pub fn definitions(config: &Config) -> Vec<ChatToolDefinition> {
             }
         })
         .collect()
-}
-
-pub fn enabled_for_config(config: &Config) -> Vec<&'static BuiltinToolSpec> {
-    enabled_specs(&config.builtin_tools.enabled)
 }
 
 pub fn validate_arguments(

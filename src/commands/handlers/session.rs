@@ -258,7 +258,7 @@ pub fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
     if app.has_interruptible_activity() {
         app.cancel_current_stream();
     }
-    app.end_mcp_operation_if_active();
+    app.end_tool_operation_if_active();
     app.ui.cancel_tool_prompt();
     app.session.current_stream_id += 1;
     app.session.tool_pipeline.reset();

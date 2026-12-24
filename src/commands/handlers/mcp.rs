@@ -8,7 +8,7 @@ use crate::core::mcp_auth::McpTokenStore;
 use crate::core::message::AppMessageKind;
 
 const USAGE_MCP: &str = "Usage: /mcp <server-id> [on|off|forget]";
-const USAGE_YOLO: &str = "Usage: /yolo <server-id> [on|off]";
+const USAGE_YOLO: &str = "Usage: /yolo <server-id|tools> [on|off]";
 
 pub(crate) fn handle_prompt_invocation(app: &mut App, input: &str) -> Option<CommandResult> {
     let trimmed = input.trim();
@@ -137,6 +137,10 @@ pub(crate) fn handle_yolo(app: &mut App, invocation: CommandInvocation<'_>) -> C
         return CommandResult::Continue;
     };
 
+    if server_id.eq_ignore_ascii_case("tools") {
+        return handle_tools_yolo(app, &invocation, USAGE_YOLO);
+    }
+
     let Some(server) = app.mcp.server(server_id) else {
         app.conversation()
             .set_status(format!("Unknown MCP server: {}", server_id));
@@ -209,6 +213,46 @@ pub(crate) fn handle_yolo(app: &mut App, invocation: CommandInvocation<'_>) -> C
     app.conversation().set_status(format!(
         "YOLO {} for {} ({})",
         state_word, server_label, persist_note
+    ));
+    CommandResult::Continue
+}
+
+fn handle_tools_yolo(
+    app: &mut App,
+    invocation: &CommandInvocation<'_>,
+    usage: &'static str,
+) -> CommandResult {
+    let current = app.config.builtin_tools.yolo;
+    if invocation.args_len() == 1 {
+        let output = format!(
+            "## YOLO for built-in tools\nYOLO: {}\nToggle with `/yolo tools on|off` (saved to config.toml).\n",
+            if current { "**enabled**" } else { "disabled" }
+        );
+        return add_info_and_focus(app, output);
+    }
+    let Some(arg) = invocation.arg(1) else {
+        return usage_status(app, usage);
+    };
+    let new_state = match arg.to_ascii_lowercase().as_str() {
+        "on" => true,
+        "off" => false,
+        _ => return usage_status(app, usage),
+    };
+    app.config.builtin_tools.yolo = new_state;
+    let saved = crate::core::config::data::Config::mutate(|cfg| {
+        cfg.builtin_tools.yolo = new_state;
+        Ok(())
+    })
+    .is_ok();
+    let persist_note = if saved {
+        "saved to config.toml"
+    } else {
+        "config.toml not saved"
+    };
+    app.conversation().set_status(format!(
+        "YOLO {} for built-in tools ({})",
+        if new_state { "enabled" } else { "disabled" },
+        persist_note
     ));
     CommandResult::Continue
 }

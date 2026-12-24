@@ -460,6 +460,9 @@ fn build_tool_pending_content(request: &ToolCallRequest, app: &App, decoded: boo
 }
 
 fn resolve_server_label(app: &App, server_id: &str) -> String {
+    if server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+        return "Built-in tools".to_string();
+    }
     if server_id.eq_ignore_ascii_case(crate::mcp::MCP_SESSION_MEMORY_SERVER_ID) {
         return "Instant recall".to_string();
     }

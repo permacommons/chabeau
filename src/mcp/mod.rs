@@ -38,12 +38,6 @@ pub const MCP_LIST_RESOURCES_TOOL: &str = "mcp_list_resources";
 /// long-running operations.
 pub const MCP_SAMPLING_TOOL: &str = "sampling/createMessage";
 
-/// Chabeau-specific utility tool for recalling prior session context.
-///
-/// This is not part of the core MCP spec and is intentionally namespaced to
-/// avoid collisions with upstream server-defined tools.
-pub const MCP_INSTANT_RECALL_TOOL: &str = "chabeau_instant_recall";
-
 /// Synthetic server identifier reserved for in-process session memory.
 ///
 /// Keep this value unique from user-configured MCP server ids.

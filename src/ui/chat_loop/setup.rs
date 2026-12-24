@@ -31,6 +31,7 @@ pub async fn bootstrap_app(
         persona,
         preset,
         disable_mcp,
+        disable_tools,
         character_service,
         session,
     } = options;
@@ -110,7 +111,7 @@ pub async fn bootstrap_app(
         let service = character_service
             .take()
             .expect("character service should be available");
-        let mut app = app::new_uninitialized(log.clone(), disable_mcp, service)
+        let mut app = app::new_uninitialized(log.clone(), disable_mcp, disable_tools, service)
             .await
             .expect("init app");
         app.picker.startup_requires_provider = true;
@@ -149,6 +150,7 @@ pub async fn bootstrap_app(
                 persona,
                 preset,
                 disable_mcp,
+                disable_tools,
             },
             &config,
             service,

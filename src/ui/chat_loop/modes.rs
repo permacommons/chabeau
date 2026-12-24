@@ -180,7 +180,7 @@ pub async fn handle_edit_select_mode_event(
                                 let mut conversation = app.conversation();
                                 conversation.cancel_current_stream();
                             }
-                            app.end_mcp_operation_if_active();
+                            app.end_tool_operation_if_active();
                             app.session.tool_pipeline.reset();
                             app.session.tool_pipeline.prune_from_index(idx);
                             if app
@@ -260,7 +260,7 @@ pub async fn handle_edit_select_mode_event(
                                 let mut conversation = app.conversation();
                                 conversation.cancel_current_stream();
                             }
-                            app.end_mcp_operation_if_active();
+                            app.end_tool_operation_if_active();
                             app.session.tool_pipeline.reset();
                             app.session.tool_pipeline.prune_from_index(idx);
                             if app
@@ -576,6 +576,9 @@ pub async fn handle_picker_key_event(
             event::KeyCode::Backspace => actions.push(PickerAction::PickerBackspace),
             event::KeyCode::Char('o') if key.modifiers.contains(event::KeyModifiers::CONTROL) => {
                 actions.push(PickerAction::PickerInspectSelection);
+            }
+            event::KeyCode::Char(' ') if !key.modifiers.contains(event::KeyModifiers::CONTROL) => {
+                actions.push(PickerAction::PickerToggleSelection);
             }
             event::KeyCode::Char(c) if !key.modifiers.contains(event::KeyModifiers::CONTROL) => {
                 actions.push(PickerAction::PickerTypeChar { ch: c });

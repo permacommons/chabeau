@@ -5,7 +5,15 @@ use crate::commands::CommandResult;
 use crate::core::app::{App, AppActionContext};
 
 const USAGE_MARKDOWN: &str = "Usage: /markdown [on|off|toggle]";
+const USAGE_TOOLS: &str = "Usage: /tools";
 const USAGE_SYNTAX: &str = "Usage: /syntax [on|off|toggle]";
+
+pub(crate) fn handle_tools(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
+    if invocation.args_len() != 0 {
+        return usage_status(app, USAGE_TOOLS);
+    }
+    CommandResult::OpenToolsPicker
+}
 
 pub(crate) fn handle_theme(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
     if invocation.args_len() == 0 {

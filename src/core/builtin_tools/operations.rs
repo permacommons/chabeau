@@ -1,0 +1,1684 @@
+//! Implementations for local, network, and model-backed built-in tools.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::{json, Map, Value};
+
+use super::{truncate_output, BuiltinToolContext, MAX_TOOL_OUTPUT_BYTES};
+use crate::api::models::{fetch_models_for_provider, sort_models};
+use crate::api::{ChatMessage, ChatRequest, ModelKind};
+use crate::auth::AuthManager;
+use crate::core::builtin_providers::load_builtin_providers;
+use crate::core::chat_stream::request_chat_completion;
+use crate::core::image_generation::{request_image_generation, ImageGenerationParams};
+use tokio_util::sync::CancellationToken;
+
+const READ_DEFAULT_LINES: usize = 200;
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_FETCH_READ_BYTES: usize = 128 * 1024;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+const EXA_MCP_ENDPOINT: &str = "https://mcp.exa.ai/mcp";
+const BRAVE_SEARCH_ENDPOINT: &str = "https://api.search.brave.com/res/v1/web/search";
+const WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
+const WEB_SEARCH_DEFAULT_RESULTS: u64 = 5;
+const WEB_SEARCH_MAX_RESULTS: u64 = 20;
+const MAX_WEB_SEARCH_RESPONSE_BYTES: usize = 256 * 1024;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
+const DEFAULT_MODEL_LIST_LIMIT: usize = 50;
+const MAX_MODEL_LIST_LIMIT: usize = 200;
+const MAX_MODEL_DESCRIPTION_CHARS: usize = 100;
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+const PROMPT_MAX_TOKENS: i64 = 2048;
+
+fn require_string<'a>(arguments: &'a Map<String, Value>, name: &str) -> Result<&'a str, String> {
+    arguments
+        .get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("Tool requires string argument '{name}'."))
+}
+
+fn optional_positive_u64(
+    arguments: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<u64>, String> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .filter(|value| *value > 0)
+            .map(Some)
+            .ok_or_else(|| format!("Argument '{name}' must be a positive integer.")),
+    }
+}
+
+fn optional_u64(arguments: &Map<String, Value>, name: &str) -> Result<Option<u64>, String> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("Argument '{name}' must be a non-negative integer.")),
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut truncated: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    truncated.push('…');
+    truncated
+}
+
+fn resolve_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Path cannot be empty.".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    let cwd = std::env::current_dir()
+        .map_err(|err| format!("Unable to determine working directory: {err}"))?;
+    Ok(cwd.join(path))
+}
+
+pub(crate) async fn read_file(arguments: &Map<String, Value>) -> Result<String, String> {
+    let raw_path = require_string(arguments, "path")?;
+    let head = optional_positive_u64(arguments, "head")?.map(|value| value as usize);
+    let tail = optional_positive_u64(arguments, "tail")?.map(|value| value as usize);
+    if head.is_some() && tail.is_some() {
+        return Err("Specify either head or tail, not both.".to_string());
+    }
+    let path = resolve_path(raw_path)?;
+    let metadata = tokio::fs::metadata(&path)
+        .await
+        .map_err(|err| format!("Failed to read file metadata for {}: {err}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("Not a regular file: {}", path.display()));
+    }
+    if metadata.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "File is too large ({} bytes; maximum {}).",
+            metadata.len(),
+            MAX_FILE_BYTES
+        ));
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|err| format!("Failed to read {}: {err}", path.display()))?;
+    if bytes.contains(&0) {
+        return Err(format!("Refusing to read binary file: {}", path.display()));
+    }
+    let content = String::from_utf8(bytes)
+        .map_err(|_| format!("File is not valid UTF-8 text: {}", path.display()))?;
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() {
+        return Ok(format!("File: {}\n(empty)", path.display()));
+    }
+    let total = lines.len();
+    let (start, end) = if let Some(count) = head {
+        (0, count.min(total))
+    } else if let Some(count) = tail {
+        let start = total.saturating_sub(count);
+        (start, total)
+    } else {
+        (0, READ_DEFAULT_LINES.min(total))
+    };
+    let mut output = format!(
+        "File: {}\nLines {}-{} of {}\n\n",
+        path.display(),
+        start + 1,
+        end,
+        total
+    );
+    for line in &lines[start..end] {
+        output.push_str(line);
+        output.push('\n');
+    }
+    Ok(truncate_output(&output, MAX_TOOL_OUTPUT_BYTES))
+}
+
+async fn write_file_atomic(
+    path: &Path,
+    content: &str,
+    permissions: Option<std::fs::Permissions>,
+) -> Result<(), String> {
+    use std::io::Write;
+
+    let path = path.to_path_buf();
+    let content = content.to_string();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if !parent.is_dir() {
+            return Err(format!(
+                "Parent directory does not exist: {}",
+                parent.display()
+            ));
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|err| {
+            format!(
+                "Failed to create temporary file in {}: {err}",
+                parent.display()
+            )
+        })?;
+        temp.write_all(content.as_bytes())
+            .map_err(|err| format!("Failed to write {}: {err}", path.display()))?;
+        temp.as_file_mut()
+            .sync_all()
+            .map_err(|err| format!("Failed to sync {}: {err}", path.display()))?;
+        if let Some(permissions) = permissions {
+            temp.as_file().set_permissions(permissions).map_err(|err| {
+                format!("Failed to set permissions for {}: {err}", path.display())
+            })?;
+        }
+        temp.persist(&path)
+            .map_err(|err| format!("Failed to write {}: {}", path.display(), err.error))?;
+        Ok(())
+    })
+    .await
+    .map_err(|err| format!("File write task failed: {err}"))?
+}
+
+async fn existing_file_metadata(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+    match tokio::fs::metadata(path).await {
+        Ok(metadata) => {
+            if !metadata.is_file() {
+                return Err(format!("Not a regular file: {}", path.display()));
+            }
+            Ok(Some(metadata))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!(
+            "Failed to read file metadata for {}: {err}",
+            path.display()
+        )),
+    }
+}
+
+pub(crate) async fn write_text(arguments: &Map<String, Value>) -> Result<String, String> {
+    let raw_path = require_string(arguments, "path")?;
+    let mode = require_string(arguments, "mode")?
+        .trim()
+        .to_ascii_lowercase();
+    let path = resolve_path(raw_path)?;
+    match mode.as_str() {
+        "write" => {
+            let content = require_string(arguments, "content")?;
+            if content.len() > MAX_FILE_BYTES as usize {
+                return Err(format!(
+                    "Content is too large ({} bytes; maximum {}).",
+                    content.len(),
+                    MAX_FILE_BYTES
+                ));
+            }
+            let overwrite = arguments
+                .get("overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let existing = existing_file_metadata(&path).await?;
+            if existing.is_some() && !overwrite {
+                return Err(format!(
+                    "File already exists: {} (set overwrite=true to replace it).",
+                    path.display()
+                ));
+            }
+            let existed = existing.is_some();
+            let permissions = existing.map(|metadata| metadata.permissions());
+            write_file_atomic(&path, content, permissions).await?;
+            Ok(format!(
+                "{} {} ({} bytes).",
+                if existed { "Overwrote" } else { "Created" },
+                path.display(),
+                content.len()
+            ))
+        }
+        "append" => {
+            let content = require_string(arguments, "content")?;
+            let existing = existing_file_metadata(&path).await?;
+            if let Some(metadata) = existing {
+                if metadata.len().saturating_add(content.len() as u64) > MAX_FILE_BYTES {
+                    return Err(format!(
+                        "Resulting file is too large ({} bytes; maximum {}).",
+                        metadata.len().saturating_add(content.len() as u64),
+                        MAX_FILE_BYTES
+                    ));
+                }
+                let original = tokio::fs::read_to_string(&path)
+                    .await
+                    .map_err(|err| format!("Failed to read {}: {err}", path.display()))?;
+                if original.contains('\0') {
+                    return Err(format!(
+                        "Refusing to append to binary file: {}",
+                        path.display()
+                    ));
+                }
+                let mut updated = original;
+                updated.push_str(content);
+                write_file_atomic(&path, &updated, Some(metadata.permissions())).await?;
+                Ok(format!(
+                    "Appended {} bytes to {} ({} bytes total).",
+                    content.len(),
+                    path.display(),
+                    updated.len()
+                ))
+            } else {
+                if content.len() > MAX_FILE_BYTES as usize {
+                    return Err(format!(
+                        "Content is too large ({} bytes; maximum {}).",
+                        content.len(),
+                        MAX_FILE_BYTES
+                    ));
+                }
+                write_file_atomic(&path, content, None).await?;
+                Ok(format!(
+                    "Created {} ({} bytes).",
+                    path.display(),
+                    content.len()
+                ))
+            }
+        }
+        "replace" => {
+            let old_text = require_string(arguments, "old_text")?;
+            let new_text = require_string(arguments, "new_text")?;
+            let replace_all = arguments
+                .get("replace_all")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if old_text.is_empty() {
+                return Err("old_text cannot be empty.".to_string());
+            }
+            let metadata = existing_file_metadata(&path)
+                .await?
+                .ok_or_else(|| format!("File does not exist: {}", path.display()))?;
+            if metadata.len() > MAX_FILE_BYTES {
+                return Err(format!(
+                    "File is too large ({} bytes; maximum {}).",
+                    metadata.len(),
+                    MAX_FILE_BYTES
+                ));
+            }
+            let content = tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|err| format!("Failed to read {}: {err}", path.display()))?;
+            if content.contains('\0') {
+                return Err(format!("Refusing to edit binary file: {}", path.display()));
+            }
+            let matches = content.matches(old_text).count();
+            if matches == 0 {
+                return Err(format!("old_text was not found in {}.", path.display()));
+            }
+            if matches > 1 && !replace_all {
+                return Err(format!(
+                    "old_text matched {matches} times in {}; provide more context or set replace_all to true.",
+                    path.display()
+                ));
+            }
+            let updated = if replace_all {
+                content.replace(old_text, new_text)
+            } else {
+                content.replacen(old_text, new_text, 1)
+            };
+            if updated.len() > MAX_FILE_BYTES as usize {
+                return Err(format!(
+                    "Resulting file is too large ({} bytes; maximum {}).",
+                    updated.len(),
+                    MAX_FILE_BYTES
+                ));
+            }
+            write_file_atomic(&path, &updated, Some(metadata.permissions())).await?;
+            Ok(format!(
+                "Replaced {matches} occurrence(s) in {}.",
+                path.display()
+            ))
+        }
+        other => Err(format!("Unsupported write_text mode '{other}'.")),
+    }
+}
+
+pub(crate) async fn execute_command(arguments: &Map<String, Value>) -> Result<String, String> {
+    if arguments
+        .get("interactive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Err("interactive commands require terminal handoff from the UI.".to_string());
+    }
+    let command = require_string(arguments, "command")?;
+    if command.trim().is_empty() {
+        return Err("command cannot be empty.".to_string());
+    }
+    let cwd = match arguments.get("cwd").and_then(Value::as_str) {
+        Some(raw) if !raw.trim().is_empty() => Some(resolve_path(raw)?),
+        _ => None,
+    };
+    let mut process = {
+        #[cfg(windows)]
+        {
+            let mut process = tokio::process::Command::new("cmd");
+            process.arg("/C").arg(command);
+            process
+        }
+        #[cfg(not(windows))]
+        {
+            let mut process = tokio::process::Command::new("sh");
+            process.arg("-c").arg(command);
+            process
+        }
+    };
+    if let Some(cwd) = cwd.as_ref() {
+        process.current_dir(cwd);
+    }
+    process
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = match tokio::time::timeout(COMMAND_TIMEOUT, process.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(err)) => return Err(format!("Failed to execute command: {err}")),
+        Err(_) => {
+            return Err(format!(
+                "Command timed out after {} seconds.",
+                COMMAND_TIMEOUT.as_secs()
+            ))
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut result = format!(
+        "Exit code: {}\nStdout:\n{}\nStderr:\n{}",
+        output
+            .status
+            .code()
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "terminated by signal".to_string()),
+        if stdout.trim().is_empty() {
+            "(empty)".to_string()
+        } else {
+            stdout.trim_end().to_string()
+        },
+        if stderr.trim().is_empty() {
+            "(empty)".to_string()
+        } else {
+            stderr.trim_end().to_string()
+        },
+    );
+    result = truncate_output(&result, MAX_TOOL_OUTPUT_BYTES);
+    if !output.status.success() {
+        return Err(result);
+    }
+    Ok(result)
+}
+
+fn decode_html_entities(text: &str) -> String {
+    text.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn html_to_text(html: &str) -> String {
+    let mut output = String::with_capacity(html.len());
+    let mut index = 0usize;
+    let bytes = html.as_bytes();
+    while index < bytes.len() {
+        if bytes[index] == b'<' {
+            if let Some(relative_end) = html[index..].find('>') {
+                let tag_end = index + relative_end;
+                let tag = html[index + 1..tag_end].trim().to_ascii_lowercase();
+                let closing_name = tag
+                    .trim_start_matches('/')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("");
+                if !tag.starts_with('/') && matches!(closing_name, "script" | "style" | "noscript")
+                {
+                    let closing = format!("</{closing_name}");
+                    if let Some(close_offset) =
+                        html[tag_end + 1..].to_ascii_lowercase().find(&closing)
+                    {
+                        if let Some(close_end) = html[tag_end + 1 + close_offset..].find('>') {
+                            index = tag_end + 1 + close_offset + close_end + 1;
+                            continue;
+                        }
+                    }
+                }
+                if matches!(
+                    closing_name,
+                    "p" | "br" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                ) {
+                    output.push('\n');
+                }
+                index = tag_end + 1;
+                continue;
+            }
+            output.push('<');
+            index += 1;
+            continue;
+        }
+        let next_tag = html[index..]
+            .find('<')
+            .map(|offset| index + offset)
+            .unwrap_or(html.len());
+        if next_tag > index {
+            output.push_str(&html[index..next_tag]);
+            index = next_tag;
+        } else {
+            output.push_str(&html[index..]);
+            break;
+        }
+    }
+    let decoded = decode_html_entities(&output);
+    let mut cleaned = String::with_capacity(decoded.len());
+    let mut blank_lines = 0;
+    for line in decoded.lines() {
+        let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            blank_lines += 1;
+            if blank_lines > 1 {
+                continue;
+            }
+        } else {
+            blank_lines = 0;
+        }
+        if !cleaned.is_empty() {
+            cleaned.push('\n');
+        }
+        cleaned.push_str(&collapsed);
+    }
+    cleaned.trim().to_string()
+}
+
+pub(crate) async fn fetch_url(
+    context: &BuiltinToolContext,
+    arguments: &Map<String, Value>,
+) -> Result<String, String> {
+    let raw_url = require_string(arguments, "url")?.trim();
+    let url = reqwest::Url::parse(raw_url).map_err(|err| format!("Invalid URL: {err}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("Only http and https URLs are allowed.".to_string());
+    }
+    let mut response = context
+        .client
+        .get(url.clone())
+        .timeout(FETCH_TIMEOUT)
+        .send()
+        .await
+        .map_err(|err| format!("Failed to fetch {url}: {err}"))?;
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if !status.is_success() {
+        return Err(format!("Request failed: HTTP {status}"));
+    }
+    let mut body = Vec::new();
+    let mut truncated = false;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| format!("Failed to read response body: {err}"))?
+    {
+        let remaining = MAX_FETCH_READ_BYTES.saturating_sub(body.len());
+        if chunk.len() > remaining {
+            body.extend_from_slice(&chunk[..remaining]);
+            truncated = true;
+            break;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&body).to_string();
+    let body_text = if content_type.to_ascii_lowercase().contains("html") {
+        html_to_text(&text)
+    } else {
+        text
+    };
+    let mut output = format!(
+        "URL: {url}\nStatus: {}\nContent-Type: {}\n\n{}",
+        status.as_u16(),
+        if content_type.is_empty() {
+            "(unknown)"
+        } else {
+            content_type.as_str()
+        },
+        body_text.trim()
+    );
+    if truncated {
+        output.push_str("\n…(response body truncated)");
+    }
+    Ok(truncate_output(&output, MAX_TOOL_OUTPUT_BYTES))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WebSearchBackend {
+    Exa,
+    Brave(String),
+}
+
+fn choose_web_search_backend(arguments: &Map<String, Value>) -> Result<WebSearchBackend, String> {
+    let requested = arguments
+        .get("service")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("auto");
+    match requested.to_ascii_lowercase().as_str() {
+        "exa" => Ok(WebSearchBackend::Exa),
+        "brave" => {
+            let key = crate::core::services::resolve_service_api_key("brave")?
+                .filter(|key| !key.trim().is_empty())
+                .ok_or_else(|| {
+                    "Brave Search API key is not configured. Set BRAVE_SEARCH_API_KEY or BRAVE_API_KEY, or run `chabeau service add brave`."
+                        .to_string()
+                })?;
+            Ok(WebSearchBackend::Brave(key))
+        }
+        "auto" | "" => match crate::core::services::resolve_service_api_key("brave") {
+            Ok(Some(key)) if !key.trim().is_empty() => Ok(WebSearchBackend::Brave(key)),
+            _ => Ok(WebSearchBackend::Exa),
+        },
+        other => Err(format!(
+            "Unknown web search service '{other}' (use auto, exa, or brave)."
+        )),
+    }
+}
+
+pub(crate) async fn web_search(
+    context: &BuiltinToolContext,
+    arguments: &Map<String, Value>,
+) -> Result<String, String> {
+    match choose_web_search_backend(arguments)? {
+        WebSearchBackend::Exa => web_search_at_endpoint(context, arguments, EXA_MCP_ENDPOINT).await,
+        WebSearchBackend::Brave(api_key) => {
+            brave_search_at_endpoint(context, arguments, &api_key, BRAVE_SEARCH_ENDPOINT).await
+        }
+    }
+}
+
+pub(crate) async fn brave_search_at_endpoint(
+    context: &BuiltinToolContext,
+    arguments: &Map<String, Value>,
+    api_key: &str,
+    endpoint: &str,
+) -> Result<String, String> {
+    let query = require_string(arguments, "query")?.trim();
+    if query.is_empty() {
+        return Err("query cannot be empty.".to_string());
+    }
+    let num_results = optional_u64(arguments, "num_results")?
+        .unwrap_or(WEB_SEARCH_DEFAULT_RESULTS)
+        .clamp(1, WEB_SEARCH_MAX_RESULTS);
+    let count = num_results.to_string();
+    let response = context
+        .client
+        .get(endpoint)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header("X-Subscription-Token", api_key)
+        .query(&[("q", query), ("count", count.as_str())])
+        .timeout(WEB_SEARCH_TIMEOUT)
+        .send()
+        .await
+        .map_err(|err| format!("Brave web search request failed: {err}"))?;
+    let status = response.status();
+    let body_text = response
+        .text()
+        .await
+        .map_err(|err| format!("Failed to read Brave web search response: {err}"))?;
+    if !status.is_success() {
+        return Err(match status.as_u16() {
+            401 | 403 => format!(
+                "Brave Search rejected the API key (HTTP {}). Configure a valid key with `chabeau service add brave` or BRAVE_SEARCH_API_KEY.",
+                status.as_u16()
+            ),
+            429 => format!(
+                "Brave Search rate limit exceeded (HTTP {}). Try again later or reduce usage.",
+                status.as_u16()
+            ),
+            _ => format!("Brave web search failed: HTTP {status}"),
+        });
+    }
+    if body_text.len() > MAX_WEB_SEARCH_RESPONSE_BYTES {
+        return Err(format!(
+            "Brave web search response is too large ({} bytes; maximum {}).",
+            body_text.len(),
+            MAX_WEB_SEARCH_RESPONSE_BYTES
+        ));
+    }
+    parse_brave_search_response(&body_text, num_results)
+}
+
+fn parse_brave_search_response(body: &str, limit: u64) -> Result<String, String> {
+    let value: Value = serde_json::from_str(body)
+        .map_err(|err| format!("Invalid Brave web search response: {err}"))?;
+    let results = value
+        .pointer("/web/results")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if results.is_empty() {
+        return Err("Brave web search returned no results.".to_string());
+    }
+    let mut rendered = Vec::new();
+    for result in results.iter().take(limit as usize) {
+        let title = result
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("(untitled)");
+        let url = result
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("(no url)");
+        let mut lines = vec![format!("Title: {title}"), format!("URL: {url}")];
+        if let Some(age) = result
+            .get("page_age")
+            .and_then(Value::as_str)
+            .or_else(|| result.get("age").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            lines.push(format!("Published: {age}"));
+        }
+        if let Some(description) = result
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            lines.push(format!("Description: {description}"));
+        }
+        rendered.push(lines.join("\n"));
+    }
+    if rendered.is_empty() {
+        return Err("Brave web search returned no results.".to_string());
+    }
+    Ok(truncate_output(
+        &rendered.join("\n\n---\n\n"),
+        MAX_TOOL_OUTPUT_BYTES,
+    ))
+}
+
+pub(crate) async fn web_search_at_endpoint(
+    context: &BuiltinToolContext,
+    arguments: &Map<String, Value>,
+    endpoint: &str,
+) -> Result<String, String> {
+    let query = require_string(arguments, "query")?.trim();
+    if query.is_empty() {
+        return Err("query cannot be empty.".to_string());
+    }
+    let objective = arguments
+        .get("objective")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            format!("Find authoritative, relevant, up-to-date sources for: {query}")
+        });
+    let num_results = optional_u64(arguments, "num_results")?
+        .unwrap_or(WEB_SEARCH_DEFAULT_RESULTS)
+        .clamp(1, WEB_SEARCH_MAX_RESULTS);
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "web_search_exa",
+            "arguments": {
+                "query": query,
+                "objective": objective,
+                "numResults": num_results,
+            }
+        }
+    });
+    let response = context
+        .client
+        .post(endpoint)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/event-stream",
+        )
+        .timeout(WEB_SEARCH_TIMEOUT)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|err| format!("Exa web search request failed: {err}"))?;
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body_text = response
+        .text()
+        .await
+        .map_err(|err| format!("Failed to read Exa web search response: {err}"))?;
+    if !status.is_success() {
+        if status.as_u16() == 403 {
+            return Err(
+                "Exa anonymous web search was refused (HTTP 403). Keyless Exa access requires a direct IPv4 connection without a proxy; otherwise configure an API key or use another search method."
+                    .to_string(),
+            );
+        }
+        return Err(format!("Exa web search failed: HTTP {status}"));
+    }
+    if body_text.len() > MAX_WEB_SEARCH_RESPONSE_BYTES {
+        return Err(format!(
+            "Exa web search response is too large ({} bytes; maximum {}).",
+            body_text.len(),
+            MAX_WEB_SEARCH_RESPONSE_BYTES
+        ));
+    }
+    extract_exa_search_text(&body_text, &content_type)
+}
+
+fn process_exa_rpc_value(value: &Value) -> Result<String, String> {
+    if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| error.as_str())
+            .unwrap_or("unknown error");
+        return Err(format!("Exa web search error: {message}"));
+    }
+    let result = value
+        .get("result")
+        .ok_or_else(|| "Exa web search response has no result.".to_string())?;
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut parts = Vec::new();
+    if let Some(content) = result.get("content").and_then(Value::as_array) {
+        for block in content {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                if !text.trim().is_empty() {
+                    parts.push(text.to_string());
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        if let Some(text) = result.get("text").and_then(Value::as_str) {
+            if !text.trim().is_empty() {
+                parts.push(text.to_string());
+            }
+        }
+    }
+    let text = parts.join("\n\n").trim().to_string();
+    if is_error {
+        return Err(if text.is_empty() {
+            "Exa web search returned an error.".to_string()
+        } else {
+            text
+        });
+    }
+    if text.is_empty() {
+        return Err("Exa web search returned no results.".to_string());
+    }
+    Ok(truncate_output(&text, MAX_TOOL_OUTPUT_BYTES))
+}
+
+fn extract_exa_search_text(body: &str, content_type: &str) -> Result<String, String> {
+    if content_type
+        .to_ascii_lowercase()
+        .contains("text/event-stream")
+    {
+        let normalized = body.replace("\r\n", "\n");
+        for event in normalized.split("\n\n") {
+            let mut data_lines = Vec::new();
+            for line in event.lines() {
+                if let Some(data) = line.strip_prefix("data:") {
+                    data_lines.push(data.trim_start());
+                }
+            }
+            if data_lines.is_empty() {
+                continue;
+            }
+            let payload = data_lines.join("\n");
+            let payload = payload.trim();
+            if payload.is_empty() || payload == "[DONE]" {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                if value.get("result").is_some() || value.get("error").is_some() {
+                    return process_exa_rpc_value(&value);
+                }
+            }
+        }
+        return Err("Exa web search returned no JSON-RPC result in its event stream.".to_string());
+    }
+    let value: Value = serde_json::from_str(body)
+        .map_err(|err| format!("Invalid Exa web search response: {err}"))?;
+    process_exa_rpc_value(&value)
+}
+
+fn current_or_default_provider(context: &BuiltinToolContext) -> Option<String> {
+    if !context.provider_name.trim().is_empty() {
+        Some(context.provider_name.trim().to_string())
+    } else {
+        context
+            .config
+            .default_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+}
+
+fn parse_pagination(arguments: &Map<String, Value>) -> Result<(usize, usize), String> {
+    let limit = optional_u64(arguments, "limit")?
+        .map(|value| usize::try_from(value).unwrap_or(MAX_MODEL_LIST_LIMIT))
+        .unwrap_or(DEFAULT_MODEL_LIST_LIMIT)
+        .clamp(1, MAX_MODEL_LIST_LIMIT);
+    let offset = optional_u64(arguments, "offset")?
+        .map(|value| usize::try_from(value).unwrap_or(usize::MAX))
+        .unwrap_or(0);
+    Ok((limit, offset))
+}
+
+fn resolve_provider(
+    context: &BuiltinToolContext,
+    provider: &str,
+) -> Result<crate::core::providers::ProviderSession, String> {
+    if provider.eq_ignore_ascii_case(&context.provider_name) {
+        return Ok(context.active_provider.clone());
+    }
+    let auth = AuthManager::from_config(context.config.clone(), true);
+    auth.resolve_provider_session(Some(provider), &context.config)
+        .map_err(|err| format!("Provider '{provider}' is not available: {err}"))
+}
+
+pub(crate) async fn models(
+    context: &BuiltinToolContext,
+    arguments: &Map<String, Value>,
+) -> Result<String, String> {
+    if !context.config.builtin_tools.cross_provider_access {
+        if arguments.contains_key("resource") || arguments.contains_key("provider") {
+            return Err(
+                "Cross-provider access is not enabled; only the current provider is available."
+                    .to_string(),
+            );
+        }
+        let provider = current_or_default_provider(context)
+            .ok_or_else(|| "No current or default provider is selected.".to_string())?;
+        return list_models_for_provider(context, &provider, arguments).await;
+    }
+
+    let resource = arguments
+        .get("resource")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("models");
+    match resource.to_ascii_lowercase().as_str() {
+        "models" => {
+            let provider = arguments
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .or_else(|| current_or_default_provider(context))
+                .ok_or_else(|| "No current or default provider is selected.".to_string())?;
+            list_models_for_provider(context, &provider, arguments).await
+        }
+        "providers" => {
+            if arguments
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty())
+            {
+                return Err("provider cannot be used with resource=\"providers\".".to_string());
+            }
+            list_providers_page(context, arguments)
+        }
+        other => Err(format!(
+            "Unknown models resource '{other}' (use models or providers)."
+        )),
+    }
+}
+
+fn list_providers_page(
+    context: &BuiltinToolContext,
+    arguments: &Map<String, Value>,
+) -> Result<String, String> {
+    let (limit, offset) = parse_pagination(arguments)?;
+    let mut providers: Vec<(String, String, String, bool)> = Vec::new();
+    for provider in load_builtin_providers() {
+        providers.push((provider.id, provider.display_name, provider.base_url, false));
+    }
+    for provider in context.config.list_custom_providers() {
+        providers.push((
+            provider.id.clone(),
+            provider.display_name.clone(),
+            provider.base_url.clone(),
+            true,
+        ));
+    }
+    let total = providers.len();
+    let active = context.provider_name.trim();
+    let default_provider = context
+        .config
+        .default_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let start = offset.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let selected = &providers[start..end];
+    let returned = selected.len();
+    let next_offset = start.saturating_add(returned);
+    let has_more = next_offset < total;
+
+    let mut output = format!(
+        "Available providers: {} total\nDefault provider: {}\nPage: offset {} • limit {} (default {}) • returning {}\n",
+        total,
+        default_provider.unwrap_or("(none configured)"),
+        start,
+        limit,
+        DEFAULT_MODEL_LIST_LIMIT,
+        returned,
+    );
+    if selected.is_empty() {
+        if start >= total {
+            output.push_str(&format!(
+                "\nNo providers at offset {} (total {}).\n",
+                start, total
+            ));
+        }
+    } else {
+        output.push('\n');
+        for (id, display_name, base_url, custom) in selected {
+            let mut markers = Vec::new();
+            if id.eq_ignore_ascii_case(active) {
+                markers.push("current");
+            }
+            if default_provider.is_some_and(|default| id.eq_ignore_ascii_case(default)) {
+                markers.push("default");
+            }
+            let mut line = format!("- {id} — {display_name} ({base_url})");
+            if *custom {
+                line.push_str(" (custom)");
+            }
+            if !markers.is_empty() {
+                line.push_str(&format!(" [{}]", markers.join(", ")));
+            }
+            if let Some(default_model) = context.config.get_default_model(id) {
+                line.push_str(&format!(" — default model: {default_model}"));
+            }
+            output.push_str(&line);
+            output.push('\n');
+        }
+    }
+    if has_more {
+        output.push_str(&format!(
+            "Next page: offset={} ({} remaining).\n",
+            next_offset,
+            total.saturating_sub(next_offset)
+        ));
+    } else if start < total || total == 0 {
+        output.push_str("No more providers.\n");
+    }
+    Ok(truncate_output(&output, MAX_TOOL_OUTPUT_BYTES))
+}
+
+async fn list_models_for_provider(
+    context: &BuiltinToolContext,
+    provider: &str,
+    arguments: &Map<String, Value>,
+) -> Result<String, String> {
+    let (limit, offset) = parse_pagination(arguments)?;
+    let session = resolve_provider(context, provider)?;
+    let response = tokio::time::timeout(
+        MODELS_TIMEOUT,
+        fetch_models_for_provider(
+            &context.client,
+            &session.base_url,
+            &session.api_key,
+            &session.protocol.auth_mode,
+            session.protocol.image_protocol,
+        ),
+    )
+    .await
+    .map_err(|_| format!("Timed out listing models for provider '{provider}'."))?
+    .map_err(|err| format!("Failed to list models for provider '{provider}': {err}"))?;
+    let mut models = response.data;
+    sort_models(&mut models);
+    let total = models.len();
+    let default_model = context.config.get_default_model(&session.provider_id);
+    let current_model = if context
+        .provider_name
+        .eq_ignore_ascii_case(&session.provider_id)
+        && !context.model.trim().is_empty()
+    {
+        Some(context.model.as_str())
+    } else {
+        None
+    };
+
+    let start = offset.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let mut lines = Vec::new();
+    for model in &models[start..end] {
+        let mut line = format!("- {}", model.id);
+        if let Some(display) = model
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && *name != model.id)
+        {
+            line.push_str(&format!(
+                " ({})",
+                truncate_chars(display, MAX_MODEL_DESCRIPTION_CHARS)
+            ));
+        }
+        if model.kind().is_image() {
+            line.push_str(" [image]");
+        }
+        if default_model.is_some_and(|default| default.eq_ignore_ascii_case(&model.id)) {
+            line.push_str(" (default)");
+        }
+        if current_model.is_some_and(|current| current.eq_ignore_ascii_case(&model.id)) {
+            line.push_str(" (current)");
+        }
+        if let Some(description) = model.description() {
+            let description = truncate_chars(description, MAX_MODEL_DESCRIPTION_CHARS);
+            line.push_str(&format!(" — {description}"));
+        }
+        lines.push(line);
+    }
+
+    let header_budget = 512usize;
+    let mut selected = Vec::new();
+    let mut used = header_budget;
+    for line in lines {
+        let separator = usize::from(!selected.is_empty());
+        if used + separator + line.len() > MAX_TOOL_OUTPUT_BYTES {
+            break;
+        }
+        used += separator + line.len();
+        selected.push(line);
+    }
+    let returned = selected.len();
+    let next_offset = start.saturating_add(returned);
+    let has_more = next_offset < total;
+
+    let mut output = format!(
+        "Models for {} ({}): {} total\nDefault model: {}\nPage: offset {} • limit {} (default {}) • returning {}\n",
+        session.provider_id,
+        session.provider_display_name,
+        total,
+        default_model
+            .map(String::as_str)
+            .unwrap_or("(none configured)"),
+        start,
+        limit,
+        DEFAULT_MODEL_LIST_LIMIT,
+        returned,
+    );
+    if selected.is_empty() {
+        if start >= total {
+            output.push_str(&format!(
+                "\nNo models at offset {} (total {}).\n",
+                start, total
+            ));
+        } else {
+            output.push_str("\nNo models fit in the output budget; lower the limit.\n");
+        }
+    } else {
+        output.push('\n');
+        output.push_str(&selected.join("\n"));
+        output.push('\n');
+    }
+    if has_more {
+        output.push_str(&format!(
+            "Next page: offset={} ({} remaining).\n",
+            next_offset,
+            total.saturating_sub(next_offset)
+        ));
+    } else if start < total || total == 0 {
+        output.push_str("No more models.\n");
+    }
+    Ok(truncate_output(&output, MAX_TOOL_OUTPUT_BYTES))
+}
+
+fn requested_model_kind(arguments: &Map<String, Value>) -> Result<Option<ModelKind>, String> {
+    match arguments.get("model_kind").and_then(Value::as_str) {
+        None | Some("") | Some("auto") => Ok(None),
+        Some(value) if value.eq_ignore_ascii_case("chat") => Ok(Some(ModelKind::Chat)),
+        Some(value) if value.eq_ignore_ascii_case("image") => Ok(Some(ModelKind::Image)),
+        Some(value) => Err(format!(
+            "model_kind must be one of: auto, chat, image (got '{value}')."
+        )),
+    }
+}
+
+fn looks_like_image_model(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    model.contains("image")
+        || model.contains("dall-e")
+        || model.contains("flux")
+        || model.contains("stable-diffusion")
+        || model.contains("sd3")
+        || model.contains("sd35")
+}
+
+async fn resolve_model_kind(
+    context: &BuiltinToolContext,
+    session: &crate::core::providers::ProviderSession,
+    model: &str,
+    requested_kind: Option<ModelKind>,
+) -> Result<ModelKind, String> {
+    if let Some(kind) = requested_kind {
+        return Ok(kind);
+    }
+    if context
+        .provider_name
+        .eq_ignore_ascii_case(&session.provider_id)
+        && context.model.eq_ignore_ascii_case(model)
+    {
+        return Ok(context.model_kind);
+    }
+    if context
+        .config
+        .get_default_model(&session.provider_id)
+        .is_some_and(|default| default.eq_ignore_ascii_case(model))
+    {
+        return Ok(context.config.get_default_model_kind(&session.provider_id));
+    }
+    if session.protocol.image_protocol.is_none() {
+        return Ok(ModelKind::Chat);
+    }
+
+    if let Ok(Ok(response)) = tokio::time::timeout(
+        MODELS_TIMEOUT,
+        fetch_models_for_provider(
+            &context.client,
+            &session.base_url,
+            &session.api_key,
+            &session.protocol.auth_mode,
+            session.protocol.image_protocol,
+        ),
+    )
+    .await
+    {
+        if let Some(info) = response
+            .data
+            .iter()
+            .find(|info| info.id.eq_ignore_ascii_case(model))
+        {
+            return Ok(info.kind());
+        }
+    }
+
+    if looks_like_image_model(model) {
+        Ok(ModelKind::Image)
+    } else {
+        Ok(ModelKind::Chat)
+    }
+}
+
+async fn run_image_prompt(
+    context: &BuiltinToolContext,
+    session: &crate::core::providers::ProviderSession,
+    provider: &str,
+    model: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    let protocol = session.protocol.image_protocol.ok_or_else(|| {
+        format!("Provider '{provider}' does not support image generation for model '{model}'.")
+    })?;
+    let params = ImageGenerationParams {
+        client: context.client.clone(),
+        base_url: session.base_url.clone(),
+        api_key: session.api_key.clone(),
+        auth_mode: session.protocol.auth_mode.clone(),
+        protocol,
+        model: model.to_string(),
+        prompt: prompt.to_string(),
+        cancel_token: CancellationToken::new(),
+        stream_id: 0,
+    };
+    let images = tokio::time::timeout(PROMPT_TIMEOUT, request_image_generation(&params))
+        .await
+        .map_err(|_| format!("Timed out waiting for image model {provider}/{model}."))?
+        .map_err(|err| format!("Image generation with {provider}/{model} failed: {err}"))?;
+    let mut content = vec![json!({
+        "type": "text",
+        "text": format!(
+            "Generated {} image(s) with {}/{}; images are attached to this tool result and shown in the transcript.",
+            images.len(),
+            provider,
+            model
+        )
+    })];
+    for image in images {
+        content.push(json!({
+            "type": "image",
+            "data": image.data,
+            "mimeType": image.mime_type,
+            "alt": image.alt.unwrap_or_else(|| format!("generated with {model}")),
+        }));
+    }
+    Ok(json!({
+        "content": content,
+        "isError": false,
+    })
+    .to_string())
+}
+
+pub(crate) async fn run_prompt(
+    context: &BuiltinToolContext,
+    arguments: &Map<String, Value>,
+) -> Result<String, String> {
+    let provider = match arguments
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(provider) => {
+            if !context.config.builtin_tools.cross_provider_access {
+                return Err(
+                    "Cross-provider access is not enabled; only the current provider can be used."
+                        .to_string(),
+                );
+            }
+            provider.to_string()
+        }
+        None => current_or_default_provider(context)
+            .ok_or_else(|| "No current or default provider is selected.".to_string())?,
+    };
+    let model = require_string(arguments, "model")?.trim();
+    let prompt = require_string(arguments, "prompt")?;
+    if model.is_empty() || prompt.trim().is_empty() {
+        return Err("model and prompt cannot be empty.".to_string());
+    }
+    let session = resolve_provider(context, &provider)?;
+    let kind =
+        resolve_model_kind(context, &session, model, requested_model_kind(arguments)?).await?;
+    if kind.is_image() {
+        return run_image_prompt(context, &session, &provider, model, prompt).await;
+    }
+    let request = ChatRequest {
+        model: model.to_string(),
+        messages: vec![ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
+            role: "user".to_string(),
+            content: prompt.to_string(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        }],
+        stream: false,
+        tools: None,
+        max_tokens: Some(PROMPT_MAX_TOKENS),
+        temperature: None,
+        stop: None,
+    };
+    let completion = tokio::time::timeout(
+        PROMPT_TIMEOUT,
+        request_chat_completion(
+            &context.client,
+            &session.base_url,
+            &session.api_key,
+            &session.protocol.auth_mode,
+            session.protocol.adapter,
+            request,
+        ),
+    )
+    .await
+    .map_err(|_| format!("Timed out waiting for {provider}/{model}."))?
+    .map_err(|err| format!("Provider {provider}/{model} failed: {err}"))?;
+    let content = completion.content.trim();
+    if content.is_empty() {
+        return Err(format!(
+            "Provider {provider}/{model} returned an empty response."
+        ));
+    }
+    Ok(truncate_output(content, MAX_TOOL_OUTPUT_BYTES))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::data::Config;
+    use crate::utils::test_utils::{reply_to_mock_http_get, TestEnvVarGuard};
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    fn args(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn read_file_supports_head_tail_and_rejects_both() {
+        let dir = TempDir::new().expect("tempdir");
+        let file = dir.path().join("sample.txt");
+        std::fs::write(&file, "one\ntwo\nthree\nfour\n").expect("write");
+
+        let head = read_file(&args(json!({"path": file, "head": 2})))
+            .await
+            .expect("head");
+        assert!(head.contains("Lines 1-2 of 4"));
+        assert!(head.contains("one\ntwo"));
+        assert!(!head.contains("three"));
+
+        let tail = read_file(&args(json!({"path": file, "tail": 2})))
+            .await
+            .expect("tail");
+        assert!(tail.contains("Lines 3-4 of 4"));
+        assert!(tail.contains("three\nfour"));
+
+        let both = read_file(&args(json!({"path": file, "head": 2, "tail": 2})))
+            .await
+            .unwrap_err();
+        assert!(both.contains("either head or tail"));
+    }
+
+    #[tokio::test]
+    async fn write_text_handles_write_overwrite_append_and_replace() {
+        let dir = TempDir::new().expect("tempdir");
+        let file = dir.path().join("sample.txt");
+
+        write_text(&args(json!({
+            "path": file,
+            "mode": "write",
+            "content": "first\n"
+        })))
+        .await
+        .expect("create");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "first\n");
+
+        let exists = write_text(&args(json!({
+            "path": file,
+            "mode": "write",
+            "content": "second\n"
+        })))
+        .await
+        .unwrap_err();
+        assert!(exists.contains("already exists"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "first\n");
+
+        write_text(&args(json!({
+            "path": file,
+            "mode": "write",
+            "content": "second\n",
+            "overwrite": true
+        })))
+        .await
+        .expect("overwrite");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "second\n");
+
+        write_text(&args(json!({
+            "path": file,
+            "mode": "append",
+            "content": "third\n"
+        })))
+        .await
+        .expect("append");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "second\nthird\n");
+
+        write_text(&args(json!({
+            "path": &dir.path().join("new.txt"),
+            "mode": "append",
+            "content": "created\n"
+        })))
+        .await
+        .expect("append creates");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("new.txt")).unwrap(),
+            "created\n"
+        );
+
+        std::fs::write(&file, "cat cat\n").expect("write");
+        let ambiguous = write_text(&args(json!({
+            "path": file,
+            "mode": "replace",
+            "old_text": "cat",
+            "new_text": "dog"
+        })))
+        .await
+        .unwrap_err();
+        assert!(ambiguous.contains("matched 2 times"));
+
+        write_text(&args(json!({
+            "path": file,
+            "mode": "replace",
+            "old_text": "cat",
+            "new_text": "dog",
+            "replace_all": true
+        })))
+        .await
+        .expect("replace all");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "dog dog\n");
+
+        let missing = write_text(&args(json!({
+            "path": file,
+            "mode": "replace",
+            "old_text": "bird",
+            "new_text": "fish"
+        })))
+        .await
+        .unwrap_err();
+        assert!(missing.contains("not found"));
+    }
+
+    #[tokio::test]
+    async fn execute_command_returns_output_and_exit_code() {
+        let result = execute_command(&args(json!({"command": "printf hello; printf oops >&2"})))
+            .await
+            .expect("command");
+        assert!(result.contains("Exit code: 0"));
+        assert!(result.contains("hello"));
+        assert!(result.contains("oops"));
+
+        let failed = execute_command(&args(json!({"command": "exit 7"})))
+            .await
+            .unwrap_err();
+        assert!(failed.contains("Exit code: 7"));
+    }
+
+    #[tokio::test]
+    async fn resolve_model_kind_auto_uses_provider_model_list() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let base_url = format!("http://{}/v1", listener.local_addr().expect("addr"));
+        let body = r#"{"data":[{"id":"custom-image-model","type":"image"},{"id":"custom-chat-model","type":"text"}]}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+
+        let config = Config::default();
+        let context = BuiltinToolContext {
+            config,
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .expect("client"),
+            provider_name: "test-provider".to_string(),
+            model: "test-model".to_string(),
+            model_kind: crate::api::ModelKind::Chat,
+            active_provider: crate::core::providers::ProviderSession {
+                api_key: "test-key".to_string(),
+                base_url: "https://example.invalid/v1".to_string(),
+                provider_id: "test-provider".to_string(),
+                provider_display_name: "Test Provider".to_string(),
+                protocol: crate::core::providers::ProviderProtocol::default(),
+            },
+        };
+        let session = crate::core::providers::ProviderSession {
+            api_key: "test-key".to_string(),
+            base_url,
+            provider_id: "image-list-provider".to_string(),
+            provider_display_name: "Image List".to_string(),
+            protocol: crate::core::providers::ProviderProtocol {
+                auth_mode: "openai".to_string(),
+                adapter: Default::default(),
+                image_protocol: Some(
+                    crate::core::image_generation::ImageGenerationProtocol::OpenAiImages,
+                ),
+            },
+        };
+
+        let image_kind = resolve_model_kind(&context, &session, "custom-image-model", None)
+            .await
+            .expect("image kind");
+        assert_eq!(image_kind, crate::api::ModelKind::Image);
+        server.await.expect("server");
+    }
+
+    #[test]
+    fn exa_search_response_handles_json_errors_and_empty_results() {
+        let error = extract_exa_search_text(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"message":"rate limited"}}"#,
+            "application/json",
+        )
+        .unwrap_err();
+        assert!(error.contains("rate limited"));
+
+        let is_error = extract_exa_search_text(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"bad query"}]}}"#,
+            "application/json",
+        )
+        .unwrap_err();
+        assert_eq!(is_error, "bad query");
+
+        let empty = extract_exa_search_text(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"content":[]}}"#,
+            "application/json",
+        )
+        .unwrap_err();
+        assert!(empty.contains("no results"));
+    }
+
+    #[test]
+    fn web_search_backend_auto_prefers_configured_brave() {
+        let mut env = TestEnvVarGuard::new();
+        env.remove_var("BRAVE_SEARCH_API_KEY");
+        env.remove_var("BRAVE_API_KEY");
+        let empty = Map::new();
+        assert_eq!(
+            choose_web_search_backend(&empty).unwrap(),
+            WebSearchBackend::Exa
+        );
+        let exa_args = Map::from_iter([("service".to_string(), Value::String("exa".to_string()))]);
+        assert_eq!(
+            choose_web_search_backend(&exa_args).unwrap(),
+            WebSearchBackend::Exa
+        );
+        let brave_args =
+            Map::from_iter([("service".to_string(), Value::String("brave".to_string()))]);
+        assert!(choose_web_search_backend(&brave_args).is_err());
+
+        env.set_var("BRAVE_SEARCH_API_KEY", "secret-key");
+        assert_eq!(
+            choose_web_search_backend(&empty).unwrap(),
+            WebSearchBackend::Brave("secret-key".to_string())
+        );
+        assert_eq!(
+            choose_web_search_backend(&brave_args).unwrap(),
+            WebSearchBackend::Brave("secret-key".to_string())
+        );
+        assert_eq!(
+            choose_web_search_backend(&exa_args).unwrap(),
+            WebSearchBackend::Exa
+        );
+    }
+
+    #[tokio::test]
+    async fn brave_search_sends_api_key_and_parses_results() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("addr");
+        let body = r#"{"web":{"results":[
+            {"title":"Result A","url":"https://a.example","description":"Desc A","page_age":"2026-01-01"},
+            {"title":"Result B","url":"https://b.example","description":"Desc B"}
+        ]}}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+        let context = BuiltinToolContext {
+            config: Config::default(),
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .expect("client"),
+            provider_name: "test-provider".to_string(),
+            model: "test-model".to_string(),
+            model_kind: crate::api::ModelKind::Chat,
+            active_provider: crate::core::providers::ProviderSession {
+                api_key: "test-key".to_string(),
+                base_url: "https://example.invalid/v1".to_string(),
+                provider_id: "test-provider".to_string(),
+                provider_display_name: "Test Provider".to_string(),
+                protocol: crate::core::providers::ProviderProtocol::default(),
+            },
+        };
+        let arguments = json!({"query": "rust search", "num_results": 2});
+        let endpoint = format!("http://{address}/res/v1/web/search");
+        let output = brave_search_at_endpoint(
+            &context,
+            arguments.as_object().expect("object"),
+            "test-key",
+            &endpoint,
+        )
+        .await
+        .expect("brave result");
+        let headers = server.await.expect("server");
+        assert!(headers.starts_with("GET /res/v1/web/search?"));
+        assert!(headers.contains("q=rust"));
+        assert!(headers.contains("count=2"));
+        assert!(headers
+            .to_ascii_lowercase()
+            .contains("x-subscription-token: test-key"));
+        assert!(output.contains("Title: Result A"));
+        assert!(output.contains("URL: https://a.example"));
+        assert!(output.contains("Published: 2026-01-01"));
+        assert!(output.contains("Desc B"));
+    }
+
+    #[test]
+    fn html_to_text_strips_tags_scripts_and_styles() {
+        let html = "<html><head><style>body{}</style></head><body><h1>Title</h1><p>Hello &amp; welcome</p><script>alert(1)</script></body></html>";
+        let text = html_to_text(html);
+        assert!(text.contains("Title"));
+        assert!(text.contains("Hello & welcome"));
+        assert!(!text.contains("alert"));
+        assert!(!text.contains("body{}"));
+    }
+}

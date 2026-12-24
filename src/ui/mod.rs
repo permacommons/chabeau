@@ -16,6 +16,7 @@
 pub mod appearance;
 pub mod builtin_themes;
 pub mod chat_loop;
+pub(crate) mod detail_modal;
 pub mod help;
 pub mod image;
 pub mod image_graphics;
@@ -30,3 +31,4 @@ pub mod sixel;
 pub mod span;
 pub mod theme;
 pub mod title;
+mod tools_picker;

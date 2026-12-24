@@ -119,7 +119,7 @@ pub(super) fn handle_mcp_sampling_finished(
     if let Some(request) = app.session.tool_pipeline.active_tool_request.clone() {
         super::set_status_for_tool_run(app, &request, ctx);
     } else {
-        app.end_mcp_operation_if_active();
+        app.end_tool_operation_if_active();
     }
     super::advance_sampling_queue(app, ctx)
 }

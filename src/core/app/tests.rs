@@ -466,7 +466,7 @@ fn build_stream_params_includes_mcp_tools() {
     assert!(tools.iter().any(|tool| tool.function.name == "search"));
     assert!(tools
         .iter()
-        .any(|tool| { tool.function.name == crate::mcp::MCP_INSTANT_RECALL_TOOL }));
+        .any(|tool| { tool.function.name == crate::core::INSTANT_RECALL_TOOL }));
     assert!(tools
         .iter()
         .any(|tool| { tool.function.name == crate::mcp::MCP_LIST_RESOURCES_TOOL }));
@@ -1978,4 +1978,150 @@ fn metadata_contains_code_blocks_after_cache() {
         has_code_blocks,
         "Cached metadata should include code blocks"
     );
+}
+
+#[test]
+fn builtin_tools_are_advertised_only_when_enabled_and_not_disabled_for_session() {
+    let mut app = create_test_app();
+    let user_message = || {
+        vec![ChatMessage {
+            anthropic_replay: None,
+            tool_result_is_error: false,
+            role: "user".to_string(),
+            content: "Hello".to_string(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        }]
+    };
+
+    let params = app.build_stream_params(user_message(), CancellationToken::new(), 1);
+    assert!(params.tools.is_none());
+    assert!(!params
+        .api_messages
+        .iter()
+        .any(|message| message.content.contains("built-in tools")));
+
+    app.config.builtin_tools.enabled = vec!["memory_read".to_string(), "read_file".to_string()];
+    let params = app.build_stream_params(user_message(), CancellationToken::new(), 2);
+    let tools = params.tools.expect("builtin tools");
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool.function.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            crate::core::builtin_tools::READ_FILE_TOOL,
+            crate::core::builtin_tools::MEMORY_READ_TOOL,
+            crate::core::INSTANT_RECALL_TOOL
+        ]
+    );
+    assert!(params
+        .api_messages
+        .iter()
+        .any(|message| message.content.contains("built-in tools")));
+
+    app.session.tools_disabled = true;
+    let params = app.build_stream_params(user_message(), CancellationToken::new(), 3);
+    assert!(params.tools.is_none());
+    assert!(!params
+        .api_messages
+        .iter()
+        .any(|message| message.content.contains("built-in tools")));
+}
+
+#[test]
+fn builtin_tools_combine_with_mcp_tools() {
+    let mut app = create_test_app();
+    app.config
+        .mcp_servers
+        .push(crate::core::config::data::McpServerConfig {
+            id: "alpha".to_string(),
+            display_name: "Alpha MCP".to_string(),
+            base_url: Some("https://mcp.example.com".to_string()),
+            command: None,
+            args: None,
+            env: None,
+            headers: None,
+            transport: Some("streamable-http".to_string()),
+            allowed_tools: Some(vec!["search".to_string()]),
+            protocol_version: None,
+            enabled: Some(true),
+            tool_payloads: None,
+            tool_payload_window: None,
+            yolo: None,
+        });
+    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
+
+    let schema = rust_mcp_schema::ToolInputSchema::new(Vec::new(), None, None);
+    let list = rust_mcp_schema::ListToolsResult {
+        meta: None,
+        next_cursor: None,
+        tools: vec![rust_mcp_schema::Tool {
+            annotations: None,
+            description: Some("Search".to_string()),
+            execution: None,
+            icons: Vec::new(),
+            input_schema: schema,
+            meta: None,
+            name: "search".to_string(),
+            output_schema: None,
+            title: None,
+        }],
+    };
+    app.mcp
+        .server_mut("alpha")
+        .expect("alpha server")
+        .set_cached_tools(list);
+    app.config.builtin_tools.enabled = vec!["models".to_string()];
+
+    let params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
+    let tools = params.tools.expect("tools");
+    assert!(tools.iter().any(|tool| tool.function.name == "search"));
+    assert!(tools
+        .iter()
+        .any(|tool| { tool.function.name == crate::core::builtin_tools::MODELS_TOOL }));
+    assert_eq!(
+        tools
+            .iter()
+            .filter(|tool| tool.function.name == crate::core::INSTANT_RECALL_TOOL)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn startup_warns_when_builtin_command_execution_is_enabled() {
+    let mut app = create_test_app();
+    app.config.builtin_tools.enabled = vec!["execute_command".to_string()];
+
+    super::warn_if_command_execution_enabled(&mut app);
+
+    let warning = app.ui.messages.back().expect("warning message");
+    assert_eq!(warning.role, TranscriptRole::AppWarning);
+    assert!(warning.content.contains("command execution is enabled"));
+    assert!(warning.content.contains("--disable-tools"));
+
+    let mut disabled_for_session = create_test_app();
+    disabled_for_session.config.builtin_tools.enabled = vec!["execute_command".to_string()];
+    disabled_for_session.session.tools_disabled = true;
+    super::warn_if_command_execution_enabled(&mut disabled_for_session);
+    assert!(disabled_for_session.ui.messages.is_empty());
+
+    let mut other_tools = create_test_app();
+    other_tools.config.builtin_tools.enabled = vec!["read_file".to_string()];
+    super::warn_if_command_execution_enabled(&mut other_tools);
+    assert!(other_tools.ui.messages.is_empty());
+
+    let mut yolo_app = create_test_app();
+    yolo_app.config.builtin_tools.enabled = vec!["execute_command".to_string()];
+    yolo_app.config.builtin_tools.yolo = true;
+    super::warn_if_command_execution_enabled(&mut yolo_app);
+    let yolo_warning = yolo_app.ui.messages.back().expect("yolo warning");
+    assert_eq!(yolo_warning.role, TranscriptRole::AppWarning);
+    assert!(yolo_warning.content.contains("DANGEROUS"));
+    assert!(yolo_warning.content.contains("YOLO mode is on"));
+    assert!(yolo_warning.content.contains("WITHOUT approval prompts"));
+    assert!(yolo_warning.content.contains("/yolo tools off"));
 }

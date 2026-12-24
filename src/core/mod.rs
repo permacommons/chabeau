@@ -16,11 +16,15 @@
 //! Ownership boundary: this layer contains application logic and state
 //! transitions, while [`crate::ui`] handles presentation and interaction.
 
+/// Shared tool name used to recall full prior MCP or built-in tool payloads.
+pub const INSTANT_RECALL_TOOL: &str = "chabeau_instant_recall";
+
 pub mod app;
 pub mod builtin_mcp;
 pub mod builtin_oauth;
 pub mod builtin_presets;
 pub mod builtin_providers;
+pub mod builtin_tools;
 pub mod chat_stream;
 pub mod config;
 pub mod image;
@@ -35,6 +39,7 @@ pub mod persona;
 pub mod persona_integration_tests;
 pub mod preset;
 pub mod providers;
+pub mod services;
 pub mod session_store;
 mod shared_selection;
 pub mod text_wrapping;

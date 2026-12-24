@@ -52,6 +52,9 @@ pub enum ActivityKind {
     /// Executing MCP operations such as tool calls and sampling.
     McpOperation,
 
+    /// Executing a built-in tool call.
+    BuiltinOperation,
+
     /// Generating an image from the selected image model.
     ImageGeneration,
 }

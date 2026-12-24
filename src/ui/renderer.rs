@@ -17,6 +17,7 @@ use crate::ui::layout::{LayoutConfig, LayoutEngine, TableOverflowPolicy};
 use crate::ui::osc_state::{compute_render_state, set_render_state, OscRenderState};
 use crate::ui::span::SpanKind;
 use crate::ui::title::build_main_title;
+use crate::ui::tools_picker::render_tools_picker_modal;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
@@ -490,6 +491,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let help = Paragraph::new(help_lines).style(theme.system_text_style);
         f.render_widget(help, help_area);
     } else if let Some(picker) = app.picker_state() {
+        if app.current_picker_mode() == Some(crate::core::app::PickerMode::Tools) {
+            render_tools_picker_modal(f, app, picker);
+            return;
+        }
         let area = centered_rect(60, 60, f.area());
 
         // Clear any content under the modal
@@ -570,6 +575,7 @@ fn suppress_link_rendering(app: &App) -> bool {
 fn activity_indicator_label(app: &App) -> &'static str {
     match app.ui.activity_kind() {
         Some(crate::core::app::ActivityKind::McpOperation) => " [MCP]",
+        Some(crate::core::app::ActivityKind::BuiltinOperation) => " [tool]",
         Some(crate::core::app::ActivityKind::ImageGeneration) => " [image]",
         _ => "",
     }
@@ -649,6 +655,9 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
             Some(crate::core::app::PickerMode::SavedSession) => {
                 Cow::Borrowed("Select a session (Esc=cancel • Ctrl+C=quit)")
             }
+            Some(crate::core::app::PickerMode::Tools) => Cow::Borrowed(
+                "Toggle built-in tools (Space=toggle • Enter=save • Esc=cancel • Ctrl+C=quit)",
+            ),
             _ => Cow::Borrowed("Make a selection (Esc=cancel • Ctrl+C=quit)"),
         }
     } else if let Some(prompt) = app.ui.tool_prompt() {
@@ -1184,6 +1193,17 @@ mod tests {
 
         app.begin_mcp_operation();
         assert_eq!(activity_indicator_label(&app), " [MCP]");
+    }
+
+    #[test]
+    fn activity_indicator_label_marks_builtin_tool_operations() {
+        let mut app = create_test_app();
+
+        app.begin_builtin_operation();
+        assert_eq!(activity_indicator_label(&app), " [tool]");
+
+        app.end_tool_operation_if_active();
+        assert_eq!(activity_indicator_label(&app), "");
     }
 
     #[test]

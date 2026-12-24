@@ -73,6 +73,7 @@ impl App {
             refine_prefix: DEFAULT_REFINE_PREFIX.to_string(),
             startup_env_only: false,
             mcp_disabled: false,
+            tools_disabled: false,
             active_character: None,
             character_greeting_shown: false,
             has_received_assistant_message: false,

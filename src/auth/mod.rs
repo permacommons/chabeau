@@ -30,6 +30,11 @@ use self::ui::{
 // Constants for repeated strings
 const KEYRING_SERVICE: &str = "chabeau";
 
+pub fn prompt_service_token(display_name: &str) -> Result<String, Box<dyn std::error::Error>> {
+    ui::prompt_service_token(display_name)
+        .map_err(|err| Box::new(err) as Box<dyn std::error::Error>)
+}
+
 pub fn prompt_provider_token(display_name: &str) -> Result<String, Box<dyn std::error::Error>> {
     ui::prompt_provider_token(display_name)
         .map_err(|err| Box::new(err) as Box<dyn std::error::Error>)

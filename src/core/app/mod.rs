@@ -80,6 +80,9 @@ pub struct AppInitConfig {
 
     /// Disable MCP for this session even if configured.
     pub disable_mcp: bool,
+
+    /// Disable built-in tools for this session even if enabled in config.
+    pub disable_tools: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -158,6 +161,7 @@ fn build_app(
 ///     persona: None,
 ///     preset: None,
 ///     disable_mcp: false,
+///     disable_tools: false,
 /// };
 ///
 /// let app = new_with_auth(init_config, &config, character_service).await?;
@@ -250,6 +254,7 @@ pub async fn new_with_auth(
         mcp,
     );
     app.session.mcp_disabled = init_config.disable_mcp;
+    app.session.tools_disabled = init_config.disable_tools;
 
     // Add log startup message if logging is active
     if app.session.logging.is_active() {
@@ -260,6 +265,8 @@ pub async fn new_with_auth(
         app.conversation()
             .add_app_message(AppMessageKind::Log, log_message);
     }
+
+    warn_if_command_execution_enabled(&mut app);
 
     if startup_requires_provider {
         app.picker.startup_requires_provider = true;
@@ -297,6 +304,7 @@ pub async fn new_with_auth(
 pub async fn new_uninitialized(
     log_file: Option<String>,
     disable_mcp: bool,
+    disable_tools: bool,
     mut character_service: CharacterService,
 ) -> Result<App, Box<dyn std::error::Error>> {
     let UninitializedSessionBootstrap {
@@ -331,12 +339,34 @@ pub async fn new_uninitialized(
         mcp,
     );
     app.session.mcp_disabled = disable_mcp;
+    app.session.tools_disabled = disable_tools;
+
+    warn_if_command_execution_enabled(&mut app);
 
     if startup_requires_provider {
         app.picker.startup_requires_provider = true;
     }
 
     Ok(app)
+}
+
+fn warn_if_command_execution_enabled(app: &mut App) {
+    if app.session.tools_disabled {
+        return;
+    }
+    if !crate::core::builtin_tools::is_id_enabled(
+        &app.config.builtin_tools.enabled,
+        "execute_command",
+    ) {
+        return;
+    }
+    let warning = if app.config.builtin_tools.yolo {
+        "DANGEROUS: Built-in command execution is enabled and YOLO mode is on. Shell commands will run WITHOUT approval prompts using your user permissions. Disable YOLO with /yolo tools off, or disable command execution with /tools or --disable-tools."
+    } else {
+        "Built-in command execution is enabled: shell commands run with your user permissions and may be dangerous. Disable it with /tools or --disable-tools."
+    };
+    app.conversation()
+        .add_app_message(AppMessageKind::Warning, warning.to_string());
 }
 
 /// The main application state container.

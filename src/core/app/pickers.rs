@@ -1,6 +1,6 @@
 use super::picker::{
     self, ActivePicker, CharacterPickerState, ModelPickerState, PersonaPickerState, PickerMode,
-    PresetPickerState, ProviderPickerState, ThemePickerState,
+    PresetPickerState, ProviderPickerState, ThemePickerState, ToolsPickerState,
 };
 use super::ui_state::ActivityKind;
 use super::App;
@@ -71,6 +71,31 @@ impl App {
         self.picker
             .active_mut()
             .and_then(ActivePicker::provider_state_mut)
+    }
+
+    pub fn tools_picker_state(&self) -> Option<&ToolsPickerState> {
+        self.picker.active().and_then(ActivePicker::tools_state)
+    }
+
+    pub fn tools_picker_state_mut(&mut self) -> Option<&mut ToolsPickerState> {
+        self.picker
+            .active_mut()
+            .and_then(ActivePicker::tools_state_mut)
+    }
+
+    pub fn open_tools_picker(&mut self) {
+        self.close_inspect();
+        self.picker.open_tools_picker(&self.config);
+    }
+
+    pub fn filter_tools(&mut self) {
+        self.picker.filter_tools();
+    }
+
+    pub fn toggle_selected_tool(&mut self) {
+        if self.picker.toggle_selected_tool().is_some() {
+            self.picker.update_title();
+        }
     }
 
     pub fn close_picker(&mut self) {

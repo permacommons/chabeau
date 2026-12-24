@@ -9,6 +9,7 @@ mod prompts;
 mod provider;
 pub mod provider_list;
 pub mod say;
+mod service;
 pub mod settings;
 pub mod theme_list;
 
@@ -26,6 +27,7 @@ use crate::cli::mcp::handle_mcp_command;
 use crate::cli::model_list::list_models;
 use crate::cli::provider::handle_provider_command;
 use crate::cli::provider_list::list_providers;
+use crate::cli::service::handle_service_command;
 use crate::cli::settings::{SetContext, SettingRegistry};
 use crate::cli::theme_list::list_themes;
 use crate::core::builtin_providers::find_builtin_provider;
@@ -173,6 +175,10 @@ pub struct Args {
     #[arg(short = 'd', long = "disable-mcp", action = clap::ArgAction::SetTrue)]
     pub disable_mcp: bool,
 
+    /// Disable built-in tools even if enabled in config
+    #[arg(long = "disable-tools", action = clap::ArgAction::SetTrue)]
+    pub disable_tools: bool,
+
     /// Session ID to load on startup
     #[arg(short = 's', long, value_name = "SESSION")]
     pub session: Option<String>,
@@ -220,6 +226,27 @@ pub enum Commands {
     Mcp {
         #[command(subcommand)]
         command: McpCommands,
+    },
+    /// Manage built-in external services and credentials
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ServiceCommands {
+    /// List built-in services and credential status
+    List,
+    /// Configure an API key for a built-in service
+    Add {
+        /// Built-in service id (e.g. brave)
+        service: String,
+    },
+    /// Remove a stored API key for a built-in service
+    Remove {
+        /// Built-in service id (e.g. brave)
+        service: String,
     },
 }
 
@@ -623,6 +650,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                                 persona: args.persona,
                                 preset: preset_for_operations.clone(),
                                 disable_mcp: args.disable_mcp,
+                                disable_tools: args.disable_tools,
                                 character_service: service_for_run
                                     .take()
                                     .expect("character service available for run_chat"),
@@ -641,6 +669,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                                 persona: args.persona,
                                 preset: preset_for_operations,
                                 disable_mcp: args.disable_mcp,
+                                disable_tools: args.disable_tools,
                                 character_service: service_for_run
                                     .take()
                                     .expect("character service available for run_chat"),
@@ -681,6 +710,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
             .await
         }
         Some(Commands::Mcp { command }) => handle_mcp_command(command, args.env_only).await,
+        Some(Commands::Service { command }) => handle_service_command(command),
     }
 }
 

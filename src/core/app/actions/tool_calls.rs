@@ -111,7 +111,7 @@ pub(super) fn handle_tool_permission_decision(
             return super::handle_instant_recall_tool_request(app, request, ctx);
         }
         super::set_status_for_tool_run(app, &request, ctx);
-        return Some(AppCommand::RunMcpTool(
+        return Some(super::run_tool_command(
             request,
             app.session.current_stream_id,
         ));
@@ -129,11 +129,11 @@ pub(super) fn handle_tool_call_completed(
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
     if super::discard_stale_tool_flow(app) {
-        app.end_mcp_operation_if_active();
+        app.end_tool_operation_if_active();
         return None;
     }
     let Some(active_request) = app.session.tool_pipeline.active_tool_request.as_ref() else {
-        app.end_mcp_operation_if_active();
+        app.end_tool_operation_if_active();
         return None;
     };
     if let (Some(active_id), Some(completed_id)) = (
@@ -151,7 +151,7 @@ pub(super) fn handle_tool_call_completed(
         .take()
         .expect("active tool request should still be present");
     let server_label = Some(super::resolve_server_label(app, &request.server_id));
-    app.end_mcp_operation_if_active();
+    app.end_tool_operation_if_active();
 
     match result {
         Ok(payload) => {

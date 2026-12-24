@@ -131,6 +131,7 @@ pub enum PickerAction {
     PickerMoveToStart,
     PickerMoveToEnd,
     PickerCycleSortMode,
+    PickerToggleSelection,
     PickerApplySelection {
         persistent: bool,
     },
@@ -304,6 +305,7 @@ pub enum AppCommand {
     LoadModelPicker(ModelPickerRequest),
     ResolveModelSelection(ModelPickerRequest, String),
     RunMcpTool(ToolCallRequest, u64),
+    RunBuiltinTool(ToolCallRequest, u64),
     RunMcpPrompt(crate::core::app::session::McpPromptRequest),
     RunMcpSampling(Box<crate::core::app::session::McpSamplingRequest>),
     SendMcpServerError {

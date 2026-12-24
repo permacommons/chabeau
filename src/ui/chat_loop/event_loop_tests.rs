@@ -164,7 +164,7 @@ fn handle_paste_event_dispatches_insert_action() {
         let envelopes: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(envelopes.iter().any(|env| matches!(
             env.action,
-            AppAction::Input(InputAction::Compose(ComposeAction::InsertIntoInput { .. }))
+            AppAction::Input(InputAction::Compose(ComposeAction::Paste { .. }))
         )));
 
         let mut app = setup_app();

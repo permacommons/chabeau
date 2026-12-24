@@ -271,6 +271,12 @@ impl UiState {
         )
     }
 
+    /// Returns whether typed or pasted text goes into the input. A tool prompt
+    /// keeps the input on screen but only takes a decision.
+    pub fn accepts_text(&self) -> bool {
+        self.is_input_active() && self.tool_prompt().is_none()
+    }
+
     /// Moves focus to the transcript pane.
     pub fn focus_transcript(&mut self) {
         self.focus = UiFocus::Transcript;

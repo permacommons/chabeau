@@ -20,7 +20,10 @@ pub enum ComposeAction {
     CancelMcpPromptInput,
     CancelInPlaceEdit,
     FinishInput,
-    InsertIntoInput { text: String },
+    /// Pasted text, for whichever part of the interface takes text right now.
+    Paste {
+        text: String,
+    },
 }
 
 pub enum CommandAction {
@@ -48,7 +51,7 @@ pub(super) fn handle_input_action(
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
     match action {
-        InputAction::Compose(action) => compose::handle_compose_action(app, action),
+        InputAction::Compose(action) => compose::handle_compose_action(app, action, ctx),
         InputAction::Command(action) => command::handle_command_action(app, action, ctx),
         InputAction::Inspect(action) => inspect::handle_inspect_action(app, action, ctx),
         InputAction::Status(action) => status::handle_status_action(app, action, ctx),

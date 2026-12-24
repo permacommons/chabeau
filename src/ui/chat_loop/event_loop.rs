@@ -418,7 +418,7 @@ pub(crate) async fn handle_paste_event(
     }
 
     dispatcher.dispatch_input_many(
-        [ComposeAction::InsertIntoInput {
+        [ComposeAction::Paste {
             text: sanitized_text,
         }],
         AppActionContext {

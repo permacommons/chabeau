@@ -48,7 +48,7 @@ Some terminals keep certain combinations for themselves, or send Ctrl+Backspace 
 - ↑/↓ or j/k: Navigate options
 - Home/End: Jump to first/last option
 - F6: Toggle sort mode
-- Type: Filter options
+- Type or paste: Filter options
 
 ## Tips
 

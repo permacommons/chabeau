@@ -71,6 +71,11 @@ impl KeyFlow {
         outcome
     }
 
+    async fn paste(&mut self, text: &str) {
+        handle_paste_event(&self.dispatcher, TERM_WIDTH, TERM_HEIGHT, text.into()).await;
+        self.settle().await;
+    }
+
     async fn type_text(&mut self, text: &str) {
         for ch in text.chars() {
             self.press(KeyCode::Char(ch)).await;
@@ -443,6 +448,12 @@ fn session_picker_deletes_only_after_confirmation() {
         let screen = flow.render().await;
         assert!(screen.contains("Delete session \"Alpha\"?"), "{screen}");
         assert!(screen.contains("y=Delete session"), "{screen}");
+        assert!(alpha.exists());
+
+        // Pasted text cancels instead of standing in for the confirming key.
+        flow.paste("y").await;
+        assert_eq!(flow.status().await.as_deref(), Some("Deletion cancelled"));
+        assert_eq!(flow.selected_label().await.as_deref(), Some("Alpha"));
         assert!(alpha.exists());
 
         // Enter and Esc cancel without loading a session or closing the picker.
@@ -1241,4 +1252,40 @@ async fn cursor_moves_past_the_16_bit_column_limit() {
     flow.press(KeyCode::Char('X')).await;
 
     assert_eq!(flow.input().await.find('X'), Some(len - 1));
+}
+
+#[tokio::test]
+async fn paste_filters_the_open_picker() {
+    let mut flow = KeyFlow::with_default_app();
+    open_theme_picker(&mut flow).await;
+    let count = |app: &App| app.picker_state().map_or(0, |state| state.items.len());
+    let all = flow.read(count).await;
+
+    flow.type_text("d").await;
+    flow.paste("\n  ark \nsecond line").await;
+    let pasted = flow.read(count).await;
+    assert_eq!(flow.input().await, "", "the input stays untouched");
+    assert!(pasted > 0 && pasted < all, "{pasted} of {all} themes");
+
+    // The result matches typing the same filter, and Backspace edits it.
+    for _ in 0.."dark".len() {
+        flow.press(KeyCode::Backspace).await;
+    }
+    assert_eq!(flow.read(count).await, all);
+    flow.type_text("dark").await;
+    assert_eq!(flow.read(count).await, pasted);
+}
+
+#[tokio::test]
+async fn paste_is_ignored_where_text_is_not_accepted() {
+    for select in ['p', 'x'] {
+        let mut flow = flow_with_draft("my draft").await;
+        flow.press_with(KeyCode::Char(select), CTRL).await;
+        flow.paste("stray").await;
+        flow.press(KeyCode::Esc).await;
+        assert_eq!(flow.input().await, "my draft");
+
+        flow.paste("!").await;
+        assert_eq!(flow.input().await, "my draft!");
+    }
 }

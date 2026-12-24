@@ -1,32 +1,27 @@
 //! Authentication and provider credential management.
 //!
 //! This module handles provider authentication using the system keyring,
-//! user configuration, and environment variables. It provides interactive
-//! flows for adding/removing credentials and resolves authentication for
-//! chat sessions.
+//! user configuration, and environment variables. It prompts for tokens,
+//! stores and removes credentials, and resolves authentication for chat
+//! sessions.
 //!
 //! The [`AuthManager`] is the primary interface for authentication operations,
 //! supporting keyring storage, environment-based auth, and custom provider
 //! configuration.
 
 use crate::core::builtin_providers::load_builtin_providers;
-use crate::core::config::data::{suggest_provider_id, Config, CustomProvider};
+use crate::core::config::data::{Config, CustomProvider};
 use crate::core::keyring::{KeyringAccessError, SharedKeyringAccessError};
 use crate::core::providers::{
     resolve_session, ProviderAuthSource, ProviderMetadata, ProviderProtocol, ProviderSession,
     ResolveSessionError,
 };
-use crate::utils::url::normalize_base_url;
 use keyring::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 mod ui;
 
-use self::ui::{
-    prompt_auth_menu, prompt_custom_provider_details, prompt_deauth_menu, AuthMenuSelection,
-    CustomProviderInput, DeauthMenuItem, ProviderMenuItem, UiError,
-};
 // Constants for repeated strings
 const KEYRING_SERVICE: &str = "chabeau";
 
@@ -56,8 +51,6 @@ pub struct Provider {
     pub display_name: String,
 }
 
-type ConfiguredProviderEntry = (String, String, bool);
-
 /// Authentication status for a provider.
 ///
 /// Used to report which providers have stored credentials and are
@@ -75,16 +68,6 @@ pub struct ProviderAuthStatus {
 
     /// Whether a token is stored for this provider.
     pub has_token: bool,
-}
-
-fn map_ui_result<T>(result: Result<T, UiError>) -> Result<T, Box<dyn std::error::Error>> {
-    result.map_err(|err| Box::new(err) as Box<dyn std::error::Error>)
-}
-
-struct CustomProviderSummary {
-    provider_id: String,
-    display_name: String,
-    base_url: String,
 }
 
 impl Provider {
@@ -106,15 +89,13 @@ impl Provider {
 /// Authentication manager for handling provider credentials.
 ///
 /// This manager combines multiple authentication sources (keyring, [`Config`],
-/// environment variables) and provides both programmatic and interactive
-/// APIs for managing credentials. It supports built-in [`Provider`]s (OpenAI,
+/// environment variables) and provides APIs for managing credentials. It supports built-in [`Provider`]s (OpenAI,
 /// Anthropic, etc.) and custom user-defined providers.
 ///
 /// The manager can optionally disable keyring access for testing or when
 /// the system keyring is unavailable.
 ///
-/// See also: [`new`](Self::new), [`resolve_authentication`](Self::resolve_authentication),
-/// [`get_token`](Self::get_token), [`store_token`](Self::store_token)
+/// See also: [`new`](Self::new), [`get_token`](Self::get_token), [`store_token`](Self::store_token)
 pub struct AuthManager {
     providers: Vec<Provider>,
     config: Config,
@@ -205,39 +186,6 @@ impl AuthManager {
     /// 2. Using config default provider if available
     /// 3. Falling back to first available authentication
     /// 4. Using environment variables as last resort
-    ///
-    /// Returns: (api_key, base_url, provider_name, provider_display_name)
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # use chabeau::auth::AuthManager;
-    /// # use chabeau::core::config::data::Config;
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// let manager = AuthManager::new()?;
-    /// let config = Config::load()?;
-    ///
-    /// // Resolve auth for a specific provider
-    /// let (api_key, base_url, provider, display_name) =
-    ///     manager.resolve_authentication(Some("openai"), &config)?;
-    ///
-    /// println!("Using provider: {} at {}", display_name, base_url);
-    ///
-    /// // Or let it auto-select from available credentials
-    /// let (api_key, base_url, provider, display_name) =
-    ///     manager.resolve_authentication(None, &config)?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn resolve_authentication(
-        &self,
-        provider: Option<&str>,
-        config: &Config,
-    ) -> Result<(String, String, String, String), Box<dyn std::error::Error>> {
-        self.resolve_provider_session(provider, config)
-            .map(ProviderSession::into_tuple)
-    }
-
     pub(crate) fn resolve_provider_session(
         &self,
         provider: Option<&str>,
@@ -335,15 +283,6 @@ impl AuthManager {
         }
     }
 
-    pub fn store_custom_provider(
-        &mut self,
-        provider: CustomProvider,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.config.add_custom_provider(provider);
-        self.config.save()?;
-        Ok(())
-    }
-
     pub fn get_custom_provider(&self, id: &str) -> Option<&CustomProvider> {
         self.config.get_custom_provider(id)
     }
@@ -375,96 +314,6 @@ impl AuthManager {
         None
     }
 
-    pub fn interactive_auth(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let mut menu_items = Vec::new();
-        for provider in &self.providers {
-            let configured = self.get_token(&provider.name)?.is_some();
-            menu_items.push(ProviderMenuItem {
-                id: provider.name.clone(),
-                display_name: provider.display_name.clone(),
-                configured,
-            });
-        }
-
-        let selection = map_ui_result(prompt_auth_menu(&menu_items))?;
-
-        match selection {
-            AuthMenuSelection::Provider(index) => {
-                let provider = &self.providers[index];
-                let token = map_ui_result(ui::prompt_provider_token(&provider.display_name))?;
-                if token.is_empty() {
-                    return Err("Token cannot be empty".into());
-                }
-                self.store_token(&provider.name, &token)?;
-                println!("✓ Token stored securely for {}", provider.display_name);
-            }
-            AuthMenuSelection::Custom => {
-                let existing_ids = self.collect_existing_provider_ids();
-                let custom_input =
-                    map_ui_result(prompt_custom_provider_details(&existing_ids, |name| {
-                        suggest_provider_id(name)
-                    }))?;
-                let summary = self.setup_custom_provider(custom_input)?;
-                println!(
-                    "✓ Custom provider '{}' (ID: {}) configured with URL: {}",
-                    summary.display_name, summary.provider_id, summary.base_url
-                );
-            }
-            AuthMenuSelection::Cancel => {
-                println!("Cancelled.");
-                return Ok(());
-            }
-        }
-
-        println!();
-        println!("✅ Authentication configured successfully!");
-        println!("You can now use Chabeau without setting environment variables.");
-
-        Ok(())
-    }
-
-    fn setup_custom_provider(
-        &mut self,
-        details: CustomProviderInput,
-    ) -> Result<CustomProviderSummary, Box<dyn std::error::Error>> {
-        let CustomProviderInput {
-            display_name,
-            provider_id,
-            base_url,
-            token,
-        } = details;
-
-        let normalized_base_url = normalize_base_url(&base_url);
-        let custom_provider = CustomProvider::new(
-            provider_id.clone(),
-            display_name.clone(),
-            normalized_base_url.clone(),
-            None,
-        );
-
-        self.store_custom_provider(custom_provider)?;
-        self.store_token(&provider_id, &token)?;
-
-        if self
-            .providers
-            .iter()
-            .all(|existing| existing.name != provider_id)
-        {
-            self.providers.push(Provider::new(
-                provider_id.clone(),
-                normalized_base_url.clone(),
-                display_name.clone(),
-                None,
-            ));
-        }
-
-        Ok(CustomProviderSummary {
-            provider_id,
-            display_name,
-            base_url: normalized_base_url,
-        })
-    }
-
     pub fn get_auth_for_provider(
         &self,
         provider_name: &str,
@@ -487,133 +336,6 @@ impl AuthManager {
         Ok(None)
     }
 
-    pub fn interactive_deauth(
-        &mut self,
-        provider: Option<String>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(provider_name) = provider {
-            let provider_msg = provider_name.clone();
-            let (resolved_provider, is_custom) = self.resolve_deauth_target(&provider_msg)?;
-
-            if self.get_token(&resolved_provider)?.is_none() {
-                return Err(format!(
-                    "Provider '{provider_msg}' exists but has no authentication configured."
-                )
-                .into());
-            }
-
-            self.remove_provider_auth(&resolved_provider)?;
-
-            // Check if it's a custom provider and remove it completely
-            if is_custom {
-                self.remove_custom_provider(&resolved_provider)?;
-            }
-
-            println!("✅ Authentication removed for {provider_msg}");
-        } else {
-            // Interactive mode - show menu of configured providers
-            self.interactive_deauth_menu()?;
-        }
-        Ok(())
-    }
-
-    fn resolve_deauth_target(
-        &self,
-        provider_name: &str,
-    ) -> Result<(String, bool), Box<dyn std::error::Error>> {
-        if let Some(custom) = self.get_custom_provider(provider_name) {
-            return Ok((custom.id.clone(), true));
-        }
-
-        let normalized = provider_name.to_lowercase();
-        if let Some(custom) = self.get_custom_provider(&normalized) {
-            return Ok((custom.id.clone(), true));
-        }
-
-        if let Some(provider) = self.find_provider_by_name(provider_name) {
-            return Ok((provider.name.clone(), false));
-        }
-
-        Err(format!(
-            "Provider '{provider_name}' is not configured. Use 'chabeau providers' to see configured providers."
-        )
-        .into())
-    }
-
-    fn interactive_deauth_menu(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let configured_providers = self.collect_configured_providers(|name| {
-            self.get_token(name).map(|token| token.is_some())
-        })?;
-
-        let menu_items: Vec<DeauthMenuItem> = configured_providers
-            .iter()
-            .map(|(name, display_name, is_custom)| DeauthMenuItem {
-                id: name.clone(),
-                display_name: display_name.clone(),
-                is_custom: *is_custom,
-            })
-            .collect();
-
-        if let Some(selection) = map_ui_result(prompt_deauth_menu(&menu_items))? {
-            self.remove_provider_auth(&selection.provider_id)?;
-
-            if selection.is_custom {
-                self.remove_custom_provider(&selection.provider_id)?;
-            }
-
-            println!("✅ Authentication removed for {}", selection.display_name);
-        }
-
-        Ok(())
-    }
-
-    fn collect_configured_providers<F>(
-        &self,
-        mut has_token: F,
-    ) -> Result<Vec<ConfiguredProviderEntry>, Box<dyn std::error::Error>>
-    where
-        F: FnMut(&str) -> Result<bool, Box<dyn std::error::Error>>,
-    {
-        let mut configured_providers: Vec<ConfiguredProviderEntry> = Vec::new();
-
-        for provider in &self.providers {
-            if self.get_custom_provider(&provider.name).is_some() {
-                continue;
-            }
-
-            if has_token(&provider.name)? {
-                configured_providers.push((
-                    provider.name.clone(),
-                    provider.display_name.clone(),
-                    false,
-                ));
-            }
-        }
-
-        for custom_provider in self.config.list_custom_providers() {
-            if has_token(&custom_provider.id)? {
-                configured_providers.push((
-                    custom_provider.id.clone(),
-                    custom_provider.display_name.clone(),
-                    true,
-                ));
-            }
-        }
-
-        Ok(configured_providers)
-    }
-
-    fn collect_existing_provider_ids(&self) -> HashSet<String> {
-        let mut ids = HashSet::new();
-        for provider in &self.providers {
-            ids.insert(provider.name.clone());
-        }
-        for custom in self.config.list_custom_providers() {
-            ids.insert(custom.id.clone());
-        }
-        ids
-    }
-
     fn remove_provider_auth(&self, provider_name: &str) -> Result<(), Box<dyn std::error::Error>> {
         let entry = Entry::new("chabeau", provider_name)?;
         match entry.delete_credential() {
@@ -627,15 +349,6 @@ impl AuthManager {
             }
             Err(e) => Err(Box::new(e)),
         }
-    }
-
-    fn remove_custom_provider(
-        &mut self,
-        provider_id: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.config.remove_custom_provider(provider_id);
-        self.config.save()?;
-        Ok(())
     }
 
     pub fn get_all_providers_with_auth_status(&self) -> (Vec<ProviderAuthStatus>, Option<String>) {
@@ -778,54 +491,6 @@ mod tests {
     use crate::utils::test_utils::{with_test_config_env, TestEnvVarGuard};
 
     #[test]
-    fn collect_configured_providers_skips_duplicate_custom_entries() {
-        let mut config = Config::default();
-        config.add_custom_provider(CustomProvider::new(
-            "custom".to_string(),
-            "Custom Provider".to_string(),
-            "https://example.com".to_string(),
-            None,
-        ));
-
-        let providers = vec![
-            Provider::new(
-                "anthropic".to_string(),
-                "https://api.anthropic.com".to_string(),
-                "Anthropic".to_string(),
-                None,
-            ),
-            Provider::new(
-                "custom".to_string(),
-                "https://example.com".to_string(),
-                "Custom Provider".to_string(),
-                None,
-            ),
-        ];
-
-        let manager = AuthManager {
-            providers,
-            config,
-            use_keyring: false,
-        };
-
-        let configured = manager
-            .collect_configured_providers(|name| {
-                Ok::<bool, Box<dyn std::error::Error>>(matches!(name, "anthropic" | "custom"))
-            })
-            .expect("configured providers should be collected");
-
-        assert_eq!(configured.len(), 2);
-        assert_eq!(
-            configured[0],
-            ("anthropic".to_string(), "Anthropic".to_string(), false)
-        );
-        assert_eq!(
-            configured[1],
-            ("custom".to_string(), "Custom Provider".to_string(), true,)
-        );
-    }
-
-    #[test]
     fn env_fallback_sets_openai_provider_for_default_base() {
         with_test_config_env(|_| {
             // Ensure no default provider in config and no keyring; set explicit default base
@@ -834,12 +499,12 @@ mod tests {
             env_guard.set_var("OPENAI_BASE_URL", "https://api.openai.com/v1");
             let am = AuthManager::new_with_keyring(false).expect("auth manager loads");
             let cfg = Config::default();
-            let (_key, base, prov, display) = am
-                .resolve_authentication(None, &cfg)
+            let session = am
+                .resolve_provider_session(None, &cfg)
                 .expect("env fallback should work");
-            assert_eq!(base, "https://api.openai.com/v1");
-            assert_eq!(prov, "openai");
-            assert_eq!(display, "OpenAI");
+            assert_eq!(session.base_url, "https://api.openai.com/v1");
+            assert_eq!(session.provider_id, "openai");
+            assert_eq!(session.provider_display_name, "OpenAI");
             env_guard.remove_var("OPENAI_API_KEY");
             env_guard.remove_var("OPENAI_BASE_URL");
         });
@@ -853,60 +518,14 @@ mod tests {
             env_guard.set_var("OPENAI_BASE_URL", "https://example.com/v1");
             let am = AuthManager::new_with_keyring(false).expect("auth manager loads");
             let cfg = Config::default();
-            let (_key, base, prov, display) = am
-                .resolve_authentication(None, &cfg)
+            let session = am
+                .resolve_provider_session(None, &cfg)
                 .expect("env fallback should work");
-            assert_eq!(base, "https://example.com/v1");
-            assert_eq!(prov, "openai-compatible");
-            assert_eq!(display, "OpenAI-compatible");
+            assert_eq!(session.base_url, "https://example.com/v1");
+            assert_eq!(session.provider_id, "openai-compatible");
+            assert_eq!(session.provider_display_name, "OpenAI-compatible");
             env_guard.remove_var("OPENAI_API_KEY");
             env_guard.remove_var("OPENAI_BASE_URL");
         });
     }
-
-    #[test]
-    fn resolve_deauth_target_normalizes_builtin_provider() {
-        with_test_config_env(|_| {
-            let manager = AuthManager::new_with_keyring(false).expect("auth manager loads");
-            let (resolved, is_custom) = manager
-                .resolve_deauth_target("OpenAI")
-                .expect("provider should resolve");
-            assert_eq!(resolved, "openai");
-            assert!(!is_custom);
-        });
-    }
-
-    #[test]
-    fn resolve_deauth_target_normalizes_custom_provider() {
-        with_test_config_env(|_| {
-            Config::mutate(|config| {
-                config.add_custom_provider(CustomProvider::new(
-                    "mycustom".to_string(),
-                    "My Custom".to_string(),
-                    "https://example.com".to_string(),
-                    None,
-                ));
-                Ok(())
-            })
-            .expect("custom provider persisted");
-
-            let mut manager = AuthManager::new_with_keyring(false).expect("auth manager loads");
-            let (resolved, is_custom) = manager
-                .resolve_deauth_target("MYCUSTOM")
-                .expect("provider should resolve");
-            assert_eq!(resolved, "mycustom");
-            assert!(is_custom);
-
-            manager
-                .remove_custom_provider("MYCUSTOM")
-                .expect("custom provider removed");
-            assert!(manager.get_custom_provider("mycustom").is_none());
-            assert!(manager.get_custom_provider("MYCUSTOM").is_none());
-        });
-    }
-
-    // Note: We can't easily test the full read_masked_input function without mocking
-    // the terminal input, but we can test the helper functions that contain the logic.
-    // For integration testing of the full masked input functionality, manual testing
-    // or more complex test harnesses would be needed.
 }

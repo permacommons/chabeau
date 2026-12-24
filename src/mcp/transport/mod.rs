@@ -4,12 +4,7 @@
 //! HTTP so higher-level code can preserve common state invariants.
 
 use crate::core::config::data::McpServerConfig;
-use async_trait::async_trait;
-use rust_mcp_schema::schema_utils::{RequestFromClient, ServerMessage};
-use rust_mcp_schema::{
-    InitializeRequestParams, InitializeResult, ListPromptsResult, ListResourceTemplatesResult,
-    ListResourcesResult, ListToolsResult,
-};
+use rust_mcp_schema::schema_utils::ServerMessage;
 
 pub mod stdio;
 pub mod streamable_http;
@@ -32,25 +27,6 @@ pub enum ListFetch<T> {
     Ok(T, Option<String>),
     MethodNotFound(Option<String>),
     Err(String),
-}
-
-#[async_trait]
-/// Transport contract required by MCP metadata refresh and operation flows.
-pub trait McpTransport {
-    async fn initialize(
-        &mut self,
-        request: InitializeRequestParams,
-    ) -> Result<InitializeResult, String>;
-
-    async fn send_request(&mut self, request: RequestFromClient) -> Result<ServerMessage, String>;
-
-    async fn list_tools(&mut self) -> ListFetch<ListToolsResult>;
-
-    async fn list_resources(&mut self) -> ListFetch<ListResourcesResult>;
-
-    async fn list_resource_templates(&mut self) -> ListFetch<ListResourceTemplatesResult>;
-
-    async fn list_prompts(&mut self) -> ListFetch<ListPromptsResult>;
 }
 
 /// Converts a transport response into a list-fetch status while preserving

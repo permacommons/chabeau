@@ -1,12 +1,11 @@
 //! Model Context Protocol (MCP) integration surfaces.
 //!
-//! This module encapsulates client-side MCP connectivity, server registry
-//! coordination, event ingestion, and policy checks for tool access.
+//! This module encapsulates client-side MCP connectivity, event
+//! ingestion, and policy checks for tool access.
 //!
 //! Key submodules include:
 //! - [`client`]: MCP client orchestration and request execution.
 //! - [`transport`]: transport/session wiring for MCP traffic.
-//! - [`registry`]: available server/tool metadata management.
 //! - [`events`] and [`permissions`]: runtime event propagation and permission
 //!   decisions consumed by chat flows.
 //!
@@ -17,7 +16,6 @@
 pub mod client;
 pub mod events;
 pub mod permissions;
-pub mod registry;
 pub mod transport;
 
 /// Internal tool name used by chat flows to trigger MCP resource reads.

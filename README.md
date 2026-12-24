@@ -723,12 +723,11 @@ Chabeau uses a modular design with focused components:
     - `transport_stdio.rs` – Stdio transport client lifecycle, request dispatch, and server I/O readers
   - `events.rs` – MCP server request envelopes
   - `transport/` – MCP transport implementations and shared interfaces
-    - `mod.rs` – Shared transport traits, enums, and list-fetch helpers
-    - `stdio.rs` – Stdio transport request/list adapters
+    - `mod.rs` – Shared transport enums and list-fetch helpers
+    - `stdio.rs` – Stdio transport list adapters
     - `streamable_http.rs` – Streamable HTTP list adapters plus shared SSE buffering/parsing utilities
   - `mod.rs` – MCP module exports and tool name constants
   - `permissions.rs` – Per-tool permission decision store
-  - `registry.rs` – Enabled MCP server registry
 - `ui/` – Terminal interface rendering
   - `appearance.rs` – Theme and style definitions
   - `builtin_themes.rs` – Built-in theme spec definitions and deserialization

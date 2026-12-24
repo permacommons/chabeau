@@ -1,5 +1,4 @@
 use std::error::Error;
-use std::time::Instant;
 
 use ratatui::crossterm::event::{self, KeyCode};
 
@@ -197,6 +196,7 @@ pub async fn handle_edit_select_mode_event(
                                 &app.ui.messages,
                                 &user_display_name,
                             );
+                            app.ui.stash_draft();
                             match target {
                                 EditSelectTarget::User => {
                                     app.ui.set_input_text(content);
@@ -228,6 +228,7 @@ pub async fn handle_edit_select_mode_event(
 
                         if role_matches {
                             let content = app.ui.messages[idx].content.clone();
+                            app.ui.stash_draft();
                             app.ui.set_input_text(content);
                             app.ui.start_in_place_edit(idx);
                             app.ui.exit_edit_select_mode();
@@ -580,7 +581,7 @@ pub fn dispatch_external_editor_outcome(
         }));
     }
     if outcome.clear_input {
-        input_actions.push(InputAction::Compose(ComposeAction::ClearInput));
+        input_actions.push(InputAction::Compose(ComposeAction::FinishInput));
     }
 
     let ctx = AppActionContext {
@@ -635,7 +636,7 @@ pub async fn process_input_submission(
                 InputAction::Command(CommandAction::CompleteAssistantEdit {
                     content: input_text,
                 }),
-                InputAction::Compose(ComposeAction::ClearInput),
+                InputAction::Compose(ComposeAction::FinishInput),
             ],
             ctx,
         );
@@ -644,7 +645,7 @@ pub async fn process_input_submission(
 
     dispatcher.dispatch_input_many(
         [
-            InputAction::Compose(ComposeAction::ClearInput),
+            InputAction::Compose(ComposeAction::FinishInput),
             InputAction::Command(CommandAction::ProcessCommand { input: input_text }),
         ],
         ctx,
@@ -751,7 +752,7 @@ pub async fn handle_enter_key(
 
     if should_insert_newline {
         app.update(|app| {
-            app.ui.apply_textarea_edit_and_recompute(term_width, |ta| {
+            app.ui.apply_textarea_edit(|ta| {
                 ta.insert_str("\n");
             });
         })
@@ -759,6 +760,18 @@ pub async fn handle_enter_key(
         return Ok(Some(KeyLoopAction::Continue));
     }
 
+    submit_input(dispatcher, app, term_width, term_height).await;
+    Ok(Some(KeyLoopAction::Continue))
+}
+
+/// Submits the input according to the current mode: resumes a message deferred
+/// by MCP startup, completes an in-place edit, or sends the text.
+async fn submit_input(
+    dispatcher: &AppActionDispatcher,
+    app: &AppHandle,
+    term_width: u16,
+    term_height: u16,
+) {
     let should_send_without_tools = app
         .read(|app| {
             app.session.mcp_init.in_progress
@@ -775,7 +788,7 @@ pub async fn handle_enter_key(
                 term_height,
             },
         );
-        return Ok(Some(KeyLoopAction::Continue));
+        return;
     }
 
     let in_place_edit = app
@@ -793,19 +806,17 @@ pub async fn handle_enter_key(
                     index: idx,
                     new_text,
                 }),
-                InputAction::Compose(ComposeAction::ClearInput),
+                InputAction::Compose(ComposeAction::FinishInput),
             ],
             AppActionContext {
                 term_width,
                 term_height,
             },
         );
-        return Ok(Some(KeyLoopAction::Continue));
+        return;
     }
 
     process_input_submission(dispatcher, app, term_width, term_height).await;
-
-    Ok(Some(KeyLoopAction::Continue))
 }
 
 pub async fn handle_ctrl_j_shortcut(
@@ -814,7 +825,6 @@ pub async fn handle_ctrl_j_shortcut(
     term_width: u16,
     term_height: u16,
     _stream_service: &ChatStreamService,
-    last_input_layout_update: &mut Instant,
 ) -> Result<Option<KeyLoopAction>, Box<dyn Error>> {
     let send_now = app
         .read(|app| app.ui.compose_mode && app.ui.file_prompt().is_none())
@@ -822,35 +832,15 @@ pub async fn handle_ctrl_j_shortcut(
 
     if !send_now {
         app.update(|app| {
-            app.ui.apply_textarea_edit_and_recompute(term_width, |ta| {
+            app.ui.apply_textarea_edit(|ta| {
                 ta.insert_str("\n");
             });
         })
         .await;
-        *last_input_layout_update = Instant::now();
         return Ok(Some(KeyLoopAction::Continue));
     }
 
-    let should_send_without_tools = app
-        .read(|app| {
-            app.session.mcp_init.in_progress
-                && app.session.mcp_init.deferred_message.is_some()
-                && app.ui.get_input_text().trim().is_empty()
-        })
-        .await;
-
-    if should_send_without_tools {
-        dispatcher.dispatch_many(
-            [StreamingAction::McpSendPendingWithoutTools],
-            AppActionContext {
-                term_width,
-                term_height,
-            },
-        );
-        return Ok(Some(KeyLoopAction::Continue));
-    }
-
-    process_input_submission(dispatcher, app, term_width, term_height).await;
+    submit_input(dispatcher, app, term_width, term_height).await;
     Ok(Some(KeyLoopAction::Continue))
 }
 
@@ -925,7 +915,7 @@ mod tests {
             assert_eq!(envelopes.len(), 2);
             assert!(matches!(
                 envelopes[0].action,
-                AppAction::Input(InputAction::Compose(ComposeAction::ClearInput))
+                AppAction::Input(InputAction::Compose(ComposeAction::FinishInput))
             ));
             match &envelopes[1].action {
                 AppAction::Input(InputAction::Command(CommandAction::ProcessCommand { input })) => {
@@ -1176,7 +1166,7 @@ mod tests {
             }
             assert!(matches!(
                 envelopes[1].action,
-                AppAction::Input(InputAction::Compose(ComposeAction::ClearInput))
+                AppAction::Input(InputAction::Compose(ComposeAction::FinishInput))
             ));
 
             let commands = handle.update(|app| apply_actions(app, envelopes)).await;

@@ -158,21 +158,13 @@ fn handle_paste_event_dispatches_insert_action() {
             let (tx, rx) = mpsc::unbounded_channel();
             (AppActionDispatcher::new(tx), rx)
         };
-        let mut last_update = Instant::now();
 
-        handle_paste_event(
-            &dispatcher,
-            TERM_WIDTH,
-            TERM_HEIGHT,
-            "paste\tinput".into(),
-            &mut last_update,
-        )
-        .await;
+        handle_paste_event(&dispatcher, TERM_WIDTH, TERM_HEIGHT, "paste\tinput".into()).await;
 
         let envelopes: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert!(envelopes.iter().any(|env| matches!(
             env.action,
-            AppAction::Input(InputAction::Compose(ComposeAction::InsertIntoInput { .. }))
+            AppAction::Input(InputAction::Compose(ComposeAction::Paste { .. }))
         )));
 
         let mut app = setup_app();

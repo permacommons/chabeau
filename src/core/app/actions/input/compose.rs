@@ -1,3 +1,4 @@
+use super::super::{picker, PickerAction};
 use super::{App, AppActionContext, AppCommand, ComposeAction};
 
 pub(super) fn handle_compose_action(
@@ -21,20 +22,20 @@ pub(super) fn handle_compose_action(
         ComposeAction::CancelInPlaceEdit => {
             if app.has_in_place_edit() {
                 app.cancel_in_place_edit();
-                app.clear_input();
+                app.ui.finish_input();
             }
             None
         }
-        ComposeAction::ClearInput => {
-            app.clear_input();
-            if ctx.term_width > 0 {
-                app.recompute_input_layout_after_edit(ctx.term_width);
-            }
+        ComposeAction::FinishInput => {
+            app.ui.finish_input();
             None
         }
-        ComposeAction::InsertIntoInput { text } => {
-            if !text.is_empty() {
-                app.insert_into_input(&text, ctx.term_width);
+        ComposeAction::Paste { text } => {
+            if app.active_picker().is_some() {
+                return picker::handle_picker_action(app, PickerAction::PickerPaste { text }, ctx);
+            }
+            if app.ui.accepts_text() && app.inspect_state().is_none() {
+                app.insert_into_input(&text);
             }
             None
         }

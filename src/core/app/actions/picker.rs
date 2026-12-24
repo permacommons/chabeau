@@ -79,7 +79,16 @@ pub(super) fn handle_picker_action(
             None
         }
         PickerAction::PickerTypeChar { ch } => {
-            handle_picker_type_char(app, ch);
+            if !ch.is_control() {
+                extend_picker_filter(app, ch.encode_utf8(&mut [0; 4]));
+            }
+            None
+        }
+        PickerAction::PickerPaste { text } => {
+            // Filters are a single line.
+            if let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) {
+                extend_picker_filter(app, line);
+            }
             None
         }
         PickerAction::PickerInspectSelection => {
@@ -246,7 +255,7 @@ fn handle_picker_toggle_selection(app: &mut App) {
         clear_tools_discard_warning(app);
         app.toggle_selected_tool();
     } else {
-        handle_picker_type_char(app, ' ');
+        extend_picker_filter(app, " ");
     }
 }
 
@@ -336,61 +345,58 @@ fn handle_picker_backspace(app: &mut App) {
     }
 }
 
-fn handle_picker_type_char(app: &mut App, ch: char) {
+fn extend_picker_filter(app: &mut App, text: &str) {
     if app.inspect_state().is_some() {
         return;
     }
     clear_tools_discard_warning(app);
-    if ch.is_control() {
-        return;
-    }
 
     match app.current_picker_mode() {
         Some(PickerMode::Model) => {
             if let Some(state) = app.model_picker_state_mut() {
-                state.search_filter.push(ch);
+                state.search_filter.push_str(text);
                 app.filter_models();
             }
         }
         Some(PickerMode::Theme) => {
             if let Some(state) = app.theme_picker_state_mut() {
-                state.search_filter.push(ch);
+                state.search_filter.push_str(text);
                 app.filter_themes();
             }
         }
         Some(PickerMode::Provider) => {
             if let Some(state) = app.provider_picker_state_mut() {
-                state.search_filter.push(ch);
+                state.search_filter.push_str(text);
                 app.filter_providers();
             }
         }
         Some(PickerMode::Character) => {
             if let Some(state) = app.character_picker_state_mut() {
-                state.search_filter.push(ch);
+                state.search_filter.push_str(text);
                 app.filter_characters();
             }
         }
         Some(PickerMode::Persona) => {
             if let Some(state) = app.persona_picker_state_mut() {
-                state.search_filter.push(ch);
+                state.search_filter.push_str(text);
                 app.filter_personas();
             }
         }
         Some(PickerMode::Preset) => {
             if let Some(state) = app.preset_picker_state_mut() {
-                state.search_filter.push(ch);
+                state.search_filter.push_str(text);
                 app.filter_presets();
             }
         }
         Some(PickerMode::SavedSession) => {
             if let Some(state) = app.saved_session_picker_state_mut() {
-                state.search_filter.push(ch);
+                state.search_filter.push_str(text);
                 app.filter_saved_sessions();
             }
         }
         Some(PickerMode::Tools) => {
             if let Some(state) = app.tools_picker_state_mut() {
-                state.search_filter.push(ch);
+                state.search_filter.push_str(text);
                 app.filter_tools();
             }
         }

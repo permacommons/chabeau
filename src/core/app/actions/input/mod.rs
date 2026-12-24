@@ -19,8 +19,11 @@ pub enum ComposeAction {
     CancelFilePrompt,
     CancelMcpPromptInput,
     CancelInPlaceEdit,
-    ClearInput,
-    InsertIntoInput { text: String },
+    FinishInput,
+    /// Pasted text, for whichever part of the interface takes text right now.
+    Paste {
+        text: String,
+    },
 }
 
 pub enum CommandAction {

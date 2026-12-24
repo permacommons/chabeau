@@ -141,6 +141,11 @@ pub enum PickerAction {
     PickerTypeChar {
         ch: char,
     },
+    /// Pasted text, added to the filter as a whole. It never counts as a keypress,
+    /// so it can't confirm a deletion.
+    PickerPaste {
+        text: String,
+    },
     PickerInspectSelection,
     PickerInspectScroll {
         lines: i32,

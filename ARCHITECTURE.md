@@ -231,6 +231,12 @@ Key modules and responsibilities:
 - `src/core/app/ui_state.rs` — owns render-facing UI state (`UiState`), mode and
   focus transitions (`UiMode`, `UiFocus`), stream activity flags, and wrapped
   input cursor/layout coherence.
+- `src/core/app/input_edit.rs` — editing commands (`InputEdit`, `CursorMotion`) for
+  the text input. Each mode that accepts text maps keys through the shared table in
+  `src/ui/chat_loop/keybindings/input_keys.rs` after the mode-specific registry
+  declines them. `ratatui_textarea` stores the text, selection, and undo history;
+  `src/core/text_wrapping.rs` decides line breaks and grapheme positions for both
+  cursor movement and rendering.
 - `src/core/app/conversation.rs` — owns transcript/session mutation logic through
   `ConversationController` (message append/finalize, retry/refine lifecycle,
   status updates, stream token setup).
@@ -329,7 +335,9 @@ conversation remain typed status, reasoning, or usage events until the
 consumer decides how to expose them.
 
 ## UI rendering and performance safeguards
-The primary renderer is `src/ui/renderer.rs`.
+The primary renderer is `src/ui/renderer.rs`. It also updates the
+input scroll offset on every frame from the drawn input height, so edits, text
+replacement, and terminal resizes need no separate scroll bookkeeping.
 
 `src/ui/chat_loop/event_loop.rs` dynamically adjusts polling/sleep behavior based
 on activity (typing, animation, idle) to reduce idle CPU usage while preserving

@@ -19,6 +19,7 @@ use crate::mcp::permissions::ToolPermissionStore;
 
 pub mod actions;
 pub mod conversation;
+pub mod input_edit;
 pub mod inspect;
 pub mod picker;
 pub mod session;
@@ -38,6 +39,7 @@ pub use actions::{
     CommandAction, ComposeAction, FilePromptAction, InputAction, InspectAction, McpPromptAction,
     PickerAction, PromptAction, StatusAction, StreamingAction,
 };
+pub use input_edit::{CursorMotion, InputEdit};
 pub use inspect::{InspectController, InspectMode, InspectState, ToolInspectKind, ToolInspectView};
 #[cfg(test)]
 pub use picker::PickerData;

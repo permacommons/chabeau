@@ -750,7 +750,8 @@ Chabeau uses a modular design with focused components:
   - `detail_modal.rs` – Reusable responsive modal frame with wide list/detail split and narrow stacked fallback
   - `help.rs` – Help text rendering
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
-  - `image_graphics.rs` – Inline image placement state, protocol dispatch, and Kitty upload conversion
+  - `image_graphics.rs` – Inline image placement state and Kitty/Sixel output
+  - `image_prepare.rs` – Background preparation and caching of Kitty and Sixel image payloads
   - `sixel.rs` – Scaling, quantization, and Sixel encoding for inline terminal previews
   - `layout.rs` – Shared width-aware layout engine for Markdown, plain text, and inline image placeholders
   - `markdown/` – Modular markdown pipeline (parser, renderer, lists, code, metadata, table) plus wrapping helpers

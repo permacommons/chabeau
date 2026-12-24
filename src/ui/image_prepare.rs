@@ -13,8 +13,7 @@ use crate::core::image::{
 use crate::ui::image::cell_pixel_size;
 use crate::ui::osc_state::OscImage;
 use crate::ui::sixel::{
-    decode_resized_sixel_source, encode_image_to_sixel_region, encode_sixel_crop_from_source,
-    resize_bilinear,
+    decode_resized_sixel_source, encode_sixel_crop_from_source, resize_bilinear,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,7 +118,7 @@ impl PrepareService {
                             state.pending.remove(&PendingKey::Kitty(key));
                         }
                         ImageJob::Sixel(key, attachment) => {
-                            let result = prepare_sixel_sequence_cached(&state, &attachment, key);
+                            let result = prepare_sixel_sequence(&state, &attachment, key);
                             let Ok(mut state) = state.lock() else {
                                 break;
                             };
@@ -214,6 +213,19 @@ pub(crate) fn request_sixel(key: SixelPrepKey, attachment: Arc<ImageAttachment>)
     SERVICE.request(PendingKey::Sixel(key), ImageJob::Sixel(key, attachment));
 }
 
+/// Block until `ready` holds for work already handed to the background workers.
+#[cfg(test)]
+pub(crate) fn wait_until(ready: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "image preparation timed out"
+        );
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 fn normalized_base64_payload(data: &str) -> String {
     if data.bytes().any(|byte| byte.is_ascii_whitespace()) {
         data.chars()
@@ -224,7 +236,7 @@ fn normalized_base64_payload(data: &str) -> String {
     }
 }
 
-pub(crate) fn prepare_kitty_upload(image: &OscImage) -> Option<(Arc<str>, (u32, u32))> {
+fn prepare_kitty_upload(image: &OscImage) -> Option<(Arc<str>, (u32, u32))> {
     let info = inspect_image(&image.attachment).ok()?;
     let (cell_width, cell_height) = cell_pixel_size();
     let target_width = u32::from(image.full_cols.max(1))
@@ -257,23 +269,7 @@ pub(crate) fn prepare_kitty_upload(image: &OscImage) -> Option<(Arc<str>, (u32, 
     ))
 }
 
-pub(crate) fn prepare_sixel_sequence(
-    attachment: &ImageAttachment,
-    key: SixelPrepKey,
-) -> Result<String, String> {
-    let bytes = decode_image_bytes(attachment).map_err(|error| error.to_string())?;
-    encode_image_to_sixel_region(
-        &bytes,
-        key.full_cols,
-        key.full_rows,
-        key.crop_left,
-        key.crop_top,
-        key.cols,
-        key.rows,
-    )
-}
-
-fn prepare_sixel_sequence_cached(
+fn prepare_sixel_sequence(
     shared: &Arc<Mutex<CacheState>>,
     attachment: &ImageAttachment,
     key: SixelPrepKey,
@@ -321,7 +317,6 @@ fn prepare_sixel_sequence_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn background_kitty_preparation_completes_and_caches() {
@@ -339,19 +334,8 @@ mod tests {
             crop_top: 0,
         };
         let key = kitty_key(&image);
-        if cached_kitty(key).is_some() {
-            return;
-        }
         request_kitty(key, &image);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(result) = cached_kitty(key) {
-                assert!(result.is_ok());
-                break;
-            }
-            assert!(Instant::now() < deadline, "image preparation timed out");
-            thread::sleep(Duration::from_millis(5));
-        }
+        wait_until(|| cached_kitty(key).is_some());
         assert!(cached_kitty(key).is_some_and(|result| result.is_ok()));
     }
 }

@@ -445,8 +445,8 @@ file is missing; tool results and tool-payload history redact image markers on
 load rather than rehydrating base64 image data. Older flat text-only `<id>.json`
 sessions remain readable. `ImageAttachment` lazily caches `inspect_image` results
 so layout, backend upload, and session restoration do not repeatedly decode and
-hash the same image bytes. The interactive TUI prepares terminal image payloads
-on background worker threads (`ui::image_prepare`) and redraws as each cached
+hash the same image bytes. Terminal image payloads are always prepared on
+background worker threads (`ui::image_prepare`), and the TUI redraws as each cached
 payload becomes ready, so transcript rendering never blocks on JPEG/PNG work;
 when image placement geometry or cropping changes, cached variants are reused.
 Preparation uses reduced-scale JPEG decoding, fastest-compression PNG encoding

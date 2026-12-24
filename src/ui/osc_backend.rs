@@ -48,19 +48,10 @@ where
     W: Write,
 {
     pub fn new(writer: W) -> Self {
-        Self::with_mode(writer, detect_image_protocol(), true)
+        Self::with_image_protocol(writer, detect_image_protocol())
     }
 
     pub fn with_image_protocol(writer: W, image_protocol: Option<ImageProtocol>) -> Self {
-        Self::with_mode(writer, image_protocol, false)
-    }
-
-    fn with_mode(writer: W, image_protocol: Option<ImageProtocol>, async_images: bool) -> Self {
-        let graphics = if async_images {
-            ImageGraphics::new_async(image_protocol)
-        } else {
-            ImageGraphics::new(image_protocol)
-        };
         Self {
             inner: CrosstermBackend::new(writer),
             cached_cells: HashMap::new(),
@@ -69,7 +60,7 @@ where
                 ends: HashMap::new(),
                 spans: HashSet::new(),
             },
-            graphics,
+            graphics: ImageGraphics::new(image_protocol),
         }
     }
 
@@ -482,6 +473,24 @@ mod tests {
         }
     }
 
+    /// Draw `images` as the event loop does: the first frame requests payloads
+    /// from the background workers and a later frame picks them up.
+    fn draw_images(backend: &mut OscBackend<RecordingWriter>, images: Vec<OscImage>) {
+        set_render_state(OscRenderState {
+            spans: Vec::new(),
+            images: images.clone(),
+        });
+        draw_frame(backend);
+        crate::ui::image_prepare::wait_until(|| backend.graphics.payloads_ready(&images));
+        draw_frame(backend);
+    }
+
+    fn draw_frame(backend: &mut OscBackend<RecordingWriter>) {
+        backend
+            .draw(std::iter::empty::<(u16, u16, &Cell)>())
+            .unwrap();
+    }
+
     fn apc_sequences(output: &str) -> Vec<(String, String)> {
         let mut sequences = Vec::new();
         let mut rest = output;
@@ -690,13 +699,7 @@ mod tests {
             crop_top: 0,
         };
 
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![image],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_images(&mut backend, vec![image]);
         let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
         let apcs = apc_sequences(&output);
         assert_eq!(apcs.len(), 4, "expected upload chunks plus placement");
@@ -723,19 +726,44 @@ mod tests {
     }
 
     #[test]
+    fn unprepared_images_are_skipped_until_workers_finish() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        for (protocol, hash, marker) in [
+            (ImageProtocol::Kitty, 0xF1A5_0001, "\x1b_Ga=p,"),
+            (ImageProtocol::Sixel, 0xF1A5_0002, "\x1bP0;1;0q"),
+        ] {
+            let storage = Rc::new(RefCell::new(Vec::new()));
+            let writer = RecordingWriter(storage.clone());
+            let mut backend = OscBackend::with_image_protocol(writer, Some(protocol));
+            // The crop extends past the image, so the placement is clamped.
+            let mut image = sixel_image_at(hash, 1, 0, 0);
+            image.crop_top = 5;
+
+            set_render_state(OscRenderState {
+                spans: Vec::new(),
+                images: vec![image.clone()],
+            });
+            draw_frame(&mut backend);
+            assert!(!String::from_utf8_lossy(&storage.borrow()).contains(marker));
+
+            draw_images(&mut backend, vec![image]);
+            assert!(String::from_utf8_lossy(&storage.borrow()).contains(marker));
+        }
+
+        set_render_state(OscRenderState::default());
+    }
+
+    #[test]
     fn kitty_reuses_uploads_and_updates_stale_placements() {
         let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
 
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![image_at(11, 1, 0, 0), image_at(11, 2, 4, 0)],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_images(
+            &mut backend,
+            vec![image_at(11, 1, 0, 0), image_at(11, 2, 4, 0)],
+        );
         let first = apc_sequences(&String::from_utf8_lossy(&storage.borrow()));
         assert_eq!(
             first
@@ -757,19 +785,11 @@ mod tests {
             .any(|(control, _)| control == "a=p,i=1,p=2,c=8,r=2,C=1,q=2"));
 
         storage.borrow_mut().clear();
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_frame(&mut backend);
         assert!(apc_sequences(&String::from_utf8_lossy(&storage.borrow())).is_empty());
 
         storage.borrow_mut().clear();
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![image_at(11, 2, 9, 3)],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_images(&mut backend, vec![image_at(11, 2, 9, 3)]);
         let moved = apc_sequences(&String::from_utf8_lossy(&storage.borrow()));
         assert_eq!(
             moved,
@@ -780,13 +800,7 @@ mod tests {
         );
 
         storage.borrow_mut().clear();
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![image_at(22, 2, 9, 3)],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_images(&mut backend, vec![image_at(22, 2, 9, 3)]);
         let replaced = apc_sequences(&String::from_utf8_lossy(&storage.borrow()));
         assert!(replaced
             .iter()
@@ -808,13 +822,7 @@ mod tests {
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
 
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![image_at(1, 1, 0, 0)],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_images(&mut backend, vec![image_at(1, 1, 0, 0)]);
         storage.borrow_mut().clear();
 
         backend.clear_region(ClearType::All).expect("clear region");
@@ -822,9 +830,7 @@ mod tests {
         assert_eq!(region, vec![("a=d,d=a,q=2".to_string(), String::new())]);
 
         storage.borrow_mut().clear();
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_frame(&mut backend);
         let redrawn = apc_sequences(&String::from_utf8_lossy(&storage.borrow()));
         assert_eq!(redrawn.len(), 1);
         assert_eq!(redrawn[0].0, "a=p,i=1,p=1,c=8,r=2,C=1,q=2");
@@ -854,13 +860,7 @@ mod tests {
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, None);
 
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![image_at(1, 1, 0, 0)],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_images(&mut backend, vec![image_at(1, 1, 0, 0)]);
         backend.cleanup_graphics().expect("cleanup");
         assert!(apc_sequences(&String::from_utf8_lossy(&storage.borrow())).is_empty());
 
@@ -874,33 +874,19 @@ mod tests {
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Sixel));
 
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![sixel_image_at(31, 1, 2, 4)],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_images(&mut backend, vec![sixel_image_at(31, 1, 2, 4)]);
         let first = String::from_utf8_lossy(&storage.borrow()).into_owned();
         assert!(first.contains("\x1b[5;3H"), "{first:?}");
         assert!(first.contains("\x1bP0;1;0q"), "{first:?}");
         assert!(first.contains("\x1b\\"), "{first:?}");
 
         storage.borrow_mut().clear();
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_frame(&mut backend);
         let unchanged = String::from_utf8_lossy(&storage.borrow()).into_owned();
         assert!(!unchanged.contains("\x1bP"), "{unchanged:?}");
 
         storage.borrow_mut().clear();
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![sixel_image_at(31, 1, 6, 1)],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_images(&mut backend, vec![sixel_image_at(31, 1, 6, 1)]);
         let moved = String::from_utf8_lossy(&storage.borrow()).into_owned();
         assert!(moved.contains("\x1b[5;3H"), "{moved:?}");
         assert!(moved.contains("    "), "{moved:?}");
@@ -908,13 +894,7 @@ mod tests {
         assert!(moved.contains("\x1bP0;1;0q"), "{moved:?}");
 
         storage.borrow_mut().clear();
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: Vec::new(),
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_images(&mut backend, Vec::new());
         let removed = String::from_utf8_lossy(&storage.borrow()).into_owned();
         assert!(removed.contains("\x1b[2;7H"), "{removed:?}");
         assert!(!removed.contains("\x1bP"), "{removed:?}");
@@ -934,9 +914,9 @@ mod tests {
         let hash = crate::core::image::inspect_image(&attachment)
             .expect("image info")
             .content_hash;
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![OscImage {
+        draw_images(
+            &mut backend,
+            vec![OscImage {
                 placement_id: 1,
                 content_hash: hash,
                 attachment,
@@ -949,10 +929,7 @@ mod tests {
                 crop_left: 0,
                 crop_top: 0,
             }],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        );
         let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
         let apcs = apc_sequences(&output);
         let encoded: String = apcs
@@ -978,9 +955,10 @@ mod tests {
             (51, crate::utils::test_utils::test_jpeg_attachment()),
             (52, crate::utils::test_utils::test_webp_attachment()),
         ] {
-            set_render_state(OscRenderState {
-                spans: Vec::new(),
-                images: vec![OscImage {
+            storage.borrow_mut().clear();
+            draw_images(
+                &mut backend,
+                vec![OscImage {
                     placement_id: 1,
                     content_hash: hash,
                     attachment: Arc::new(attachment),
@@ -993,11 +971,7 @@ mod tests {
                     crop_left: 0,
                     crop_top: 0,
                 }],
-            });
-            storage.borrow_mut().clear();
-            backend
-                .draw(std::iter::empty::<(u16, u16, &Cell)>())
-                .unwrap();
+            );
             let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
             assert!(output.contains("\x1bP0;1;0q"), "{output:?}");
         }
@@ -1011,9 +985,9 @@ mod tests {
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![
+        draw_images(
+            &mut backend,
+            vec![
                 OscImage {
                     placement_id: 1,
                     content_hash: 101,
@@ -1041,10 +1015,7 @@ mod tests {
                     crop_top: 0,
                 },
             ],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        );
         let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
         let apcs = apc_sequences(&output);
         assert_eq!(
@@ -1077,9 +1048,9 @@ mod tests {
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![OscImage {
+        draw_images(
+            &mut backend,
+            vec![OscImage {
                 placement_id: 1,
                 content_hash: 33,
                 attachment: valid_png_attachment(64, 64),
@@ -1092,10 +1063,7 @@ mod tests {
                 crop_left: 0,
                 crop_top: 0,
             }],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        );
         let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
         let uploaded: String = apc_sequences(&output)
             .into_iter()
@@ -1111,9 +1079,9 @@ mod tests {
         assert_eq!((width, height), (32, 32));
 
         storage.borrow_mut().clear();
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![OscImage {
+        draw_images(
+            &mut backend,
+            vec![OscImage {
                 placement_id: 2,
                 content_hash: 33,
                 attachment: valid_png_attachment(64, 64),
@@ -1126,10 +1094,7 @@ mod tests {
                 crop_left: 0,
                 crop_top: 1,
             }],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        );
         let cropped = String::from_utf8_lossy(&storage.borrow()).into_owned();
         assert!(apc_sequences(&cropped)
             .iter()
@@ -1144,9 +1109,9 @@ mod tests {
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![OscImage {
+        draw_images(
+            &mut backend,
+            vec![OscImage {
                 placement_id: 7,
                 content_hash: 77,
                 attachment: valid_png_attachment(8, 8),
@@ -1159,10 +1124,7 @@ mod tests {
                 crop_left: 0,
                 crop_top: 1,
             }],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        );
         let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
         let apcs = apc_sequences(&output);
         assert!(apcs
@@ -1170,9 +1132,9 @@ mod tests {
             .any(|(control, _)| { control == "a=p,i=1,p=7,x=0,y=4,w=8,h=4,c=4,r=1,C=1,q=2" }));
 
         storage.borrow_mut().clear();
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![OscImage {
+        draw_images(
+            &mut backend,
+            vec![OscImage {
                 placement_id: 7,
                 content_hash: 77,
                 attachment: valid_png_attachment(8, 8),
@@ -1185,10 +1147,7 @@ mod tests {
                 crop_left: 0,
                 crop_top: 0,
             }],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        );
         let moved = String::from_utf8_lossy(&storage.borrow()).into_owned();
         let apcs = apc_sequences(&moved);
         assert!(apcs
@@ -1204,13 +1163,7 @@ mod tests {
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Sixel));
-        set_render_state(OscRenderState {
-            spans: Vec::new(),
-            images: vec![sixel_image_at(41, 1, 0, 0)],
-        });
-        backend
-            .draw(std::iter::empty::<(u16, u16, &Cell)>())
-            .unwrap();
+        draw_images(&mut backend, vec![sixel_image_at(41, 1, 0, 0)]);
 
         storage.borrow_mut().clear();
         let cell = cell_with_symbol("X");

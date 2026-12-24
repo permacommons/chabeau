@@ -592,6 +592,7 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - Alt+Enter (or Ctrl+J) to start a new line; Enter sends. Arrow keys always act on the focused area.
 - Compose mode (F4) flips the newline/send defaults; focus behavior stays the same.
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
+- Unsent text is kept while you edit an earlier message or answer a filename or MCP prompt. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
 - PgUp/PgDn scroll the focused area — the transcript or the multi-line input — by a page at a time.
 - Ctrl+N repeats your most recent `/refine` prompt on the latest assistant reply.
 - Ctrl+X selects assistant messages; when the selected message has images, press `s` to save them.

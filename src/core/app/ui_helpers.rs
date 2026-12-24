@@ -25,10 +25,6 @@ impl App {
         self.ui.cancel_in_place_edit();
     }
 
-    pub fn clear_input(&mut self) {
-        self.ui.clear_input();
-    }
-
     pub fn insert_into_input(&mut self, text: &str) {
         self.ui.focus_input();
         self.ui.apply_textarea_edit(|ta| {

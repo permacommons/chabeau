@@ -196,6 +196,7 @@ pub async fn handle_edit_select_mode_event(
                                 &app.ui.messages,
                                 &user_display_name,
                             );
+                            app.ui.stash_draft();
                             match target {
                                 EditSelectTarget::User => {
                                     app.ui.set_input_text(content);
@@ -227,6 +228,7 @@ pub async fn handle_edit_select_mode_event(
 
                         if role_matches {
                             let content = app.ui.messages[idx].content.clone();
+                            app.ui.stash_draft();
                             app.ui.set_input_text(content);
                             app.ui.start_in_place_edit(idx);
                             app.ui.exit_edit_select_mode();
@@ -579,7 +581,7 @@ pub fn dispatch_external_editor_outcome(
         }));
     }
     if outcome.clear_input {
-        input_actions.push(InputAction::Compose(ComposeAction::ClearInput));
+        input_actions.push(InputAction::Compose(ComposeAction::FinishInput));
     }
 
     let ctx = AppActionContext {
@@ -634,7 +636,7 @@ pub async fn process_input_submission(
                 InputAction::Command(CommandAction::CompleteAssistantEdit {
                     content: input_text,
                 }),
-                InputAction::Compose(ComposeAction::ClearInput),
+                InputAction::Compose(ComposeAction::FinishInput),
             ],
             ctx,
         );
@@ -643,7 +645,7 @@ pub async fn process_input_submission(
 
     dispatcher.dispatch_input_many(
         [
-            InputAction::Compose(ComposeAction::ClearInput),
+            InputAction::Compose(ComposeAction::FinishInput),
             InputAction::Command(CommandAction::ProcessCommand { input: input_text }),
         ],
         ctx,
@@ -804,7 +806,7 @@ async fn submit_input(
                     index: idx,
                     new_text,
                 }),
-                InputAction::Compose(ComposeAction::ClearInput),
+                InputAction::Compose(ComposeAction::FinishInput),
             ],
             AppActionContext {
                 term_width,
@@ -913,7 +915,7 @@ mod tests {
             assert_eq!(envelopes.len(), 2);
             assert!(matches!(
                 envelopes[0].action,
-                AppAction::Input(InputAction::Compose(ComposeAction::ClearInput))
+                AppAction::Input(InputAction::Compose(ComposeAction::FinishInput))
             ));
             match &envelopes[1].action {
                 AppAction::Input(InputAction::Command(CommandAction::ProcessCommand { input })) => {
@@ -1164,7 +1166,7 @@ mod tests {
             }
             assert!(matches!(
                 envelopes[1].action,
-                AppAction::Input(InputAction::Compose(ComposeAction::ClearInput))
+                AppAction::Input(InputAction::Compose(ComposeAction::FinishInput))
             ));
 
             let commands = handle.update(|app| apply_actions(app, envelopes)).await;

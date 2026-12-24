@@ -5,7 +5,7 @@
 use super::*;
 use crate::core::app::actions::{AppActionEnvelope, AppCommand};
 use crate::core::app::picker::PickerMode;
-use crate::core::app::ui_state::EditSelectTarget;
+use crate::core::app::ui_state::{EditSelectTarget, McpPromptArgument, McpPromptInput};
 use crate::core::app::App;
 use crate::core::message::{Message, TranscriptRole};
 use crate::core::session_store::{save_session, SessionSaveData};
@@ -747,4 +747,134 @@ async fn filename_prompt_is_visible_after_a_scrolled_draft() {
     .await;
 
     assert!(flow.render().await.contains("block.sh"));
+}
+
+/// Starts a conversation with one exchange and types an unsent draft.
+async fn flow_with_draft(draft: &str) -> KeyFlow {
+    let mut flow = KeyFlow::with_default_app();
+    flow.update(|app| {
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::User, "question"));
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::Assistant, "answer"));
+    })
+    .await;
+    flow.type_text(draft).await;
+    flow
+}
+
+#[tokio::test]
+async fn draft_returns_after_in_place_edit() {
+    for finish in [KeyCode::Esc, KeyCode::Enter] {
+        let mut flow = flow_with_draft("my draft").await;
+        flow.press(KeyCode::Left).await;
+
+        flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
+            .await;
+        flow.press(KeyCode::Char('e')).await;
+        assert_eq!(flow.input().await, "question");
+        flow.press(finish).await;
+
+        assert_eq!(flow.input().await, "my draft", "after {finish:?}");
+        // The cursor and undo history come back with the text.
+        flow.type_text("!").await;
+        assert_eq!(flow.input().await, "my draf!t");
+        for _ in 0..2 {
+            flow.press_with(KeyCode::Char('u'), KeyModifiers::CONTROL)
+                .await;
+        }
+        assert_eq!(flow.input().await, "my draf");
+    }
+}
+
+#[tokio::test]
+async fn draft_returns_after_rewound_message_is_sent() {
+    for (select, loaded) in [('p', "question"), ('x', "answer")] {
+        let mut flow = flow_with_draft("my draft").await;
+
+        flow.press_with(KeyCode::Char(select), KeyModifiers::CONTROL)
+            .await;
+        flow.press(KeyCode::Enter).await;
+        assert_eq!(flow.input().await, loaded);
+        flow.type_text("!").await;
+        flow.press(KeyCode::Enter).await;
+
+        assert_eq!(flow.input().await, "my draft", "after Ctrl+{select}");
+        let edited = format!("{loaded}!");
+        assert!(
+            flow.read(|app| app.ui.messages.iter().any(|m| m.content == edited))
+                .await
+        );
+        assert!(!flow.read(|app| app.ui.is_editing_assistant_message()).await);
+    }
+}
+
+#[tokio::test]
+async fn draft_returns_after_filename_prompt() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("block.sh");
+    let filename = path.to_str().expect("utf-8 path").to_string();
+
+    for finish in [KeyCode::Esc, KeyCode::Enter] {
+        let mut flow = flow_with_draft("my draft").await;
+        flow.update(|app| {
+            app.ui
+                .start_file_prompt_save_block(filename.clone(), "ls".into())
+        })
+        .await;
+        flow.press(finish).await;
+
+        assert_eq!(flow.input().await, "my draft", "after {finish:?}");
+        assert_eq!(path.exists(), finish == KeyCode::Enter);
+    }
+}
+
+#[tokio::test]
+async fn nested_prompts_restore_drafts_in_order() {
+    let mut flow = flow_with_draft("my draft").await;
+
+    flow.press_with(KeyCode::Char('x'), KeyModifiers::CONTROL)
+        .await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("!").await;
+    flow.update(|app| app.ui.start_file_prompt_dump("dump.txt".into()))
+        .await;
+    flow.press(KeyCode::Esc).await;
+
+    assert_eq!(flow.input().await, "answer!");
+    assert!(flow.read(|app| app.ui.is_editing_assistant_message()).await);
+
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(flow.input().await, "my draft");
+}
+
+#[tokio::test]
+async fn draft_returns_after_mcp_prompt_arguments() {
+    let argument = |name: &str| McpPromptArgument {
+        name: name.into(),
+        title: None,
+        description: None,
+        required: true,
+    };
+    let mut flow = flow_with_draft("my draft").await;
+    let prompt = McpPromptInput {
+        server_id: "server".into(),
+        server_name: "Server".into(),
+        prompt_name: "prompt".into(),
+        pending_args: vec![argument("first"), argument("second")],
+        collected: Default::default(),
+        next_index: 0,
+    };
+    flow.update(|app| app.ui.start_mcp_prompt_input(prompt))
+        .await;
+
+    for value in ["one", "two"] {
+        assert_eq!(flow.input().await, "");
+        flow.type_text(value).await;
+        flow.press(KeyCode::Enter).await;
+    }
+
+    assert_eq!(flow.input().await, "my draft");
 }

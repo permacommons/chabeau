@@ -188,6 +188,13 @@ struct InputLayoutCache {
     layout: Arc<WrappedCursorLayout>,
 }
 
+/// Unsent input set aside while a prompt or message edit uses the input area.
+#[derive(Debug, Clone)]
+struct StashedDraft {
+    textarea: TextArea<'static>,
+    editing_assistant_message: bool,
+}
+
 /// Root UI state consumed by renderers and mutated by action reducers.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -221,6 +228,7 @@ pub struct UiState {
     pub focus: UiFocus,
     pub input_cursor_preferred_column: Option<usize>,
     editing_assistant_message: bool,
+    stashed_drafts: Vec<StashedDraft>,
     input_layout_cache: Option<InputLayoutCache>,
     input_revision: u64,
 }
@@ -655,6 +663,7 @@ impl UiState {
             focus: UiFocus::Transcript,
             input_cursor_preferred_column: None,
             editing_assistant_message: false,
+            stashed_drafts: Vec::new(),
             input_layout_cache: None,
             input_revision: 0,
         }
@@ -780,6 +789,32 @@ impl UiState {
 
     pub fn clear_input(&mut self) {
         self.set_input_text(String::new());
+    }
+
+    /// Sets aside unsent input before the input area is reused. Drafts nest, so a
+    /// prompt opened during a message edit returns to that edit first.
+    pub fn stash_draft(&mut self) {
+        if self.input.is_empty() {
+            return;
+        }
+        self.stashed_drafts.push(StashedDraft {
+            textarea: self.textarea.clone(),
+            editing_assistant_message: self.editing_assistant_message,
+        });
+    }
+
+    /// Ends the current use of the input: brings back the most recently stashed
+    /// draft with its cursor and undo history, or clears the input.
+    pub fn finish_input(&mut self) {
+        let Some(draft) = self.stashed_drafts.pop() else {
+            self.clear_input();
+            return;
+        };
+        self.textarea = draft.textarea;
+        self.editing_assistant_message = draft.editing_assistant_message;
+        self.input_cursor_preferred_column = None;
+        self.configure_textarea();
+        self.sync_input_from_textarea();
     }
 
     pub fn set_input_text_for_assistant_edit(&mut self, text: String) {
@@ -1127,6 +1162,7 @@ impl UiState {
             content: None,
             images: Vec::new(),
         }));
+        self.stash_draft();
         self.set_input_text(filename);
     }
 
@@ -1137,6 +1173,7 @@ impl UiState {
             content: Some(content),
             images: Vec::new(),
         }));
+        self.stash_draft();
         self.set_input_text(filename);
     }
 
@@ -1147,6 +1184,7 @@ impl UiState {
             content: None,
             images,
         }));
+        self.stash_draft();
         self.set_input_text(filename);
     }
 
@@ -1154,7 +1192,7 @@ impl UiState {
         if let UiMode::FilePrompt(_) = self.mode {
             self.set_mode(UiMode::Typing);
         }
-        self.clear_input();
+        self.finish_input();
     }
 
     pub fn start_tool_prompt(&mut self, request: ToolPromptRequest) {
@@ -1173,6 +1211,9 @@ impl UiState {
 
     pub fn start_mcp_prompt_input(&mut self, prompt: McpPromptInput) {
         self.focus_input();
+        if self.mcp_prompt_input().is_none() {
+            self.stash_draft();
+        }
         self.set_mode(UiMode::McpPromptInput(prompt));
         self.clear_input();
     }
@@ -1188,7 +1229,7 @@ impl UiState {
         if let UiMode::McpPromptInput(_) = self.mode {
             self.set_mode(UiMode::Typing);
         }
-        self.clear_input();
+        self.finish_input();
     }
 
     /// Scroll to the very top of the output area and disable auto-scroll.

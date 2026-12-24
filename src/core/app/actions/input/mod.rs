@@ -19,7 +19,7 @@ pub enum ComposeAction {
     CancelFilePrompt,
     CancelMcpPromptInput,
     CancelInPlaceEdit,
-    ClearInput,
+    FinishInput,
     InsertIntoInput { text: String },
 }
 

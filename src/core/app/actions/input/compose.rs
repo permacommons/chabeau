@@ -17,12 +17,12 @@ pub(super) fn handle_compose_action(app: &mut App, action: ComposeAction) -> Opt
         ComposeAction::CancelInPlaceEdit => {
             if app.has_in_place_edit() {
                 app.cancel_in_place_edit();
-                app.clear_input();
+                app.ui.finish_input();
             }
             None
         }
-        ComposeAction::ClearInput => {
-            app.clear_input();
+        ComposeAction::FinishInput => {
+            app.ui.finish_input();
             None
         }
         ComposeAction::InsertIntoInput { text } => {

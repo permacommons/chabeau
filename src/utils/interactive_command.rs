@@ -1,5 +1,6 @@
 //! Interactive command execution through a pseudo-terminal terminal handoff.
 
+#[cfg(unix)]
 use std::io::{self, Write};
 
 #[cfg(unix)]

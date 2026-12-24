@@ -1379,7 +1379,8 @@ mod tests {
                 provider.base_url = "https://other.example/v1".into();
                 app.session.set_active_provider(provider);
             } else {
-                app.provider_controller().apply_model_by_id("other-model");
+                app.provider_controller()
+                    .apply_model_selection("other-model", crate::api::ModelKind::Chat);
             }
             assert!(spawn_stream_after_tools(&mut app, default_ctx()).is_none());
             assert!(app.session.tool_pipeline.anthropic_replay.is_none());

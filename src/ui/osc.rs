@@ -5,8 +5,7 @@ use std::borrow::Cow;
 #[cfg(test)]
 mod tests {
     use super::{
-        contains_disallowed_control, encode_hyperlink, encode_line_with_links,
-        encode_line_with_links_with_underline, encode_lines_with_links,
+        contains_disallowed_control, encode_hyperlink, encode_line_with_links_with_underline,
         encode_lines_with_links_with_underline, OSC_PREFIX, OSC_SUFFIX,
     };
     use crate::ui::span::SpanKind;
@@ -58,7 +57,7 @@ mod tests {
             SpanKind::link("https://go.dev"),
         ]];
 
-        let encoded = encode_lines_with_links(&lines, &metadata);
+        let encoded = encode_lines_with_links_with_underline(&lines, &metadata);
         assert_eq!(encoded.len(), 1);
         let line = &encoded[0];
         assert!(line.contains("Intro"));
@@ -71,7 +70,7 @@ mod tests {
     #[test]
     fn encode_line_with_links_returns_plain_text_without_metadata() {
         let line = Line::from(vec![Span::raw("Rust")]);
-        let encoded = encode_line_with_links(&line, None);
+        let encoded = encode_line_with_links_with_underline(&line, None);
         assert_eq!(encoded, "Rust");
     }
 
@@ -100,12 +99,6 @@ const ST: &str = "\x1b\\";
 const OSC_SUFFIX: &str = "\x1b]8;;\x1b\\";
 const UNDERLINE_ON: &str = "\x1b[4m";
 const UNDERLINE_OFF: &str = "\x1b[24m";
-
-#[derive(Clone, Copy)]
-enum LinkRenderMode {
-    Plain,
-    UnderlineFallback,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OscHyperlink<'a> {
@@ -151,76 +144,42 @@ fn encode_hyperlink<'a>(text: &'a str, href: &str) -> Option<OscHyperlink<'a>> {
     })
 }
 
-fn encode_line_with_links_in_mode(
-    line: &Line<'_>,
-    kinds: Option<&[SpanKind]>,
-    mode: LinkRenderMode,
-) -> String {
+fn encode_line_with_links_with_underline(line: &Line<'_>, kinds: Option<&[SpanKind]>) -> String {
     let mut encoded = String::new();
-    let underline = matches!(mode, LinkRenderMode::UnderlineFallback);
 
     for (idx, span) in line.spans.iter().enumerate() {
         let text = span.content.as_ref();
         let meta = kinds.and_then(|meta| meta.get(idx));
-        let maybe_link = meta
-            .and_then(|kind| kind.link_meta())
-            .and_then(|link_meta| encode_hyperlink(text, link_meta.href()));
-
-        if let Some(link) = maybe_link {
-            if underline {
-                encoded.push_str(UNDERLINE_ON);
-            }
-            link.push_to(&mut encoded);
-            if underline {
-                encoded.push_str(UNDERLINE_OFF);
-            }
-        } else if underline && meta.is_some_and(SpanKind::is_link) {
-            encoded.push_str(UNDERLINE_ON);
+        if !meta.is_some_and(SpanKind::is_link) {
             encoded.push_str(text);
-            encoded.push_str(UNDERLINE_OFF);
-        } else {
-            encoded.push_str(text);
+            continue;
         }
+
+        encoded.push_str(UNDERLINE_ON);
+        match meta
+            .and_then(|kind| kind.link_meta())
+            .and_then(|link_meta| encode_hyperlink(text, link_meta.href()))
+        {
+            Some(link) => link.push_to(&mut encoded),
+            None => encoded.push_str(text),
+        }
+        encoded.push_str(UNDERLINE_OFF);
     }
 
     encoded
-}
-
-pub fn encode_line_with_links(line: &Line<'_>, kinds: Option<&[SpanKind]>) -> String {
-    encode_line_with_links_in_mode(line, kinds, LinkRenderMode::Plain)
-}
-
-pub fn encode_line_with_links_with_underline(
-    line: &Line<'_>,
-    kinds: Option<&[SpanKind]>,
-) -> String {
-    encode_line_with_links_in_mode(line, kinds, LinkRenderMode::UnderlineFallback)
-}
-
-fn encode_lines_with_links_in_mode(
-    lines: &[Line<'_>],
-    metadata: &[Vec<SpanKind>],
-    mode: LinkRenderMode,
-) -> Vec<String> {
-    lines
-        .iter()
-        .enumerate()
-        .map(|(idx, line)| {
-            let kinds = metadata.get(idx).map(|vec| vec.as_slice());
-            encode_line_with_links_in_mode(line, kinds, mode)
-        })
-        .collect()
-}
-
-pub fn encode_lines_with_links(lines: &[Line<'_>], metadata: &[Vec<SpanKind>]) -> Vec<String> {
-    encode_lines_with_links_in_mode(lines, metadata, LinkRenderMode::Plain)
 }
 
 pub fn encode_lines_with_links_with_underline(
     lines: &[Line<'_>],
     metadata: &[Vec<SpanKind>],
 ) -> Vec<String> {
-    encode_lines_with_links_in_mode(lines, metadata, LinkRenderMode::UnderlineFallback)
+    lines
+        .iter()
+        .enumerate()
+        .map(|(idx, line)| {
+            encode_line_with_links_with_underline(line, metadata.get(idx).map(Vec::as_slice))
+        })
+        .collect()
 }
 
 fn contains_disallowed_control(input: &str) -> bool {

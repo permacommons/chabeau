@@ -1,4 +1,5 @@
 use super::*;
+use crate::character::test_helpers::helpers::empty_character_data;
 use crate::core::config::data::{Config, Persona};
 use crate::core::message::{self, Message, TranscriptRole};
 use crate::core::persona::PersonaManager;
@@ -9,10 +10,10 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
-fn headless_stream_uses_the_session_provider_protocol() {
+fn stream_params_use_the_session_provider_protocol() {
     let mut app = create_test_app();
     app.session = SessionContext::for_test("anthropic", "claude");
-    let params = app.conversation().stream_parameters(Vec::new(), None);
+    let params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
     assert_eq!(
         (params.adapter, params.auth_mode.as_str()),
         (
@@ -240,13 +241,9 @@ fn test_add_user_message_with_character_active() {
             scenario: "Testing scenario".to_string(),
             first_mes: "Hello!".to_string(),
             mes_example: "Example dialogue".to_string(),
-            creator_notes: None,
             system_prompt: Some("You are TestBot.".to_string()),
             post_history_instructions: Some("Always be polite.".to_string()),
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -321,13 +318,8 @@ fn test_persona_bio_char_placeholder_with_active_character() {
             scenario: "Guiding apprentices".to_string(),
             first_mes: "Welcome.".to_string(),
             mes_example: "Example.".to_string(),
-            creator_notes: None,
             system_prompt: Some("Stay supportive.".to_string()),
-            post_history_instructions: None,
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -479,14 +471,7 @@ fn test_add_user_message_with_character_no_post_history() {
             personality: "Helpful".to_string(),
             scenario: "Testing".to_string(),
             first_mes: "Hi".to_string(),
-            mes_example: "".to_string(),
-            creator_notes: None,
-            system_prompt: None,
-            post_history_instructions: None,
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -549,14 +534,9 @@ fn test_prepare_retry_with_character_active() {
             personality: "Helpful".to_string(),
             scenario: "Testing".to_string(),
             first_mes: "Hello!".to_string(),
-            mes_example: "".to_string(),
-            creator_notes: None,
             system_prompt: Some("You are TestBot.".to_string()),
             post_history_instructions: Some("Be concise.".to_string()),
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -659,14 +639,8 @@ fn test_retry_character_greeting_reinserts_locally() {
             personality: "Helpful".to_string(),
             scenario: "Testing".to_string(),
             first_mes: "Hello! I'm TestBot.".to_string(),
-            mes_example: "".to_string(),
-            creator_notes: None,
             system_prompt: Some("You are TestBot.".to_string()),
-            post_history_instructions: None,
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -741,14 +715,7 @@ fn test_retry_character_greeting_updates_after_persona_change() {
             personality: "Helpful".to_string(),
             scenario: "Testing".to_string(),
             first_mes: "Hi {{user}}! I'm {{char}}.".to_string(),
-            mes_example: "".to_string(),
-            creator_notes: None,
-            system_prompt: None,
-            post_history_instructions: None,
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -805,14 +772,8 @@ fn test_character_messages_with_transcript_system_messages() {
             personality: "Helpful".to_string(),
             scenario: "Testing".to_string(),
             first_mes: "Hello!".to_string(),
-            mes_example: "".to_string(),
-            creator_notes: None,
             system_prompt: Some("You are TestBot.".to_string()),
-            post_history_instructions: None,
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -890,14 +851,7 @@ fn test_show_character_greeting_if_needed() {
             personality: "Helpful".to_string(),
             scenario: "Testing".to_string(),
             first_mes: "Hello! I'm TestBot.".to_string(),
-            mes_example: "".to_string(),
-            creator_notes: None,
-            system_prompt: None,
-            post_history_instructions: None,
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -955,14 +909,7 @@ fn test_show_character_greeting_empty_greeting() {
             personality: "Helpful".to_string(),
             scenario: "Testing".to_string(),
             first_mes: "   ".to_string(), // Empty/whitespace greeting
-            mes_example: "".to_string(),
-            creator_notes: None,
-            system_prompt: None,
-            post_history_instructions: None,
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -1039,14 +986,7 @@ fn test_character_greeting_with_persona_substitutions() {
             personality: "Helpful".to_string(),
             scenario: "Testing".to_string(),
             first_mes: "Hello {{user}}! I'm {{char}}, ready to help!".to_string(),
-            mes_example: "".to_string(),
-            creator_notes: None,
-            system_prompt: None,
-            post_history_instructions: None,
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -1090,14 +1030,8 @@ fn test_persona_system_prompt_integration_with_character() {
             personality: "Helpful".to_string(),
             scenario: "Testing".to_string(),
             first_mes: "Hello!".to_string(),
-            mes_example: "".to_string(),
-            creator_notes: None,
             system_prompt: Some("You are TestBot.".to_string()),
-            post_history_instructions: None,
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 
@@ -1162,14 +1096,8 @@ fn test_character_greeting_included_in_api_messages() {
             personality: "Helpful".to_string(),
             scenario: "Testing".to_string(),
             first_mes: "Greetings!".to_string(),
-            mes_example: "".to_string(),
-            creator_notes: None,
             system_prompt: Some("You are TestBot.".to_string()),
-            post_history_instructions: None,
-            alternate_greetings: None,
-            tags: None,
-            creator: None,
-            character_version: None,
+            ..empty_character_data()
         },
     };
 

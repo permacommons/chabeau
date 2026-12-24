@@ -15,7 +15,7 @@ use std::env;
 #[cfg(test)]
 use std::ffi::{OsStr, OsString};
 #[cfg(test)]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(test)]
 use std::sync::{LazyLock, Mutex, MutexGuard};
 #[cfg(test)]
@@ -124,10 +124,6 @@ impl TestConfigEnv {
 
     pub fn config_root(&self) -> &Path {
         self.temp_dir.path()
-    }
-
-    pub fn config_path(&self) -> PathBuf {
-        self.temp_dir.path().join("chabeau").join("config.toml")
     }
 }
 
@@ -239,6 +235,17 @@ impl Default for TestEnvVarGuard {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Moves a file's modification time forward so mtime-based caches see a change.
+#[cfg(test)]
+pub fn bump_modified_time(path: &Path) {
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(later))
+        .expect("failed to set modification time");
 }
 
 #[cfg(test)]

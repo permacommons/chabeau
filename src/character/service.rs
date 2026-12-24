@@ -322,10 +322,8 @@ impl Default for CharacterService {
 mod tests {
     use super::*;
     use crate::character::test_helpers::helpers::{create_temp_cards_dir, create_test_character};
-    use crate::utils::test_utils::TestEnvVarGuard;
+    use crate::utils::test_utils::{bump_modified_time, TestEnvVarGuard};
     use std::fs;
-    use std::thread;
-    use std::time::Duration;
 
     #[test]
     fn resolves_updates_after_file_change() {
@@ -350,11 +348,11 @@ mod tests {
         assert_eq!(second.data.first_mes, "Hello there!");
 
         // Modify the card on disk and ensure cache miss reloads updated data
-        thread::sleep(Duration::from_millis(1100));
         let mut updated = first.clone();
         updated.data.first_mes = "Updated greeting".to_string();
         let card_path = cards_dir.join("alice.json");
         fs::write(&card_path, serde_json::to_string(&updated).unwrap()).unwrap();
+        bump_modified_time(&card_path);
 
         service.list_metadata().expect("metadata reload");
 

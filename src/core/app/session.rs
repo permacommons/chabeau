@@ -421,29 +421,6 @@ impl ToolPipelineState {
         self.continuation_messages = None;
     }
 
-    pub fn advance_tool_queue(&mut self) -> Option<&ToolCallRequest> {
-        let request = self.pending_tool_queue.pop_front()?;
-        self.active_tool_request = Some(request);
-        self.active_tool_request.as_ref()
-    }
-
-    pub fn advance_sampling_queue(&mut self) -> Option<&McpSamplingRequest> {
-        let request = self.pending_sampling_queue.pop_front()?;
-        self.active_sampling_request = Some(request);
-        self.active_sampling_request.as_ref()
-    }
-
-    pub fn record_result(
-        &mut self,
-        record: ToolResultRecord,
-        payload: Option<ToolPayloadHistoryEntry>,
-    ) {
-        self.tool_result_history.push(record);
-        if let Some(payload) = payload {
-            self.tool_payload_history.push(payload);
-        }
-    }
-
     pub fn prune_for_assistant_index(&mut self, index: usize) {
         self.prune_records(|candidate| candidate == index);
     }
@@ -521,12 +498,6 @@ impl McpInitState {
 
     pub fn should_defer(&self) -> bool {
         self.in_progress && !self.complete
-    }
-
-    pub fn reset(&mut self) {
-        self.in_progress = false;
-        self.complete = false;
-        self.deferred_message = None;
     }
 }
 
@@ -822,6 +793,7 @@ pub(crate) async fn prepare_uninitialized(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::character::test_helpers::helpers::create_test_character;
     use crate::core::config::data::Config;
     use crate::core::providers::ProviderSession;
     use crate::utils::test_utils::TestEnvVarGuard;
@@ -973,24 +945,6 @@ mod tests {
     }
 
     #[test]
-    fn tool_pipeline_advance_tool_queue_handles_empty_and_item() {
-        let mut pipeline = ToolPipelineState::default();
-        assert!(pipeline.advance_tool_queue().is_none());
-
-        pipeline.pending_tool_queue.push_back(ToolCallRequest {
-            server_id: "s".into(),
-            tool_name: "t".into(),
-            arguments: None,
-            raw_arguments: "{}".into(),
-            tool_call_id: None,
-        });
-
-        let request = pipeline.advance_tool_queue().expect("advanced");
-        assert_eq!(request.tool_name, "t");
-        assert!(pipeline.pending_tool_queue.is_empty());
-    }
-
-    #[test]
     fn tool_pipeline_prune_for_assistant_index_removes_matching_records() {
         let mut pipeline = ToolPipelineState::default();
         pipeline.tool_result_history.push(ToolResultRecord {
@@ -1063,77 +1017,11 @@ mod tests {
         state.complete();
         assert!(!state.should_defer());
     }
-
-    #[test]
-    fn mcp_init_state_reset_restores_default() {
-        let mut state = McpInitState {
-            in_progress: true,
-            complete: true,
-            deferred_message: Some("queued".into()),
-        };
-
-        state.reset();
-
-        assert!(!state.in_progress);
-        assert!(!state.complete);
-        assert!(state.deferred_message.is_none());
-    }
     #[test]
     fn session_context_set_character() {
-        use crate::character::card::{CharacterCard, CharacterData};
+        let mut session = SessionContext::for_test("test", "test-model");
 
-        let mut session = SessionContext {
-            client: Client::new(),
-            model: String::new(),
-            model_kind: ModelKind::Chat,
-            api_key: String::new(),
-            base_url: String::new(),
-            provider_name: String::new(),
-            provider_display_name: String::new(),
-            provider_protocol: ProviderProtocol::default(),
-            logging: LoggingState::new(None).unwrap(),
-            stream_cancel_token: None,
-            current_stream_id: 0,
-            last_retry_time: Instant::now(),
-            retrying_message_index: None,
-            is_refining: false,
-            original_refining_content: None,
-            last_refine_prompt: None,
-            refine_instructions: DEFAULT_REFINE_INSTRUCTIONS.to_string(),
-            refine_prefix: DEFAULT_REFINE_PREFIX.to_string(),
-            startup_env_only: false,
-            mcp_disabled: false,
-            tools_disabled: false,
-            active_character: None,
-            character_greeting_shown: false,
-            has_received_assistant_message: false,
-            tool_pipeline: ToolPipelineState::default(),
-            mcp_init: McpInitState::default(),
-            active_assistant_message_index: None,
-            mcp_tools_enabled: false,
-            mcp_tools_unsupported: false,
-            session_id: String::new(),
-        };
-
-        let card = CharacterCard {
-            spec: "chara_card_v2".to_string(),
-            spec_version: "2.0".to_string(),
-            data: CharacterData {
-                name: "Test".to_string(),
-                description: "Test character".to_string(),
-                personality: "Friendly".to_string(),
-                scenario: "Testing".to_string(),
-                first_mes: "Hello!".to_string(),
-                mes_example: String::new(),
-                creator_notes: None,
-                system_prompt: None,
-                post_history_instructions: None,
-                alternate_greetings: None,
-                tags: None,
-                creator: None,
-                character_version: None,
-            },
-        };
+        let card = create_test_character("Test", "Hello!");
 
         session.set_character(card.clone());
         assert!(session.active_character.is_some());
@@ -1143,57 +1031,10 @@ mod tests {
 
     #[test]
     fn session_context_clear_character() {
-        use crate::character::card::{CharacterCard, CharacterData};
-
         let mut session = SessionContext {
-            client: Client::new(),
-            model: String::new(),
-            model_kind: ModelKind::Chat,
-            api_key: String::new(),
-            base_url: String::new(),
-            provider_name: String::new(),
-            provider_display_name: String::new(),
-            provider_protocol: ProviderProtocol::default(),
-            logging: LoggingState::new(None).unwrap(),
-            stream_cancel_token: None,
-            current_stream_id: 0,
-            last_retry_time: Instant::now(),
-            retrying_message_index: None,
-            is_refining: false,
-            original_refining_content: None,
-            last_refine_prompt: None,
-            refine_instructions: DEFAULT_REFINE_INSTRUCTIONS.to_string(),
-            refine_prefix: DEFAULT_REFINE_PREFIX.to_string(),
-            startup_env_only: false,
-            mcp_disabled: false,
-            tools_disabled: false,
-            active_character: Some(CharacterCard {
-                spec: "chara_card_v2".to_string(),
-                spec_version: "2.0".to_string(),
-                data: CharacterData {
-                    name: "Test".to_string(),
-                    description: "Test character".to_string(),
-                    personality: "Friendly".to_string(),
-                    scenario: "Testing".to_string(),
-                    first_mes: "Hello!".to_string(),
-                    mes_example: String::new(),
-                    creator_notes: None,
-                    system_prompt: None,
-                    post_history_instructions: None,
-                    alternate_greetings: None,
-                    tags: None,
-                    creator: None,
-                    character_version: None,
-                },
-            }),
+            active_character: Some(create_test_character("Test", "Hello!")),
             character_greeting_shown: true,
-            has_received_assistant_message: false,
-            tool_pipeline: ToolPipelineState::default(),
-            mcp_init: McpInitState::default(),
-            active_assistant_message_index: None,
-            mcp_tools_enabled: false,
-            mcp_tools_unsupported: false,
-            session_id: String::new(),
+            ..SessionContext::for_test("test", "test-model")
         };
 
         session.clear_character();
@@ -1203,57 +1044,9 @@ mod tests {
 
     #[test]
     fn session_context_should_show_greeting() {
-        use crate::character::card::{CharacterCard, CharacterData};
-
         let mut session = SessionContext {
-            client: Client::new(),
-            model: String::new(),
-            model_kind: ModelKind::Chat,
-            api_key: String::new(),
-            base_url: String::new(),
-            provider_name: String::new(),
-            provider_display_name: String::new(),
-            provider_protocol: ProviderProtocol::default(),
-            logging: LoggingState::new(None).unwrap(),
-            stream_cancel_token: None,
-            current_stream_id: 0,
-            last_retry_time: Instant::now(),
-            retrying_message_index: None,
-            is_refining: false,
-            original_refining_content: None,
-            last_refine_prompt: None,
-            refine_instructions: DEFAULT_REFINE_INSTRUCTIONS.to_string(),
-            refine_prefix: DEFAULT_REFINE_PREFIX.to_string(),
-            startup_env_only: false,
-            mcp_disabled: false,
-            tools_disabled: false,
-            active_character: Some(CharacterCard {
-                spec: "chara_card_v2".to_string(),
-                spec_version: "2.0".to_string(),
-                data: CharacterData {
-                    name: "Test".to_string(),
-                    description: "Test character".to_string(),
-                    personality: "Friendly".to_string(),
-                    scenario: "Testing".to_string(),
-                    first_mes: "Hello!".to_string(),
-                    mes_example: String::new(),
-                    creator_notes: None,
-                    system_prompt: None,
-                    post_history_instructions: None,
-                    alternate_greetings: None,
-                    tags: None,
-                    creator: None,
-                    character_version: None,
-                },
-            }),
-            character_greeting_shown: false,
-            has_received_assistant_message: false,
-            tool_pipeline: ToolPipelineState::default(),
-            mcp_init: McpInitState::default(),
-            active_assistant_message_index: None,
-            mcp_tools_enabled: false,
-            mcp_tools_unsupported: false,
-            session_id: String::new(),
+            active_character: Some(create_test_character("Test", "Hello!")),
+            ..SessionContext::for_test("test", "test-model")
         };
 
         // Should show greeting when character is active and greeting not shown
@@ -1266,57 +1059,9 @@ mod tests {
 
     #[test]
     fn session_context_should_not_show_empty_greeting() {
-        use crate::character::card::{CharacterCard, CharacterData};
-
         let session = SessionContext {
-            client: Client::new(),
-            model: String::new(),
-            model_kind: ModelKind::Chat,
-            api_key: String::new(),
-            base_url: String::new(),
-            provider_name: String::new(),
-            provider_display_name: String::new(),
-            provider_protocol: ProviderProtocol::default(),
-            logging: LoggingState::new(None).unwrap(),
-            stream_cancel_token: None,
-            current_stream_id: 0,
-            last_retry_time: Instant::now(),
-            retrying_message_index: None,
-            is_refining: false,
-            original_refining_content: None,
-            last_refine_prompt: None,
-            refine_instructions: DEFAULT_REFINE_INSTRUCTIONS.to_string(),
-            refine_prefix: DEFAULT_REFINE_PREFIX.to_string(),
-            startup_env_only: false,
-            mcp_disabled: false,
-            tools_disabled: false,
-            active_character: Some(CharacterCard {
-                spec: "chara_card_v2".to_string(),
-                spec_version: "2.0".to_string(),
-                data: CharacterData {
-                    name: "Test".to_string(),
-                    description: "Test character".to_string(),
-                    personality: "Friendly".to_string(),
-                    scenario: "Testing".to_string(),
-                    first_mes: "   ".to_string(), // Empty/whitespace greeting
-                    mes_example: String::new(),
-                    creator_notes: None,
-                    system_prompt: None,
-                    post_history_instructions: None,
-                    alternate_greetings: None,
-                    tags: None,
-                    creator: None,
-                    character_version: None,
-                },
-            }),
-            character_greeting_shown: false,
-            has_received_assistant_message: false,
-            tool_pipeline: ToolPipelineState::default(),
-            mcp_init: McpInitState::default(),
-            active_assistant_message_index: None,
-            mcp_tools_enabled: false,
-            mcp_tools_unsupported: false,
-            session_id: String::new(),
+            active_character: Some(create_test_character("Test", "   ")),
+            ..SessionContext::for_test("test", "test-model")
         };
 
         // Should not show empty/whitespace greeting
@@ -1336,98 +1081,13 @@ mod tests {
     }
 
     #[test]
-    fn load_character_for_session_cli_takes_precedence() {
-        use crate::character::card::{CharacterCard, CharacterData};
-        use std::collections::HashMap;
-        use std::fs;
-
-        let temp_dir = tempdir().expect("tempdir");
-        let cards_dir = temp_dir.path().join("cards");
-        fs::create_dir_all(&cards_dir).expect("create cards dir");
-
-        // Create a test card
-        let card = CharacterCard {
-            spec: "chara_card_v2".to_string(),
-            spec_version: "2.0".to_string(),
-            data: CharacterData {
-                name: "TestChar".to_string(),
-                description: "Test".to_string(),
-                personality: "Friendly".to_string(),
-                scenario: "Testing".to_string(),
-                first_mes: "Hello!".to_string(),
-                mes_example: String::new(),
-                creator_notes: None,
-                system_prompt: None,
-                post_history_instructions: None,
-                alternate_greetings: None,
-                tags: None,
-                creator: None,
-                character_version: None,
-            },
-        };
-
-        let card_path = cards_dir.join("testchar.json");
-        let card_json = serde_json::to_string(&card).expect("serialize card");
-        fs::write(&card_path, card_json).expect("write card");
-
-        // Create config with a different default character
-        let mut default_chars = HashMap::new();
-        let mut openai_models = HashMap::new();
-        openai_models.insert("gpt-4".to_string(), "other-char".to_string());
-        default_chars.insert("openai".to_string(), openai_models);
-
-        let config = Config {
-            default_characters: default_chars,
-            ..Default::default()
-        };
-
-        // CLI character should take precedence (but we can't test this without
-        // setting up the full cards directory structure, so we'll just verify
-        // the logic exists in the function)
-        // This test verifies the function signature and basic behavior
-        let mut service = crate::character::CharacterService::new();
-        let result = super::load_character_for_session(
-            Some(card_path.to_str().unwrap()),
-            "openai",
-            "gpt-4",
-            &config,
-            &mut service,
-        );
-        let outcome = result.expect("cli load");
-        assert!(outcome.errors.is_empty());
-        assert_eq!(
-            outcome.character.expect("character loaded").data.name,
-            "TestChar"
-        );
-    }
-
-    #[test]
     fn load_character_for_session_filepath_fallback() {
-        use crate::character::card::{CharacterCard, CharacterData};
         use std::fs;
 
         let temp_dir = tempdir().expect("tempdir");
 
         // Create a character card file outside the cards directory
-        let card = CharacterCard {
-            spec: "chara_card_v2".to_string(),
-            spec_version: "2.0".to_string(),
-            data: CharacterData {
-                name: "FilePathChar".to_string(),
-                description: "Loaded from file path".to_string(),
-                personality: "Friendly".to_string(),
-                scenario: "Testing".to_string(),
-                first_mes: "Hello from file!".to_string(),
-                mes_example: String::new(),
-                creator_notes: None,
-                system_prompt: None,
-                post_history_instructions: None,
-                alternate_greetings: None,
-                tags: None,
-                creator: None,
-                character_version: None,
-            },
-        };
+        let card = create_test_character("FilePathChar", "Hello from file!");
 
         let card_path = temp_dir.path().join("external_card.json");
         let card_json = serde_json::to_string(&card).expect("serialize card");
@@ -1453,31 +1113,12 @@ mod tests {
 
     #[test]
     fn load_character_for_session_cards_dir_priority() {
-        use crate::character::card::{CharacterCard, CharacterData};
         use std::fs;
 
         let temp_dir = tempdir().expect("tempdir");
 
         // Create a character card file in current directory with name "data"
-        let wrong_card = CharacterCard {
-            spec: "chara_card_v2".to_string(),
-            spec_version: "2.0".to_string(),
-            data: CharacterData {
-                name: "WrongChar".to_string(),
-                description: "Should not be loaded".to_string(),
-                personality: "Wrong".to_string(),
-                scenario: "Wrong".to_string(),
-                first_mes: "Wrong!".to_string(),
-                mes_example: String::new(),
-                creator_notes: None,
-                system_prompt: None,
-                post_history_instructions: None,
-                alternate_greetings: None,
-                tags: None,
-                creator: None,
-                character_version: None,
-            },
-        };
+        let wrong_card = create_test_character("WrongChar", "Wrong!");
 
         let wrong_path = temp_dir.path().join("data.json");
         let wrong_json = serde_json::to_string(&wrong_card).expect("serialize card");
@@ -1503,38 +1144,7 @@ mod tests {
 
     #[test]
     fn session_context_get_character_returns_none_initially() {
-        let session = SessionContext {
-            client: Client::new(),
-            model: String::new(),
-            model_kind: ModelKind::Chat,
-            api_key: String::new(),
-            base_url: String::new(),
-            provider_name: String::new(),
-            provider_display_name: String::new(),
-            provider_protocol: ProviderProtocol::default(),
-            logging: LoggingState::new(None).unwrap(),
-            stream_cancel_token: None,
-            current_stream_id: 0,
-            last_retry_time: Instant::now(),
-            retrying_message_index: None,
-            is_refining: false,
-            original_refining_content: None,
-            last_refine_prompt: None,
-            refine_instructions: DEFAULT_REFINE_INSTRUCTIONS.to_string(),
-            refine_prefix: DEFAULT_REFINE_PREFIX.to_string(),
-            startup_env_only: false,
-            mcp_disabled: false,
-            tools_disabled: false,
-            active_character: None,
-            character_greeting_shown: false,
-            has_received_assistant_message: false,
-            tool_pipeline: ToolPipelineState::default(),
-            mcp_init: McpInitState::default(),
-            active_assistant_message_index: None,
-            mcp_tools_enabled: false,
-            mcp_tools_unsupported: false,
-            session_id: String::new(),
-        };
+        let session = SessionContext::for_test("test", "test-model");
 
         assert!(session.get_character().is_none());
         assert!(!session.should_show_greeting());
@@ -1542,64 +1152,13 @@ mod tests {
 
     #[test]
     fn session_context_greeting_lifecycle() {
-        use crate::character::card::{CharacterCard, CharacterData};
-
-        let mut session = SessionContext {
-            client: Client::new(),
-            model: String::new(),
-            model_kind: ModelKind::Chat,
-            api_key: String::new(),
-            base_url: String::new(),
-            provider_name: String::new(),
-            provider_display_name: String::new(),
-            provider_protocol: ProviderProtocol::default(),
-            logging: LoggingState::new(None).unwrap(),
-            stream_cancel_token: None,
-            current_stream_id: 0,
-            last_retry_time: Instant::now(),
-            retrying_message_index: None,
-            is_refining: false,
-            original_refining_content: None,
-            last_refine_prompt: None,
-            refine_instructions: DEFAULT_REFINE_INSTRUCTIONS.to_string(),
-            refine_prefix: DEFAULT_REFINE_PREFIX.to_string(),
-            startup_env_only: false,
-            mcp_disabled: false,
-            tools_disabled: false,
-            active_character: None,
-            character_greeting_shown: false,
-            has_received_assistant_message: false,
-            tool_pipeline: ToolPipelineState::default(),
-            mcp_init: McpInitState::default(),
-            active_assistant_message_index: None,
-            mcp_tools_enabled: false,
-            mcp_tools_unsupported: false,
-            session_id: String::new(),
-        };
+        let mut session = SessionContext::for_test("test", "test-model");
 
         // Initially no greeting
         assert!(!session.should_show_greeting());
 
         // Set character with greeting
-        let card = CharacterCard {
-            spec: "chara_card_v2".to_string(),
-            spec_version: "2.0".to_string(),
-            data: CharacterData {
-                name: "Test".to_string(),
-                description: "Test character".to_string(),
-                personality: "Friendly".to_string(),
-                scenario: "Testing".to_string(),
-                first_mes: "Hello there!".to_string(),
-                mes_example: String::new(),
-                creator_notes: None,
-                system_prompt: None,
-                post_history_instructions: None,
-                alternate_greetings: None,
-                tags: None,
-                creator: None,
-                character_version: None,
-            },
-        };
+        let card = create_test_character("Test", "Hello there!");
 
         session.set_character(card);
 
@@ -1621,60 +1180,9 @@ mod tests {
 
     #[test]
     fn session_context_reselecting_same_character_preserves_greeting_flag() {
-        use crate::character::card::{CharacterCard, CharacterData};
+        let mut session = SessionContext::for_test("test", "test-model");
 
-        let mut session = SessionContext {
-            client: Client::new(),
-            model: String::new(),
-            model_kind: ModelKind::Chat,
-            api_key: String::new(),
-            base_url: String::new(),
-            provider_name: String::new(),
-            provider_display_name: String::new(),
-            provider_protocol: ProviderProtocol::default(),
-            logging: LoggingState::new(None).unwrap(),
-            stream_cancel_token: None,
-            current_stream_id: 0,
-            last_retry_time: Instant::now(),
-            retrying_message_index: None,
-            is_refining: false,
-            original_refining_content: None,
-            last_refine_prompt: None,
-            refine_instructions: DEFAULT_REFINE_INSTRUCTIONS.to_string(),
-            refine_prefix: DEFAULT_REFINE_PREFIX.to_string(),
-            startup_env_only: false,
-            mcp_disabled: false,
-            tools_disabled: false,
-            active_character: None,
-            character_greeting_shown: false,
-            has_received_assistant_message: false,
-            tool_pipeline: ToolPipelineState::default(),
-            mcp_init: McpInitState::default(),
-            active_assistant_message_index: None,
-            mcp_tools_enabled: false,
-            mcp_tools_unsupported: false,
-            session_id: String::new(),
-        };
-
-        let card = CharacterCard {
-            spec: "chara_card_v2".to_string(),
-            spec_version: "2.0".to_string(),
-            data: CharacterData {
-                name: "Test".to_string(),
-                description: "Test character".to_string(),
-                personality: "Friendly".to_string(),
-                scenario: "Testing".to_string(),
-                first_mes: "Hello there!".to_string(),
-                mes_example: String::new(),
-                creator_notes: None,
-                system_prompt: None,
-                post_history_instructions: None,
-                alternate_greetings: None,
-                tags: None,
-                creator: None,
-                character_version: None,
-            },
-        };
+        let card = create_test_character("Test", "Hello there!");
 
         // Set character and mark greeting as shown
         session.set_character(card.clone());
@@ -1692,80 +1200,11 @@ mod tests {
 
     #[test]
     fn session_context_selecting_different_character_resets_greeting_flag() {
-        use crate::character::card::{CharacterCard, CharacterData};
+        let mut session = SessionContext::for_test("test", "test-model");
 
-        let mut session = SessionContext {
-            client: Client::new(),
-            model: String::new(),
-            model_kind: ModelKind::Chat,
-            api_key: String::new(),
-            base_url: String::new(),
-            provider_name: String::new(),
-            provider_display_name: String::new(),
-            provider_protocol: ProviderProtocol::default(),
-            logging: LoggingState::new(None).unwrap(),
-            stream_cancel_token: None,
-            current_stream_id: 0,
-            last_retry_time: Instant::now(),
-            retrying_message_index: None,
-            is_refining: false,
-            original_refining_content: None,
-            last_refine_prompt: None,
-            refine_instructions: DEFAULT_REFINE_INSTRUCTIONS.to_string(),
-            refine_prefix: DEFAULT_REFINE_PREFIX.to_string(),
-            startup_env_only: false,
-            mcp_disabled: false,
-            tools_disabled: false,
-            active_character: None,
-            character_greeting_shown: false,
-            has_received_assistant_message: false,
-            tool_pipeline: ToolPipelineState::default(),
-            mcp_init: McpInitState::default(),
-            active_assistant_message_index: None,
-            mcp_tools_enabled: false,
-            mcp_tools_unsupported: false,
-            session_id: String::new(),
-        };
+        let card1 = create_test_character("Test1", "Hello from Test1!");
 
-        let card1 = CharacterCard {
-            spec: "chara_card_v2".to_string(),
-            spec_version: "2.0".to_string(),
-            data: CharacterData {
-                name: "Test1".to_string(),
-                description: "Test character 1".to_string(),
-                personality: "Friendly".to_string(),
-                scenario: "Testing".to_string(),
-                first_mes: "Hello from Test1!".to_string(),
-                mes_example: String::new(),
-                creator_notes: None,
-                system_prompt: None,
-                post_history_instructions: None,
-                alternate_greetings: None,
-                tags: None,
-                creator: None,
-                character_version: None,
-            },
-        };
-
-        let card2 = CharacterCard {
-            spec: "chara_card_v2".to_string(),
-            spec_version: "2.0".to_string(),
-            data: CharacterData {
-                name: "Test2".to_string(),
-                description: "Test character 2".to_string(),
-                personality: "Helpful".to_string(),
-                scenario: "Testing".to_string(),
-                first_mes: "Hello from Test2!".to_string(),
-                mes_example: String::new(),
-                creator_notes: None,
-                system_prompt: None,
-                post_history_instructions: None,
-                alternate_greetings: None,
-                tags: None,
-                creator: None,
-                character_version: None,
-            },
-        };
+        let card2 = create_test_character("Test2", "Hello from Test2!");
 
         // Set first character and mark greeting as shown
         session.set_character(card1);

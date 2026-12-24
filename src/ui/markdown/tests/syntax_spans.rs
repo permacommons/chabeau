@@ -81,7 +81,7 @@ fn metadata_marks_user_prefix() {
 #[test]
 fn metadata_marks_app_prefix() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message::app_info("Heads up");
+    let message = Message::app(crate::core::message::AppMessageKind::Info, "Heads up");
 
     let details = render_message_markdown_details_with_policy_and_user_name(
         &message,

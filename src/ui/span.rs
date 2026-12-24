@@ -175,10 +175,6 @@ impl ImageMeta {
         }
     }
 
-    pub fn attachment(&self) -> &ImageAttachment {
-        &self.attachment
-    }
-
     pub fn attachment_arc(&self) -> Arc<ImageAttachment> {
         Arc::clone(&self.attachment)
     }

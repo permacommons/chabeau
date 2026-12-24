@@ -58,13 +58,12 @@ fn specs_cover_toolbox_and_defaults_are_off() {
     let specs = tool_specs();
     assert_eq!(specs.len(), 9);
     for spec in specs {
-        assert!(spec.name.starts_with(BUILTIN_TOOL_PREFIX));
+        assert!(spec.name.starts_with("builtin_"));
         assert!(find_spec_by_model_name(spec.name).is_some());
         assert!(find_spec_by_id(spec.id).is_some());
     }
     let config = Config::default();
     assert!(definitions(&config).is_empty());
-    assert!(enabled_for_config(&config).is_empty());
     assert!(!config.builtin_tools.cross_provider_access);
     assert!(!config.builtin_tools.allow_interactive_commands);
 

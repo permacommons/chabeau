@@ -136,22 +136,6 @@ pub fn validate_oauth_endpoint_url(endpoint_name: &str, url: &str) -> Result<(),
     }
 }
 
-pub fn validate_oauth_metadata_endpoints(metadata: &OAuthMetadata) -> Result<(), Box<dyn Error>> {
-    if let Some(authorization_endpoint) = metadata.authorization_endpoint.as_deref() {
-        validate_oauth_endpoint_url("authorization_endpoint", authorization_endpoint)?;
-    }
-    if let Some(token_endpoint) = metadata.token_endpoint.as_deref() {
-        validate_oauth_endpoint_url("token_endpoint", token_endpoint)?;
-    }
-    if let Some(revocation_endpoint) = metadata.revocation_endpoint.as_deref() {
-        validate_oauth_endpoint_url("revocation_endpoint", revocation_endpoint)?;
-    }
-    if let Some(registration_endpoint) = metadata.registration_endpoint.as_deref() {
-        validate_oauth_endpoint_url("registration_endpoint", registration_endpoint)?;
-    }
-    Ok(())
-}
-
 async fn refresh_oauth_access_token(
     token_endpoint: &str,
     refresh_token: &str,
@@ -831,38 +815,5 @@ mod tests {
             "http://LOCALHOST:8080/authorize"
         )
         .is_ok());
-    }
-
-    #[test]
-    fn test_validate_oauth_metadata_endpoints_accepts_loopback_http_optional_endpoints() {
-        let metadata = OAuthMetadata {
-            authorization_endpoint: Some("https://auth.example.com/authorize".to_string()),
-            token_endpoint: Some("https://auth.example.com/token".to_string()),
-            revocation_endpoint: Some("http://127.0.0.1:8080/revoke".to_string()),
-            issuer: None,
-            registration_endpoint: Some("http://localhost:7777/register".to_string()),
-            scopes_supported: None,
-            authorization_servers: None,
-        };
-
-        validate_oauth_metadata_endpoints(&metadata)
-            .expect("loopback HTTP optional endpoints should be accepted");
-    }
-
-    #[test]
-    fn test_validate_oauth_metadata_endpoints_reports_offending_endpoint() {
-        let metadata = OAuthMetadata {
-            authorization_endpoint: Some("https://auth.example.com/authorize".to_string()),
-            token_endpoint: Some("https://auth.example.com/token".to_string()),
-            revocation_endpoint: Some("ftp://auth.example.com/revoke".to_string()),
-            issuer: None,
-            registration_endpoint: Some("https://auth.example.com/register".to_string()),
-            scopes_supported: None,
-            authorization_servers: None,
-        };
-
-        let err = validate_oauth_metadata_endpoints(&metadata)
-            .expect_err("unsupported revocation endpoint scheme should fail");
-        assert!(err.to_string().contains("revocation_endpoint URL"));
     }
 }

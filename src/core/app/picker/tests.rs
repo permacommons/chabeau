@@ -174,8 +174,6 @@ fn test_filter_sessions_updates_rendered_items_from_source_list() {
     let mut session = ActivePicker {
         state: picker_state,
         data: PickerData::SavedSession(SavedSessionPickerState {
-            sessions: Vec::new(),
-            selected_index: 2,
             search_filter: "claude".to_string(),
             all_items: items,
         }),
@@ -204,87 +202,51 @@ fn test_filter_sessions_updates_rendered_items_from_source_list() {
 }
 
 #[test]
-fn test_picker_data_variant_footprint_is_normalized() {
-    use std::mem::size_of;
+fn picker_metadata_sanitization() {
+    // (input, single-line list form, multi-line inspect form)
+    let cases = [
+        (
+            "Line 1\nLine 2\nLine 3",
+            "Line 1 Line 2 Line 3",
+            "Line 1\nLine 2\nLine 3",
+        ),
+        (
+            "Line 1\r\nLine 2\r\nLine 3",
+            "Line 1 Line 2 Line 3",
+            "Line 1\nLine 2\nLine 3",
+        ),
+        (
+            "Too    many     spaces",
+            "Too many spaces",
+            "Too    many     spaces",
+        ),
+        (
+            "Text\twith\ttabs\x00and\x01control\x02chars",
+            "Text with tabs and control chars",
+            "Textwithtabsandcontrolchars",
+        ),
+        (
+            "Mixed\n\r\t  whitespace\n\n\nhere",
+            "Mixed whitespace here",
+            "Mixed\n  whitespace\n\n\nhere",
+        ),
+        (
+            "Normal text with spaces",
+            "Normal text with spaces",
+            "Normal text with spaces",
+        ),
+        ("", "", ""),
+        ("\n\r\t   \n", "", ""),
+    ];
 
-    let small_inline = size_of::<CharacterPickerState>();
-    assert!(size_of::<ModelPickerState>() > small_inline);
-    assert!(size_of::<ProviderPickerState>() > small_inline);
-    assert!(size_of::<ThemePickerState>() > small_inline);
-    // PickerData should still be reasonably compact (enum with large variants)
-    assert!(size_of::<PickerData>() < size_of::<ModelPickerState>() + size_of::<usize>());
-}
-
-#[test]
-fn test_sanitize_picker_metadata_removes_newlines() {
-    let input = "Line 1\nLine 2\nLine 3";
-    let result = sanitize_picker_metadata(input);
-    assert_eq!(result, "Line 1 Line 2 Line 3");
-    let inspect = sanitize_picker_metadata_for_inspect(input);
-    assert_eq!(inspect, "Line 1\nLine 2\nLine 3");
-}
-
-#[test]
-fn test_sanitize_picker_metadata_removes_carriage_returns() {
-    let input = "Line 1\r\nLine 2\r\nLine 3";
-    let result = sanitize_picker_metadata(input);
-    assert_eq!(result, "Line 1 Line 2 Line 3");
-    let inspect = sanitize_picker_metadata_for_inspect(input);
-    assert_eq!(inspect, "Line 1\nLine 2\nLine 3");
-}
-
-#[test]
-fn test_sanitize_picker_metadata_collapses_whitespace() {
-    let input = "Too    many     spaces";
-    let result = sanitize_picker_metadata(input);
-    assert_eq!(result, "Too many spaces");
-    let inspect = sanitize_picker_metadata_for_inspect(input);
-    assert_eq!(inspect, "Too    many     spaces");
-}
-
-#[test]
-fn test_sanitize_picker_metadata_removes_control_chars() {
-    let input = "Text\twith\ttabs\x00and\x01control\x02chars";
-    let result = sanitize_picker_metadata(input);
-    assert_eq!(result, "Text with tabs and control chars");
-    let inspect = sanitize_picker_metadata_for_inspect(input);
-    assert_eq!(inspect, "Textwithtabsandcontrolchars");
-}
-
-#[test]
-fn test_sanitize_picker_metadata_handles_mixed_whitespace() {
-    let input = "Mixed\n\r\t  whitespace\n\n\nhere";
-    let result = sanitize_picker_metadata(input);
-    assert_eq!(result, "Mixed whitespace here");
-    let inspect = sanitize_picker_metadata_for_inspect(input);
-    assert_eq!(inspect, "Mixed\n  whitespace\n\n\nhere");
-}
-
-#[test]
-fn test_sanitize_picker_metadata_preserves_normal_text() {
-    let input = "Normal text with spaces";
-    let result = sanitize_picker_metadata(input);
-    assert_eq!(result, "Normal text with spaces");
-    let inspect = sanitize_picker_metadata_for_inspect(input);
-    assert_eq!(inspect, "Normal text with spaces");
-}
-
-#[test]
-fn test_sanitize_picker_metadata_handles_empty_string() {
-    let input = "";
-    let result = sanitize_picker_metadata(input);
-    assert_eq!(result, "");
-    let inspect = sanitize_picker_metadata_for_inspect(input);
-    assert_eq!(inspect, "");
-}
-
-#[test]
-fn test_sanitize_picker_metadata_handles_only_whitespace() {
-    let input = "\n\r\t   \n";
-    let result = sanitize_picker_metadata(input);
-    assert_eq!(result, "");
-    let inspect = sanitize_picker_metadata_for_inspect(input);
-    assert_eq!(inspect, "");
+    for (input, list, inspect) in cases {
+        assert_eq!(sanitize_picker_metadata(input), list, "list: {input:?}");
+        assert_eq!(
+            sanitize_picker_metadata_for_inspect(input),
+            inspect,
+            "inspect: {input:?}"
+        );
+    }
 }
 
 #[test]

@@ -95,10 +95,6 @@ where
         queue!(self.inner, Print("\x1b]8;;\x1b\\"))
     }
 
-    pub fn inline_graphics_enabled(&self) -> bool {
-        self.graphics.is_enabled()
-    }
-
     /// Remove all terminal graphics images created by this backend.
     pub fn cleanup_graphics(&mut self) -> io::Result<()> {
         self.graphics.cleanup(&mut self.inner)

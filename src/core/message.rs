@@ -180,28 +180,8 @@ impl Message {
         self.role.is_assistant()
     }
 
-    pub fn is_app(&self) -> bool {
-        self.role.is_app()
-    }
-
     pub fn app(kind: AppMessageKind, content: impl Into<String>) -> Self {
         Self::new(kind.as_role(), content)
-    }
-
-    pub fn app_info(content: impl Into<String>) -> Self {
-        Self::new(AppMessageKind::Info.as_role(), content)
-    }
-
-    pub fn app_warning(content: impl Into<String>) -> Self {
-        Self::new(AppMessageKind::Warning.as_role(), content)
-    }
-
-    pub fn app_error(content: impl Into<String>) -> Self {
-        Self::new(AppMessageKind::Error.as_role(), content)
-    }
-
-    pub fn app_log(content: impl Into<String>) -> Self {
-        Self::new(AppMessageKind::Log.as_role(), content)
     }
 
     pub fn tool_call(content: impl Into<String>) -> Self {

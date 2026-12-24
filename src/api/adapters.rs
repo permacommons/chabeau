@@ -1085,7 +1085,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_anthropic_sequence_has_no_warnings() {
+    fn normal_anthropic_sequence_has_no_failures() {
         let fixture = concat!(
             "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n",
             "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n",
@@ -1098,7 +1098,7 @@ mod tests {
         let events = decode_fixture(AdapterKind::AnthropicMessages, fixture);
         assert!(!events
             .iter()
-            .any(|event| matches!(event, StreamEvent::Warning(_))));
+            .any(|event| matches!(event, StreamEvent::Failed(_))));
     }
 
     #[test]

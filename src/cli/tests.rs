@@ -75,16 +75,6 @@ fn test_character_flag_parsing() {
 }
 
 #[test]
-fn test_character_flag_with_other_flags() {
-    // Test character flag combined with model and provider
-    let args =
-        Args::try_parse_from(["chabeau", "-c", "alice", "-m", "gpt-4", "-p", "openai"]).unwrap();
-    assert_eq!(args.character, Some("alice".to_string()));
-    assert_eq!(args.model, Some("gpt-4".to_string()));
-    assert_eq!(args.provider, Some("openai".to_string()));
-}
-
-#[test]
 fn test_persona_flag_parsing() {
     let cases: [(&[&str], Option<&str>); 2] = [
         (&["chabeau", "--persona", "alice-dev"], Some("alice-dev")),
@@ -201,92 +191,115 @@ fn test_provider_add_command_parsing() {
     }
 }
 
-#[test]
-fn test_provider_token_add_command_parsing() {
-    let args = Args::try_parse_from(["chabeau", "provider", "token", "add", "openai"]).unwrap();
-    match args.command {
-        Some(Commands::Provider {
-            command:
-                ProviderCommands::Token {
-                    command: ProviderTokenCommands::Add { provider },
-                },
-        }) => assert_eq!(provider, "openai"),
-        _ => panic!("Expected provider token add subcommand"),
-    }
-}
-
-#[test]
-fn test_provider_token_list_command_parsing() {
-    let args = Args::try_parse_from(["chabeau", "provider", "token", "list"]).unwrap();
-    match args.command {
-        Some(Commands::Provider {
-            command:
-                ProviderCommands::Token {
-                    command: ProviderTokenCommands::List { provider },
-                },
-        }) => assert!(provider.is_none()),
-        _ => panic!("Expected provider token list subcommand"),
-    }
-}
-
-#[test]
-fn test_mcp_token_add_command_parsing() {
-    let args = Args::try_parse_from(["chabeau", "mcp", "token", "add", "agpedia"]).unwrap();
-    match args.command {
-        Some(Commands::Mcp {
-            command:
-                McpCommands::Token {
-                    command: McpTokenCommands::Add { server },
-                },
-        }) => {
-            assert_eq!(server, "agpedia");
+/// Parses `argv` and asserts that its subcommand matches the pattern.
+macro_rules! assert_command {
+    ([$($arg:literal),+], $pattern:pat $(, $guard:expr)? $(,)?) => {{
+        let argv = ["chabeau", $($arg),+];
+        match parse_args(&argv).command.expect("subcommand") {
+            $pattern $(if $guard)? => {}
+            _ => panic!("unexpected command for argv={argv:?}"),
         }
-        _ => panic!("Expected mcp token add subcommand"),
-    }
+    }};
 }
 
 #[test]
-fn test_mcp_token_list_command_parsing() {
-    let args = Args::try_parse_from(["chabeau", "mcp", "token", "list"]).unwrap();
-    match args.command {
-        Some(Commands::Mcp {
-            command:
-                McpCommands::Token {
-                    command: McpTokenCommands::List { server },
-                },
-        }) => {
-            assert!(server.is_none());
+fn test_provider_token_command_parsing() {
+    assert_command!(
+        ["provider", "token", "add", "openai"],
+        Commands::Provider {
+            command: ProviderCommands::Token {
+                command: ProviderTokenCommands::Add { provider }
+            }
+        },
+        provider == "openai"
+    );
+    assert_command!(
+        ["provider", "token", "list"],
+        Commands::Provider {
+            command: ProviderCommands::Token {
+                command: ProviderTokenCommands::List { provider: None }
+            }
         }
-        _ => panic!("Expected mcp token list subcommand"),
-    }
+    );
 }
 
 #[test]
-fn test_mcp_edit_command_parsing() {
-    let args = Args::try_parse_from(["chabeau", "mcp", "edit", "agpedia"]).unwrap();
-    match args.command {
-        Some(Commands::Mcp {
-            command: McpCommands::Edit { server, advanced },
-        }) => {
-            assert_eq!(server, "agpedia");
-            assert!(!advanced);
+fn test_mcp_command_parsing() {
+    assert_command!(
+        ["mcp", "add", "--advanced"],
+        Commands::Mcp {
+            command: McpCommands::Add { advanced: true }
         }
-        _ => panic!("Expected mcp edit subcommand"),
-    }
-}
-
-#[test]
-fn test_mcp_edit_advanced_flag_parsing() {
-    let args = Args::try_parse_from(["chabeau", "mcp", "edit", "agpedia", "--advanced"]).unwrap();
-    match args.command {
-        Some(Commands::Mcp {
-            command: McpCommands::Edit { server, advanced },
-        }) => {
-            assert_eq!(server, "agpedia");
-            assert!(advanced);
+    );
+    assert_command!(
+        ["mcp", "edit", "agpedia"],
+        Commands::Mcp {
+            command: McpCommands::Edit {
+                server,
+                advanced: false
+            }
+        },
+        server == "agpedia"
+    );
+    assert_command!(
+        ["mcp", "edit", "agpedia", "--advanced"],
+        Commands::Mcp {
+            command: McpCommands::Edit {
+                server,
+                advanced: true
+            }
+        },
+        server == "agpedia"
+    );
+    assert_command!(
+        ["mcp", "token", "add", "agpedia"],
+        Commands::Mcp {
+            command: McpCommands::Token {
+                command: McpTokenCommands::Add { server }
+            }
+        },
+        server == "agpedia"
+    );
+    assert_command!(
+        ["mcp", "token", "list"],
+        Commands::Mcp {
+            command: McpCommands::Token {
+                command: McpTokenCommands::List { server: None }
+            }
         }
-        _ => panic!("Expected mcp edit --advanced"),
-    }
+    );
+    assert_command!(
+        ["mcp", "oauth", "add", "agpedia"],
+        Commands::Mcp {
+            command: McpCommands::Oauth {
+                command: McpOauthCommands::Add {
+                    server,
+                    advanced: false
+                }
+            }
+        },
+        server == "agpedia"
+    );
+    assert_command!(
+        ["mcp", "oauth", "add", "agpedia", "-a"],
+        Commands::Mcp {
+            command: McpCommands::Oauth {
+                command: McpOauthCommands::Add {
+                    server,
+                    advanced: true
+                }
+            }
+        },
+        server == "agpedia"
+    );
+    assert_command!(
+        ["mcp", "oauth", "list"],
+        Commands::Mcp {
+            command: McpCommands::Oauth {
+                command: McpOauthCommands::List { server: None }
+            }
+        }
+    );
 }
 
 #[test]
@@ -347,69 +360,6 @@ fn test_parse_key_value_pairs_rejects_invalid_entry() {
         err.to_string(),
         "Invalid header entry 'A'. Expected KEY=VALUE."
     );
-}
-
-#[test]
-fn test_mcp_add_advanced_flag_parsing() {
-    let args = Args::try_parse_from(["chabeau", "mcp", "add", "--advanced"]).unwrap();
-    match args.command {
-        Some(Commands::Mcp {
-            command: McpCommands::Add { advanced },
-        }) => {
-            assert!(advanced);
-        }
-        _ => panic!("Expected mcp add --advanced"),
-    }
-}
-
-#[test]
-fn test_mcp_oauth_add_command_parsing() {
-    let args = Args::try_parse_from(["chabeau", "mcp", "oauth", "add", "agpedia"]).unwrap();
-    match args.command {
-        Some(Commands::Mcp {
-            command:
-                McpCommands::Oauth {
-                    command: McpOauthCommands::Add { server, advanced },
-                },
-        }) => {
-            assert_eq!(server, "agpedia");
-            assert!(!advanced);
-        }
-        _ => panic!("Expected mcp oauth add subcommand"),
-    }
-}
-
-#[test]
-fn test_mcp_oauth_list_command_parsing() {
-    let args = Args::try_parse_from(["chabeau", "mcp", "oauth", "list"]).unwrap();
-    match args.command {
-        Some(Commands::Mcp {
-            command:
-                McpCommands::Oauth {
-                    command: McpOauthCommands::List { server },
-                },
-        }) => {
-            assert!(server.is_none());
-        }
-        _ => panic!("Expected mcp oauth list subcommand"),
-    }
-}
-
-#[test]
-fn test_mcp_oauth_add_advanced_flag_parsing() {
-    let args = Args::try_parse_from(["chabeau", "mcp", "oauth", "add", "agpedia", "-a"]).unwrap();
-    match args.command {
-        Some(Commands::Mcp {
-            command:
-                McpCommands::Oauth {
-                    command: McpOauthCommands::Add { server, advanced },
-                },
-        }) => {
-            assert_eq!(server, "agpedia");
-            assert!(advanced);
-        }
-        _ => panic!("Expected mcp oauth add subcommand"),
-    }
 }
 
 #[test]

@@ -126,17 +126,6 @@ pub fn no_language_tag() -> Message {
     }
 }
 
-/// Test fixture: code block immediately adjacent to text (no newlines).
-///
-/// Tests parsing when there's no whitespace around code blocks.
-pub fn adjacent_to_text() -> Message {
-    Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Before```rust\nfn adjacent() {}\n```After".to_string(),
-    }
-}
-
 /// Test fixture: code block in user message.
 ///
 /// Tests that user messages render code blocks with metadata.

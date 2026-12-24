@@ -80,7 +80,6 @@ pub enum StreamEvent {
         message: Option<String>,
     },
     Usage(Usage),
-    Warning(String),
     Completed {
         finish_reason: Option<FinishReason>,
     },
@@ -108,7 +107,6 @@ pub enum FinishReason {
     Length,
     ToolCalls,
     ContentFilter,
-    Cancelled,
     Other(String),
 }
 

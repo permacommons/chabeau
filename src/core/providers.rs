@@ -69,17 +69,6 @@ pub struct ProviderSession {
     pub protocol: ProviderProtocol,
 }
 
-impl ProviderSession {
-    pub fn into_tuple(self) -> (String, String, String, String) {
-        (
-            self.api_key,
-            self.base_url,
-            self.provider_id,
-            self.provider_display_name,
-        )
-    }
-}
-
 #[derive(Debug)]
 pub struct ProviderResolutionError {
     message: String,
@@ -177,10 +166,6 @@ pub trait ProviderAuthSource {
         provider: &str,
     ) -> Result<Option<(String, String)>, Box<dyn Error>>;
     fn find_first_available_auth(&self) -> Option<(ProviderMetadata, String)>;
-}
-
-pub fn resolve_env_session() -> Result<ProviderSession, ProviderResolutionError> {
-    resolve_env_session_with_config(&Config::default())
 }
 
 pub fn resolve_env_session_with_config(

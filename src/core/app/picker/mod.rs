@@ -181,8 +181,6 @@ impl ToolsPickerState {
 
 #[derive(Debug, Clone)]
 pub struct SavedSessionPickerState {
-    pub sessions: Vec<crate::core::session_store::SessionSummary>,
-    pub selected_index: usize,
     pub search_filter: String,
     pub all_items: Vec<PickerItem>,
 }
@@ -460,18 +458,12 @@ impl PickerController {
     }
 
     /// Start a picker for saved chat sessions.
-    pub fn open_saved_session_picker(
-        &mut self,
-        sessions: Vec<crate::core::session_store::SessionSummary>,
-        items: Vec<PickerItem>,
-    ) {
+    pub fn open_saved_session_picker(&mut self, items: Vec<PickerItem>) {
         let selected = 0;
         let picker_state = PickerState::new("Load Session", items.clone(), selected);
         let active_picker = ActivePicker {
             state: picker_state,
             data: PickerData::SavedSession(SavedSessionPickerState {
-                sessions,
-                selected_index: selected,
                 search_filter: String::new(),
                 all_items: items,
             }),

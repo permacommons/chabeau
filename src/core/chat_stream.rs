@@ -185,10 +185,6 @@ fn route_normalized_event(
         })),
         StreamEvent::Usage(usage) => Some(StreamMessage::Usage(usage)),
         StreamEvent::AnthropicReplay(blocks) => Some(StreamMessage::AnthropicReplay(blocks)),
-        StreamEvent::Warning(content) => Some(StreamMessage::App {
-            kind: AppMessageKind::Warning,
-            content,
-        }),
         StreamEvent::Failed(error) => {
             send_stream_error(
                 error.raw_payload.as_deref().unwrap_or(&error.message),

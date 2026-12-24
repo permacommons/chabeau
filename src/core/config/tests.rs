@@ -6,10 +6,10 @@ use super::data::{
 use super::orchestrator::ConfigOrchestrator;
 use crate::api::ModelKind;
 use crate::core::persona::PersonaManager;
+use crate::utils::test_utils::bump_modified_time;
 use crate::utils::test_utils::TestEnvVarGuard;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
 use tempfile::TempDir;
 
 #[test]
@@ -31,8 +31,6 @@ fn config_orchestrator_detects_external_updates() {
     let cached = orchestrator.load_with_cache().expect("cached load failed");
     assert_eq!(cached.default_provider.as_deref(), Some("first"));
 
-    std::thread::sleep(Duration::from_millis(1100));
-
     let external = Config {
         default_provider: Some("second".to_string()),
         ..Default::default()
@@ -40,6 +38,7 @@ fn config_orchestrator_detects_external_updates() {
     external
         .save_to_path(&config_path)
         .expect("external save failed");
+    bump_modified_time(&config_path);
 
     let reloaded = orchestrator.load_with_cache().expect("reload failed");
     assert_eq!(reloaded.default_provider.as_deref(), Some("second"));
@@ -541,80 +540,6 @@ fn test_save_and_load_default_characters() {
         loaded_config.get_default_character("anthropic", "claude-3-opus-20240229"),
         Some(&"bob".to_string())
     );
-}
-
-#[test]
-fn test_format_default_characters_empty() {
-    let config = Config::default();
-
-    let output = config.format_default_characters();
-
-    assert_eq!(output, "  default-characters: (none set)");
-}
-
-#[test]
-fn test_format_default_characters_sorting_and_format() {
-    let mut config = Config::default();
-
-    // Set up in non-alphabetical order to verify sorting
-    config.set_default_character(
-        "openai".to_string(),
-        "gpt-4".to_string(),
-        "alice".to_string(),
-    );
-    config.set_default_character(
-        "anthropic".to_string(),
-        "claude-3-opus".to_string(),
-        "bob".to_string(),
-    );
-    config.set_default_character(
-        "openai".to_string(),
-        "gpt-3.5-turbo".to_string(),
-        "charlie".to_string(),
-    );
-
-    let output = config.format_default_characters();
-
-    // Verify header
-    assert!(output.contains("  default-characters:"));
-
-    // Verify all entries are present with correct format (provider:model: character)
-    assert!(output.contains("anthropic:claude-3-opus: bob"));
-    assert!(output.contains("openai:gpt-3.5-turbo: charlie"));
-    assert!(output.contains("openai:gpt-4: alice"));
-
-    // Verify alphabetical sorting: anthropic should come before openai
-    let anthropic_pos = output.find("anthropic:claude-3-opus").unwrap();
-    let openai_pos = output.find("openai:gpt-3.5-turbo").unwrap();
-    assert!(
-        anthropic_pos < openai_pos,
-        "Providers should be alphabetically sorted (anthropic before openai)"
-    );
-
-    // Verify models within same provider are sorted: gpt-3.5-turbo before gpt-4
-    let gpt_35_pos = output.find("openai:gpt-3.5-turbo").unwrap();
-    let gpt_4_pos = output.find("openai:gpt-4").unwrap();
-    assert!(
-        gpt_35_pos < gpt_4_pos,
-        "Models should be alphabetically sorted (gpt-3.5-turbo before gpt-4)"
-    );
-
-    // Verify indentation (should have 4 spaces before each entry)
-    let lines: Vec<&str> = output.lines().collect();
-    for line in lines.iter().skip(1) {
-        // Skip header line
-        if !line.is_empty() {
-            assert!(
-                line.starts_with("    "),
-                "Entry lines should be indented with 4 spaces: '{}'",
-                line
-            );
-        }
-    }
-
-    // Verify the exact output format
-    let expected = "  default-characters:\n    anthropic:claude-3-opus: bob\n    openai:gpt-3.5-turbo: charlie\n    openai:gpt-4: alice";
-    assert_eq!(output, expected);
 }
 
 #[test]

@@ -27,6 +27,25 @@ pub(crate) mod helpers {
         }
     }
 
+    /// Character data with every field empty, for use with struct update syntax
+    pub fn empty_character_data() -> CharacterData {
+        CharacterData {
+            name: String::new(),
+            description: String::new(),
+            personality: String::new(),
+            scenario: String::new(),
+            first_mes: String::new(),
+            mes_example: String::new(),
+            creator_notes: None,
+            system_prompt: None,
+            post_history_instructions: None,
+            alternate_greetings: None,
+            tags: None,
+            creator: None,
+            character_version: None,
+        }
+    }
+
     /// Create a test character card with the given name and greeting
     pub fn create_test_character(name: &str, greeting: &str) -> CharacterCard {
         let mut data = base_character_data();

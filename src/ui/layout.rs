@@ -57,25 +57,6 @@ pub struct Layout {
 pub struct LayoutEngine;
 
 impl LayoutEngine {
-    /// Convenience helper to layout plain-text messages with an explicit width.
-    /// This applies width-aware wrapping consistently with the markdown path.
-    pub fn layout_plain_text(
-        messages: &VecDeque<Message>,
-        theme: &Theme,
-        width: Option<usize>,
-        syntax_enabled: bool,
-    ) -> Layout {
-        let cfg = LayoutConfig {
-            width,
-            markdown_enabled: false,
-            syntax_enabled,
-            table_overflow_policy: TableOverflowPolicy::WrapCells,
-            user_display_name: None,
-            inline_images: false,
-        };
-        Self::layout_messages(messages, theme, &cfg)
-    }
-
     /// Perform a layout pass over the messages using the supplied theme and configuration.
     /// This is the single, width-aware pipeline that downstream systems (renderer, scroll math)
     /// should consume. No additional wrapping should be performed after this step.
@@ -252,7 +233,15 @@ mod tests {
             images: Vec::new(),
         });
         let theme = Theme::dark_default();
-        let layout = LayoutEngine::layout_plain_text(&messages, &theme, Some(10), false);
+        let layout = LayoutEngine::layout_messages(
+            &messages,
+            &theme,
+            &LayoutConfig {
+                width: Some(10),
+                markdown_enabled: false,
+                ..Default::default()
+            },
+        );
 
         assert_eq!(layout.lines.len(), layout.span_metadata.len());
         let mut saw_prefix = false;
@@ -277,7 +266,10 @@ mod tests {
         });
         let theme = Theme::dark_default();
         let layout = LayoutEngine::layout_messages(&messages, &theme, &LayoutConfig::default());
-        let encoded = crate::ui::osc::encode_lines_with_links(&layout.lines, &layout.span_metadata);
+        let encoded = crate::ui::osc::encode_lines_with_links_with_underline(
+            &layout.lines,
+            &layout.span_metadata,
+        );
         let joined = encoded
             .iter()
             .map(|line| line.to_string())

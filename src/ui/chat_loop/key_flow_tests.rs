@@ -377,16 +377,13 @@ async fn tab_toggles_focus_without_slash_prefix() {
 async fn session_picker_character_keys_do_not_fall_through_to_input() {
     let mut flow = KeyFlow::with_default_app();
     flow.update(|app| {
-        app.picker.open_saved_session_picker(
-            Vec::new(),
-            vec![PickerItem {
-                id: "sess-alpha".to_string(),
-                label: "Alpha Session".to_string(),
-                metadata: Some("openai | gpt-4".to_string()),
-                inspect_metadata: None,
-                sort_key: None,
-            }],
-        );
+        app.picker.open_saved_session_picker(vec![PickerItem {
+            id: "sess-alpha".to_string(),
+            label: "Alpha Session".to_string(),
+            metadata: Some("openai | gpt-4".to_string()),
+            inspect_metadata: None,
+            sort_key: None,
+        }]);
     })
     .await;
 

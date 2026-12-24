@@ -19,13 +19,13 @@ Primary crate roots:
 - `src/cli/mod.rs` – argument parsing and command dispatch.
 - `src/ui/` – interactive chat loop and rendering.
 - `src/core/` – app state, streaming orchestration, config, auth.
-- `src/mcp/` – MCP client manager, transport adapters, registry/permissions.
+- `src/mcp/` – MCP client manager, transport adapters, permissions.
 
 ## Runtime entry points and CLI flow
 Execution starts in `src/main.rs`, then calls into `cli::run()`.
 
-In `src/cli/mod.rs`, clap-parsed subcommands route to non-UI flows (`auth`,
-`deauth`, `set`, `say`, MCP token ops) or into the interactive chat path. Global
+In `src/cli/mod.rs`, clap-parsed subcommands route to non-UI flows (`provider`,
+`set`, `say`, MCP token ops) or into the interactive chat path. Global
 flags such as `--debug-mcp`, `--disable-mcp`, and `--disable-tools` are resolved
 here and threaded forward so behavior is consistent in both one-shot and
 interactive execution.
@@ -91,10 +91,7 @@ Transport primitives are shared through `src/mcp/transport/`:
 - `stdio.rs`
 - `mod.rs`
 
-Server filtering and permission memory live in:
-
-- `src/mcp/registry.rs`
-- `src/mcp/permissions.rs`
+Permission memory lives in `src/mcp/permissions.rs`.
 
 Built-in external services live in `src/core/services.rs` (Brave/Exa
 definitions, env-over-keyring API key resolution, and keyring storage) with CLI
@@ -305,7 +302,7 @@ loop.
 
 The adapter boundary lives under `src/api/`. `neutral.rs` owns the request
 model (including multipart text, tool calls, and tool results) and the event
-model (text/tool/reasoning/status deltas, usage, warnings, completion, and
+model (text/tool/reasoning/status deltas, usage, completion, and
 provider failures). `adapters.rs` owns endpoint selection, request encoding,
 and response decoding. Provider resolution binds the adapter and auth mode to
 the active endpoint and credentials. Chat, headless streams, and MCP sampling
@@ -325,7 +322,7 @@ discards it if the provider connection or model has changed.
 Adapters must emit `Completed` when provider-native completion metadata arrives;
 the transport also closes a stream cleanly at EOF, so protocols do not need an
 OpenAI-style `[DONE]` sentinel. Provider-specific events that do not mutate the
-conversation remain typed status, reasoning, warning, or usage events until the
+conversation remain typed status, reasoning, or usage events until the
 consumer decides how to expose them.
 
 ## UI rendering and performance safeguards

@@ -68,10 +68,6 @@ impl ImageGraphics {
         Self { state }
     }
 
-    pub fn is_enabled(&self) -> bool {
-        !matches!(self.state, ProtocolState::Disabled)
-    }
-
     /// Old placement rectangles that must be cleared or repainted before the
     /// next frame is drawn. Sixel has no placement delete command, so stale
     /// pixels are overwritten through the normal cell path.

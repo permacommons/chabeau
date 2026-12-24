@@ -113,6 +113,29 @@ fn bench_render_cache(c: &mut Criterion) {
     }
 }
 
+/// Measures prewrapping alone, on lines that are already laid out.
+fn bench_prewrap(c: &mut Criterion) {
+    let theme = Theme::dark_default();
+    let base = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua";
+    let width = 80u16;
+
+    let mut group = c.benchmark_group("prewrap");
+    for &pairs in &[15usize, 100usize, 400usize] {
+        let lines = ScrollCalculator::build_display_lines_with_theme_and_flags_and_width(
+            &make_messages(pairs, base),
+            &theme,
+            true,
+            false,
+            None,
+        );
+        group.throughput(Throughput::Elements(lines.len() as u64));
+        group.bench_with_input(BenchmarkId::from_parameter(pairs), &lines, |b, lines| {
+            b.iter(|| ScrollCalculator::prewrap_lines_with_metadata(lines, None, width))
+        });
+    }
+    group.finish();
+}
+
 fn inline_png_attachment(width: u32, height: u32, extra_bytes: usize) -> ImageAttachment {
     let mut bytes = Vec::with_capacity(33 + extra_bytes);
     bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
@@ -197,5 +220,10 @@ fn bench_inline_images(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_render_cache, bench_inline_images);
+criterion_group!(
+    benches,
+    bench_render_cache,
+    bench_prewrap,
+    bench_inline_images
+);
 criterion_main!(benches);

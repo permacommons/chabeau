@@ -1289,3 +1289,65 @@ async fn paste_is_ignored_where_text_is_not_accepted() {
         assert_eq!(flow.input().await, "my draft!");
     }
 }
+
+/// Rewinds to the second assistant reply and starts editing it.
+async fn flow_with_assistant_edit() -> KeyFlow {
+    let mut flow = KeyFlow::with_default_app();
+    flow.update(|app| {
+        for (role, content) in [
+            (TranscriptRole::User, "question"),
+            (TranscriptRole::Assistant, "answer"),
+            (TranscriptRole::User, "follow-up"),
+            (TranscriptRole::Assistant, "second answer"),
+        ] {
+            app.ui.messages.push_back(Message::new(role, content));
+        }
+    })
+    .await;
+    flow.press_with(KeyCode::Char('x'), CTRL).await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("!").await;
+    flow
+}
+
+#[tokio::test]
+async fn assistant_edit_survives_message_selection() {
+    // Cancel the selection, or edit another message in place and cancel that.
+    for select in ['p', 'x'] {
+        for keys in [&[KeyCode::Esc][..], &[KeyCode::Char('e'), KeyCode::Esc]] {
+            let mut flow = flow_with_assistant_edit().await;
+            flow.press_with(KeyCode::Char(select), CTRL).await;
+            for key in keys {
+                flow.press(*key).await;
+            }
+            flow.press(KeyCode::Enter).await;
+
+            let last = flow
+                .read(|app| {
+                    let message = app.ui.messages.back().expect("message");
+                    (message.role, message.content.clone())
+                })
+                .await;
+            assert_eq!(
+                last,
+                (TranscriptRole::Assistant, "second answer!".to_string()),
+                "after Ctrl+{select}, {keys:?}"
+            );
+            assert!(flow.commands.is_empty(), "{:?}", flow.commands);
+        }
+    }
+}
+
+#[tokio::test]
+async fn choosing_a_user_message_replaces_an_assistant_edit() {
+    let mut flow = flow_with_assistant_edit().await;
+    flow.press_with(KeyCode::Char('p'), CTRL).await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(flow.input().await, "follow-up");
+    flow.press(KeyCode::Enter).await;
+
+    // The user message is sent as one, and the assistant edit comes back as a draft.
+    assert_eq!(flow.commands, ["SpawnStream"]);
+    assert_eq!(flow.input().await, "second answer!");
+    assert!(flow.read(|app| app.ui.is_editing_assistant_message()).await);
+}

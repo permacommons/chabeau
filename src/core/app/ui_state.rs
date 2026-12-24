@@ -530,7 +530,6 @@ impl UiState {
 
     /// Enters edit-select mode for the requested transcript role, if available.
     pub fn enter_edit_select_mode(&mut self, target: EditSelectTarget) {
-        self.clear_assistant_editing();
         let start_index = match target {
             EditSelectTarget::User => self.last_user_message_index(),
             EditSelectTarget::Assistant => self.last_assistant_message_index(),

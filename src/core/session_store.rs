@@ -544,6 +544,30 @@ fn legacy_session_path(id: &str) -> Result<PathBuf, SessionError> {
     Ok(session_dir()?.join(format!("{}.json", id)))
 }
 
+/// Returns the session JSON path, falling back to the legacy flat file when no
+/// bundle has been written.
+fn session_json_path(id: &str) -> Result<PathBuf, SessionError> {
+    let bundle_json = session_bundle_dir(id)?.join("session.json");
+    if bundle_json.exists() {
+        Ok(bundle_json)
+    } else {
+        legacy_session_path(id)
+    }
+}
+
+/// Returns the creation time of an already saved session, if one is readable.
+fn stored_created_at(id: &str) -> Option<chrono::DateTime<Utc>> {
+    #[derive(Deserialize)]
+    struct Timestamps {
+        created_at: chrono::DateTime<Utc>,
+    }
+
+    let contents = fs::read_to_string(session_json_path(id).ok()?).ok()?;
+    serde_json::from_str::<Timestamps>(&contents)
+        .ok()
+        .map(|timestamps| timestamps.created_at)
+}
+
 /// Validates that a session ID is exactly one portable, normal filename component.
 fn validate_session_id(id: &str) -> Result<(), SessionError> {
     let has_valid_chars = !id.is_empty()
@@ -905,7 +929,7 @@ pub fn save_session(
         refine_prefix: refine_prefix.to_string(),
         markdown_enabled,
         syntax_enabled,
-        created_at: now,
+        created_at: stored_created_at(session_id).unwrap_or(now),
         modified_at: now,
     };
 
@@ -926,12 +950,7 @@ pub fn save_session(
 /// Load a session snapshot from disk by ID.
 pub fn load_session(id: &str) -> Result<SessionSnapshot, SessionError> {
     let bundle_dir = session_bundle_dir(id)?;
-    let bundle_json = bundle_dir.join("session.json");
-    let path = if bundle_json.exists() {
-        bundle_json
-    } else {
-        legacy_session_path(id)?
-    };
+    let path = session_json_path(id)?;
     let contents = fs::read_to_string(&path).map_err(|source| SessionError::ReadFile {
         path: path.clone(),
         source,
@@ -1353,6 +1372,21 @@ mod tests {
     }
 
     #[test]
+    fn session_resave_preserves_creation_time() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        with_data_dir(dir.path(), || {
+            save_test_session("test-created", "Version 1");
+            let first = load_session("test-created").expect("load first");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            save_test_session("test-created", "Version 2");
+            let second = load_session("test-created").expect("load second");
+
+            assert_eq!(second.created_at, first.created_at);
+            assert!(second.modified_at > first.modified_at);
+        });
+    }
+
+    #[test]
     fn session_list_returns_summaries_sorted() {
         let dir = tempfile::tempdir().expect("tempdir");
 
@@ -1713,7 +1747,7 @@ mod tests {
     fn legacy_text_session_loads_and_migrates_on_save() {
         let dir = tempfile::tempdir().expect("tempdir");
         let legacy_path = dir.path().join("legacy-text.json");
-        let timestamp = Utc::now().to_rfc3339();
+        let timestamp = "2025-01-02T03:04:05Z";
         let legacy = serde_json::json!({
             "id": "legacy-text",
             "name": "Legacy",
@@ -1776,6 +1810,8 @@ mod tests {
             let loaded = load_session("legacy-text").expect("load migrated");
             assert_eq!(loaded.messages.len(), 2);
             assert_eq!(loaded.messages[1].images.len(), 1);
+            assert_eq!(loaded.created_at, snapshot.created_at);
+            assert!(loaded.modified_at > snapshot.modified_at);
         });
     }
 

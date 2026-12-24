@@ -26,6 +26,7 @@ const INPUT_BURST_POLL_INTERVAL_MS: u64 = 1;
 const INPUT_BURST_WINDOW_MS: u64 = 200;
 
 use crate::character::CharacterService;
+use crate::core::app::session::ToolCallOutput;
 use crate::core::app::{
     apply_actions, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
     ComposeAction, InspectAction, InspectMode, StreamingAction,
@@ -581,7 +582,7 @@ async fn drain_action_queue(
                                 stream_id,
                                 tool_name: request.tool_name.clone(),
                                 tool_call_id: request.tool_call_id.clone(),
-                                result: Ok(crate::core::builtin_tools::error_payload(&error)),
+                                result: Ok(crate::core::builtin_tools::error_output(&error)),
                             }],
                             ctx,
                         );
@@ -677,7 +678,7 @@ async fn run_interactive_builtin_tool(
                     stream_id,
                     tool_name: request.tool_name.clone(),
                     tool_call_id: request.tool_call_id.clone(),
-                    result: Ok(crate::core::builtin_tools::error_payload(&message)),
+                    result: Ok(crate::core::builtin_tools::error_output(&message)),
                 }],
                 ctx,
             );
@@ -708,11 +709,11 @@ async fn run_interactive_builtin_tool(
     let result = match outcome {
         Ok(outcome) => {
             match crate::core::builtin_tools::format_interactive_command_result(&outcome) {
-                Ok(text) => Ok(text),
-                Err(error_text) => Ok(crate::core::builtin_tools::error_payload(&error_text)),
+                Ok(text) => Ok(ToolCallOutput::Text(text)),
+                Err(error_text) => Ok(crate::core::builtin_tools::error_output(&error_text)),
             }
         }
-        Err(error) => Ok(crate::core::builtin_tools::error_payload(&error)),
+        Err(error) => Ok(crate::core::builtin_tools::error_output(&error)),
     };
     dispatcher.dispatch_streaming_many(
         [StreamingAction::ToolCallCompleted {
@@ -956,6 +957,8 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
         )
         .await;
         if actions_applied {
+            // An interactive command may have reclaimed a resized terminal.
+            term_size = app.read(|app| app.ui.last_term_size).await;
             request_redraw = true;
         }
 

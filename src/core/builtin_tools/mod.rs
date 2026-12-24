@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use serde_json::{json, Value};
 
 use crate::api::{ChatToolDefinition, ChatToolFunction};
-use crate::core::app::session::ToolCallRequest;
+use crate::core::app::session::{ToolCallOutput, ToolCallRequest};
 use crate::core::config::data::Config;
 
 pub const BUILTIN_TOOLS_SERVER_ID: &str = "builtin";
@@ -542,12 +542,14 @@ pub fn builtin_preamble() -> &'static str {
     include_str!("../../builtins/builtin-tools-preamble.md")
 }
 
-pub fn error_payload(message: &str) -> String {
-    json!({
-        "isError": true,
-        "error": message,
-    })
-    .to_string()
+pub fn error_output(message: &str) -> ToolCallOutput {
+    ToolCallOutput::Error(
+        json!({
+            "isError": true,
+            "error": message,
+        })
+        .to_string(),
+    )
 }
 
 #[derive(Clone)]
@@ -560,9 +562,12 @@ pub struct BuiltinToolContext {
     pub active_provider: crate::core::providers::ProviderSession,
 }
 
-pub async fn execute_tool(context: &BuiltinToolContext, request: &ToolCallRequest) -> String {
+pub async fn execute_tool(
+    context: &BuiltinToolContext,
+    request: &ToolCallRequest,
+) -> ToolCallOutput {
     let Some(spec) = find_spec_by_model_name(&request.tool_name) else {
-        return error_payload(&format!("Unknown built-in tool: {}", request.tool_name));
+        return error_output(&format!("Unknown built-in tool: {}", request.tool_name));
     };
     let arguments = request.arguments.clone().unwrap_or_default();
     let result = match spec.id {
@@ -572,14 +577,18 @@ pub async fn execute_tool(context: &BuiltinToolContext, request: &ToolCallReques
         "fetch_url" => operations::fetch_url(context, &arguments).await,
         "web_search" => operations::web_search(context, &arguments).await,
         "models" => operations::models(context, &arguments).await,
-        "run_prompt" => operations::run_prompt(context, &arguments).await,
+        "run_prompt" => {
+            return operations::run_prompt(context, &arguments)
+                .await
+                .unwrap_or_else(|error| error_output(&error));
+        }
         "memory_read" => memory::memory_read(&arguments).await,
         "memory_write" => memory::memory_write(&arguments).await,
         _ => Err(format!("Unknown built-in tool: {}", spec.name)),
     };
     match result {
-        Ok(output) => output,
-        Err(error) => error_payload(&error),
+        Ok(output) => ToolCallOutput::Text(output),
+        Err(error) => error_output(&error),
     }
 }
 

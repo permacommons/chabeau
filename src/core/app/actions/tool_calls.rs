@@ -1,7 +1,6 @@
 use super::{App, AppActionContext, AppCommand};
-use crate::core::app::session::ToolFailureKind;
+use crate::core::app::session::{ToolCallOutput, ToolFailureKind};
 use crate::mcp::permissions::ToolPermissionDecision;
-use serde_json::Value;
 use tracing::debug;
 
 #[derive(Debug, Clone)]
@@ -100,6 +99,7 @@ pub(super) fn handle_tool_permission_decision(
                 &request.tool_name,
                 meta,
                 message.to_string(),
+                Vec::new(),
                 status,
                 ctx,
             );
@@ -125,7 +125,7 @@ pub(super) fn handle_tool_call_completed(
     app: &mut App,
     tool_name: String,
     tool_call_id: Option<String>,
-    result: Result<String, String>,
+    result: Result<ToolCallOutput, String>,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
     if super::discard_stale_tool_flow(app) {
@@ -154,23 +154,24 @@ pub(super) fn handle_tool_call_completed(
     app.end_tool_operation_if_active();
 
     match result {
-        Ok(payload) => {
-            let is_tool_error = is_tool_error_payload(&payload);
+        Ok(output) => {
+            let parts = output.into_parts();
             let mut meta = ToolResultMeta::new(
                 server_label,
                 Some(request.server_id.clone()),
                 tool_call_id.clone(),
                 Some(request.raw_arguments.clone()),
             );
-            if is_tool_error {
+            if parts.is_error {
                 meta.failure_kind = Some(ToolFailureKind::ToolError);
             }
             super::record_tool_result(
                 app,
                 &tool_name,
                 meta,
-                payload,
-                if is_tool_error {
+                parts.payload,
+                parts.images,
+                if parts.is_error {
                     crate::core::app::session::ToolResultStatus::Error
                 } else {
                     crate::core::app::session::ToolResultStatus::Success
@@ -191,6 +192,7 @@ pub(super) fn handle_tool_call_completed(
                 &tool_name,
                 meta,
                 format!("Tool call failure: {err}"),
+                Vec::new(),
                 crate::core::app::session::ToolResultStatus::Error,
                 ctx,
             );
@@ -198,13 +200,6 @@ pub(super) fn handle_tool_call_completed(
     }
 
     super::advance_tool_queue(app, ctx)
-}
-
-fn is_tool_error_payload(payload: &str) -> bool {
-    serde_json::from_str::<Value>(payload)
-        .ok()
-        .and_then(|value| value.get("isError").and_then(Value::as_bool))
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -237,7 +232,7 @@ mod tests {
             &mut app,
             "lookup".to_string(),
             Some("call-1".to_string()),
-            Ok(payload),
+            Ok(ToolCallOutput::Structured(payload)),
             ctx,
         );
         assert!(result.is_none());
@@ -253,6 +248,37 @@ mod tests {
     }
 
     #[test]
+    fn tool_call_completed_does_not_interpret_plain_text_output() {
+        let mut app = create_test_app();
+        app.session.tool_pipeline.active_tool_request = Some(ToolCallRequest {
+            server_id: crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
+            tool_name: crate::core::builtin_tools::MEMORY_READ_TOOL.to_string(),
+            arguments: None,
+            raw_arguments: "{}".to_string(),
+            tool_call_id: Some("call-1".to_string()),
+        });
+        let text = r#"{"isError":true,"content":[{"type":"image","data":"AAAA"}]}"#;
+
+        let _ = handle_tool_call_completed(
+            &mut app,
+            crate::core::builtin_tools::MEMORY_READ_TOOL.to_string(),
+            Some("call-1".to_string()),
+            Ok(ToolCallOutput::Text(text.to_string())),
+            default_ctx(),
+        );
+
+        let record = app
+            .session
+            .tool_pipeline
+            .tool_result_history
+            .last()
+            .expect("record");
+        assert_eq!(record.status, ToolResultStatus::Success);
+        assert_eq!(record.failure_kind, None);
+        assert!(app.ui.messages.iter().all(|m| m.images.is_empty()));
+    }
+
+    #[test]
     fn tool_call_completed_ignores_stale_completion_without_active_request() {
         let mut app = create_test_app();
         app.session.active_assistant_message_index = Some(2);
@@ -263,7 +289,7 @@ mod tests {
             &mut app,
             "lookup".to_string(),
             Some("call-old".to_string()),
-            Ok("{\"ok\":true}".to_string()),
+            Ok(ToolCallOutput::Structured("{\"ok\":true}".to_string())),
             ctx,
         );
 
@@ -291,7 +317,7 @@ mod tests {
             &mut app,
             "lookup".to_string(),
             Some("call-stale".to_string()),
-            Ok("{\"ok\":true}".to_string()),
+            Ok(ToolCallOutput::Structured("{\"ok\":true}".to_string())),
             ctx,
         );
 
@@ -337,7 +363,7 @@ mod tests {
             &mut app,
             "render_chart".to_string(),
             Some("call-1".to_string()),
-            Ok(payload),
+            Ok(ToolCallOutput::Structured(payload)),
             ctx,
         );
 

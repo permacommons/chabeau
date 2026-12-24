@@ -29,6 +29,7 @@ use crate::core::app::session::{
 use crate::core::app::ui_state::ToolPromptRequest;
 use crate::core::chat_stream::StreamParams;
 use crate::core::config::data::McpToolPayloadRetention;
+use crate::core::image::ImageAttachment;
 use crate::core::mcp_sampling::{serialize_sampling_params, summarize_sampling_request};
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::INSTANT_RECALL_TOOL;
@@ -613,6 +614,7 @@ fn prepare_tool_flow(
             &error.tool_name,
             meta,
             error.error,
+            Vec::new(),
             ToolResultStatus::Error,
             ctx,
         );
@@ -663,6 +665,7 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
                 &request.tool_name,
                 meta,
                 "Tool blocked by user.".to_string(),
+                Vec::new(),
                 ToolResultStatus::Blocked,
                 ctx,
             );
@@ -1533,6 +1536,7 @@ fn record_tool_result(
     tool_name: &str,
     meta: tool_calls::ToolResultMeta,
     payload: String,
+    transcript_images: Vec<ImageAttachment>,
     status: ToolResultStatus,
     ctx: AppActionContext,
 ) {
@@ -1560,7 +1564,6 @@ fn record_tool_result(
     transcript_payload.push_str(status_label);
     transcript_payload.push(')');
 
-    let transcript_images = crate::core::image::extract_mcp_images_from_payload(&payload);
     let input_area_height = app.input_area_height(ctx.term_width);
     {
         let mut conversation = app.conversation();
@@ -1905,7 +1908,9 @@ mod tests {
                 stream_id: 1,
                 tool_name: "lookup".into(),
                 tool_call_id: Some("reused-id".into()),
-                result: Ok("previous stream result".into()),
+                result: Ok(crate::core::app::session::ToolCallOutput::Text(
+                    "previous stream result".into()
+                )),
             },
             default_ctx(),
         )
@@ -2328,7 +2333,8 @@ mod tests {
             &mut app,
             crate::core::builtin_tools::RUN_PROMPT_TOOL,
             meta,
-            payload,
+            payload.clone(),
+            crate::core::image::extract_mcp_images_from_payload(&payload),
             ToolResultStatus::Success,
             default_ctx(),
         );

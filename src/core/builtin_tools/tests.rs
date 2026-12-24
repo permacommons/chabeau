@@ -49,6 +49,10 @@ fn test_context(config: Config) -> BuiltinToolContext {
     }
 }
 
+async fn run_tool(context: &BuiltinToolContext, request: &ToolCallRequest) -> String {
+    execute_tool(context, request).await.into_parts().payload
+}
+
 #[test]
 fn specs_cover_toolbox_and_defaults_are_off() {
     let specs = tool_specs();
@@ -367,7 +371,7 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
     let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
 
     let context = test_context(Config::default());
-    let output = execute_tool(
+    let output = run_tool(
         &context,
         &tool_request(FETCH_URL_TOOL, json!({"url": format!("http://{address}/")})),
     )
@@ -377,7 +381,7 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
     assert!(output.contains("Hello"));
     assert!(output.contains("World & more"));
 
-    let rejected = execute_tool(
+    let rejected = run_tool(
         &context,
         &tool_request(FETCH_URL_TOOL, json!({"url": "file:///etc/passwd"})),
     )
@@ -413,7 +417,7 @@ async fn list_models_and_run_prompt_use_configured_provider_credentials() {
     ));
     let context = test_context(config);
 
-    let output = execute_tool(
+    let output = run_tool(
         &context,
         &tool_request(MODELS_TOOL, json!({"provider": provider_id})),
     )
@@ -438,7 +442,7 @@ async fn list_models_and_run_prompt_use_configured_provider_credentials() {
         None,
     ));
     let context = test_context(config);
-    let output = execute_tool(
+    let output = run_tool(
         &context,
         &tool_request(
             RUN_PROMPT_TOOL,
@@ -460,7 +464,7 @@ async fn tools_operate_on_temp_files_and_global_memory() {
     std::fs::write(&file, "first\nsecond\nthird\n").expect("write");
 
     let context = test_context(Config::default());
-    let read = execute_tool(
+    let read = run_tool(
         &context,
         &tool_request(READ_FILE_TOOL, json!({"path": file, "tail": 1})),
     )
@@ -468,7 +472,7 @@ async fn tools_operate_on_temp_files_and_global_memory() {
     assert!(read.contains("third"));
     assert!(!read.contains("first"));
 
-    let replace = execute_tool(
+    let replace = run_tool(
         &context,
         &tool_request(
             WRITE_TEXT_TOOL,
@@ -484,7 +488,7 @@ async fn tools_operate_on_temp_files_and_global_memory() {
     let data_dir = TempDir::new().expect("data dir");
     let mut env = TestEnvVarGuard::new();
     env.set_var("CHABEAU_DATA_DIR", data_dir.path());
-    let write = execute_tool(
+    let write = run_tool(
         &context,
         &tool_request(
             MEMORY_WRITE_TOOL,
@@ -493,14 +497,30 @@ async fn tools_operate_on_temp_files_and_global_memory() {
     )
     .await;
     assert!(write.contains("Stored"));
-    let list = execute_tool(&context, &tool_request(MEMORY_READ_TOOL, json!({}))).await;
+    let list = run_tool(&context, &tool_request(MEMORY_READ_TOOL, json!({}))).await;
     assert!(list.contains("favorite.color"));
-    let value = execute_tool(
+    let value = run_tool(
         &context,
         &tool_request(MEMORY_READ_TOOL, json!({"key": "favorite.color"})),
     )
     .await;
     assert_eq!(value, "blue");
+
+    let stored_json = r#"{"isError":true}"#;
+    run_tool(
+        &context,
+        &tool_request(
+            MEMORY_WRITE_TOOL,
+            json!({"key": "json", "value": stored_json}),
+        ),
+    )
+    .await;
+    let output = execute_tool(
+        &context,
+        &tool_request(MEMORY_READ_TOOL, json!({"key": "json"})),
+    )
+    .await;
+    assert_eq!(output, ToolCallOutput::Text(stored_json.to_string()));
 }
 
 #[tokio::test]
@@ -531,7 +551,7 @@ async fn run_prompt_supports_image_models_and_returns_image_blocks() {
     config.set_default_model_kind(provider_id.to_string(), crate::api::ModelKind::Image);
     let context = test_context(config);
 
-    let output = execute_tool(
+    let output = run_tool(
         &context,
         &tool_request(
             RUN_PROMPT_TOOL,
@@ -573,7 +593,7 @@ async fn run_prompt_supports_image_models_and_returns_image_blocks() {
         None,
     ));
     let context = test_context(config);
-    let rejected = execute_tool(
+    let rejected = run_tool(
         &context,
         &tool_request(
             RUN_PROMPT_TOOL,
@@ -627,7 +647,7 @@ async fn list_models_defaults_to_current_provider_and_paginates() {
         protocol: crate::core::providers::ProviderProtocol::default(),
     };
 
-    let first_page = execute_tool(
+    let first_page = run_tool(
         &context,
         &tool_request(MODELS_TOOL, json!({"limit": 1, "offset": 0})),
     )
@@ -644,7 +664,7 @@ async fn list_models_defaults_to_current_provider_and_paginates() {
         1
     );
 
-    let second_page = execute_tool(
+    let second_page = run_tool(
         &context,
         &tool_request(MODELS_TOOL, json!({"limit": 1, "offset": 2})),
     )
@@ -674,7 +694,7 @@ async fn models_lists_providers_without_fetching_models_in_cross_scope() {
     let mut context = test_context(config);
     context.provider_name = "openai".to_string();
 
-    let output = execute_tool(
+    let output = run_tool(
         &context,
         &tool_request(MODELS_TOOL, json!({"resource": "providers", "limit": 20})),
     )
@@ -687,7 +707,7 @@ async fn models_lists_providers_without_fetching_models_in_cross_scope() {
     assert!(output.contains("- my-custom — My Custom (https://custom.invalid/v1) (custom)"));
 
     let restricted = test_context(Config::default());
-    let rejected = execute_tool(
+    let rejected = run_tool(
         &restricted,
         &tool_request(MODELS_TOOL, json!({"resource": "providers"})),
     )
@@ -809,7 +829,7 @@ async fn run_prompt_defaults_to_current_provider_without_cross_access() {
         protocol: crate::core::providers::ProviderProtocol::default(),
     };
 
-    let output = execute_tool(
+    let output = run_tool(
         &context,
         &tool_request(
             RUN_PROMPT_TOOL,

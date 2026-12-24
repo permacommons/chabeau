@@ -56,10 +56,10 @@ pub fn spawn_builtin_tool_call(context: ExecutorContext, request: ToolCallReques
 
         let result = match snapshot {
             BuiltinToolSnapshot::Stale => return,
-            BuiltinToolSnapshot::Unavailable(message) => Ok(builtin_tools::error_payload(&message)),
+            BuiltinToolSnapshot::Unavailable(message) => Ok(builtin_tools::error_output(&message)),
             BuiltinToolSnapshot::Ready(tool_context) => {
                 run_cancellable(context.cancel_token.as_ref(), async {
-                    Ok::<String, String>(builtin_tools::execute_tool(&tool_context, &request).await)
+                    Ok::<_, String>(builtin_tools::execute_tool(&tool_context, &request).await)
                 })
                 .await
             }

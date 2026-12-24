@@ -161,7 +161,10 @@ present. Calls are parsed/validated alongside MCP calls in
 `src/core/app/actions/streaming.rs`, permission-gated through the shared prompt
 and `ToolPermissionStore`, and dispatched via `AppCommand::RunBuiltinTool` to
 `src/ui/chat_loop/executors/builtin_tools.rs`, which executes in-process and
-returns through `StreamingAction::ToolCallCompleted`. A disabled tool or
+returns through `StreamingAction::ToolCallCompleted`. Results are typed as
+`ToolCallOutput` (`src/core/app/session.rs`): only `Structured` MCP-style payloads
+are inspected for `isError` and images, while `Text` output from built-in tools is
+never interpreted. A disabled tool or
 invalid arguments produce tool-error results before any permission prompt.
 
 ## MCP slash commands and prompt invocation

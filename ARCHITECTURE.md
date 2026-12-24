@@ -398,6 +398,12 @@ Images enter the transcript from three paths:
   emitting a remote image link; remote Markdown image ALT links keep their
   existing OSC 8 behavior.
 
+After transcript extraction, tool/resource payloads are sanitized once before
+storage: tool results, tool-payload history, instant recall, and inspector views
+replace inline base64 `data`/`blob` fields with short placeholders via
+`sanitize_tool_payload_images`, so returned images stay in the transcript without
+counting against provider text-input limits or bloating the inspector.
+
 Non-streaming provider results also carry `ChatCompletionResult.images`, which
 MCP sampling converts into MCP image content blocks alongside any text.
 Image-only assistant turns are retained in history, logged/dumped with an
@@ -434,25 +440,28 @@ images reserve capped blank placeholder rows tagged with
 and cache splices; other formats (such as GIF or SVG) or disabled graphics
 render descriptive captions only.
 
-`ui::osc_state::compute_render_state` groups visible placeholder rows into
-`OscImage` placements and skips clipped or partially visible groups.
+`ui::osc_state::compute_render_state` validates image placeholder rows across the
+full block and clips them to the visible transcript area, so scrolling keeps
+partially visible images anchored to the correct source region.
 `ui::osc_backend::OscBackend` delegates image lifecycle handling to
 `ui::image_graphics::ImageGraphics`, keyed by the selected `ImageProtocol`:
 
 - Kitty uploads each distinct image once with APC `a=t,f=100` chunks (at most
   4096 base64 bytes, continuation chunks carrying only `m`/`q`). PNG bytes are
   uploaded directly; JPEG and WebP attachments are decoded to RGBA and
-  re-encoded as PNG first. Images are placed at their cell origin with `a=p`
-  and `C=1`, stale placements are deleted, and image data is freed on `clear`,
-  terminal restore, and the RAII guard fallback.
+  re-encoded as PNG first. Images are placed at their visible cell origin with
+  `a=p` and `C=1`, using `x`/`y`/`w`/`h` source rectangles when clipped. Stale
+  placements are deleted, and image data is freed on `clear`, terminal restore,
+  and the RAII guard fallback.
 - Sixel decodes supported PNG/JPEG/WebP attachments to RGBA via `core::image`,
-  scales to the placeholder cell rectangle using approximate 8x16 cell pixels,
-  quantizes to a per-image 6x6x6 palette, and emits a transparent-background DCS
-  sequence cached by content hash and cell dimensions. Because Sixel has no
-  placement registry, stale rectangles are cleared by repainting cells,
-  covering cells are redrawn after they change, and placements are re-emitted
-  when moved or re-created. `clear`, `clear_region`, and cleanup erase active
-  Sixel rectangles.
+  scales to the full placeholder cell rectangle using approximate 8x16 cell
+  pixels, crops to the visible cell region, quantizes to a per-image 6x6x6
+  palette, and emits a transparent-background DCS sequence cached by content
+  hash, crop, and visible dimensions. Because Sixel has no placement registry,
+  stale rectangles are cleared by repainting cells, covering cells are redrawn
+  after they change, and placements are re-emitted when moved, clipped, or
+  re-created. `clear`, `clear_region`, and cleanup erase active Sixel
+  rectangles.
 
 Scroll calculations use the same inline-image flag so wrap heights stay
 consistent with the renderer.

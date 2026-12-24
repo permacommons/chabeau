@@ -122,12 +122,14 @@ impl App {
 
     pub(super) fn build_stream_params_from_prefix(
         &mut self,
-        api_messages: Vec<ChatMessage>,
-        base_messages: Vec<ChatMessage>,
+        mut api_messages: Vec<ChatMessage>,
+        mut base_messages: Vec<ChatMessage>,
         tools: Option<Vec<ChatToolDefinition>>,
         cancel_token: CancellationToken,
         stream_id: u64,
     ) -> StreamParams {
+        sanitize_tool_messages(&mut api_messages);
+        sanitize_tool_messages(&mut base_messages);
         self.session.mcp_tools_enabled = tools.is_some();
         let origin = self.session.stream_origin();
         self.session.tool_pipeline.set_continuation(
@@ -529,6 +531,14 @@ impl App {
             .rposition(|msg| msg.role == "user")
             .unwrap_or(api_messages.len());
         api_messages.splice(insert_pos..insert_pos, summaries);
+    }
+}
+
+fn sanitize_tool_messages(messages: &mut [ChatMessage]) {
+    for message in messages {
+        if message.role == "tool" {
+            message.content = crate::core::image::sanitize_tool_payload_images(&message.content);
+        }
     }
 }
 

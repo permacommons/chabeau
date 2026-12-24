@@ -498,6 +498,10 @@ mod tests {
             y,
             cols: 8,
             rows: 2,
+            full_cols: 8,
+            full_rows: 2,
+            crop_left: 0,
+            crop_top: 0,
         }
     }
 
@@ -537,6 +541,10 @@ mod tests {
             y,
             cols: 4,
             rows: 2,
+            full_cols: 4,
+            full_rows: 2,
+            crop_left: 0,
+            crop_top: 0,
         }
     }
 
@@ -667,6 +675,10 @@ mod tests {
             y: 4,
             cols: 5,
             rows: 2,
+            full_cols: 5,
+            full_rows: 2,
+            crop_left: 0,
+            crop_top: 0,
         };
 
         set_render_state(OscRenderState {
@@ -923,6 +935,10 @@ mod tests {
                 y: 0,
                 cols: 1,
                 rows: 1,
+                full_cols: 1,
+                full_rows: 1,
+                crop_left: 0,
+                crop_top: 0,
             }],
         });
         backend
@@ -963,6 +979,10 @@ mod tests {
                     y: 0,
                     cols: 1,
                     rows: 1,
+                    full_cols: 1,
+                    full_rows: 1,
+                    crop_left: 0,
+                    crop_top: 0,
                 }],
             });
             storage.borrow_mut().clear();
@@ -972,6 +992,130 @@ mod tests {
             let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
             assert!(output.contains("\x1bP0;1;0q"), "{output:?}");
         }
+
+        set_render_state(OscRenderState::default());
+    }
+
+    #[test]
+    fn kitty_uploads_and_places_multiple_distinct_images() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        let storage = Rc::new(RefCell::new(Vec::new()));
+        let writer = RecordingWriter(storage.clone());
+        let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
+        set_render_state(OscRenderState {
+            spans: Vec::new(),
+            images: vec![
+                OscImage {
+                    placement_id: 1,
+                    content_hash: 101,
+                    attachment: valid_png_attachment(8, 8),
+                    x: 0,
+                    y: 0,
+                    cols: 4,
+                    rows: 2,
+                    full_cols: 4,
+                    full_rows: 2,
+                    crop_left: 0,
+                    crop_top: 0,
+                },
+                OscImage {
+                    placement_id: 2,
+                    content_hash: 202,
+                    attachment: valid_png_attachment(16, 8),
+                    x: 0,
+                    y: 3,
+                    cols: 8,
+                    rows: 2,
+                    full_cols: 8,
+                    full_rows: 2,
+                    crop_left: 0,
+                    crop_top: 0,
+                },
+            ],
+        });
+        backend
+            .draw(std::iter::empty::<(u16, u16, &Cell)>())
+            .unwrap();
+        let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        let apcs = apc_sequences(&output);
+        assert_eq!(
+            apcs.iter()
+                .filter(|(control, _)| control.starts_with("a=t,"))
+                .count(),
+            2
+        );
+        assert_eq!(
+            apcs.iter()
+                .filter(|(control, _)| control.starts_with("a=p,"))
+                .count(),
+            2
+        );
+        assert!(apcs
+            .iter()
+            .any(|(control, _)| control == "a=p,i=1,p=1,c=4,r=2,C=1,q=2"));
+        assert!(apcs
+            .iter()
+            .any(|(control, _)| control == "a=p,i=2,p=2,c=8,r=2,C=1,q=2"));
+
+        set_render_state(OscRenderState::default());
+    }
+
+    #[test]
+    fn kitty_places_cropped_image_with_source_rectangle() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        let storage = Rc::new(RefCell::new(Vec::new()));
+        let writer = RecordingWriter(storage.clone());
+        let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
+        set_render_state(OscRenderState {
+            spans: Vec::new(),
+            images: vec![OscImage {
+                placement_id: 7,
+                content_hash: 77,
+                attachment: valid_png_attachment(8, 8),
+                x: 0,
+                y: 0,
+                cols: 4,
+                rows: 1,
+                full_cols: 4,
+                full_rows: 2,
+                crop_left: 0,
+                crop_top: 1,
+            }],
+        });
+        backend
+            .draw(std::iter::empty::<(u16, u16, &Cell)>())
+            .unwrap();
+        let output = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        let apcs = apc_sequences(&output);
+        assert!(apcs
+            .iter()
+            .any(|(control, _)| { control == "a=p,i=1,p=7,x=0,y=4,w=8,h=4,c=4,r=1,C=1,q=2" }));
+
+        storage.borrow_mut().clear();
+        set_render_state(OscRenderState {
+            spans: Vec::new(),
+            images: vec![OscImage {
+                placement_id: 7,
+                content_hash: 77,
+                attachment: valid_png_attachment(8, 8),
+                x: 0,
+                y: 0,
+                cols: 4,
+                rows: 1,
+                full_cols: 4,
+                full_rows: 2,
+                crop_left: 0,
+                crop_top: 0,
+            }],
+        });
+        backend
+            .draw(std::iter::empty::<(u16, u16, &Cell)>())
+            .unwrap();
+        let moved = String::from_utf8_lossy(&storage.borrow()).into_owned();
+        let apcs = apc_sequences(&moved);
+        assert!(apcs
+            .iter()
+            .any(|(control, _)| { control == "a=p,i=1,p=7,x=0,y=0,w=8,h=4,c=4,r=1,C=1,q=2" }));
 
         set_render_state(OscRenderState::default());
     }

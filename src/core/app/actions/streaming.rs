@@ -1522,7 +1522,10 @@ fn recall_tool_payload(
         .find(|entry| entry.tool_call_id.as_deref() == Some(tool_call_id.as_str()))
         .ok_or_else(|| format!("No tool result found for tool_call_id={tool_call_id}."))?;
 
-    Ok((record.content.clone(), Some(record.summary.clone())))
+    Ok((
+        crate::core::image::sanitize_tool_payload_images(&record.content),
+        Some(record.summary.clone()),
+    ))
 }
 
 fn record_tool_result(
@@ -1567,11 +1570,7 @@ fn record_tool_result(
         conversation.update_scroll_position(available_height, ctx.term_width);
     }
 
-    let context_payload = match payload_policy {
-        McpToolPayloadRetention::Turn
-        | McpToolPayloadRetention::Window
-        | McpToolPayloadRetention::All => payload.clone(),
-    };
+    let context_payload = crate::core::image::sanitize_tool_payload_images(&payload);
 
     app.session.tool_pipeline.tool_results.push(ChatMessage {
         anthropic_replay: None,
@@ -1592,7 +1591,7 @@ fn record_tool_result(
             server_id: server_id.clone(),
             status,
             failure_kind,
-            content: payload.clone(),
+            content: context_payload.clone(),
             summary,
             tool_call_id: tool_call_id.clone(),
             raw_arguments: raw_arguments.clone(),
@@ -1624,7 +1623,7 @@ fn record_tool_result(
                 anthropic_replay: None,
                 tool_result_is_error: status != ToolResultStatus::Success,
                 role: "tool".to_string(),
-                content: payload.clone(),
+                content: context_payload,
                 name: None,
                 tool_call_id: Some(tool_call_id.clone()),
                 tool_calls: None,
@@ -2306,6 +2305,48 @@ mod tests {
         );
         assert!(matches!(command, Some(AppCommand::RunBuiltinTool(..))));
         assert!(app.ui.tool_prompt().is_none());
+    }
+
+    #[test]
+    fn tool_result_image_payload_is_sanitized_for_model_context() {
+        let mut app = create_test_app();
+        let payload = serde_json::json!({
+            "content": [
+                {"type": "text", "text": "Generated 1 image."},
+                {"type": "image", "data": "HUGEBASE64IMAGEDATA", "mimeType": "image/png"}
+            ],
+            "isError": false
+        })
+        .to_string();
+        let meta = tool_calls::ToolResultMeta::new(
+            Some("Built-in".to_string()),
+            Some(crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string()),
+            Some("call-image".to_string()),
+            Some("{}".to_string()),
+        );
+        record_tool_result(
+            &mut app,
+            crate::core::builtin_tools::RUN_PROMPT_TOOL,
+            meta,
+            payload,
+            ToolResultStatus::Success,
+            default_ctx(),
+        );
+
+        assert_eq!(app.session.tool_pipeline.tool_results.len(), 1);
+        let context = &app.session.tool_pipeline.tool_results[0].content;
+        assert!(!context.contains("HUGEBASE64IMAGEDATA"));
+        assert!(context.contains("inline image omitted"));
+        assert!(context.contains("Generated 1 image."));
+        assert!(app
+            .ui
+            .messages
+            .back()
+            .is_some_and(|message| message.images.len() == 1));
+        assert_eq!(app.session.tool_pipeline.tool_result_history.len(), 1);
+        let history = &app.session.tool_pipeline.tool_result_history[0].content;
+        assert!(!history.contains("HUGEBASE64IMAGEDATA"));
+        assert!(history.contains("inline image omitted"));
     }
 
     #[test]

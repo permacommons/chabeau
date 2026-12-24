@@ -23,18 +23,78 @@ struct QuantizedImage {
 /// a terminal cell rectangle. The output uses a transparent Sixel background
 /// and a per-image 6x6x6 color palette.
 pub fn encode_image_to_sixel(image_bytes: &[u8], cols: u16, rows: u16) -> Result<String, String> {
-    if cols == 0 || rows == 0 {
+    encode_image_to_sixel_region(image_bytes, cols, rows, 0, 0, cols, rows)
+}
+
+/// Encode the visible region of an image reserved in `full_cols` by
+/// `full_rows` cells, cropped by `crop_left`/`crop_top` cells and scaled to
+/// `visible_cols` by `visible_rows`.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_image_to_sixel_region(
+    image_bytes: &[u8],
+    full_cols: u16,
+    full_rows: u16,
+    crop_left: u16,
+    crop_top: u16,
+    visible_cols: u16,
+    visible_rows: u16,
+) -> Result<String, String> {
+    if full_cols == 0 || full_rows == 0 || visible_cols == 0 || visible_rows == 0 {
         return Err("Sixel target size must be non-zero.".to_string());
     }
-    let target_width = u32::from(cols).saturating_mul(APPROX_CELL_WIDTH_PX).max(1);
-    let target_height = u32::from(rows).saturating_mul(APPROX_CELL_HEIGHT_PX).max(1);
-    if u64::from(target_width).saturating_mul(u64::from(target_height)) > MAX_TARGET_PIXELS {
+    if u32::from(crop_left).saturating_add(u32::from(visible_cols)) > u32::from(full_cols)
+        || u32::from(crop_top).saturating_add(u32::from(visible_rows)) > u32::from(full_rows)
+    {
+        return Err("Sixel crop rectangle exceeds image bounds.".to_string());
+    }
+    let full_width = u32::from(full_cols)
+        .saturating_mul(APPROX_CELL_WIDTH_PX)
+        .max(1);
+    let full_height = u32::from(full_rows)
+        .saturating_mul(APPROX_CELL_HEIGHT_PX)
+        .max(1);
+    if u64::from(full_width).saturating_mul(u64::from(full_height)) > MAX_TARGET_PIXELS {
         return Err("Sixel target dimensions are too large.".to_string());
     }
     let source = decode_rgba_from_bytes(image_bytes).map_err(|err| err.to_string())?;
-    let resized = resize_bilinear(&source, target_width, target_height);
-    let quantized = quantize(&resized);
+    let resized = resize_bilinear(&source, full_width, full_height);
+    let cropped = if crop_left == 0
+        && crop_top == 0
+        && visible_cols == full_cols
+        && visible_rows == full_rows
+    {
+        resized
+    } else {
+        let visible_width = u32::from(visible_cols).saturating_mul(APPROX_CELL_WIDTH_PX);
+        let visible_height = u32::from(visible_rows).saturating_mul(APPROX_CELL_HEIGHT_PX);
+        let x = u32::from(crop_left).saturating_mul(APPROX_CELL_WIDTH_PX);
+        let y = u32::from(crop_top).saturating_mul(APPROX_CELL_HEIGHT_PX);
+        crop_image(&resized, x, y, visible_width, visible_height)
+    };
+    let quantized = quantize(&cropped);
     Ok(encode_sixel(&quantized))
+}
+
+fn crop_image(image: &DecodedImage, x: u32, y: u32, width: u32, height: u32) -> DecodedImage {
+    let width = width.min(image.width.saturating_sub(x)).max(1);
+    let height = height.min(image.height.saturating_sub(y)).max(1);
+    let row_bytes = (width as usize).saturating_mul(4);
+    let mut pixels = Vec::with_capacity(row_bytes.saturating_mul(height as usize));
+    for row in 0..height {
+        let start = (((u64::from(y + row)) * u64::from(image.width) + u64::from(x)) * 4) as usize;
+        if let Some(end) = start.checked_add(row_bytes) {
+            if let Some(slice) = image.pixels.get(start..end) {
+                pixels.extend_from_slice(slice);
+                continue;
+            }
+        }
+        pixels.resize(pixels.len().saturating_add(row_bytes), 0);
+    }
+    DecodedImage {
+        width,
+        height,
+        pixels,
+    }
 }
 
 fn resize_bilinear(source: &DecodedImage, target_width: u32, target_height: u32) -> DecodedImage {
@@ -292,5 +352,16 @@ mod tests {
         assert!(encode_image_to_sixel(b"not png", 1, 1).is_err());
         let png = encode_png(1, 1, &[0, 0, 0, 255]);
         assert!(encode_image_to_sixel(&png, 0, 1).is_err());
+    }
+
+    #[test]
+    fn encodes_cropped_region_with_visible_dimensions() {
+        let png = encode_png(2, 1, &[255, 0, 0, 255, 0, 255, 0, 255]);
+        let full = encode_image_to_sixel(&png, 4, 2).expect("full sixel");
+        let cropped = encode_image_to_sixel_region(&png, 4, 2, 1, 1, 2, 1).expect("cropped sixel");
+        assert!(full.starts_with("\x1bP0;1;0q\"1;1;32;32"));
+        assert!(cropped.starts_with("\x1bP0;1;0q\"1;1;16;16"));
+        assert!(cropped.ends_with("\x1b\\"));
+        assert!(encode_image_to_sixel_region(&png, 4, 2, 3, 0, 2, 1).is_err());
     }
 }

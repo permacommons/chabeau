@@ -612,6 +612,69 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
+const INLINE_IMAGE_OMITTED_PREFIX: &str = "[inline image omitted from text input:";
+
+/// Replace inline image base64 payloads in a serialized tool result with short
+/// text placeholders so they are not counted as model input text.
+pub fn sanitize_tool_payload_images(payload: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<Value>(payload) else {
+        return payload.to_string();
+    };
+    if !sanitize_image_data_values(&mut value) {
+        return payload.to_string();
+    }
+    serde_json::to_string(&value).unwrap_or_else(|_| payload.to_string())
+}
+
+fn sanitize_image_data_values(value: &mut Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            let declared_mime = map
+                .get("mimeType")
+                .or_else(|| map.get("mime_type"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|mime| !mime.is_empty());
+            let is_image_block = map
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("image"));
+            let image_mime = declared_mime
+                .filter(|mime| mime.to_ascii_lowercase().starts_with("image/"))
+                .map(str::to_string)
+                .or_else(|| is_image_block.then(|| "image/png".to_string()));
+            let mut changed = false;
+            if let Some(mime) = image_mime {
+                for key in ["data", "blob"] {
+                    if let Some(Value::String(raw)) = map.get_mut(key) {
+                        let trimmed = raw.trim();
+                        if !trimmed.is_empty() && !trimmed.starts_with(INLINE_IMAGE_OMITTED_PREFIX)
+                        {
+                            *raw = format!(
+                                "{INLINE_IMAGE_OMITTED_PREFIX} {mime}, {} base64 chars]",
+                                trimmed.len()
+                            );
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                changed |= sanitize_image_data_values(child);
+            }
+            changed
+        }
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= sanitize_image_data_values(item);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
 /// Extract image attachments from a serialized MCP tool/resource payload.
 pub fn extract_mcp_images_from_payload(payload: &str) -> Vec<ImageAttachment> {
     let Ok(value) = serde_json::from_str::<Value>(payload) else {
@@ -907,6 +970,41 @@ mod tests {
         assert_eq!(images[0].data, "AAAA");
         assert_eq!(images[0].alt.as_deref(), Some("file:///chart.png"));
         assert!(extract_mcp_images_from_payload("not json").is_empty());
+    }
+
+    #[test]
+    fn sanitize_tool_payload_images_replaces_base64_with_placeholders() {
+        let payload = json!({
+            "content": [
+                {"type": "text", "text": "Generated 2 images."},
+                {"type": "image", "data": "AAAA", "mimeType": "image/png"},
+                {"type": "resource", "resource": {
+                    "uri": "file:///chart.webp",
+                    "mimeType": "image/webp",
+                    "blob": "BBBBBBBB"
+                }},
+                {"type": "resource", "resource": {
+                    "uri": "file:///notes.txt",
+                    "mimeType": "text/plain",
+                    "blob": "not-an-image"
+                }}
+            ],
+            "isError": false
+        })
+        .to_string();
+        let sanitized = sanitize_tool_payload_images(&payload);
+        assert!(!sanitized.contains("AAAA"));
+        assert!(!sanitized.contains("BBBBBBBB"));
+        assert!(sanitized.contains("inline image omitted"));
+        assert!(sanitized.contains("image/png"));
+        assert!(sanitized.contains("image/webp"));
+        assert!(sanitized.contains("Generated 2 images."));
+        assert!(sanitized.contains("notes.txt"));
+        assert!(sanitized.contains("not-an-image"));
+        assert_eq!(sanitize_tool_payload_images(&sanitized), sanitized);
+        assert_eq!(sanitize_tool_payload_images("not json"), "not json");
+        let plain = json!({"content": [{"type": "text", "text": "hello"}]}).to_string();
+        assert_eq!(sanitize_tool_payload_images(&plain), plain);
     }
 
     #[test]

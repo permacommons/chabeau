@@ -442,6 +442,67 @@ impl UiState {
         self.first_message_index_with_role(TranscriptRole::Assistant)
     }
 
+    fn assistant_turn_bounds(&self, selected_index: usize) -> Option<(usize, usize)> {
+        let message = self.messages.get(selected_index)?;
+        if !message.is_assistant() {
+            return None;
+        }
+        let start = self
+            .messages
+            .iter()
+            .enumerate()
+            .take(selected_index + 1)
+            .rev()
+            .find(|(_, message)| message.is_user())
+            .map(|(index, _)| index + 1)
+            .unwrap_or(0);
+        let end = self
+            .messages
+            .iter()
+            .enumerate()
+            .skip(selected_index + 1)
+            .find(|(_, message)| message.is_user())
+            .map(|(index, _)| index)
+            .unwrap_or(self.messages.len());
+        Some((start, end))
+    }
+
+    /// Count images attached to an assistant message and any tool results in
+    /// the same assistant turn.
+    pub fn assistant_turn_image_count(&self, selected_index: usize) -> usize {
+        let Some((start, end)) = self.assistant_turn_bounds(selected_index) else {
+            return 0;
+        };
+        self.messages
+            .iter()
+            .enumerate()
+            .take(end)
+            .skip(start)
+            .filter(|(index, message)| {
+                *index == selected_index || message.role == TranscriptRole::ToolResult
+            })
+            .map(|(_, message)| message.images.len())
+            .sum()
+    }
+
+    /// Collect images attached to an assistant message and any tool results in
+    /// the same assistant turn, preserving transcript order.
+    pub fn assistant_turn_images(&self, selected_index: usize) -> Vec<ImageAttachment> {
+        let Some((start, end)) = self.assistant_turn_bounds(selected_index) else {
+            return Vec::new();
+        };
+        self.messages
+            .iter()
+            .enumerate()
+            .take(end)
+            .skip(start)
+            .filter(|(index, message)| {
+                *index == selected_index || message.role == TranscriptRole::ToolResult
+            })
+            .flat_map(|(_, message)| message.images.iter().cloned())
+            .collect()
+    }
+
     /// Enters edit-select mode for the requested transcript role, if available.
     pub fn enter_edit_select_mode(&mut self, target: EditSelectTarget) {
         self.clear_assistant_editing();
@@ -1260,6 +1321,7 @@ impl UiState {
                 .unwrap_or((0, 0));
             let lines = layout.lines;
             let span_metadata = layout.span_metadata;
+            let message_spans = layout.message_spans;
             self.prewrap_cache = Some(PrewrapCache {
                 width,
                 markdown_enabled: markdown,
@@ -1269,6 +1331,7 @@ impl UiState {
                 last_msg_hash: last_hash,
                 lines,
                 span_metadata,
+                message_spans,
                 last_start,
                 last_len,
             });
@@ -1280,6 +1343,14 @@ impl UiState {
     pub fn get_prewrapped_span_metadata_cached(&mut self, width: u16) -> &Vec<Vec<SpanKind>> {
         self.get_prewrapped_lines_cached(width);
         &self.prewrap_cache.as_ref().unwrap().span_metadata
+    }
+
+    pub fn get_prewrapped_message_spans_cached(
+        &mut self,
+        width: u16,
+    ) -> &Vec<crate::ui::layout::MessageLineSpan> {
+        self.get_prewrapped_lines_cached(width);
+        &self.prewrap_cache.as_ref().unwrap().message_spans
     }
 
     pub fn invalidate_prewrap_cache(&mut self) {
@@ -1449,12 +1520,60 @@ mod tests {
         ids.dedup();
         assert_eq!(ids, vec![1, 2]);
 
+        let message_spans = ui.get_prewrapped_message_spans_cached(80).clone();
+        assert_eq!(message_spans.len(), 2);
+        assert_eq!(message_spans[0].start, 0);
+        assert_eq!(message_spans[1].start, message_spans[0].len);
+        let total_lines = ui.get_prewrapped_lines_cached(80).len();
+        assert_eq!(
+            message_spans[1].start + message_spans[1].len,
+            total_lines,
+            "spliced last message span should match cached line count"
+        );
+
         ui.set_inline_images_enabled(false);
         let metadata = ui.get_prewrapped_span_metadata_cached(80);
         assert!(metadata
             .iter()
             .flatten()
             .all(|kind| kind.image_meta().is_none()));
+    }
+
+    #[test]
+    fn assistant_turn_images_include_tool_result_images_within_turn() {
+        use crate::core::message::{Message, TranscriptRole};
+        use crate::utils::test_utils::test_png_attachment;
+
+        let mut ui = UiState::new_basic(Theme::dark_default(), true, true, None);
+        let first = test_png_attachment(16, 16);
+        let second = test_png_attachment(32, 16);
+        let third = test_png_attachment(8, 8);
+        ui.messages
+            .push_back(Message::new(TranscriptRole::User, "draw"));
+        ui.messages
+            .push_back(Message::new(TranscriptRole::Assistant, "calling tool"));
+        ui.messages
+            .push_back(Message::new(TranscriptRole::ToolCall, "run_prompt"));
+        ui.messages.push_back(
+            Message::tool_result("done").with_images(vec![first.clone(), second.clone()]),
+        );
+        ui.messages
+            .push_back(Message::new(TranscriptRole::Assistant, "here you go"));
+        ui.messages
+            .push_back(Message::new(TranscriptRole::User, "again"));
+        ui.messages.push_back(
+            Message::new(TranscriptRole::Assistant, "next").with_images(vec![third.clone()]),
+        );
+
+        assert_eq!(ui.assistant_turn_image_count(1), 2);
+        assert_eq!(ui.assistant_turn_image_count(4), 2);
+        let images = ui.assistant_turn_images(4);
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].data, first.data);
+        assert_eq!(images[1].data, second.data);
+        assert_eq!(ui.assistant_turn_image_count(6), 1);
+        assert_eq!(ui.assistant_turn_image_count(0), 0);
+        assert!(ui.assistant_turn_images(0).is_empty());
     }
 }
 
@@ -1468,6 +1587,7 @@ pub(crate) struct PrewrapCache {
     last_msg_hash: u64,
     pub(crate) lines: Vec<Line<'static>>,
     pub(crate) span_metadata: Vec<Vec<SpanKind>>,
+    pub(crate) message_spans: Vec<crate::ui::layout::MessageLineSpan>,
     last_start: usize,
     last_len: usize,
 }
@@ -1538,6 +1658,22 @@ fn splice_last_message_layout(
     let last_span = layout.message_spans.last().cloned().unwrap_or_default();
     cache.last_start = start;
     cache.last_len = last_span.len;
+    if cache.message_spans.is_empty() {
+        cache
+            .message_spans
+            .push(crate::ui::layout::MessageLineSpan {
+                start,
+                len: layout.lines.len(),
+            });
+    } else {
+        let replacement = crate::ui::layout::MessageLineSpan {
+            start,
+            len: last_span.len,
+        };
+        if let Some(last) = cache.message_spans.last_mut() {
+            *last = replacement;
+        }
+    }
     cache.last_msg_hash = last_msg_hash;
 }
 

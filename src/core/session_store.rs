@@ -15,7 +15,10 @@ use crate::core::app::session::{
     McpInitState, ToolPayloadHistoryEntry, ToolPipelineState, ToolResultStatus,
 };
 use crate::core::config::data::{Persona, Preset};
-use crate::core::image::{content_hash, decode_image_bytes, extension_for_mime, ImageAttachment};
+use crate::core::image::{
+    content_hash, decode_image_bytes, extension_for_mime, inspect_image_bytes,
+    sanitize_tool_payload_images, ImageAttachment,
+};
 use crate::core::message::{Message, TranscriptRole};
 use crate::core::providers::ProviderProtocol;
 use base64::Engine as _;
@@ -241,12 +244,12 @@ impl StoredSession {
         let tool_results = self
             .tool_results
             .into_iter()
-            .map(|message| rehydrate_chat_message(message, bundle_dir))
+            .map(redact_tool_message_images)
             .collect();
         let tool_payloads = self
             .tool_payloads
             .into_iter()
-            .map(|payload| rehydrate_tool_payload(payload, bundle_dir))
+            .map(redact_tool_payload_images)
             .collect();
         SessionSnapshot {
             id: self.id,
@@ -298,13 +301,29 @@ impl StoredImageRef {
             return None;
         }
         let path = resolve_session_image_path(bundle_dir, &self.file)?;
-        let data = fs::read(path)
-            .map(|bytes| base64::prelude::BASE64_STANDARD.encode(bytes))
-            .unwrap_or_default();
-        Some(ImageAttachment {
-            mime_type: self.mime_type,
-            data,
-            alt: self.alt,
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let mut attachment = ImageAttachment::new(self.mime_type, "");
+                if let Some(alt) = self.alt {
+                    attachment = attachment.with_alt(alt);
+                }
+                return Some(attachment);
+            }
+        };
+        let info = inspect_image_bytes(&bytes, &self.mime_type).ok();
+        let data = base64::prelude::BASE64_STANDARD.encode(bytes);
+        let mime_type = self.mime_type;
+        let alt = self.alt;
+        Some(match info {
+            Some(info) => ImageAttachment::from_encoded_with_info(mime_type, data, alt, info),
+            None => {
+                let mut attachment = ImageAttachment::new(mime_type, data);
+                if let Some(alt) = alt {
+                    attachment = attachment.with_alt(alt);
+                }
+                attachment
+            }
         })
     }
 }
@@ -647,12 +666,6 @@ fn image_ref_marker(relative: &str) -> String {
     format!("{SESSION_IMAGE_REF_PREFIX}{relative}]")
 }
 
-fn image_ref_relative(value: &str) -> Option<&str> {
-    value
-        .strip_prefix(SESSION_IMAGE_REF_PREFIX)?
-        .strip_suffix(']')
-}
-
 fn store_payload_image(
     raw: &str,
     mime_type: &str,
@@ -765,63 +778,14 @@ fn externalize_tool_payload(
     })
 }
 
-fn rehydrate_value_images(value: &mut Value, bundle_dir: &Path) -> bool {
-    match value {
-        Value::String(text) => {
-            let Some(relative) = image_ref_relative(text) else {
-                return false;
-            };
-            let Some(path) = resolve_session_image_path(bundle_dir, relative) else {
-                return false;
-            };
-            let Ok(bytes) = fs::read(path) else {
-                return false;
-            };
-            *text = base64::prelude::BASE64_STANDARD.encode(bytes);
-            true
-        }
-        Value::Array(items) => {
-            let mut changed = false;
-            for item in items {
-                changed |= rehydrate_value_images(item, bundle_dir);
-            }
-            changed
-        }
-        Value::Object(map) => {
-            let mut changed = false;
-            for value in map.values_mut() {
-                changed |= rehydrate_value_images(value, bundle_dir);
-            }
-            changed
-        }
-        _ => false,
-    }
-}
-
-fn rehydrate_payload_images(payload: &str, bundle_dir: &Path) -> String {
-    let Ok(mut value) = serde_json::from_str::<Value>(payload) else {
-        return payload.to_string();
-    };
-    if rehydrate_value_images(&mut value, bundle_dir) {
-        serde_json::to_string(&value).unwrap_or_else(|_| payload.to_string())
-    } else {
-        payload.to_string()
-    }
-}
-
-fn rehydrate_chat_message(mut message: ChatMessage, bundle_dir: &Path) -> ChatMessage {
-    message.content = rehydrate_payload_images(&message.content, bundle_dir);
-    if let Some(replay) = message.anthropic_replay.as_mut() {
-        for value in replay {
-            rehydrate_value_images(value, bundle_dir);
-        }
-    }
+fn redact_tool_message_images(mut message: ChatMessage) -> ChatMessage {
+    message.content = sanitize_tool_payload_images(&message.content);
     message
 }
 
-fn rehydrate_tool_payload(mut payload: ToolPayload, bundle_dir: &Path) -> ToolPayload {
-    payload.assistant_message = rehydrate_chat_message(payload.assistant_message, bundle_dir);
-    payload.tool_message = rehydrate_chat_message(payload.tool_message, bundle_dir);
+fn redact_tool_payload_images(mut payload: ToolPayload) -> ToolPayload {
+    payload.assistant_message = redact_tool_message_images(payload.assistant_message);
+    payload.tool_message = redact_tool_message_images(payload.tool_message);
     payload
 }
 
@@ -1894,15 +1858,27 @@ mod tests {
             );
 
             let snapshot = load_session("tool-images").expect("load");
-            let expected: serde_json::Value =
-                serde_json::from_str(&payload).expect("expected payload");
-            let result_payload: serde_json::Value =
-                serde_json::from_str(&snapshot.tool_results[0].content).expect("result payload");
-            let history_payload: serde_json::Value =
-                serde_json::from_str(&snapshot.tool_payloads[0].tool_message.content)
-                    .expect("history payload");
-            assert_eq!(result_payload, expected);
-            assert_eq!(history_payload, expected);
+            for content in [
+                &snapshot.tool_results[0].content,
+                &snapshot.tool_payloads[0].tool_message.content,
+            ] {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(content).expect("sanitized payload");
+                assert_eq!(parsed["content"][0]["type"], "image");
+                assert_eq!(parsed["content"][0]["mimeType"], "image/png");
+                assert!(
+                    parsed["content"][0]["data"].as_str().is_some_and(
+                        |data| data.starts_with("[inline image omitted from text input:")
+                    )
+                );
+                assert!(!content.contains(&image.data));
+                assert_eq!(parsed["isError"], serde_json::Value::Null);
+                assert_eq!(
+                    sanitize_tool_payload_images(content),
+                    content.to_string(),
+                    "loaded tool payload redaction should be idempotent"
+                );
+            }
         });
     }
 

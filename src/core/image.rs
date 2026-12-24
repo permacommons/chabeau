@@ -8,6 +8,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// Maximum decoded image size accepted from remote payloads.
 pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -17,14 +18,24 @@ const MAX_IMAGES_PER_RESULT: usize = 32;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 /// An image attached to a transcript message.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageAttachment {
     pub mime_type: String,
     /// Base64-encoded image bytes.
     pub data: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alt: Option<String>,
+    #[serde(skip)]
+    cached_info: OnceLock<Result<ImageInfo, ImageError>>,
 }
+
+impl PartialEq for ImageAttachment {
+    fn eq(&self, other: &Self) -> bool {
+        self.mime_type == other.mime_type && self.data == other.data && self.alt == other.alt
+    }
+}
+
+impl Eq for ImageAttachment {}
 
 impl Hash for ImageAttachment {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -50,6 +61,23 @@ impl ImageAttachment {
             mime_type: mime_type.into(),
             data: data.into(),
             alt: None,
+            cached_info: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn from_encoded_with_info(
+        mime_type: impl Into<String>,
+        data: impl Into<String>,
+        alt: Option<String>,
+        info: ImageInfo,
+    ) -> Self {
+        let cached_info = OnceLock::new();
+        let _ = cached_info.set(Ok(info));
+        Self {
+            mime_type: mime_type.into(),
+            data: data.into(),
+            alt,
+            cached_info,
         }
     }
 
@@ -272,14 +300,32 @@ fn inspect_format_dimensions(bytes: &[u8], format: ImageFormat) -> Option<(u32, 
 
 /// Inspect an attachment and return format, dimensions, and a stable content hash.
 pub fn inspect_image(attachment: &ImageAttachment) -> Result<ImageInfo, ImageError> {
+    attachment
+        .cached_info
+        .get_or_init(|| inspect_image_uncached(attachment))
+        .clone()
+}
+
+fn inspect_image_uncached(attachment: &ImageAttachment) -> Result<ImageInfo, ImageError> {
     let mime = normalized_mime(&attachment.mime_type);
     if !mime.is_empty() && !is_supported_inline_mime(mime) {
         return Err(ImageError::UnsupportedFormat(mime.to_string()));
     }
     let bytes = decode_image_bytes(attachment)?;
-    let format = detect_image_format(&bytes).ok_or(ImageError::InvalidImage)?;
+    inspect_image_bytes(&bytes, mime)
+}
+
+pub(crate) fn inspect_image_bytes(bytes: &[u8], mime_type: &str) -> Result<ImageInfo, ImageError> {
+    let mime = normalized_mime(mime_type);
+    if !mime.is_empty() && !is_supported_inline_mime(mime) {
+        return Err(ImageError::UnsupportedFormat(mime.to_string()));
+    }
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(ImageError::TooLarge);
+    }
+    let format = detect_image_format(bytes).ok_or(ImageError::InvalidImage)?;
     let (width, height) =
-        inspect_format_dimensions(&bytes, format).ok_or(ImageError::InvalidImage)?;
+        inspect_format_dimensions(bytes, format).ok_or(ImageError::InvalidImage)?;
     if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
         return Err(ImageError::InvalidImage);
     }
@@ -287,7 +333,7 @@ pub fn inspect_image(attachment: &ImageAttachment) -> Result<ImageInfo, ImageErr
         format,
         width,
         height,
-        content_hash: fnv1a64(&bytes),
+        content_hash: fnv1a64(bytes),
     })
 }
 
@@ -309,6 +355,71 @@ pub fn decode_rgba_from_bytes(bytes: &[u8]) -> Result<DecodedImage, ImageError> 
         ImageFormat::Jpeg => decode_jpeg_rgba(bytes),
         ImageFormat::WebP => decode_webp_rgba(bytes),
     }
+}
+
+/// Decode a supported image, using reduced JPEG decoding when the image will
+/// be downscaled for display.
+pub fn decode_rgba_from_bytes_fitted(
+    bytes: &[u8],
+    target_width: u32,
+    target_height: u32,
+) -> Result<DecodedImage, ImageError> {
+    if detect_image_format(bytes) == Some(ImageFormat::Jpeg) {
+        if let Ok(decoded) = decode_jpeg_rgba_scaled(bytes, target_width, target_height) {
+            return Ok(decoded);
+        }
+    }
+    decode_rgba_from_bytes(bytes)
+}
+
+fn decode_jpeg_rgba_scaled(
+    bytes: &[u8],
+    target_width: u32,
+    target_height: u32,
+) -> Result<DecodedImage, ImageError> {
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    use zune_jpeg::zune_core::colorspace::ColorSpace;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    use zune_jpeg::{JpegDecoder, JpegScale};
+
+    let (width, height) = inspect_jpeg_bytes(bytes).ok_or(ImageError::InvalidImage)?;
+    if width <= target_width && height <= target_height {
+        return Err(ImageError::InvalidImage);
+    }
+    let candidates = [
+        JpegScale::Eighth,
+        JpegScale::Quarter,
+        JpegScale::ThreeEighths,
+        JpegScale::Half,
+        JpegScale::FiveEighths,
+        JpegScale::ThreeQuarters,
+        JpegScale::SevenEighths,
+    ];
+    let scale = candidates
+        .into_iter()
+        .find(|scale| {
+            let numerator = scale.numerator() as u64;
+            let denominator = scale.denominator() as u64;
+            (u64::from(width) * numerator / denominator) >= u64::from(target_width)
+                && (u64::from(height) * numerator / denominator) >= u64::from(target_height)
+        })
+        .ok_or(ImageError::InvalidImage)?;
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+        .jpeg_set_scale(scale);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    let pixels = decoder.decode().map_err(|_| ImageError::InvalidImage)?;
+    let (width, height) = decoder
+        .output_dimensions()
+        .ok_or(ImageError::InvalidImage)?;
+    if width == 0 || height == 0 || pixels.len() < width.saturating_mul(height).saturating_mul(4) {
+        return Err(ImageError::InvalidImage);
+    }
+    Ok(DecodedImage {
+        width: width as u32,
+        height: height as u32,
+        pixels,
+    })
 }
 
 fn decode_png_rgba(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
@@ -481,6 +592,7 @@ pub fn encode_png_rgba(image: &DecodedImage) -> Result<Vec<u8>, ImageError> {
         let mut encoder = png::Encoder::new(&mut bytes, image.width, image.height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fastest);
         let mut writer = encoder
             .write_header()
             .map_err(|_| ImageError::InvalidImage)?;
@@ -819,6 +931,20 @@ mod tests {
         assert_eq!(info.width, 640);
         assert_eq!(info.height, 480);
         assert_ne!(info.content_hash, 0);
+    }
+
+    #[test]
+    fn image_attachment_caches_inspection_across_clone_and_serde() {
+        let attachment = png_attachment(64, 32);
+        let info = inspect_image(&attachment).expect("valid png");
+        let cloned = attachment.clone();
+        assert_eq!(attachment, cloned);
+        assert_eq!(inspect_image(&cloned).expect("cloned png"), info);
+
+        let json = serde_json::to_string(&attachment).expect("serialize attachment");
+        let decoded: ImageAttachment = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(attachment, decoded);
+        assert_eq!(inspect_image(&decoded).expect("decoded png"), info);
     }
 
     #[test]

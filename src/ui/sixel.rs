@@ -2,8 +2,8 @@
 
 use std::fmt::Write as _;
 
-use crate::core::image::{decode_rgba_from_bytes, DecodedImage};
-use crate::ui::image::{APPROX_CELL_HEIGHT_PX, APPROX_CELL_WIDTH_PX};
+use crate::core::image::{decode_rgba_from_bytes_fitted, DecodedImage};
+use crate::ui::image::cell_pixel_size;
 
 const CHANNEL_LEVELS: usize = 6;
 const PALETTE_BUCKETS: usize = CHANNEL_LEVELS * CHANNEL_LEVELS * CHANNEL_LEVELS;
@@ -42,34 +42,68 @@ pub fn encode_image_to_sixel_region(
     if full_cols == 0 || full_rows == 0 || visible_cols == 0 || visible_rows == 0 {
         return Err("Sixel target size must be non-zero.".to_string());
     }
+    let resized = decode_resized_sixel_source(image_bytes, full_cols, full_rows)?;
+    encode_sixel_crop_from_source(
+        &resized,
+        full_cols,
+        full_rows,
+        crop_left,
+        crop_top,
+        visible_cols,
+        visible_rows,
+    )
+}
+
+pub(crate) fn decode_resized_sixel_source(
+    image_bytes: &[u8],
+    full_cols: u16,
+    full_rows: u16,
+) -> Result<DecodedImage, String> {
+    if full_cols == 0 || full_rows == 0 {
+        return Err("Sixel target size must be non-zero.".to_string());
+    }
+    let (cell_width, cell_height) = cell_pixel_size();
+    let full_width = u32::from(full_cols).saturating_mul(cell_width).max(1);
+    let full_height = u32::from(full_rows).saturating_mul(cell_height).max(1);
+    if u64::from(full_width).saturating_mul(u64::from(full_height)) > MAX_TARGET_PIXELS {
+        return Err("Sixel target dimensions are too large.".to_string());
+    }
+    let source = decode_rgba_from_bytes_fitted(image_bytes, full_width, full_height)
+        .map_err(|err| err.to_string())?;
+    Ok(resize_bilinear(&source, full_width, full_height))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_sixel_crop_from_source(
+    resized: &DecodedImage,
+    full_cols: u16,
+    full_rows: u16,
+    crop_left: u16,
+    crop_top: u16,
+    visible_cols: u16,
+    visible_rows: u16,
+) -> Result<String, String> {
+    if full_cols == 0 || full_rows == 0 || visible_cols == 0 || visible_rows == 0 {
+        return Err("Sixel target size must be non-zero.".to_string());
+    }
     if u32::from(crop_left).saturating_add(u32::from(visible_cols)) > u32::from(full_cols)
         || u32::from(crop_top).saturating_add(u32::from(visible_rows)) > u32::from(full_rows)
     {
         return Err("Sixel crop rectangle exceeds image bounds.".to_string());
     }
-    let full_width = u32::from(full_cols)
-        .saturating_mul(APPROX_CELL_WIDTH_PX)
-        .max(1);
-    let full_height = u32::from(full_rows)
-        .saturating_mul(APPROX_CELL_HEIGHT_PX)
-        .max(1);
-    if u64::from(full_width).saturating_mul(u64::from(full_height)) > MAX_TARGET_PIXELS {
-        return Err("Sixel target dimensions are too large.".to_string());
-    }
-    let source = decode_rgba_from_bytes(image_bytes).map_err(|err| err.to_string())?;
-    let resized = resize_bilinear(&source, full_width, full_height);
+    let (cell_width, cell_height) = cell_pixel_size();
     let cropped = if crop_left == 0
         && crop_top == 0
         && visible_cols == full_cols
         && visible_rows == full_rows
     {
-        resized
+        resized.clone()
     } else {
-        let visible_width = u32::from(visible_cols).saturating_mul(APPROX_CELL_WIDTH_PX);
-        let visible_height = u32::from(visible_rows).saturating_mul(APPROX_CELL_HEIGHT_PX);
-        let x = u32::from(crop_left).saturating_mul(APPROX_CELL_WIDTH_PX);
-        let y = u32::from(crop_top).saturating_mul(APPROX_CELL_HEIGHT_PX);
-        crop_image(&resized, x, y, visible_width, visible_height)
+        let visible_width = u32::from(visible_cols).saturating_mul(cell_width);
+        let visible_height = u32::from(visible_rows).saturating_mul(cell_height);
+        let x = u32::from(crop_left).saturating_mul(cell_width);
+        let y = u32::from(crop_top).saturating_mul(cell_height);
+        crop_image(resized, x, y, visible_width, visible_height)
     };
     let quantized = quantize(&cropped);
     Ok(encode_sixel(&quantized))
@@ -97,7 +131,11 @@ fn crop_image(image: &DecodedImage, x: u32, y: u32, width: u32, height: u32) -> 
     }
 }
 
-fn resize_bilinear(source: &DecodedImage, target_width: u32, target_height: u32) -> DecodedImage {
+pub(crate) fn resize_bilinear(
+    source: &DecodedImage,
+    target_width: u32,
+    target_height: u32,
+) -> DecodedImage {
     if source.width == target_width && source.height == target_height {
         return source.clone();
     }
@@ -246,34 +284,42 @@ fn encode_sixel(image: &QuantizedImage) -> String {
     }
 
     let band_count = height.div_ceil(6);
-    let mut present = vec![false; image.palette.len()];
+    let palette_len = image.palette.len();
+    let mut band_masks = vec![0u8; palette_len.saturating_mul(width)];
+    let mut present = vec![false; palette_len];
     let mut active_colors = Vec::new();
     for band in 0..band_count {
         let y_start = band * 6;
         present.fill(false);
         active_colors.clear();
-        for y in y_start..(y_start + 6).min(height) {
-            for x in 0..width {
-                let index = image.indices[y * width + x];
-                if index != TRANSPARENT && !present[index as usize] {
-                    present[index as usize] = true;
+        for offset in 0..6 {
+            let y = y_start + offset;
+            if y >= height {
+                break;
+            }
+            let row_start = y * width;
+            let row = &image.indices[row_start..row_start + width];
+            let bit = 1u8 << offset;
+            for (x, &index) in row.iter().enumerate() {
+                if index == TRANSPARENT {
+                    continue;
+                }
+                let palette_index = index as usize;
+                if !present[palette_index] {
+                    present[palette_index] = true;
                     active_colors.push(index);
                 }
+                band_masks[palette_index * width + x] |= bit;
             }
         }
         active_colors.sort_unstable();
         for index in &active_colors {
+            let palette_index = *index as usize;
             let _ = write!(output, "#{index}");
+            let masks = &mut band_masks[palette_index * width..(palette_index + 1) * width];
             let mut run_character = None;
             let mut run_length = 0u32;
-            for x in 0..width {
-                let mut bits = 0u8;
-                for offset in 0..6 {
-                    let y = y_start + offset;
-                    if y < height && image.indices[y * width + x] == *index {
-                        bits |= 1 << offset;
-                    }
-                }
+            for bits in masks.iter().copied() {
                 let character = b'?' + bits;
                 if run_character == Some(character) {
                     run_length += 1;
@@ -285,6 +331,7 @@ fn encode_sixel(image: &QuantizedImage) -> String {
             }
             flush_run(&mut output, run_character, run_length);
             output.push('$');
+            masks.fill(0);
         }
         if band + 1 < band_count {
             output.push('-');

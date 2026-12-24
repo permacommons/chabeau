@@ -31,6 +31,7 @@ use crate::core::app::{
     ComposeAction, InspectAction, InspectMode, StreamingAction,
 };
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
+use crate::ui::image_prepare;
 use crate::ui::renderer::ui;
 use crate::utils::editor::{launch_external_editor, ExternalEditorError, ExternalEditorOutcome};
 use crate::utils::interactive_command::run_interactive_command;
@@ -850,6 +851,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let mut last_indicator_frame = Instant::now() - frame_duration;
     let mut tool_prompt_visible = false;
     let mut last_tool_prompt_frame = Instant::now() - frame_duration;
+    let mut last_image_generation = image_prepare::generation();
 
     let mut term_size = current_terminal_size(&terminal).await;
     app.update(|app| {
@@ -860,6 +862,12 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let result = 'main_loop: loop {
         if is_exit_requested(&app).await {
             break 'main_loop Ok(());
+        }
+
+        let image_generation = image_prepare::generation();
+        if image_generation != last_image_generation {
+            last_image_generation = image_generation;
+            request_redraw = true;
         }
 
         try_draw_frame(
@@ -986,6 +994,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             }
         }
 
+        let image_pending = image_prepare::has_pending();
         let animating = indicator_visible || tool_prompt_visible;
         let in_input_burst = Instant::now().duration_since(last_input_event)
             < Duration::from_millis(INPUT_BURST_WINDOW_MS);
@@ -993,10 +1002,11 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             && !received_any
             && !request_redraw
             && !animating
-            && !in_input_burst;
+            && !in_input_burst
+            && !image_pending;
         let desired_poll_ms = if in_input_burst {
             INPUT_BURST_POLL_INTERVAL_MS
-        } else if animating {
+        } else if animating || image_pending {
             ANIMATION_POLL_INTERVAL_MS
         } else if idle {
             IDLE_POLL_INTERVAL_MS
@@ -1007,6 +1017,8 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
 
         if idle {
             tokio::time::sleep(Duration::from_millis(IDLE_SLEEP_MS)).await;
+        } else if image_pending && !request_redraw && !event_outcome.events_processed {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
 

@@ -187,6 +187,13 @@ impl App {
         self.ui.get_prewrapped_span_metadata_cached(width)
     }
 
+    pub fn get_prewrapped_message_spans_cached(
+        &mut self,
+        width: u16,
+    ) -> &Vec<crate::ui::layout::MessageLineSpan> {
+        self.ui.get_prewrapped_message_spans_cached(width)
+    }
+
     pub fn invalidate_prewrap_cache(&mut self) {
         self.ui.invalidate_prewrap_cache();
     }

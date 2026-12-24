@@ -411,7 +411,8 @@ Image-only assistant turns are retained in history, logged/dumped with an
 
 Image saving is exposed through the existing file-prompt flow: `FilePromptKind::SaveImage`
 carries the selected attachments, `Ctrl+X` assistant selection accepts `s` to save
-one image directly or all images in a message with numbered names, and
+one image directly or all images in the selected assistant turn (including
+tool-result images) with numbered names, and
 `FilePromptAction::CompleteSaveImage` handles overwrite prompts and writes raw
 decoded bytes via the shared image save helpers.
 
@@ -423,13 +424,27 @@ fields to session-file markers instead of embedding them in `session.json`;
 base64 is only used in-memory/transiently for transport and rendering. Saving
 writes image files atomically, deduplicates identical content, removes orphaned
 images, and drops any legacy flat session file after migration. Loading resolves
-image files back into in-memory attachments and tool payloads, keeping
-placeholder metadata if a file is missing; older flat text-only `<id>.json`
-sessions remain readable.
+message image files back into in-memory attachments, precomputes their
+inspection metadata from the file bytes, and keeps placeholder metadata if a
+file is missing; tool results and tool-payload history redact image markers on
+load rather than rehydrating base64 image data. Older flat text-only `<id>.json`
+sessions remain readable. `ImageAttachment` lazily caches `inspect_image` results
+so layout, backend upload, and session restoration do not repeatedly decode and
+hash the same image bytes. The interactive TUI prepares terminal image payloads
+on background worker threads (`ui::image_prepare`) and redraws as each cached
+payload becomes ready, so transcript rendering never blocks on JPEG/PNG work;
+when image placement geometry or cropping changes, cached variants are reused.
+Preparation uses reduced-scale JPEG decoding, fastest-compression PNG encoding
+after downscaling, and parallel workers for multiple images. Sixel preparation
+caches resized source frames across crop variants and deduplicates pending work
+per image so scrolling does not build a backlog of obsolete encodings.
 
 `UiState.inline_images_enabled` is initialized from terminal capability
 detection (`ui::image::detect_image_protocol`) and is forced off for
-`chabeau say`. Kitty graphics is preferred when Kitty/Ghostty/WezTerm/Konsole
+`chabeau say`. Startup also detects the terminal cell pixel size via
+`window_size` (falling back to approximate 8x16 cells), and layout, cropping,
+and Kitty/Sixel target dimensions use that same cell geometry so partial image
+placements stay aligned while scrolling. Kitty graphics is preferred when Kitty/Ghostty/WezTerm/Konsole
 environment hints are present; otherwise Sixel is selected for terminals with
 Sixel hints such as foot, mlterm, Contour, or `TERM` containing `sixel`.
 tmux/screen are disabled unless overridden through
@@ -447,9 +462,9 @@ partially visible images anchored to the correct source region.
 `ui::image_graphics::ImageGraphics`, keyed by the selected `ImageProtocol`:
 
 - Kitty uploads each distinct image once with APC `a=t,f=100` chunks (at most
-  4096 base64 bytes, continuation chunks carrying only `m`/`q`). PNG bytes are
-  uploaded directly; JPEG and WebP attachments are decoded to RGBA and
-  re-encoded as PNG first. Images are placed at their visible cell origin with
+  4096 base64 bytes, continuation chunks carrying only `m`/`q`). PNG attachments
+  reuse their normalized base64 payload directly; JPEG and WebP attachments are
+  decoded to RGBA and re-encoded as PNG first. Images are placed at their visible cell origin with
   `a=p` and `C=1`, using `x`/`y`/`w`/`h` source rectangles when clipped. Stale
   placements are deleted, and image data is freed on `clear`, terminal restore,
   and the RAII guard fallback.

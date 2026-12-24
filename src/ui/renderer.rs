@@ -74,21 +74,29 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             .clone();
         (lines, metadata, None)
     } else if app.ui.in_edit_select_mode() {
-        let highlight = Style::default();
-        let layout = crate::utils::scroll::ScrollCalculator::build_layout_with_theme_and_selection_and_flags_and_width(
-            &app.ui.messages,
+        let mut lines = app.get_prewrapped_lines_cached(chunks[0].width).clone();
+        let metadata = app
+            .get_prewrapped_span_metadata_cached(chunks[0].width)
+            .clone();
+        let message_spans = app
+            .get_prewrapped_message_spans_cached(chunks[0].width)
+            .clone();
+        let selected_index = app.ui.selected_edit_message_index().filter(|&sel| {
+            app.ui.messages.get(sel).is_some_and(|message| {
+                message.role == crate::core::message::TranscriptRole::User
+                    || message.role == crate::core::message::TranscriptRole::Assistant
+            })
+        });
+        crate::utils::scroll::ScrollCalculator::apply_edit_selection_highlight(
+            &mut lines,
+            &metadata,
+            &message_spans,
+            selected_index,
+            Style::default(),
+            Some(chunks[0].width as usize),
             &app.ui.theme,
-            crate::utils::scroll::SelectionLayoutInput {
-                selected_index: app.ui.selected_edit_message_index(),
-                highlight,
-                markdown_enabled: app.ui.markdown_enabled,
-                syntax_enabled: app.ui.syntax_enabled,
-                terminal_width: Some(chunks[0].width as usize),
-                user_display_name: Some(app.ui.user_display_name.clone()),
-                inline_images: app.ui.inline_images_enabled,
-            },
         );
-        (layout.lines, layout.span_metadata, None)
+        (lines, metadata, None)
     } else if app.ui.in_block_select_mode() {
         // Use cache with highlighting applied in-place
         let mut lines = app.get_prewrapped_lines_cached(chunks[0].width).clone();
@@ -588,8 +596,7 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
                 let image_count = app
                     .ui
                     .selected_assistant_message_index()
-                    .and_then(|index| app.ui.messages.get(index))
-                    .map(|message| message.images.len())
+                    .map(|index| app.ui.assistant_turn_image_count(index))
                     .unwrap_or(0);
                 match image_count {
                     0 => Cow::Borrowed(
@@ -1662,6 +1669,25 @@ mod tests {
             .unwrap()
             .images
             .push(test_png_attachment(32, 16));
+        assert!(input_title_base(&app, 80).contains("s=Save images"));
+
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::User, "draw more"));
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::Assistant, "calling"));
+        app.ui
+            .messages
+            .push_back(Message::tool_result("tool done").with_images(vec![
+                test_png_attachment(16, 16),
+                test_png_attachment(32, 16),
+                test_png_attachment(8, 8),
+            ]));
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::Assistant, "final"));
+        app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
         assert!(input_title_base(&app, 80).contains("s=Save images"));
 
         app.ui

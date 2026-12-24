@@ -10,6 +10,7 @@
 
 use std::{
     error::Error,
+    future::Future,
     io,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -26,11 +27,13 @@ const INPUT_BURST_POLL_INTERVAL_MS: u64 = 1;
 const INPUT_BURST_WINDOW_MS: u64 = 200;
 
 use crate::character::CharacterService;
+use crate::core::app::session::ToolCallOutput;
 use crate::core::app::{
     apply_actions, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
     ComposeAction, InspectAction, InspectMode, StreamingAction,
 };
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
+use crate::ui::image_prepare;
 use crate::ui::renderer::ui;
 use crate::utils::editor::{launch_external_editor, ExternalEditorError, ExternalEditorOutcome};
 use crate::utils::interactive_command::run_interactive_command;
@@ -39,7 +42,9 @@ use ratatui::prelude::Size;
 use tokio::sync::mpsc;
 
 use super::event_reader::{spawn_event_reader, EventReaderController, UiEvent};
-use super::executors::builtin_tools::spawn_builtin_tool_call;
+use super::executors::builtin_tools::{
+    check_builtin_tool_gate, spawn_builtin_tool_call, BuiltinToolGate,
+};
 use super::executors::image_generation::spawn_image_generation;
 use super::executors::mcp_init::spawn_mcp_initializer;
 use super::executors::mcp_tools::{
@@ -187,6 +192,26 @@ struct KeyboardEventOutcome {
     launch_external_editor: bool,
 }
 
+/// Map a key to its action in the tool-call inspector, if it has one there.
+fn inspect_shortcut(key: &event::KeyEvent, mode: InspectMode) -> Option<InspectAction> {
+    let InspectMode::ToolCalls { kind, .. } = mode else {
+        return None;
+    };
+    let command_modifier = key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    match key.code {
+        event::KeyCode::Tab
+            if key.modifiers.is_empty() && kind == crate::core::app::ToolInspectKind::Result =>
+        {
+            Some(InspectAction::ToggleView)
+        }
+        event::KeyCode::Char('c' | 'C') if !command_modifier => Some(InspectAction::Copy),
+        event::KeyCode::Char('d' | 'D') if !command_modifier => Some(InspectAction::ToggleDecode),
+        _ => None,
+    }
+}
+
 async fn route_keyboard_event(
     app: &AppHandle,
     mode_registry: &ModeAwareRegistry,
@@ -202,80 +227,22 @@ async fn route_keyboard_event(
         })
         .await;
 
-    if key.code == event::KeyCode::Tab && key.modifiers.is_empty() {
-        let inspect_mode = app
-            .read(|app| app.inspect_state().map(|state| state.mode))
-            .await;
-        if matches!(
-            inspect_mode,
-            Some(InspectMode::ToolCalls {
-                kind: crate::core::app::ToolInspectKind::Result,
-                ..
-            })
-        ) {
-            dispatcher.dispatch_input_many(
-                [InspectAction::ToggleView],
-                AppActionContext {
-                    term_width: term_size.width,
-                    term_height: term_size.height,
-                },
-            );
-            return Ok(KeyboardEventOutcome {
-                request_redraw: true,
-                exit_requested: false,
-                launch_external_editor: false,
-            });
-        }
-    }
-
-    if matches!(
-        key.code,
-        event::KeyCode::Char('c') | event::KeyCode::Char('C')
-    ) && !key.modifiers.contains(KeyModifiers::CONTROL)
-        && !key.modifiers.contains(KeyModifiers::ALT)
-    {
-        let inspect_mode = app
-            .read(|app| app.inspect_state().map(|state| state.mode))
-            .await;
-        if matches!(inspect_mode, Some(InspectMode::ToolCalls { .. })) {
-            dispatcher.dispatch_input_many(
-                [InspectAction::Copy],
-                AppActionContext {
-                    term_width: term_size.width,
-                    term_height: term_size.height,
-                },
-            );
-            return Ok(KeyboardEventOutcome {
-                request_redraw: true,
-                exit_requested: false,
-                launch_external_editor: false,
-            });
-        }
-    }
-
-    if matches!(
-        key.code,
-        event::KeyCode::Char('d') | event::KeyCode::Char('D')
-    ) && !key.modifiers.contains(KeyModifiers::CONTROL)
-        && !key.modifiers.contains(KeyModifiers::ALT)
-    {
-        let inspect_mode = app
-            .read(|app| app.inspect_state().map(|state| state.mode))
-            .await;
-        if matches!(inspect_mode, Some(InspectMode::ToolCalls { .. })) {
-            dispatcher.dispatch_input_many(
-                [InspectAction::ToggleDecode],
-                AppActionContext {
-                    term_width: term_size.width,
-                    term_height: term_size.height,
-                },
-            );
-            return Ok(KeyboardEventOutcome {
-                request_redraw: true,
-                exit_requested: false,
-                launch_external_editor: false,
-            });
-        }
+    let inspect_mode = app
+        .read(|app| app.inspect_state().map(|state| state.mode))
+        .await;
+    if let Some(action) = inspect_mode.and_then(|mode| inspect_shortcut(&key, mode)) {
+        dispatcher.dispatch_input_many(
+            [action],
+            AppActionContext {
+                term_width: term_size.width,
+                term_height: term_size.height,
+            },
+        );
+        return Ok(KeyboardEventOutcome {
+            request_redraw: true,
+            exit_requested: false,
+            launch_external_editor: false,
+        });
     }
 
     if key.code == event::KeyCode::Tab
@@ -517,9 +484,7 @@ async fn drain_action_queue(
     dispatcher: &AppActionDispatcher,
     stream_service: &ChatStreamService,
     action_rx: &mut mpsc::UnboundedReceiver<AppActionEnvelope>,
-    terminal: &SharedTerminal,
-    event_reader: &EventReaderController,
-    event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
+    handoff: &mut TerminalHandoff<'_>,
 ) -> bool {
     let mut pending = Vec::new();
     while let Ok(envelope) = action_rx.try_recv() {
@@ -553,17 +518,8 @@ async fn drain_action_queue(
             AppCommand::RunBuiltinTool(request, stream_id) => {
                 match crate::core::builtin_tools::interactive_command_request(&request) {
                     Ok(Some(spec)) => {
-                        run_interactive_builtin_tool(
-                            app,
-                            dispatcher,
-                            terminal,
-                            event_reader,
-                            event_rx,
-                            request,
-                            stream_id,
-                            spec,
-                        )
-                        .await;
+                        run_interactive_builtin_tool(handoff, dispatcher, request, stream_id, spec)
+                            .await;
                     }
                     Err(error) => {
                         let ctx = app
@@ -580,7 +536,7 @@ async fn drain_action_queue(
                                 stream_id,
                                 tool_name: request.tool_name.clone(),
                                 tool_call_id: request.tool_call_id.clone(),
-                                result: Ok(crate::core::builtin_tools::error_payload(&error)),
+                                result: Ok(crate::core::builtin_tools::error_output(&error)),
                             }],
                             ctx,
                         );
@@ -617,48 +573,53 @@ async fn drain_action_queue(
     true
 }
 
-enum InteractiveToolGate {
-    Stale,
-    Unavailable(String),
-    Ready,
+/// Lends the terminal to another program while the chat loop is running.
+struct TerminalHandoff<'a> {
+    app: &'a AppHandle,
+    terminal: &'a SharedTerminal,
+    event_reader: &'a EventReaderController,
+    event_rx: &'a mut mpsc::UnboundedReceiver<UiEvent>,
 }
 
-#[allow(clippy::too_many_arguments)]
+impl TerminalHandoff<'_> {
+    /// Run `operation` with terminal input paused, then reclaim the terminal.
+    ///
+    /// Input queued before or during the operation is discarded, including
+    /// resize events, so `last_term_size` is refreshed before input resumes.
+    /// The second value reports whether the TUI could be reset for redrawing.
+    async fn run<T>(&mut self, operation: impl Future<Output = T>) -> (T, io::Result<()>) {
+        let _reader_pause = self.event_reader.pause().await;
+        drain_pending_input(self.event_rx);
+        let output = operation.await;
+        drain_pending_input(self.event_rx);
+
+        let (reset, size) = {
+            let mut terminal = self.terminal.lock().await;
+            let resized = terminal.autoresize();
+            let cleared = terminal.clear();
+            (resized.and(cleared), terminal.size())
+        };
+        let reclaimed = match size {
+            Ok(size) => {
+                self.app.update(|app| app.ui.last_term_size = size).await;
+                reset
+            }
+            Err(error) => reset.and(Err(error)),
+        };
+        (output, reclaimed)
+    }
+}
+
 async fn run_interactive_builtin_tool(
-    app: &AppHandle,
+    handoff: &mut TerminalHandoff<'_>,
     dispatcher: &AppActionDispatcher,
-    terminal: &SharedTerminal,
-    event_reader: &EventReaderController,
-    event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
     request: crate::core::app::session::ToolCallRequest,
     stream_id: u64,
     spec: crate::utils::interactive_command::InteractiveCommandRequest,
 ) {
+    let app = handoff.app;
     let gate = app
-        .read(|app| {
-            if !app.is_current_stream(stream_id) || app.session.has_stale_stream_origin() {
-                InteractiveToolGate::Stale
-            } else if app.session.tools_disabled {
-                InteractiveToolGate::Unavailable(
-                    "Built-in tools are disabled for this session.".to_string(),
-                )
-            } else if !crate::core::builtin_tools::is_id_enabled(
-                &app.config.builtin_tools.enabled,
-                "execute_command",
-            ) {
-                InteractiveToolGate::Unavailable(
-                    "Built-in tool is disabled: execute_command (enable it with /tools)."
-                        .to_string(),
-                )
-            } else if !app.config.builtin_tools.allow_interactive_commands {
-                InteractiveToolGate::Unavailable(
-                    "Interactive commands are disabled (enable them in /tools under Permission scopes)."
-                        .to_string(),
-                )
-            } else {
-                InteractiveToolGate::Ready
-            }
-        })
+        .read(|app| check_builtin_tool_gate(app, &request, stream_id))
         .await;
 
     let ctx = {
@@ -669,49 +630,40 @@ async fn run_interactive_builtin_tool(
         }
     };
     match gate {
-        InteractiveToolGate::Stale => return,
-        InteractiveToolGate::Unavailable(message) => {
+        BuiltinToolGate::Stale => return,
+        BuiltinToolGate::Unavailable(message) => {
             dispatcher.dispatch_streaming_many(
                 [StreamingAction::ToolCallCompleted {
                     stream_id,
                     tool_name: request.tool_name.clone(),
                     tool_call_id: request.tool_call_id.clone(),
-                    result: Ok(crate::core::builtin_tools::error_payload(&message)),
+                    result: Ok(crate::core::builtin_tools::error_output(&message)),
                 }],
                 ctx,
             );
             return;
         }
-        InteractiveToolGate::Ready => {}
+        BuiltinToolGate::Ready => {}
     }
 
-    // Keep terminal input paused until the PTY command has finished and the
-    // TUI has reclaimed and redrawn the terminal.
-    let reader_pause = event_reader.pause().await;
-    drain_pending_input(event_rx);
-    let term_size = current_terminal_size(terminal).await;
-    let outcome = run_interactive_command(spec, term_size.width, term_size.height).await;
-    drain_pending_input(event_rx);
-    let new_size = {
-        let mut term = terminal.lock().await;
-        let _ = term.autoresize();
-        let _ = term.clear();
-        term.size().unwrap_or(term_size)
-    };
-    app.update(|app| {
-        app.ui.last_term_size = new_size;
-    })
-    .await;
-    drop(reader_pause);
+    let terminal = handoff.terminal;
+    // The command's result is reported even if the TUI could not be fully reset.
+    let (outcome, _) = handoff
+        .run(async {
+            let size = current_terminal_size(terminal).await;
+            run_interactive_command(spec, size.width, size.height).await
+        })
+        .await;
+    let new_size = app.read(|app| app.ui.last_term_size).await;
 
     let result = match outcome {
         Ok(outcome) => {
             match crate::core::builtin_tools::format_interactive_command_result(&outcome) {
-                Ok(text) => Ok(text),
-                Err(error_text) => Ok(crate::core::builtin_tools::error_payload(&error_text)),
+                Ok(text) => Ok(ToolCallOutput::Text(text)),
+                Err(error_text) => Ok(crate::core::builtin_tools::error_output(&error_text)),
             }
         }
-        Err(error) => Ok(crate::core::builtin_tools::error_payload(&error)),
+        Err(error) => Ok(crate::core::builtin_tools::error_output(&error)),
     };
     dispatcher.dispatch_streaming_many(
         [StreamingAction::ToolCallCompleted {
@@ -728,17 +680,17 @@ async fn run_interactive_builtin_tool(
 }
 
 async fn run_external_editor(
-    app: &AppHandle,
+    handoff: &mut TerminalHandoff<'_>,
     dispatcher: &AppActionDispatcher,
-    terminal: &SharedTerminal,
-    event_reader: &EventReaderController,
-    event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
-) -> Result<Size, Box<dyn Error>> {
-    // Keep input paused until queued pre-editor input has been discarded and the TUI is ready.
-    let _reader_pause = event_reader.pause().await;
-    drain_pending_input(event_rx);
-    let initial_text = app.read(|app| app.ui.get_input_text().to_string()).await;
-    let outcome = match launch_external_editor(&initial_text).await {
+) -> Result<(), Box<dyn Error>> {
+    let app = handoff.app;
+    let (result, reclaimed) = handoff
+        .run(async {
+            let initial_text = app.read(|app| app.ui.get_input_text().to_string()).await;
+            launch_external_editor(&initial_text).await
+        })
+        .await;
+    let outcome = match result {
         Ok(outcome) => outcome,
         Err(ExternalEditorError::Editor(error)) => ExternalEditorOutcome {
             message: None,
@@ -747,16 +699,11 @@ async fn run_external_editor(
         },
         Err(ExternalEditorError::Terminal(error)) => return Err(error),
     };
+    reclaimed?;
 
-    drain_pending_input(event_rx);
-    let term_size = {
-        let mut terminal = terminal.lock().await;
-        terminal.autoresize()?;
-        terminal.clear()?;
-        terminal.size()?
-    };
+    let term_size = app.read(|app| app.ui.last_term_size).await;
     super::modes::dispatch_external_editor_outcome(dispatcher, outcome, term_size);
-    Ok(term_size)
+    Ok(())
 }
 
 fn drain_pending_input(event_rx: &mut mpsc::UnboundedReceiver<UiEvent>) {
@@ -850,6 +797,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let mut last_indicator_frame = Instant::now() - frame_duration;
     let mut tool_prompt_visible = false;
     let mut last_tool_prompt_frame = Instant::now() - frame_duration;
+    let mut last_image_generation = image_prepare::generation();
 
     let mut term_size = current_terminal_size(&terminal).await;
     app.update(|app| {
@@ -860,6 +808,12 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let result = 'main_loop: loop {
         if is_exit_requested(&app).await {
             break 'main_loop Ok(());
+        }
+
+        let image_generation = image_prepare::generation();
+        if image_generation != last_image_generation {
+            last_image_generation = image_generation;
+            request_redraw = true;
         }
 
         try_draw_frame(
@@ -886,18 +840,14 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
         }
 
         if event_outcome.launch_external_editor {
-            term_size = run_external_editor(
-                &app,
-                &action_dispatcher,
-                &terminal,
-                &event_reader,
-                &mut event_rx,
-            )
-            .await?;
-            app.update(|app| {
-                app.ui.last_term_size = term_size;
-            })
-            .await;
+            let mut handoff = TerminalHandoff {
+                app: &app,
+                terminal: &terminal,
+                event_reader: &event_reader,
+                event_rx: &mut event_rx,
+            };
+            run_external_editor(&mut handoff, &action_dispatcher).await?;
+            term_size = app.read(|app| app.ui.last_term_size).await;
             request_redraw = true;
         }
 
@@ -942,12 +892,17 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             &action_dispatcher,
             &stream_service,
             &mut action_rx,
-            &terminal,
-            &event_reader,
-            &mut event_rx,
+            &mut TerminalHandoff {
+                app: &app,
+                terminal: &terminal,
+                event_reader: &event_reader,
+                event_rx: &mut event_rx,
+            },
         )
         .await;
         if actions_applied {
+            // An interactive command may have reclaimed a resized terminal.
+            term_size = app.read(|app| app.ui.last_term_size).await;
             request_redraw = true;
         }
 
@@ -986,6 +941,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             }
         }
 
+        let image_pending = image_prepare::has_pending();
         let animating = indicator_visible || tool_prompt_visible;
         let in_input_burst = Instant::now().duration_since(last_input_event)
             < Duration::from_millis(INPUT_BURST_WINDOW_MS);
@@ -993,10 +949,11 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             && !received_any
             && !request_redraw
             && !animating
-            && !in_input_burst;
+            && !in_input_burst
+            && !image_pending;
         let desired_poll_ms = if in_input_burst {
             INPUT_BURST_POLL_INTERVAL_MS
-        } else if animating {
+        } else if animating || image_pending {
             ANIMATION_POLL_INTERVAL_MS
         } else if idle {
             IDLE_POLL_INTERVAL_MS
@@ -1007,6 +964,8 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
 
         if idle {
             tokio::time::sleep(Duration::from_millis(IDLE_SLEEP_MS)).await;
+        } else if image_pending && !request_redraw && !event_outcome.events_processed {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
 

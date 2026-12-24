@@ -557,15 +557,7 @@ impl ChatStreamService {
     ///     adapter: chabeau::api::adapters::AdapterKind::OpenaiChatCompletions,
     ///     model: "gpt-4".to_string(),
     ///     api_messages: vec![
-    ///         ChatMessage {
-    ///             anthropic_replay: None,
-    ///             tool_result_is_error: false,
-    ///             role: "user".to_string(),
-    ///             content: "Hello!".to_string(),
-    ///             name: None,
-    ///             tool_call_id: None,
-    ///             tool_calls: None,
-    ///         },
+    ///         ChatMessage::user("Hello!"),
     ///     ],
     ///     tools: None,
     ///     cancel_token: cancel_token.clone(),
@@ -848,15 +840,7 @@ mod tests {
             AdapterKind::AnthropicMessages,
             ChatRequest {
                 model: "sampling-model".into(),
-                messages: vec![ChatMessage {
-                    anthropic_replay: None,
-                    tool_result_is_error: false,
-                    role: "user".into(),
-                    content: "Hi".into(),
-                    name: None,
-                    tool_call_id: None,
-                    tool_calls: None,
-                }],
+                messages: vec![ChatMessage::user("Hi")],
                 stream: false,
                 tools: None,
                 max_tokens: Some(64),

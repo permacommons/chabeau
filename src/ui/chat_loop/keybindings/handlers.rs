@@ -67,11 +67,7 @@ pub fn scroll_block_into_view(
         Some(term_width as usize),
         app_guard.ui.inline_images_enabled,
     );
-    let input_area_height = app_guard.ui.calculate_input_area_height(term_width);
-    let available_height = {
-        let conversation = app_guard.conversation();
-        conversation.calculate_available_height(term_height, input_area_height)
-    };
+    let available_height = app_guard.transcript_height(term_width, term_height);
     let desired = crate::utils::scroll::ScrollCalculator::scroll_offset_to_line_start(
         &lines,
         term_width,
@@ -328,11 +324,7 @@ impl KeyHandler for NavigationHandler {
                     app.ui.move_cursor_to_visual_line_end(term_width);
                     recompute_input_layout_if_due(app, term_width, &mut last_update);
                 } else {
-                    let input_area_height = app.ui.calculate_input_area_height(term_width);
-                    let available_height = {
-                        let conversation = app.conversation();
-                        conversation.calculate_available_height(term_height, input_area_height)
-                    };
+                    let available_height = app.transcript_height(term_width, term_height);
                     app.ui.scroll_to_bottom_view(available_height, term_width);
                 }
                 KeyResult::Handled
@@ -349,11 +341,7 @@ impl KeyHandler for NavigationHandler {
                         recompute_input_layout_if_due(app, term_width, &mut last_update);
                     }
                 } else {
-                    let input_area_height = app.ui.calculate_input_area_height(term_width);
-                    let available_height = {
-                        let conversation = app.conversation();
-                        conversation.calculate_available_height(term_height, input_area_height)
-                    };
+                    let available_height = app.transcript_height(term_width, term_height);
                     app.ui.page_up(available_height);
                 }
                 KeyResult::Handled
@@ -370,11 +358,7 @@ impl KeyHandler for NavigationHandler {
                         recompute_input_layout_if_due(app, term_width, &mut last_update);
                     }
                 } else {
-                    let input_area_height = app.ui.calculate_input_area_height(term_width);
-                    let available_height = {
-                        let conversation = app.conversation();
-                        conversation.calculate_available_height(term_height, input_area_height)
-                    };
+                    let available_height = app.transcript_height(term_width, term_height);
                     app.ui.page_down(available_height, term_width);
                 }
                 KeyResult::Handled
@@ -479,11 +463,7 @@ impl KeyHandler for ArrowKeyHandler {
                     recompute_input_layout_if_due(app, term_width, &mut last_update);
                 } else {
                     app.ui.auto_scroll = false;
-                    let input_area_height = app.ui.calculate_input_area_height(term_width);
-                    let available_height = {
-                        let conversation = app.conversation();
-                        conversation.calculate_available_height(term_height, input_area_height)
-                    };
+                    let available_height = app.transcript_height(term_width, term_height);
                     let max_scroll = app
                         .ui
                         .calculate_max_scroll_offset(available_height, term_width);

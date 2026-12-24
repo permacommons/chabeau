@@ -20,6 +20,7 @@ pub(crate) mod detail_modal;
 pub mod help;
 pub mod image;
 pub mod image_graphics;
+pub(crate) mod image_prepare;
 pub mod layout;
 pub mod markdown;
 pub mod osc;

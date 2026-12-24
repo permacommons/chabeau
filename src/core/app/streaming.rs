@@ -31,18 +31,11 @@ impl App {
         self.cancel_current_stream();
         let term_width = ctx.term_width;
         let term_height = ctx.term_height;
-        let input_area_height = if term_width > 0 {
-            self.input_area_height(term_width)
-        } else {
-            0
-        };
         let mut conversation = self.conversation();
         conversation.remove_trailing_empty_assistant_messages();
         conversation.set_status("Image generation cancelled.");
         if term_width > 0 && term_height > 0 {
-            let available_height =
-                conversation.calculate_available_height(term_height, input_area_height);
-            conversation.update_scroll_position(available_height, term_width);
+            self.scroll_to_latest(term_width, term_height);
         }
     }
 
@@ -122,12 +115,14 @@ impl App {
 
     pub(super) fn build_stream_params_from_prefix(
         &mut self,
-        api_messages: Vec<ChatMessage>,
-        base_messages: Vec<ChatMessage>,
+        mut api_messages: Vec<ChatMessage>,
+        mut base_messages: Vec<ChatMessage>,
         tools: Option<Vec<ChatToolDefinition>>,
         cancel_token: CancellationToken,
         stream_id: u64,
     ) -> StreamParams {
+        sanitize_tool_messages(&mut api_messages);
+        sanitize_tool_messages(&mut base_messages);
         self.session.mcp_tools_enabled = tools.is_some();
         let origin = self.session.stream_origin();
         self.session.tool_pipeline.set_continuation(
@@ -493,31 +488,23 @@ impl App {
                     continue;
                 }
             }
-            summaries.push(ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "assistant".to_string(),
-                content: {
-                    let mut summary = format!(
-                        "TOOL SUMMARY (system-added per MCP payload policy): {}",
-                        record.summary
-                    );
-                    if let Some(id) = record
-                        .tool_call_id
-                        .as_ref()
-                        .map(|value| value.trim())
-                        .filter(|value| !value.is_empty())
-                    {
-                        summary.push_str(&format!(
-                            " (call_id={id}; use chabeau_instant_recall for full output)"
-                        ));
-                    }
-                    summary
-                },
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            });
+            summaries.push(ChatMessage::assistant({
+                let mut summary = format!(
+                    "TOOL SUMMARY (system-added per MCP payload policy): {}",
+                    record.summary
+                );
+                if let Some(id) = record
+                    .tool_call_id
+                    .as_ref()
+                    .map(|value| value.trim())
+                    .filter(|value| !value.is_empty())
+                {
+                    summary.push_str(&format!(
+                        " (call_id={id}; use chabeau_instant_recall for full output)"
+                    ));
+                }
+                summary
+            }));
         }
 
         if summaries.is_empty() {
@@ -529,6 +516,14 @@ impl App {
             .rposition(|msg| msg.role == "user")
             .unwrap_or(api_messages.len());
         api_messages.splice(insert_pos..insert_pos, summaries);
+    }
+}
+
+fn sanitize_tool_messages(messages: &mut [ChatMessage]) {
+    for message in messages {
+        if message.role == "tool" {
+            message.content = crate::core::image::sanitize_tool_payload_images(&message.content);
+        }
     }
 }
 
@@ -582,18 +577,7 @@ fn inject_system_preamble(api_messages: &mut Vec<ChatMessage>, preamble: &str) {
         return;
     }
 
-    api_messages.insert(
-        0,
-        ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "system".to_string(),
-            content: preamble.to_string(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        },
-    );
+    api_messages.insert(0, ChatMessage::system(preamble.to_string()));
 }
 
 fn inject_mcp_resources(api_messages: &mut Vec<ChatMessage>, resources_text: &str) {
@@ -664,16 +648,5 @@ fn inject_or_replace_system_block(api_messages: &mut Vec<ChatMessage>, marker: &
         return;
     }
 
-    api_messages.insert(
-        0,
-        ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "system".to_string(),
-            content: block.to_string(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        },
-    );
+    api_messages.insert(0, ChatMessage::system(block.to_string()));
 }

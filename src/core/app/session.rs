@@ -201,6 +201,49 @@ pub struct ToolPayloadHistoryEntry {
     pub assistant_message_index: Option<usize>,
 }
 
+/// Output of a completed tool call, tagged by how its payload may be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolCallOutput {
+    /// Serialized MCP-style result whose JSON carries `isError` and image blocks.
+    Structured(String),
+    /// Plain text that is never inspected for error flags or images.
+    Text(String),
+    /// Payload describing a failure reported by the tool.
+    Error(String),
+}
+
+/// Payload, error state, and images resolved from a [`ToolCallOutput`].
+pub struct ToolCallOutputParts {
+    pub payload: String,
+    pub is_error: bool,
+    pub images: Vec<crate::core::image::ImageAttachment>,
+}
+
+impl ToolCallOutput {
+    pub fn into_parts(self) -> ToolCallOutputParts {
+        match self {
+            Self::Structured(payload) => ToolCallOutputParts {
+                is_error: serde_json::from_str::<serde_json::Value>(&payload)
+                    .ok()
+                    .and_then(|value| value.get("isError").and_then(serde_json::Value::as_bool))
+                    .unwrap_or(false),
+                images: crate::core::image::extract_mcp_images_from_payload(&payload),
+                payload,
+            },
+            Self::Text(payload) => ToolCallOutputParts {
+                payload,
+                is_error: false,
+                images: Vec::new(),
+            },
+            Self::Error(payload) => ToolCallOutputParts {
+                payload,
+                is_error: true,
+                images: Vec::new(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ToolCallRequest {
     pub server_id: String,

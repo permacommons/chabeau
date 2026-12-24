@@ -5,7 +5,7 @@ use crate::commands::CommandResult;
 use crate::core::app::App;
 use crate::core::config::data::Config;
 use crate::core::providers::{resolve_env_session_with_config, ProviderProtocol, ProviderSession};
-use crate::core::session_store::{list_sessions, save_session, SessionSummary};
+use crate::core::session_store::{list_sessions, save_session, SessionSaveData, SessionSummary};
 use crate::ui::picker::PickerItem;
 
 const USAGE_SAVE: &str = "Usage: /save [name]";
@@ -107,26 +107,26 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
     };
 
     let messages = app.ui.messages.iter().cloned().collect::<Vec<_>>();
-    let result = save_session(
-        &app.session.session_id,
-        &name,
-        &app.session.provider_name,
-        &app.session.model,
-        app.session.model_kind,
-        &app.session.base_url,
-        Some(&app.session.provider_protocol),
-        app.session.get_character().cloned(),
-        app.persona_manager.get_active_persona().cloned(),
-        app.preset_manager.get_active_preset().cloned(),
-        &messages,
-        &app.session.tool_pipeline.tool_results,
-        &app.session.tool_pipeline.tool_payload_history,
-        &app.session.mcp_init,
-        &app.session.refine_instructions,
-        &app.session.refine_prefix,
-        app.ui.markdown_enabled,
-        app.ui.syntax_enabled,
-    );
+    let result = save_session(SessionSaveData {
+        session_id: &app.session.session_id,
+        name: &name,
+        provider: &app.session.provider_name,
+        model: &app.session.model,
+        model_kind: app.session.model_kind,
+        base_url: &app.session.base_url,
+        provider_protocol: Some(&app.session.provider_protocol),
+        character: app.session.get_character().cloned(),
+        persona: app.persona_manager.get_active_persona().cloned(),
+        preset: app.preset_manager.get_active_preset().cloned(),
+        messages: &messages,
+        tool_results: &app.session.tool_pipeline.tool_results,
+        tool_payloads: &app.session.tool_pipeline.tool_payload_history,
+        mcp_init_complete: app.session.mcp_init.complete,
+        refine_instructions: &app.session.refine_instructions,
+        refine_prefix: &app.session.refine_prefix,
+        markdown_enabled: app.ui.markdown_enabled,
+        syntax_enabled: app.ui.syntax_enabled,
+    });
 
     match result {
         Ok(()) => {

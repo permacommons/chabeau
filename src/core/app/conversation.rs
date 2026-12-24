@@ -168,15 +168,7 @@ impl<'a> ConversationController<'a> {
         }
 
         if !final_system_prompt.is_empty() {
-            api_messages.push(crate::api::ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "system".to_string(),
-                content: final_system_prompt,
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            });
+            api_messages.push(crate::api::ChatMessage::system(final_system_prompt));
         }
 
         for msg in history {
@@ -191,15 +183,7 @@ impl<'a> ConversationController<'a> {
                     } else {
                         msg.content.clone()
                     };
-                api_messages.push(crate::api::ChatMessage {
-                    anthropic_replay: None,
-                    tool_result_is_error: false,
-                    role: msg.role.as_str().to_string(),
-                    content,
-                    name: None,
-                    tool_call_id: None,
-                    tool_calls: None,
-                });
+                api_messages.push(crate::api::ChatMessage::new(msg.role.as_str(), content));
             }
         }
 
@@ -501,8 +485,13 @@ impl<'a> ConversationController<'a> {
     pub fn scroll_index_into_view(&mut self, index: usize, term_width: u16, term_height: u16) {
         let input_area_height = self.ui.calculate_input_area_height(term_width);
         let available_height = self.calculate_available_height(term_height, input_area_height);
-        self.ui.scroll_offset =
-            self.calculate_scroll_to_message(index, term_width, available_height);
+        let message_spans = self.ui.get_prewrapped_message_spans_cached(term_width);
+        let end_line = message_spans
+            .get(index)
+            .map(|span| span.start.saturating_add(span.len))
+            .unwrap_or(0);
+        let offset = end_line.saturating_sub(available_height as usize);
+        self.ui.scroll_offset = offset.min(u16::MAX as usize) as u16;
     }
 
     pub fn calculate_available_height(&self, term_height: u16, input_area_height: u16) -> u16 {
@@ -713,15 +702,7 @@ impl<'a> ConversationController<'a> {
                 if trimmed.is_empty() {
                     None
                 } else {
-                    Some(crate::api::ChatMessage {
-                        anthropic_replay: None,
-                        tool_result_is_error: false,
-                        role: "system".to_string(),
-                        content: instructions,
-                        name: None,
-                        tool_call_id: None,
-                        tool_calls: None,
-                    })
+                    Some(crate::api::ChatMessage::system(instructions))
                 }
             })
     }
@@ -845,15 +826,10 @@ impl<'a> ConversationController<'a> {
             let prefix = self.session.refine_prefix.as_str();
             let mut api_messages =
                 self.assemble_api_messages(history_for_api.iter(), Some(instructions));
-            api_messages.push(crate::api::ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "user".to_string(),
-                content: format!("{} {}", prefix, prompt),
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            });
+            api_messages.push(crate::api::ChatMessage::user(format!(
+                "{} {}",
+                prefix, prompt
+            )));
             Some(api_messages)
         } else {
             None

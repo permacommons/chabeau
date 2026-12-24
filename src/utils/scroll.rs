@@ -434,41 +434,65 @@ impl ScrollCalculator {
         };
         let mut layout = crate::ui::layout::LayoutEngine::layout_messages(messages, theme, &cfg);
 
-        if let Some(sel) = selected_index {
-            if let Some(msg) = messages.get(sel) {
-                if msg.role == TranscriptRole::User || msg.role == TranscriptRole::Assistant {
-                    if let Some(span) = layout.message_spans.get(sel) {
-                        let highlight_style = theme.selection_highlight_style.patch(highlight);
-                        for (offset, (line, kinds)) in layout
-                            .lines
-                            .iter_mut()
-                            .skip(span.start)
-                            .take(span.len)
-                            .zip(layout.span_metadata.iter().skip(span.start))
-                            .enumerate()
-                        {
-                            let include_empty = offset < span.len.saturating_sub(1);
-                            let has_content =
-                                kinds.iter().zip(line.spans.iter()).any(|(kind, span)| {
-                                    !kind.is_prefix() && !span.content.trim().is_empty()
-                                });
-                            if include_empty || has_content {
-                                Self::apply_selection_highlight(
-                                    line,
-                                    highlight_style,
-                                    cfg.width,
-                                    include_empty,
-                                    Some(kinds),
-                                    theme,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let highlightable_selection = selected_index.filter(|&sel| {
+            messages.get(sel).is_some_and(|msg| {
+                msg.role == TranscriptRole::User || msg.role == TranscriptRole::Assistant
+            })
+        });
+        Self::apply_edit_selection_highlight(
+            &mut layout.lines,
+            &layout.span_metadata,
+            &layout.message_spans,
+            highlightable_selection,
+            highlight,
+            cfg.width,
+            theme,
+        );
 
         layout
+    }
+
+    /// Apply edit-selection highlighting to already cached layout output.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_edit_selection_highlight(
+        lines: &mut [Line<'static>],
+        span_metadata: &[Vec<SpanKind>],
+        message_spans: &[crate::ui::layout::MessageLineSpan],
+        selected_index: Option<usize>,
+        highlight: Style,
+        width: Option<usize>,
+        theme: &Theme,
+    ) {
+        let Some(sel) = selected_index else {
+            return;
+        };
+        let Some(span) = message_spans.get(sel) else {
+            return;
+        };
+        let highlight_style = theme.selection_highlight_style.patch(highlight);
+        for (offset, (line, kinds)) in lines
+            .iter_mut()
+            .skip(span.start)
+            .take(span.len)
+            .zip(span_metadata.iter().skip(span.start))
+            .enumerate()
+        {
+            let include_empty = offset < span.len.saturating_sub(1);
+            let has_content = kinds
+                .iter()
+                .zip(line.spans.iter())
+                .any(|(kind, span)| !kind.is_prefix() && !span.content.trim().is_empty());
+            if include_empty || has_content {
+                Self::apply_selection_highlight(
+                    line,
+                    highlight_style,
+                    width,
+                    include_empty,
+                    Some(kinds),
+                    theme,
+                );
+            }
+        }
     }
 
     /// Compute a scroll offset that positions the start of a given logical line index

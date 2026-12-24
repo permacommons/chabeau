@@ -568,9 +568,9 @@ Toggle these features at runtime:
 
 When markdown is enabled, image ALT text is rendered as an OSC hyperlink pointing to the underlying image URL so you can open assets directly from the transcript. Base64 Markdown data URI images (`data:image/png`, `data:image/jpeg`, or `data:image/webp`) are rendered inline on Kitty-compatible and Sixel-capable terminals; on other terminals, or for unsupported/malformed formats, Chabeau shows a descriptive caption instead.
 
-Model responses and MCP tool results that include images are shown inline under the same rules. Inline previews support PNG, JPEG, and WebP images up to 16 MiB and 16384 pixels per side, with very tall images capped to a placeholder height; unsupported formats (such as GIF or SVG), excessive payloads, and terminals without inline graphics fall back to descriptive text. Chabeau picks Kitty graphics over Sixel when both are advertised, and `CHABEAU_IMAGE_PROTOCOL=kitty|sixel|off` can force or disable inline graphics. Use `chabeau say` for scripted output without terminal graphics.
+Model responses and MCP tool results that include images are shown inline under the same rules. Inline previews support PNG, JPEG, and WebP images up to 16 MiB and 16384 pixels per side, with very tall images capped to a placeholder height; unsupported formats (such as GIF or SVG), excessive payloads, and terminals without inline graphics fall back to descriptive text. Multiple images can be shown in one transcript, and partially scrolled images are clipped to the visible transcript area so they stay aligned while scrolling. Previews are decoded and prepared off the UI thread, so the transcript appears immediately and images fill in progressively without blocking typing or navigation. Images returned by tools are shown inline without being resent as base64 text in later model requests. Chabeau picks Kitty graphics over Sixel when both are advertised, and `CHABEAU_IMAGE_PROTOCOL=kitty|sixel|off` can force or disable inline graphics. Use `chabeau say` for scripted output without terminal graphics.
 
-When an image model is active, the input title changes to “Describe an image to generate” and the main title marks the model with `Image`. Only the description is sent to the image endpoint for now; sizing, quality, variants, and other image options are not exposed yet. Ctrl+R retries the last image description with the current image model, replacing the previous image response. MCP tools, `/refine`, and character/persona/preset injection remain inactive in image mode. Generated images are stored in the transcript as normal image messages, so they scroll, save/load in sessions, and dump as `[Image]`. In Ctrl+X assistant-selection mode, pressing `s` saves the selected message's image(s) to `chabeau-image-YYYY-MM-DD-HHMMSS.png` (using numbered suffixes for multiple images), with the normal filename/overwrite prompt on conflict. Saved sessions keep image bytes as files under the session's `images/` directory rather than embedding base64 in `session.json`.
+When an image model is active, the input title changes to “Describe an image to generate” and the main title marks the model with `Image`. Only the description is sent to the image endpoint for now; sizing, quality, variants, and other image options are not exposed yet. Ctrl+R retries the last image description with the current image model, replacing the previous image response. MCP tools, `/refine`, and character/persona/preset injection remain inactive in image mode. Generated images are stored in the transcript as normal image messages, so they scroll, save/load in sessions, and dump as `[Image]`. In Ctrl+X assistant-selection mode, pressing `s` saves the selected assistant turn's image(s), including images attached to tool results in that turn, to `chabeau-image-YYYY-MM-DD-HHMMSS.png` (using numbered suffixes for multiple images), with the normal filename/overwrite prompt on conflict. Saved sessions keep image bytes as files under the session's `images/` directory rather than embedding base64 in `session.json`.
 
 ### Color Support
 
@@ -672,6 +672,7 @@ Chabeau uses a modular design with focused components:
       - `stream_lifecycle.rs` – Stream creation, chunk/app-message appends, and finalization
       - `streaming.rs` – Streaming action dispatcher
       - `tool_calls.rs` – Tool permission and tool-result completion handling
+      - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
     - `app.rs` – Main `App` struct and event loop integration
     - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
     - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
@@ -749,7 +750,8 @@ Chabeau uses a modular design with focused components:
   - `detail_modal.rs` – Reusable responsive modal frame with wide list/detail split and narrow stacked fallback
   - `help.rs` – Help text rendering
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
-  - `image_graphics.rs` – Inline image placement state, protocol dispatch, and Kitty upload conversion
+  - `image_graphics.rs` – Inline image placement state and Kitty/Sixel output
+  - `image_prepare.rs` – Background preparation and caching of Kitty and Sixel image payloads
   - `sixel.rs` – Scaling, quantization, and Sixel encoding for inline terminal previews
   - `layout.rs` – Shared width-aware layout engine for Markdown, plain text, and inline image placeholders
   - `markdown/` – Modular markdown pipeline (parser, renderer, lists, code, metadata, table) plus wrapping helpers
@@ -773,14 +775,15 @@ Chabeau uses a modular design with focused components:
   - `auth.rs` – Auth and provider utility helpers
   - `clipboard.rs` – Cross-platform clipboard helper
   - `color.rs` – Terminal color detection and palette quantization
-  - `editor.rs` – External editor command parsing, terminal handoff guard, and async process execution
-  - `interactive_command.rs` – PTY-backed interactive command runner, terminal handoff, output capture, and sanitization
+  - `editor.rs` – External editor command parsing and async process execution
+  - `interactive_command.rs` – PTY-backed interactive command runner, output capture, and sanitization
   - `input.rs` – Keyboard/input utility helpers
   - `line_editor.rs` – Shared single-line terminal editor for interactive CLI/auth prompts
   - `logging.rs` – Chat logging functionality
   - `mod.rs` – Utility module declarations
   - `scroll.rs` – Text wrapping and scroll calculations
   - `syntax.rs` – Syntax highlighting support helpers
+  - `terminal_handoff.rs` – Shared guard that suspends and restores the TUI around external programs
   - `url.rs` – URL parsing and normalization helpers
 
 ## Development

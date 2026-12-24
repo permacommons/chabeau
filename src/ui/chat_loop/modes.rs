@@ -207,13 +207,7 @@ pub async fn handle_edit_select_mode_event(
                             }
                             app.ui.exit_edit_select_mode();
                             app.ui.focus_input();
-                            let input_area_height = app.ui.calculate_input_area_height(term_width);
-                            {
-                                let mut conversation = app.conversation();
-                                let available_height = conversation
-                                    .calculate_available_height(term_height, input_area_height);
-                                conversation.update_scroll_position(available_height, term_width);
-                            }
+                            app.scroll_to_latest(term_width, term_height);
                         }
                     }
                 }
@@ -278,13 +272,7 @@ pub async fn handle_edit_select_mode_event(
                                 &user_display_name,
                             );
                             app.ui.exit_edit_select_mode();
-                            let input_area_height = app.ui.calculate_input_area_height(term_width);
-                            {
-                                let mut conversation = app.conversation();
-                                let available_height = conversation
-                                    .calculate_available_height(term_height, input_area_height);
-                                conversation.update_scroll_position(available_height, term_width);
-                            }
+                            app.scroll_to_latest(term_width, term_height);
                         }
                     }
                 }
@@ -323,7 +311,7 @@ pub async fn handle_edit_select_mode_event(
                 if !role_matches {
                     return true;
                 }
-                let images = message.images.clone();
+                let images = app.ui.assistant_turn_images(idx);
                 if images.is_empty() {
                     app.conversation()
                         .set_status("Selected message has no images");
@@ -367,13 +355,7 @@ pub async fn handle_edit_select_mode_event(
                 }
                 app.ui.exit_edit_select_mode();
                 app.ui.auto_scroll = true;
-                let input_area_height = app.ui.calculate_input_area_height(term_width);
-                {
-                    let mut conversation = app.conversation();
-                    let available_height =
-                        conversation.calculate_available_height(term_height, input_area_height);
-                    conversation.update_scroll_position(available_height, term_width);
-                }
+                app.scroll_to_latest(term_width, term_height);
                 true
             }
             _ => false,
@@ -455,13 +437,7 @@ pub async fn handle_block_select_mode_event(
                         }
                         app.ui.exit_block_select_mode();
                         app.ui.auto_scroll = true;
-                        let input_area_height = app.ui.calculate_input_area_height(term_width);
-                        {
-                            let mut conversation = app.conversation();
-                            let available_height = conversation
-                                .calculate_available_height(term_height, input_area_height);
-                            conversation.update_scroll_position(available_height, term_width);
-                        }
+                        app.scroll_to_latest(term_width, term_height);
                     }
                 }
                 true
@@ -501,13 +477,7 @@ pub async fn handle_block_select_mode_event(
                         }
                         app.ui.exit_block_select_mode();
                         app.ui.auto_scroll = true;
-                        let input_area_height = app.ui.calculate_input_area_height(term_width);
-                        {
-                            let mut conversation = app.conversation();
-                            let available_height = conversation
-                                .calculate_available_height(term_height, input_area_height);
-                            conversation.update_scroll_position(available_height, term_width);
-                        }
+                        app.scroll_to_latest(term_width, term_height);
                     }
                 }
                 true
@@ -1742,6 +1712,76 @@ mod tests {
             assert!(mode_is_prompt);
             assert_eq!(status.as_deref(), Some("File already exists."));
             assert_eq!(prompt_images, 1);
+        });
+    }
+
+    #[test]
+    fn edit_select_s_saves_tool_result_images_in_assistant_turn() {
+        use crate::core::message::{Message, TranscriptRole};
+        use crate::utils::test_utils::test_png_attachment;
+        use std::path::PathBuf;
+
+        let _guard = IMAGE_SAVE_TEST_LOCK.lock().unwrap();
+        let runtime = Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let handle = setup_app();
+            let images = vec![
+                test_png_attachment(16, 16),
+                test_png_attachment(32, 16),
+                test_png_attachment(8, 8),
+            ];
+            handle
+                .update(|app| {
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::User, "draw three"));
+                    app.ui.messages.push_back(Message::new(
+                        TranscriptRole::Assistant,
+                        "calling image tool",
+                    ));
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::ToolCall, "run_prompt"));
+                    app.ui
+                        .messages
+                        .push_back(Message::tool_result("done").with_images(images));
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::Assistant, "final reply"));
+                    app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
+                })
+                .await;
+            let filename = handle
+                .read(|app| {
+                    let images = app.ui.assistant_turn_images(
+                        app.ui
+                            .selected_assistant_message_index()
+                            .expect("selected assistant"),
+                    );
+                    default_image_filename(&images)
+                })
+                .await;
+            let paths: Vec<PathBuf> = crate::core::image::image_output_paths(&filename, 3)
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+            for path in &paths {
+                let _ = std::fs::remove_file(path);
+            }
+            let _cleanup = TestFileCleanup(paths.clone());
+            let handled = handle_edit_select_mode_event(
+                &handle,
+                &KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+                80,
+                24,
+            )
+            .await;
+            assert!(handled);
+            assert!(paths.iter().all(|path| path.exists()));
+            assert!(handle
+                .read(|app| app.ui.status.clone())
+                .await
+                .is_some_and(|status| status.starts_with("Saved 3 images:")));
         });
     }
 

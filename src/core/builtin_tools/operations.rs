@@ -10,6 +10,7 @@ use super::{truncate_output, BuiltinToolContext, MAX_TOOL_OUTPUT_BYTES};
 use crate::api::models::{fetch_models_for_provider, sort_models};
 use crate::api::{ChatMessage, ChatRequest, ModelKind};
 use crate::auth::AuthManager;
+use crate::core::app::session::ToolCallOutput;
 use crate::core::builtin_providers::load_builtin_providers;
 use crate::core::chat_stream::request_chat_completion;
 use crate::core::image_generation::{request_image_generation, ImageGenerationParams};
@@ -1247,7 +1248,7 @@ async fn run_image_prompt(
     provider: &str,
     model: &str,
     prompt: &str,
-) -> Result<String, String> {
+) -> Result<ToolCallOutput, String> {
     let protocol = session.protocol.image_protocol.ok_or_else(|| {
         format!("Provider '{provider}' does not support image generation for model '{model}'.")
     })?;
@@ -1283,17 +1284,19 @@ async fn run_image_prompt(
             "alt": image.alt.unwrap_or_else(|| format!("generated with {model}")),
         }));
     }
-    Ok(json!({
-        "content": content,
-        "isError": false,
-    })
-    .to_string())
+    Ok(ToolCallOutput::Structured(
+        json!({
+            "content": content,
+            "isError": false,
+        })
+        .to_string(),
+    ))
 }
 
 pub(crate) async fn run_prompt(
     context: &BuiltinToolContext,
     arguments: &Map<String, Value>,
-) -> Result<String, String> {
+) -> Result<ToolCallOutput, String> {
     let provider = match arguments
         .get("provider")
         .and_then(Value::as_str)
@@ -1325,15 +1328,7 @@ pub(crate) async fn run_prompt(
     }
     let request = ChatRequest {
         model: model.to_string(),
-        messages: vec![ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "user".to_string(),
-            content: prompt.to_string(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        }],
+        messages: vec![ChatMessage::user(prompt)],
         stream: false,
         tools: None,
         max_tokens: Some(PROMPT_MAX_TOKENS),
@@ -1360,7 +1355,10 @@ pub(crate) async fn run_prompt(
             "Provider {provider}/{model} returned an empty response."
         ));
     }
-    Ok(truncate_output(content, MAX_TOOL_OUTPUT_BYTES))
+    Ok(ToolCallOutput::Text(truncate_output(
+        content,
+        MAX_TOOL_OUTPUT_BYTES,
+    )))
 }
 
 #[cfg(test)]

@@ -27,18 +27,16 @@ use crate::core::app::session::{
     ToolPayloadHistoryEntry, ToolResultRecord, ToolResultStatus,
 };
 use crate::core::app::ui_state::ToolPromptRequest;
+use crate::core::builtin_tools::{self, BuiltinToolUnavailable};
 use crate::core::chat_stream::StreamParams;
 use crate::core::config::data::McpToolPayloadRetention;
+use crate::core::image::ImageAttachment;
 use crate::core::mcp_sampling::{serialize_sampling_params, summarize_sampling_request};
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::INSTANT_RECALL_TOOL;
 use crate::mcp::permissions::ToolPermissionDecision;
 use crate::mcp::MCP_SESSION_MEMORY_SERVER_ID;
-use jsonschema::error::{
-    TypeKind, ValidationError as JsonSchemaValidationError, ValidationErrorKind,
-};
 use rust_mcp_schema::{ContentBlock, PromptMessage, Role, RpcError};
-use serde::Serialize;
 use serde_json::{Map, Value};
 use tracing::debug;
 
@@ -52,6 +50,8 @@ mod stream_errors;
 mod stream_lifecycle;
 #[path = "tool_calls.rs"]
 mod tool_calls;
+#[path = "tool_validation.rs"]
+mod tool_validation;
 
 pub(super) fn handle_streaming_action(
     app: &mut App,
@@ -200,9 +200,8 @@ fn handle_mcp_prompt_completed(
 
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
-    let input_area_height = app.input_area_height(term_width);
 
-    let (cancel_token, stream_id, api_messages) = {
+    {
         let mut conversation = app.conversation();
         conversation.remove_trailing_empty_assistant_messages();
         for message in prompt_result.messages.iter() {
@@ -221,11 +220,11 @@ fn handle_mcp_prompt_completed(
                 request.server_id, request.prompt_name
             ),
         );
+    }
+    app.scroll_to_latest(term_width, term_height);
 
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
-        conversation.update_scroll_position(available_height, term_width);
-
+    let (cancel_token, stream_id, api_messages) = {
+        let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         let api_messages = conversation.api_messages_from_history();
         (cancel_token, stream_id, api_messages)
@@ -250,6 +249,187 @@ fn prompt_content_to_string(content: &ContentBlock) -> String {
     }
 }
 
+/// One model-issued tool call with its fallback name and ID filled in.
+struct RawToolCall {
+    tool_name: String,
+    tool_call_id: String,
+    raw_arguments: String,
+}
+
+impl RawToolCall {
+    fn request(
+        self,
+        server_id: impl Into<String>,
+        arguments: Option<Map<String, Value>>,
+    ) -> ToolCallRequest {
+        ToolCallRequest {
+            server_id: server_id.into(),
+            tool_name: self.tool_name,
+            arguments,
+            raw_arguments: self.raw_arguments,
+            tool_call_id: Some(self.tool_call_id),
+        }
+    }
+
+    fn error(
+        self,
+        server_id: Option<&str>,
+        error: impl Into<String>,
+        failure_kind: ToolFailureKind,
+    ) -> Box<tool_calls::PendingToolError> {
+        Box::new(tool_calls::PendingToolError {
+            tool_name: self.tool_name,
+            server_id: server_id.map(str::to_string),
+            tool_call_id: Some(self.tool_call_id),
+            raw_arguments: Some(self.raw_arguments),
+            error: error.into(),
+            failure_kind: Some(failure_kind),
+        })
+    }
+}
+
+type ToolCallResolution = Result<ToolCallRequest, Box<tool_calls::PendingToolError>>;
+
+/// Route a tool call to its origin and validate it before it is queued.
+fn resolve_tool_call(app: &App, call: RawToolCall) -> ToolCallResolution {
+    if let Some(spec) = builtin_tools::find_spec_by_model_name(&call.tool_name) {
+        resolve_builtin_tool_call(app, spec, call)
+    } else if call
+        .tool_name
+        .eq_ignore_ascii_case(crate::mcp::MCP_LIST_RESOURCES_TOOL)
+    {
+        resolve_resource_list_call(app, call)
+    } else if call
+        .tool_name
+        .eq_ignore_ascii_case(crate::mcp::MCP_READ_RESOURCE_TOOL)
+    {
+        resolve_resource_read_call(app, call)
+    } else if is_instant_recall_tool(&call.tool_name) {
+        resolve_instant_recall_call(call)
+    } else {
+        resolve_mcp_tool_call(app, call)
+    }
+}
+
+fn resolve_builtin_tool_call(
+    app: &App,
+    spec: &builtin_tools::BuiltinToolSpec,
+    mut call: RawToolCall,
+) -> ToolCallResolution {
+    call.tool_name = spec.name.to_string();
+    if let Err(reason) =
+        builtin_tools::check_available(spec, &app.config, app.session.tools_disabled)
+    {
+        let failure_kind = match reason {
+            BuiltinToolUnavailable::SessionDisabled => ToolFailureKind::ToolCallFailure,
+            BuiltinToolUnavailable::NotEnabled(_) | BuiltinToolUnavailable::InteractiveDisabled => {
+                ToolFailureKind::ToolError
+            }
+        };
+        return Err(call.error(
+            Some(builtin_tools::BUILTIN_TOOLS_SERVER_ID),
+            reason.to_string(),
+            failure_kind,
+        ));
+    }
+    resolve_validated_call(call, builtin_tools::BUILTIN_TOOLS_SERVER_ID, |arguments| {
+        builtin_tools::validate_arguments(spec, arguments, &app.config)
+            .map_err(|err| format!("Invalid tool arguments: {err}"))
+    })
+}
+
+fn resolve_resource_list_call(app: &App, call: RawToolCall) -> ToolCallResolution {
+    let (server_id, _kind, _cursor, arguments) =
+        match parse_resource_list_arguments(&call.raw_arguments) {
+            Ok(parsed) => parsed,
+            Err(err) => return Err(call.error(None, err, ToolFailureKind::ToolCallFailure)),
+        };
+    let availability = enabled_mcp_server(app, &server_id).and_then(|server| {
+        if server_supports_resources(server) {
+            Ok(())
+        } else {
+            Err(format!(
+                "MCP server does not support resources: {server_id}."
+            ))
+        }
+    });
+    match availability {
+        Ok(()) => Ok(call.request(server_id, Some(arguments))),
+        Err(err) => Err(call.error(Some(&server_id), err, ToolFailureKind::ToolCallFailure)),
+    }
+}
+
+fn resolve_resource_read_call(app: &App, call: RawToolCall) -> ToolCallResolution {
+    let (server_id, _uri, arguments) = match parse_resource_read_arguments(&call.raw_arguments) {
+        Ok(parsed) => parsed,
+        Err(err) => return Err(call.error(None, err, ToolFailureKind::ToolCallFailure)),
+    };
+    match enabled_mcp_server(app, &server_id) {
+        Ok(_) => Ok(call.request(server_id, Some(arguments))),
+        Err(err) => Err(call.error(Some(&server_id), err, ToolFailureKind::ToolCallFailure)),
+    }
+}
+
+fn resolve_instant_recall_call(call: RawToolCall) -> ToolCallResolution {
+    match parse_instant_recall_arguments(&call.raw_arguments) {
+        Ok(arguments) => Ok(call.request(MCP_SESSION_MEMORY_SERVER_ID, Some(arguments))),
+        Err(err) => Err(call.error(
+            Some(MCP_SESSION_MEMORY_SERVER_ID),
+            err,
+            ToolFailureKind::ToolCallFailure,
+        )),
+    }
+}
+
+fn resolve_mcp_tool_call(app: &App, call: RawToolCall) -> ToolCallResolution {
+    let server_id = match resolve_tool_server(app, &call.tool_name) {
+        Ok((server_id, _)) => server_id,
+        Err(err) => return Err(call.error(None, err, ToolFailureKind::ToolCallFailure)),
+    };
+    let tool_name = call.tool_name.clone();
+    resolve_validated_call(call, &server_id, |arguments| {
+        tool_validation::validate_mcp_tool_arguments(app, &server_id, &tool_name, arguments)
+    })
+}
+
+/// Parse a call's JSON arguments and apply the origin's schema validation.
+/// `validate` returns the complete error payload to report to the model.
+fn resolve_validated_call(
+    call: RawToolCall,
+    server_id: &str,
+    validate: impl FnOnce(&Value) -> Result<(), String>,
+) -> ToolCallResolution {
+    let parsed = match parse_tool_arguments_value(&call.raw_arguments) {
+        Ok(arguments) => arguments,
+        Err(err) => {
+            return Err(call.error(
+                Some(server_id),
+                format!("Invalid tool arguments: {err}"),
+                ToolFailureKind::ToolCallFailure,
+            ))
+        }
+    };
+    let value = parsed.clone().unwrap_or_else(|| Value::Object(Map::new()));
+    let arguments = validate(&value).and_then(|()| {
+        value_to_argument_map(parsed).map_err(|err| format!("Invalid tool arguments: {err}"))
+    });
+    match arguments {
+        Ok(arguments) => Ok(call.request(server_id, arguments)),
+        Err(err) => Err(call.error(Some(server_id), err, ToolFailureKind::ToolError)),
+    }
+}
+
+fn enabled_mcp_server<'a>(
+    app: &'a App,
+    server_id: &str,
+) -> Result<&'a crate::mcp::client::McpServerState, String> {
+    match app.mcp.server(server_id) {
+        Some(server) if server.config.is_enabled() => Ok(server),
+        Some(_) => Err(format!("MCP server is disabled: {server_id}.")),
+        None => Err(format!("Unknown MCP server id: {server_id}.")),
+    }
+}
+
 fn prepare_tool_flow(
     app: &mut App,
     pending_tool_calls: Vec<(u32, PendingToolCall)>,
@@ -259,336 +439,30 @@ fn prepare_tool_flow(
     let mut pending_queue = VecDeque::new();
     let mut pending_errors: Vec<tool_calls::PendingToolError> = Vec::new();
 
-    for (index, call) in pending_tool_calls {
-        let tool_name = call.name.clone().unwrap_or_else(|| "unknown".to_string());
-        let tool_call_id = call
-            .id
-            .clone()
-            .unwrap_or_else(|| format!("tool-call-{index}"));
-        let raw_arguments = call.arguments.trim().to_string();
-
+    for (index, pending) in pending_tool_calls {
+        let has_name = pending.name.is_some();
+        let call = RawToolCall {
+            tool_name: pending.name.unwrap_or_else(|| "unknown".to_string()),
+            tool_call_id: pending.id.unwrap_or_else(|| format!("tool-call-{index}")),
+            raw_arguments: pending.arguments.trim().to_string(),
+        };
         tool_call_records.push(ChatToolCall {
-            id: tool_call_id.clone(),
+            id: call.tool_call_id.clone(),
             kind: "function".to_string(),
             function: ChatToolCallFunction {
-                name: tool_name.clone(),
-                arguments: raw_arguments.clone(),
+                name: call.tool_name.clone(),
+                arguments: call.raw_arguments.clone(),
             },
         });
 
-        if call.name.is_none() {
-            pending_errors.push(tool_calls::PendingToolError {
-                tool_name: tool_name.clone(),
-                server_id: None,
-                tool_call_id: Some(tool_call_id.clone()),
-                raw_arguments: Some(raw_arguments.clone()),
-                error: "Missing tool name.".to_string(),
-                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-            });
-            continue;
-        }
-
-        if let Some(spec) = crate::core::builtin_tools::find_spec_by_model_name(&tool_name) {
-            if app.session.tools_disabled {
-                pending_errors.push(tool_calls::PendingToolError {
-                    tool_name: spec.name.to_string(),
-                    server_id: Some(
-                        crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                    ),
-                    tool_call_id: Some(tool_call_id.clone()),
-                    raw_arguments: Some(raw_arguments.clone()),
-                    error: "Built-in tools are disabled for this session.".to_string(),
-                    failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                });
-                continue;
-            }
-            if !crate::core::builtin_tools::is_id_enabled(
-                &app.config.builtin_tools.enabled,
-                spec.id,
-            ) {
-                pending_errors.push(tool_calls::PendingToolError {
-                    tool_name: spec.name.to_string(),
-                    server_id: Some(
-                        crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                    ),
-                    tool_call_id: Some(tool_call_id.clone()),
-                    raw_arguments: Some(raw_arguments.clone()),
-                    error: format!(
-                        "Built-in tool is disabled: {} (enable it with /tools).",
-                        spec.id
-                    ),
-                    failure_kind: Some(ToolFailureKind::ToolError),
-                });
-                continue;
-            }
-            let parsed_arguments = match parse_tool_arguments_value(&raw_arguments) {
-                Ok(arguments) => arguments,
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: spec.name.to_string(),
-                        server_id: Some(
-                            crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                        ),
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: format!("Invalid tool arguments: {err}"),
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            };
-            let validation_value = parsed_arguments
-                .clone()
-                .unwrap_or_else(|| Value::Object(Map::new()));
-            if let Err(err) =
-                crate::core::builtin_tools::validate_arguments(spec, &validation_value, &app.config)
-            {
-                pending_errors.push(tool_calls::PendingToolError {
-                    tool_name: spec.name.to_string(),
-                    server_id: Some(
-                        crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                    ),
-                    tool_call_id: Some(tool_call_id.clone()),
-                    raw_arguments: Some(raw_arguments.clone()),
-                    error: format!("Invalid tool arguments: {err}"),
-                    failure_kind: Some(ToolFailureKind::ToolError),
-                });
-                continue;
-            }
-            match value_to_argument_map(parsed_arguments) {
-                Ok(arguments) => {
-                    pending_queue.push_back(ToolCallRequest {
-                        server_id: crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                        tool_name: spec.name.to_string(),
-                        arguments,
-                        raw_arguments,
-                        tool_call_id: Some(tool_call_id),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: spec.name.to_string(),
-                        server_id: Some(
-                            crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string(),
-                        ),
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: format!("Invalid tool arguments: {err}"),
-                        failure_kind: Some(ToolFailureKind::ToolError),
-                    });
-                    continue;
-                }
-            }
-        }
-
-        if tool_name.eq_ignore_ascii_case(crate::mcp::MCP_LIST_RESOURCES_TOOL) {
-            match parse_resource_list_arguments(&raw_arguments) {
-                Ok((server_id, _kind, _cursor, arguments)) => {
-                    match app.mcp.server(&server_id) {
-                        Some(server) if !server.config.is_enabled() => {
-                            pending_errors.push(tool_calls::PendingToolError {
-                                tool_name: tool_name.clone(),
-                                server_id: Some(server_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                raw_arguments: Some(raw_arguments.clone()),
-                                error: format!("MCP server is disabled: {server_id}."),
-                                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                            });
-                            continue;
-                        }
-                        Some(server) if !server_supports_resources(server) => {
-                            pending_errors.push(tool_calls::PendingToolError {
-                                tool_name: tool_name.clone(),
-                                server_id: Some(server_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                raw_arguments: Some(raw_arguments.clone()),
-                                error: format!(
-                                    "MCP server does not support resources: {server_id}."
-                                ),
-                                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                            });
-                            continue;
-                        }
-                        Some(_) => {}
-                        None => {
-                            pending_errors.push(tool_calls::PendingToolError {
-                                tool_name: tool_name.clone(),
-                                server_id: Some(server_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                raw_arguments: Some(raw_arguments.clone()),
-                                error: format!("Unknown MCP server id: {server_id}."),
-                                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                            });
-                            continue;
-                        }
-                    }
-
-                    pending_queue.push_back(ToolCallRequest {
-                        server_id,
-                        tool_name: tool_name.clone(),
-                        arguments: Some(arguments),
-                        raw_arguments,
-                        tool_call_id: Some(tool_call_id),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: None,
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: err,
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            }
-        } else if tool_name.eq_ignore_ascii_case(crate::mcp::MCP_READ_RESOURCE_TOOL) {
-            match parse_resource_read_arguments(&raw_arguments) {
-                Ok((server_id, _uri, arguments)) => {
-                    match app.mcp.server(&server_id) {
-                        Some(server) if server.config.is_enabled() => {}
-                        Some(_) => {
-                            pending_errors.push(tool_calls::PendingToolError {
-                                tool_name: tool_name.clone(),
-                                server_id: Some(server_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                raw_arguments: Some(raw_arguments.clone()),
-                                error: format!("MCP server is disabled: {server_id}."),
-                                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                            });
-                            continue;
-                        }
-                        None => {
-                            pending_errors.push(tool_calls::PendingToolError {
-                                tool_name: tool_name.clone(),
-                                server_id: Some(server_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                raw_arguments: Some(raw_arguments.clone()),
-                                error: format!("Unknown MCP server id: {server_id}."),
-                                failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                            });
-                            continue;
-                        }
-                    }
-                    pending_queue.push_back(ToolCallRequest {
-                        server_id,
-                        tool_name: tool_name.clone(),
-                        arguments: Some(arguments),
-                        raw_arguments,
-                        tool_call_id: Some(tool_call_id),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: None,
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: err,
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            }
-        } else if is_instant_recall_tool(&tool_name) {
-            match parse_instant_recall_arguments(&raw_arguments) {
-                Ok(arguments) => {
-                    pending_queue.push_back(ToolCallRequest {
-                        server_id: MCP_SESSION_MEMORY_SERVER_ID.to_string(),
-                        tool_name: tool_name.clone(),
-                        arguments: Some(arguments),
-                        raw_arguments,
-                        tool_call_id: Some(tool_call_id),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: Some(MCP_SESSION_MEMORY_SERVER_ID.to_string()),
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: err,
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            }
+        let resolution = if has_name {
+            resolve_tool_call(app, call)
         } else {
-            let server_id = match resolve_tool_server(app, &tool_name) {
-                Ok((server_id, _)) => server_id,
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: None,
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: err,
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            };
-
-            let parsed_arguments = match parse_tool_arguments_value(&raw_arguments) {
-                Ok(arguments) => arguments,
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: Some(server_id),
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: format!("Invalid tool arguments: {err}"),
-                        failure_kind: Some(ToolFailureKind::ToolCallFailure),
-                    });
-                    continue;
-                }
-            };
-
-            let validation_value = parsed_arguments
-                .clone()
-                .unwrap_or_else(|| Value::Object(Map::new()));
-            if let Err(payload) =
-                validate_mcp_tool_arguments(app, &server_id, &tool_name, &validation_value)
-            {
-                pending_errors.push(tool_calls::PendingToolError {
-                    tool_name: tool_name.clone(),
-                    server_id: Some(server_id),
-                    tool_call_id: Some(tool_call_id.clone()),
-                    raw_arguments: Some(raw_arguments.clone()),
-                    error: payload,
-                    failure_kind: Some(ToolFailureKind::ToolError),
-                });
-                continue;
-            }
-
-            match value_to_argument_map(parsed_arguments) {
-                Ok(arguments) => {
-                    pending_queue.push_back(ToolCallRequest {
-                        server_id,
-                        tool_name: tool_name.clone(),
-                        arguments,
-                        raw_arguments,
-                        tool_call_id: Some(tool_call_id),
-                    });
-                    continue;
-                }
-                Err(err) => {
-                    pending_errors.push(tool_calls::PendingToolError {
-                        tool_name: tool_name.clone(),
-                        server_id: Some(server_id),
-                        tool_call_id: Some(tool_call_id.clone()),
-                        raw_arguments: Some(raw_arguments.clone()),
-                        error: format!("Invalid tool arguments: {err}"),
-                        failure_kind: Some(ToolFailureKind::ToolError),
-                    });
-                    continue;
-                }
-            }
+            Err(call.error(None, "Missing tool name.", ToolFailureKind::ToolCallFailure))
+        };
+        match resolution {
+            Ok(request) => pending_queue.push_back(request),
+            Err(error) => pending_errors.push(*error),
         }
     }
 
@@ -613,6 +487,7 @@ fn prepare_tool_flow(
             &error.tool_name,
             meta,
             error.error,
+            Vec::new(),
             ToolResultStatus::Error,
             ctx,
         );
@@ -638,7 +513,7 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
         return handle_instant_recall_tool_request(app, request, ctx);
     }
 
-    let interactive = crate::core::builtin_tools::is_interactive_command_request(&request);
+    let interactive = builtin_tools::is_interactive_command_request(&request);
 
     if is_mcp_yolo_enabled(app, &request.server_id) {
         app.session.tool_pipeline.active_tool_request = Some(request.clone());
@@ -663,6 +538,7 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
                 &request.tool_name,
                 meta,
                 "Tool blocked by user.".to_string(),
+                Vec::new(),
                 ToolResultStatus::Blocked,
                 ctx,
             );
@@ -691,8 +567,8 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
                 .position(|record| record.id.as_str() == id.as_str())
         })
         .unwrap_or(0);
-    let display_name = if request.server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
-        let label = crate::core::builtin_tools::find_spec_by_model_name(&tool_name)
+    let display_name = if request.server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+        let label = builtin_tools::find_spec_by_model_name(&tool_name)
             .map(|spec| spec.label)
             .unwrap_or(tool_name.as_str());
         if interactive {
@@ -821,12 +697,7 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
     if !pipeline.tool_call_records.is_empty() {
         api_messages.push(ChatMessage {
             anthropic_replay: pipeline.anthropic_replay.take(),
-            tool_result_is_error: false,
-            role: "assistant".to_string(),
-            content: String::new(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: Some(pipeline.tool_call_records.clone()),
+            ..ChatMessage::assistant("").with_tool_calls(pipeline.tool_call_records.clone())
         });
     }
 
@@ -838,14 +709,11 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
     app.ui.focus_transcript();
     app.enable_auto_scroll();
 
-    let input_area_height = app.input_area_height(ctx.term_width);
     let (cancel_token, stream_id) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         conversation.add_assistant_placeholder();
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
-        conversation.update_scroll_position(available_height, ctx.term_width);
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
         (cancel_token, stream_id)
     };
 
@@ -867,7 +735,7 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
 }
 
 pub(super) fn run_tool_command(request: ToolCallRequest, stream_id: u64) -> AppCommand {
-    if request.server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+    if request.server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         AppCommand::RunBuiltinTool(request, stream_id)
     } else {
         AppCommand::RunMcpTool(request, stream_id)
@@ -925,32 +793,6 @@ fn resolve_tool_server(app: &App, tool_name: &str) -> Result<(String, String), S
     }
 }
 
-fn find_mcp_tool<'a>(
-    app: &'a App,
-    server_id: &str,
-    tool_name: &str,
-) -> Option<&'a rust_mcp_schema::Tool> {
-    let server = app.mcp.server(server_id)?;
-    let list = server.cached_tools.as_ref()?;
-    let allowed_tools = server.allowed_tools();
-    list.tools.iter().find(|tool| {
-        tool.name.eq_ignore_ascii_case(tool_name)
-            && allowed_tools.is_none_or(|allowed| {
-                allowed
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&tool.name))
-            })
-    })
-}
-
-fn find_mcp_tool_validator<'a>(
-    app: &'a App,
-    server_id: &str,
-    tool_name: &str,
-) -> Option<&'a crate::mcp::client::CachedToolSchemaValidator> {
-    app.mcp.server(server_id)?.tool_validator(tool_name)
-}
-
 fn parse_tool_arguments_value(raw: &str) -> Result<Option<Value>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -971,373 +813,6 @@ fn value_to_argument_map(value: Option<Value>) -> Result<Option<Map<String, Valu
         None => Ok(None),
         Some(Value::Object(map)) => Ok(Some(map)),
         Some(_) => Err("Tool arguments must be a JSON object.".to_string()),
-    }
-}
-
-#[derive(Debug, Serialize)]
-struct ToolValidationErrorPayload {
-    #[serde(rename = "isError")]
-    is_error: bool,
-    error: ToolValidationErrorDetail,
-}
-
-#[derive(Debug, Serialize)]
-struct ToolValidationErrorDetail {
-    kind: &'static str,
-    tool: String,
-    server_id: String,
-    message: &'static str,
-    violations: Vec<ToolValidationViolation>,
-}
-
-#[derive(Debug, Serialize)]
-struct ToolValidationViolation {
-    path: String,
-    expected: String,
-    actual: String,
-    issue: String,
-    hint: String,
-}
-
-fn validate_mcp_tool_arguments(
-    app: &App,
-    server_id: &str,
-    tool_name: &str,
-    arguments: &Value,
-) -> Result<(), String> {
-    let Some(tool) = find_mcp_tool(app, server_id, tool_name) else {
-        return Ok(());
-    };
-    let Some(validation_state) = find_mcp_tool_validator(app, server_id, &tool.name) else {
-        return Ok(());
-    };
-    let Some(validator) = validation_state.validator.as_ref() else {
-        return Ok(());
-    };
-
-    let violations: Vec<_> = validator
-        .iter_errors(arguments)
-        .flat_map(validation_error_to_violations)
-        .collect();
-    if violations.is_empty() {
-        return Ok(());
-    }
-
-    let payload = serde_json::to_string(&ToolValidationErrorPayload {
-        is_error: true,
-        error: ToolValidationErrorDetail {
-            kind: "invalid_arguments",
-            tool: tool.name.clone(),
-            server_id: server_id.to_string(),
-            message: "Tool arguments did not match the expected schema.",
-            violations,
-        },
-    })
-    .map_err(|err| err.to_string())?;
-    Err(payload)
-}
-
-fn validation_error_to_violations(
-    error: JsonSchemaValidationError<'_>,
-) -> Vec<ToolValidationViolation> {
-    let instance = error.instance();
-    let kind = error.kind();
-    let base_path = format_instance_path(error.instance_path());
-    let actual_type = json_type_name(instance).to_string();
-    let issue = error.to_string();
-
-    match kind {
-        ValidationErrorKind::Required { property } => {
-            let name = property.as_str().unwrap_or("value");
-            vec![build_violation(
-                &join_json_path(&base_path, name),
-                "present",
-                "missing",
-                issue,
-                format!("Include `{name}` in the tool arguments object."),
-            )]
-        }
-        ValidationErrorKind::AdditionalProperties { unexpected }
-        | ValidationErrorKind::UnevaluatedProperties { unexpected } => unexpected
-            .iter()
-            .map(|name| {
-                let actual = instance
-                    .as_object()
-                    .and_then(|object: &Map<String, Value>| object.get(name))
-                    .map(json_type_name)
-                    .unwrap_or("missing");
-                build_violation(
-                    &join_json_path(&base_path, name),
-                    "no additional properties",
-                    actual,
-                    format!("Unexpected argument `{name}`."),
-                    format!("Remove `{name}` or add it to the tool schema."),
-                )
-            })
-            .collect(),
-        ValidationErrorKind::Type { kind } => {
-            let expected = type_kind_label(kind);
-            vec![build_violation(
-                &base_path,
-                &expected,
-                &actual_type,
-                type_mismatch_issue(instance, &expected),
-                type_mismatch_hint(&base_path, instance, &expected),
-            )]
-        }
-        _ => vec![build_violation(
-            &base_path,
-            &expected_label_for_error(kind),
-            &actual_label_for_error(instance, &actual_type, kind),
-            issue,
-            hint_for_error(&base_path, instance, kind),
-        )],
-    }
-}
-
-fn expected_label_for_error(kind: &ValidationErrorKind) -> String {
-    match kind {
-        ValidationErrorKind::AdditionalItems { .. }
-        | ValidationErrorKind::UnevaluatedItems { .. } => "no additional items".to_string(),
-        ValidationErrorKind::AnyOf { .. } => "anyOf".to_string(),
-        ValidationErrorKind::Constant { expected_value } => json_value_label(expected_value),
-        ValidationErrorKind::Contains => "contains".to_string(),
-        ValidationErrorKind::Enum { .. } => "enum".to_string(),
-        ValidationErrorKind::ExclusiveMaximum { limit } => format!("exclusiveMaximum {limit}"),
-        ValidationErrorKind::ExclusiveMinimum { limit } => format!("exclusiveMinimum {limit}"),
-        ValidationErrorKind::FalseSchema => "true".to_string(),
-        ValidationErrorKind::Format { format } => format!("format {format}"),
-        ValidationErrorKind::MaxItems { limit } => format!("maxItems {limit}"),
-        ValidationErrorKind::Maximum { limit } => format!("maximum {limit}"),
-        ValidationErrorKind::MaxLength { limit } => format!("maxLength {limit}"),
-        ValidationErrorKind::MaxProperties { limit } => format!("maxProperties {limit}"),
-        ValidationErrorKind::MinItems { limit } => format!("minItems {limit}"),
-        ValidationErrorKind::Minimum { limit } => format!("minimum {limit}"),
-        ValidationErrorKind::MinLength { limit } => format!("minLength {limit}"),
-        ValidationErrorKind::MinProperties { limit } => format!("minProperties {limit}"),
-        ValidationErrorKind::MultipleOf { multiple_of } => format!("multipleOf {multiple_of}"),
-        ValidationErrorKind::Not { .. } => "not".to_string(),
-        ValidationErrorKind::OneOfMultipleValid { .. }
-        | ValidationErrorKind::OneOfNotValid { .. } => "oneOf".to_string(),
-        ValidationErrorKind::Pattern { pattern } => format!("pattern /{pattern}/"),
-        ValidationErrorKind::PropertyNames { .. } => "propertyNames".to_string(),
-        ValidationErrorKind::UniqueItems => "uniqueItems".to_string(),
-        ValidationErrorKind::Type { kind } => type_kind_label(kind),
-        ValidationErrorKind::Custom { .. } => "custom".to_string(),
-        ValidationErrorKind::BacktrackLimitExceeded { .. }
-        | ValidationErrorKind::RegexEngineFailure { .. }
-        | ValidationErrorKind::ContentEncoding { .. }
-        | ValidationErrorKind::ContentMediaType { .. }
-        | ValidationErrorKind::FromUtf8 { .. }
-        | ValidationErrorKind::Referencing(_) => "schema".to_string(),
-        ValidationErrorKind::Required { .. }
-        | ValidationErrorKind::AdditionalProperties { .. }
-        | ValidationErrorKind::UnevaluatedProperties { .. } => unreachable!(),
-    }
-}
-
-fn actual_label_for_error(
-    instance: &Value,
-    actual_type: &str,
-    kind: &ValidationErrorKind,
-) -> String {
-    match kind {
-        ValidationErrorKind::MaxLength { .. } | ValidationErrorKind::MinLength { .. } => instance
-            .as_str()
-            .map(|text| format!("length {}", text.chars().count()))
-            .unwrap_or_else(|| actual_type.to_string()),
-        ValidationErrorKind::MaxItems { .. } | ValidationErrorKind::MinItems { .. } => instance
-            .as_array()
-            .map(|items| format!("{} items", items.len()))
-            .unwrap_or_else(|| actual_type.to_string()),
-        ValidationErrorKind::MaxProperties { .. } | ValidationErrorKind::MinProperties { .. } => {
-            instance
-                .as_object()
-                .map(|object| format!("{} properties", object.len()))
-                .unwrap_or_else(|| actual_type.to_string())
-        }
-        ValidationErrorKind::UniqueItems => "duplicate items".to_string(),
-        _ => actual_type.to_string(),
-    }
-}
-
-fn hint_for_error(path: &str, value: &Value, kind: &ValidationErrorKind) -> String {
-    match kind {
-        ValidationErrorKind::AdditionalItems { .. }
-        | ValidationErrorKind::UnevaluatedItems { .. } => {
-            "Remove the extra item or update the tool schema.".to_string()
-        }
-        ValidationErrorKind::AnyOf { .. } => {
-            "Update the value to match one of the schema alternatives.".to_string()
-        }
-        ValidationErrorKind::Constant { .. } => {
-            "Use the exact value required by the tool schema.".to_string()
-        }
-        ValidationErrorKind::Contains => {
-            "Include at least one item that matches the schema in `contains`.".to_string()
-        }
-        ValidationErrorKind::Enum { .. } => {
-            "Choose one of the enum values declared in the tool schema.".to_string()
-        }
-        ValidationErrorKind::ExclusiveMaximum { .. } | ValidationErrorKind::Maximum { .. } => {
-            "Reduce the value to satisfy the maximum.".to_string()
-        }
-        ValidationErrorKind::ExclusiveMinimum { .. } | ValidationErrorKind::Minimum { .. } => {
-            "Increase the value to satisfy the minimum.".to_string()
-        }
-        ValidationErrorKind::Format { format } => {
-            format!("Provide a value that satisfies the `{format}` format.")
-        }
-        ValidationErrorKind::MaxItems { .. } => "Remove items from the array.".to_string(),
-        ValidationErrorKind::MaxLength { .. } => "Shorten the string value.".to_string(),
-        ValidationErrorKind::MaxProperties { .. } => {
-            "Remove properties from the object.".to_string()
-        }
-        ValidationErrorKind::MinItems { .. } => "Add more items to the array.".to_string(),
-        ValidationErrorKind::MinLength { .. } => "Provide a longer string value.".to_string(),
-        ValidationErrorKind::MinProperties { .. } => {
-            "Add more properties to the object.".to_string()
-        }
-        ValidationErrorKind::MultipleOf { .. } => {
-            "Adjust the value to match the required step size.".to_string()
-        }
-        ValidationErrorKind::OneOfMultipleValid { .. }
-        | ValidationErrorKind::OneOfNotValid { .. } => {
-            "Update the value to satisfy exactly one schema alternative.".to_string()
-        }
-        ValidationErrorKind::Pattern { .. } => {
-            "Update the value to satisfy the pattern declared in the tool schema.".to_string()
-        }
-        ValidationErrorKind::PropertyNames { .. } => {
-            "Rename the object keys to satisfy the schema.".to_string()
-        }
-        ValidationErrorKind::Type { kind } => {
-            let expected = type_kind_label(kind);
-            type_mismatch_hint(path, value, &expected)
-        }
-        ValidationErrorKind::UniqueItems => "Remove duplicate items from the array.".to_string(),
-        _ => "Update the value to satisfy the tool schema.".to_string(),
-    }
-}
-
-fn format_instance_path(path: &impl std::fmt::Display) -> String {
-    let text = path.to_string();
-    if text.is_empty() {
-        "/".to_string()
-    } else {
-        text
-    }
-}
-
-fn type_kind_label(kind: &TypeKind) -> String {
-    match kind {
-        TypeKind::Single(kind) => kind.to_string(),
-        TypeKind::Multiple(kinds) => kinds
-            .iter()
-            .map(|kind| kind.to_string())
-            .collect::<Vec<_>>()
-            .join(" | "),
-    }
-}
-
-fn json_type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(number) if number.is_i64() || number.is_u64() => "integer",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
-fn json_value_label(value: &Value) -> String {
-    match value {
-        Value::String(text) => format!("const {text:?}"),
-        _ => format!("const {}", value),
-    }
-}
-
-fn type_mismatch_issue(value: &Value, expected_types: &str) -> String {
-    if expected_types
-        .split('|')
-        .map(str::trim)
-        .any(|kind| kind == "object")
-        && is_serialized_json_object(value)
-    {
-        "Expected a JSON object, but received a serialized JSON string.".to_string()
-    } else {
-        format!(
-            "Expected {}, but received {}.",
-            expected_types,
-            json_type_name(value)
-        )
-    }
-}
-
-fn type_mismatch_hint(path: &str, value: &Value, expected_types: &str) -> String {
-    let field_name = path.rsplit('/').find(|segment| !segment.is_empty());
-    if expected_types
-        .split('|')
-        .map(str::trim)
-        .any(|kind| kind == "object")
-        && is_serialized_json_object(value)
-    {
-        return field_name.map_or_else(
-            || "Send tool arguments as a JSON object, not as a quoted JSON string.".to_string(),
-            |field| format!("Pass `{field}` as an object, not as a quoted JSON string."),
-        );
-    }
-
-    field_name.map_or_else(
-        || {
-            format!(
-                "Send tool arguments using the expected JSON types: {}.",
-                expected_types
-            )
-        },
-        |field| {
-            format!(
-                "Update `{field}` to use the expected JSON type: {}.",
-                expected_types
-            )
-        },
-    )
-}
-
-fn is_serialized_json_object(value: &Value) -> bool {
-    let Some(text) = value.as_str() else {
-        return false;
-    };
-    matches!(serde_json::from_str::<Value>(text), Ok(Value::Object(_)))
-}
-
-fn build_violation(
-    path: &str,
-    expected: &str,
-    actual: &str,
-    issue: String,
-    hint: String,
-) -> ToolValidationViolation {
-    ToolValidationViolation {
-        path: if path.is_empty() {
-            "/".to_string()
-        } else {
-            path.to_string()
-        },
-        expected: expected.to_string(),
-        actual: actual.to_string(),
-        issue,
-        hint,
-    }
-}
-
-fn join_json_path(base: &str, segment: &str) -> String {
-    if base.is_empty() || base == "/" {
-        format!("/{segment}")
-    } else {
-        format!("{base}/{segment}")
     }
 }
 
@@ -1481,15 +956,7 @@ fn handle_instant_recall_tool_request(
         }
     };
 
-    let tool_message = ChatMessage {
-        anthropic_replay: None,
-        tool_result_is_error,
-        role: "tool".to_string(),
-        content: payload,
-        name: None,
-        tool_call_id,
-        tool_calls: None,
-    };
+    let tool_message = ChatMessage::tool_result(tool_call_id, payload, tool_result_is_error);
     app.session.tool_pipeline.tool_results.push(tool_message);
 
     app.clear_status();
@@ -1522,7 +989,10 @@ fn recall_tool_payload(
         .find(|entry| entry.tool_call_id.as_deref() == Some(tool_call_id.as_str()))
         .ok_or_else(|| format!("No tool result found for tool_call_id={tool_call_id}."))?;
 
-    Ok((record.content.clone(), Some(record.summary.clone())))
+    Ok((
+        crate::core::image::sanitize_tool_payload_images(&record.content),
+        Some(record.summary.clone()),
+    ))
 }
 
 fn record_tool_result(
@@ -1530,6 +1000,7 @@ fn record_tool_result(
     tool_name: &str,
     meta: tool_calls::ToolResultMeta,
     payload: String,
+    transcript_images: Vec<ImageAttachment>,
     status: ToolResultStatus,
     ctx: AppActionContext,
 ) {
@@ -1557,31 +1028,22 @@ fn record_tool_result(
     transcript_payload.push_str(status_label);
     transcript_payload.push(')');
 
-    let transcript_images = crate::core::image::extract_mcp_images_from_payload(&payload);
-    let input_area_height = app.input_area_height(ctx.term_width);
     {
         let mut conversation = app.conversation();
         conversation.add_tool_result_message(transcript_payload, transcript_images);
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
-        conversation.update_scroll_position(available_height, ctx.term_width);
+        app.scroll_to_latest(ctx.term_width, ctx.term_height);
     }
 
-    let context_payload = match payload_policy {
-        McpToolPayloadRetention::Turn
-        | McpToolPayloadRetention::Window
-        | McpToolPayloadRetention::All => payload.clone(),
-    };
+    let context_payload = crate::core::image::sanitize_tool_payload_images(&payload);
 
-    app.session.tool_pipeline.tool_results.push(ChatMessage {
-        anthropic_replay: None,
-        tool_result_is_error: status != ToolResultStatus::Success,
-        role: "tool".to_string(),
-        content: context_payload.clone(),
-        name: None,
-        tool_call_id: tool_call_id.clone(),
-        tool_calls: None,
-    });
+    app.session
+        .tool_pipeline
+        .tool_results
+        .push(ChatMessage::tool_result(
+            tool_call_id.clone(),
+            context_payload.clone(),
+            status != ToolResultStatus::Success,
+        ));
 
     app.session
         .tool_pipeline
@@ -1592,7 +1054,7 @@ fn record_tool_result(
             server_id: server_id.clone(),
             status,
             failure_kind,
-            content: payload.clone(),
+            content: context_payload.clone(),
             summary,
             tool_call_id: tool_call_id.clone(),
             raw_arguments: raw_arguments.clone(),
@@ -1604,31 +1066,20 @@ fn record_tool_result(
         McpToolPayloadRetention::Window | McpToolPayloadRetention::All
     ) {
         if let Some(tool_call_id) = tool_call_id.clone() {
-            let assistant_message = ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "assistant".to_string(),
-                content: String::new(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: Some(vec![ChatToolCall {
+            let assistant_message =
+                ChatMessage::assistant("").with_tool_calls(vec![ChatToolCall {
                     id: tool_call_id.clone(),
                     kind: "function".to_string(),
                     function: ChatToolCallFunction {
                         name: tool_name.to_string(),
                         arguments: raw_arguments.clone().unwrap_or_default(),
                     },
-                }]),
-            };
-            let tool_message = ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: status != ToolResultStatus::Success,
-                role: "tool".to_string(),
-                content: payload.clone(),
-                name: None,
-                tool_call_id: Some(tool_call_id.clone()),
-                tool_calls: None,
-            };
+                }]);
+            let tool_message = ChatMessage::tool_result(
+                Some(tool_call_id.clone()),
+                context_payload,
+                status != ToolResultStatus::Success,
+            );
             app.session
                 .tool_pipeline
                 .tool_payload_history
@@ -1732,16 +1183,12 @@ fn build_tool_result_summary(
 }
 
 fn set_status_for_tool_run(app: &mut App, request: &ToolCallRequest, ctx: AppActionContext) {
-    let input_area_height = app.input_area_height(ctx.term_width);
-    let _token = if request.server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+    let _token = if request.server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         app.begin_builtin_operation()
     } else {
         app.begin_mcp_operation()
     };
-    let mut conversation = app.conversation();
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
-    conversation.update_scroll_position(available_height, ctx.term_width);
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 fn set_status_for_sampling_run(
@@ -1749,16 +1196,12 @@ fn set_status_for_sampling_run(
     _request: &McpSamplingRequest,
     ctx: AppActionContext,
 ) {
-    let input_area_height = app.input_area_height(ctx.term_width);
     let _token = app.begin_mcp_operation();
-    let mut conversation = app.conversation();
-    let available_height =
-        conversation.calculate_available_height(ctx.term_height, input_area_height);
-    conversation.update_scroll_position(available_height, ctx.term_width);
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 fn is_mcp_yolo_enabled(app: &App, server_id: &str) -> bool {
-    if server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+    if server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         return app.config.builtin_tools.yolo;
     }
     app.mcp
@@ -1768,7 +1211,7 @@ fn is_mcp_yolo_enabled(app: &App, server_id: &str) -> bool {
 }
 
 fn resolve_server_label(app: &App, server_id: &str) -> String {
-    if server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
+    if server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         return "Built-in tools".to_string();
     }
     if server_id.eq_ignore_ascii_case(MCP_SESSION_MEMORY_SERVER_ID) {
@@ -1795,14 +1238,11 @@ fn prepare_stream_params_for_message(
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
     app.enable_auto_scroll();
-    let input_area_height = app.input_area_height(term_width);
     let (cancel_token, stream_id, api_messages) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         let api_messages = conversation.add_user_message(message);
-        let available_height =
-            conversation.calculate_available_height(term_height, input_area_height);
-        conversation.update_scroll_position(available_height, term_width);
+        app.scroll_to_latest(term_width, term_height);
         (cancel_token, stream_id, api_messages)
     };
 
@@ -1819,11 +1259,9 @@ fn prepare_retry_stream(app: &mut App, ctx: AppActionContext) -> Option<AppComma
         return None;
     }
 
-    let input_area_height = app.input_area_height(ctx.term_width);
+    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
     let maybe_params = {
         let mut conversation = app.conversation();
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
         conversation
             .prepare_retry(available_height, ctx.term_width)
             .map(|api_messages| {
@@ -1854,11 +1292,9 @@ fn prepare_refine_stream(
         return None;
     }
 
-    let input_area_height = app.input_area_height(ctx.term_width);
+    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
     let maybe_params = {
         let mut conversation = app.conversation();
-        let available_height =
-            conversation.calculate_available_height(ctx.term_height, input_area_height);
         conversation
             .prepare_refine(prompt, available_height, ctx.term_width, false)
             .map(|api_messages| {
@@ -1906,7 +1342,9 @@ mod tests {
                 stream_id: 1,
                 tool_name: "lookup".into(),
                 tool_call_id: Some("reused-id".into()),
-                result: Ok("previous stream result".into()),
+                result: Ok(crate::core::app::session::ToolCallOutput::Text(
+                    "previous stream result".into()
+                )),
             },
             default_ctx(),
         )
@@ -2227,7 +1665,7 @@ mod tests {
                 0,
                 PendingToolCall {
                     id: Some("call-1".to_string()),
-                    name: Some(crate::core::builtin_tools::MODELS_TOOL.to_string()),
+                    name: Some(builtin_tools::MODELS_TOOL.to_string()),
                     arguments: "{}".to_string(),
                 },
             )]
@@ -2278,7 +1716,7 @@ mod tests {
                 0,
                 PendingToolCall {
                     id: Some("call-interactive".to_string()),
-                    name: Some(crate::core::builtin_tools::EXECUTE_COMMAND_TOOL.to_string()),
+                    name: Some(builtin_tools::EXECUTE_COMMAND_TOOL.to_string()),
                     arguments: arguments.to_string(),
                 },
             )]
@@ -2295,8 +1733,8 @@ mod tests {
         app.session.tool_pipeline.active_tool_request = None;
         app.config.builtin_tools.yolo = false;
         app.mcp_permissions.record(
-            crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID,
-            crate::core::builtin_tools::EXECUTE_COMMAND_TOOL,
+            builtin_tools::BUILTIN_TOOLS_SERVER_ID,
+            builtin_tools::EXECUTE_COMMAND_TOOL,
             crate::mcp::permissions::ToolPermissionDecision::AllowSession,
         );
         let command = prepare_tool_flow(
@@ -2309,6 +1747,112 @@ mod tests {
     }
 
     #[test]
+    fn tool_result_image_payload_is_sanitized_for_model_context() {
+        let mut app = create_test_app();
+        let payload = serde_json::json!({
+            "content": [
+                {"type": "text", "text": "Generated 1 image."},
+                {"type": "image", "data": "HUGEBASE64IMAGEDATA", "mimeType": "image/png"}
+            ],
+            "isError": false
+        })
+        .to_string();
+        let meta = tool_calls::ToolResultMeta::new(
+            Some("Built-in".to_string()),
+            Some(builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string()),
+            Some("call-image".to_string()),
+            Some("{}".to_string()),
+        );
+        record_tool_result(
+            &mut app,
+            builtin_tools::RUN_PROMPT_TOOL,
+            meta,
+            payload.clone(),
+            crate::core::image::extract_mcp_images_from_payload(&payload),
+            ToolResultStatus::Success,
+            default_ctx(),
+        );
+
+        assert_eq!(app.session.tool_pipeline.tool_results.len(), 1);
+        let context = &app.session.tool_pipeline.tool_results[0].content;
+        assert!(!context.contains("HUGEBASE64IMAGEDATA"));
+        assert!(context.contains("inline image omitted"));
+        assert!(context.contains("Generated 1 image."));
+        assert!(app
+            .ui
+            .messages
+            .back()
+            .is_some_and(|message| message.images.len() == 1));
+        assert_eq!(app.session.tool_pipeline.tool_result_history.len(), 1);
+        let history = &app.session.tool_pipeline.tool_result_history[0].content;
+        assert!(!history.contains("HUGEBASE64IMAGEDATA"));
+        assert!(history.contains("inline image omitted"));
+    }
+
+    #[test]
+    fn unresolvable_tool_calls_report_origin_and_failure_kind() {
+        use ToolFailureKind::{ToolCallFailure, ToolError};
+        let builtin = Some(builtin_tools::BUILTIN_TOOLS_SERVER_ID);
+        let read_file = Some(builtin_tools::READ_FILE_TOOL);
+        let list = Some(crate::mcp::MCP_LIST_RESOURCES_TOOL);
+        let read = Some(crate::mcp::MCP_READ_RESOURCE_TOOL);
+        let on_ghost = r#"{"server_id":"ghost","uri":"file:///x"}"#;
+        let cases = [
+            (None, "{}", None, "Missing tool name.", ToolCallFailure),
+            (read_file, "{}", builtin, "enable it with /tools", ToolError),
+            (list, "{}", None, "requires server_id", ToolCallFailure),
+            (
+                list,
+                on_ghost,
+                Some("ghost"),
+                "Unknown MCP server id",
+                ToolCallFailure,
+            ),
+            (read, "{}", None, "requires server_id", ToolCallFailure),
+            (
+                read,
+                on_ghost,
+                Some("ghost"),
+                "Unknown MCP server id",
+                ToolCallFailure,
+            ),
+            (
+                Some(INSTANT_RECALL_TOOL),
+                "{}",
+                Some(MCP_SESSION_MEMORY_SERVER_ID),
+                "requires tool_call_id",
+                ToolCallFailure,
+            ),
+        ];
+        for (name, arguments, server_id, message, failure_kind) in cases {
+            let mut app = create_test_app();
+            app.config.builtin_tools.enabled.clear();
+            prepare_tool_flow(
+                &mut app,
+                vec![(
+                    3,
+                    PendingToolCall {
+                        id: None,
+                        name: name.map(str::to_string),
+                        arguments: arguments.to_string(),
+                    },
+                )],
+                default_ctx(),
+            );
+            let record = app
+                .session
+                .tool_pipeline
+                .tool_result_history
+                .last()
+                .expect("error record");
+            assert_eq!(record.server_id.as_deref(), server_id, "{name:?}");
+            assert_eq!(record.failure_kind, Some(failure_kind), "{name:?}");
+            assert_eq!(record.tool_call_id.as_deref(), Some("tool-call-3"));
+            assert!(record.content.contains(message), "{}", record.content);
+        }
+    }
+
+    #[test]
     fn builtin_tool_validation_errors_prevent_permission_prompt() {
         let mut app = create_test_app();
         app.config.builtin_tools.enabled = vec!["memory_write".to_string()];
@@ -2318,7 +1862,7 @@ mod tests {
                 0,
                 PendingToolCall {
                     id: Some("call-1".to_string()),
-                    name: Some(crate::core::builtin_tools::MEMORY_WRITE_TOOL.to_string()),
+                    name: Some(builtin_tools::MEMORY_WRITE_TOOL.to_string()),
                     arguments: r#"{"key":"only-key"}"#.to_string(),
                 },
             )],

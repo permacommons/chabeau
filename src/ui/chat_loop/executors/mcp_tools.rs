@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use crate::api::ChatRequest;
-use crate::core::app::session::ToolCallRequest;
+use crate::core::app::session::{ToolCallOutput, ToolCallRequest};
 use crate::core::app::StreamingAction;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::mcp_sampling::{build_sampling_result_content, map_finish_reason};
@@ -154,7 +154,7 @@ pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest, s
                 stream_id,
                 tool_name: request.tool_name.clone(),
                 tool_call_id: request.tool_call_id.clone(),
-                result,
+                result: result.map(ToolCallOutput::Structured),
             }],
             ctx,
         );
@@ -478,11 +478,7 @@ pub fn spawn_mcp_refresh(context: ExecutorContext, server_id: String) {
                     app.ui.focus_transcript();
                     let term_size = app.ui.last_term_size;
                     if term_size.width > 0 && term_size.height > 0 {
-                        let input_area_height = app.input_area_height(term_size.width);
-                        let mut conversation = app.conversation();
-                        let available_height = conversation
-                            .calculate_available_height(term_size.height, input_area_height);
-                        conversation.update_scroll_position(available_height, term_size.width);
+                        app.scroll_to_latest(term_size.width, term_size.height);
                     }
                 } else {
                     app.conversation()

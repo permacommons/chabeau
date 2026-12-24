@@ -120,18 +120,7 @@ impl PresetManager {
                 .map(|msg| msg.role != "system")
                 .unwrap_or(true)
         {
-            messages.insert(
-                0,
-                ChatMessage {
-                    anthropic_replay: None,
-                    tool_result_is_error: false,
-                    role: "system".to_string(),
-                    content: String::new(),
-                    name: None,
-                    tool_call_id: None,
-                    tool_calls: None,
-                },
-            );
+            messages.insert(0, ChatMessage::system(""));
         }
 
         if substituted_post.is_some()
@@ -140,15 +129,7 @@ impl PresetManager {
                 .map(|msg| msg.role != "system")
                 .unwrap_or(true)
         {
-            messages.push(ChatMessage {
-                anthropic_replay: None,
-                tool_result_is_error: false,
-                role: "system".to_string(),
-                content: String::new(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            });
+            messages.push(ChatMessage::system(""));
         }
 
         if let Some(pre) = substituted_pre {
@@ -266,15 +247,7 @@ mod tests {
     }
 
     fn create_messages() -> Vec<ChatMessage> {
-        vec![ChatMessage {
-            anthropic_replay: None,
-            tool_result_is_error: false,
-            role: "user".to_string(),
-            content: "Hello".to_string(),
-            name: None,
-            tool_call_id: None,
-            tool_calls: None,
-        }]
+        vec![ChatMessage::user("Hello")]
     }
 
     #[test]

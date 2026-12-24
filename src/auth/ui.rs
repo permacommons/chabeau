@@ -174,6 +174,16 @@ where
     })
 }
 
+pub fn prompt_service_token(display_name: &str) -> Result<String, UiError> {
+    println!();
+    println!("Selected service: {display_name}");
+    let token = prompt_masked_input()?;
+    if token.is_empty() {
+        return Err(UiError::new("API key cannot be empty"));
+    }
+    Ok(token)
+}
+
 pub fn prompt_provider_token(display_name: &str) -> Result<String, UiError> {
     println!();
     println!("Selected provider: {display_name}");

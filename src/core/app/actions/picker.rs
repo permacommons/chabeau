@@ -138,6 +138,7 @@ fn handle_picker_movement(app: &mut App, movement: PickerMovement) {
     if app.inspect_state().is_some() {
         return;
     }
+    clear_tools_discard_warning(app);
     let mode = app.current_picker_mode();
     let selected_theme = {
         let mut selected = None;
@@ -161,11 +162,18 @@ fn handle_picker_movement(app: &mut App, movement: PickerMovement) {
     }
 }
 
+fn clear_tools_discard_warning(app: &mut App) {
+    if let Some(state) = app.tools_picker_state_mut() {
+        state.clear_esc_warning();
+    }
+}
+
 fn handle_picker_toggle_selection(app: &mut App) {
     if app.inspect_state().is_some() {
         return;
     }
     if app.current_picker_mode() == Some(PickerMode::Tools) {
+        clear_tools_discard_warning(app);
         app.toggle_selected_tool();
     } else {
         handle_picker_type_char(app, ' ');
@@ -176,6 +184,7 @@ fn handle_picker_cycle_sort_mode(app: &mut App) {
     if app.inspect_state().is_some() {
         return;
     }
+    clear_tools_discard_warning(app);
     if let Some(state) = app.picker_state_mut() {
         state.cycle_sort_mode();
     }
@@ -187,6 +196,7 @@ fn handle_picker_backspace(app: &mut App) {
     if app.inspect_state().is_some() {
         return;
     }
+    clear_tools_discard_warning(app);
     match app.current_picker_mode() {
         Some(PickerMode::Model) => {
             if let Some(state) = app.model_picker_state_mut() {
@@ -260,6 +270,7 @@ fn handle_picker_type_char(app: &mut App, ch: char) {
     if app.inspect_state().is_some() {
         return;
     }
+    clear_tools_discard_warning(app);
     if ch.is_control() {
         return;
     }
@@ -318,6 +329,7 @@ fn handle_picker_type_char(app: &mut App, ch: char) {
 }
 
 fn handle_picker_inspect(app: &mut App, ctx: AppActionContext) {
+    clear_tools_discard_warning(app);
     let (title, metadata) = {
         let Some(session) = app.active_picker() else {
             return;
@@ -425,7 +437,25 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) {
             app.close_picker();
         }
         Some(PickerMode::Tools) => {
-            app.close_picker();
+            let has_changes = app
+                .tools_picker_state()
+                .is_some_and(|state| state.has_unsaved_changes());
+            if !has_changes {
+                app.close_picker();
+            } else if app
+                .tools_picker_state()
+                .is_some_and(|state| state.esc_discard_armed)
+            {
+                app.close_picker();
+                input::set_status_message(app, "Discarded built-in tool changes".to_string(), ctx);
+            } else if let Some(state) = app.tools_picker_state_mut() {
+                state.esc_discard_armed = true;
+                input::set_status_message(
+                    app,
+                    "Unsaved changes — Esc again to discard, Enter to save".to_string(),
+                    ctx,
+                );
+            }
         }
         None => {}
     }
@@ -596,16 +626,22 @@ fn handle_picker_apply_selection(
         }
         Some(PickerMode::Tools) => {
             let enabled = app.picker.selected_tool_ids();
+            let (cross_provider_access, allow_interactive_commands) =
+                app.picker.selected_permission_scopes();
             let count = enabled.len();
             let saved = Config::mutate({
                 let enabled = enabled.clone();
                 move |config| {
                     config.builtin_tools.enabled = enabled;
+                    config.builtin_tools.cross_provider_access = cross_provider_access;
+                    config.builtin_tools.allow_interactive_commands = allow_interactive_commands;
                     Ok(())
                 }
             })
             .is_ok();
             app.config.builtin_tools.enabled = enabled;
+            app.config.builtin_tools.cross_provider_access = cross_provider_access;
+            app.config.builtin_tools.allow_interactive_commands = allow_interactive_commands;
             let persist_note = if saved {
                 "saved to config.toml"
             } else {
@@ -613,7 +649,11 @@ fn handle_picker_apply_selection(
             };
             input::set_status_message(
                 app,
-                format!("Built-in tools: {count} enabled ({persist_note})"),
+                format!(
+                    "Built-in tools: {count} enabled • cross-provider: {} • interactive commands: {} ({persist_note})",
+                    if cross_provider_access { "on" } else { "off" },
+                    if allow_interactive_commands { "on" } else { "off" },
+                ),
                 ctx,
             );
             app.close_picker();

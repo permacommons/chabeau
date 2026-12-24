@@ -650,6 +650,11 @@ async fn run_interactive_builtin_tool(
                     "Built-in tool is disabled: execute_command (enable it with /tools)."
                         .to_string(),
                 )
+            } else if !app.config.builtin_tools.allow_interactive_commands {
+                InteractiveToolGate::Unavailable(
+                    "Interactive commands are disabled (enable them in /tools under Permission scopes)."
+                        .to_string(),
+                )
             } else {
                 InteractiveToolGate::Ready
             }

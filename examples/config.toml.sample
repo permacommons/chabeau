@@ -162,5 +162,7 @@ Be concise and to the point. Avoid unnecessary elaboration.
 
 # Optional built-in tools (all off by default). Configure in the TUI with /tools.
 # [builtin_tools]
-# enabled = ["read_file", "memory_list"]
+# enabled = ["read_file", "memory_read"]
 # yolo = false
+# cross_provider_access = false
+# allow_interactive_commands = false

@@ -341,7 +341,7 @@ fn prepare_tool_flow(
                 .clone()
                 .unwrap_or_else(|| Value::Object(Map::new()));
             if let Err(err) =
-                crate::core::builtin_tools::validate_arguments(spec, &validation_value)
+                crate::core::builtin_tools::validate_arguments(spec, &validation_value, &app.config)
             {
                 pending_errors.push(tool_calls::PendingToolError {
                     tool_name: spec.name.to_string(),
@@ -2227,7 +2227,7 @@ mod tests {
                 0,
                 PendingToolCall {
                     id: Some("call-1".to_string()),
-                    name: Some(crate::core::builtin_tools::LIST_PROVIDERS_TOOL.to_string()),
+                    name: Some(crate::core::builtin_tools::MODELS_TOOL.to_string()),
                     arguments: "{}".to_string(),
                 },
             )]
@@ -2246,7 +2246,7 @@ mod tests {
         assert_eq!(record.failure_kind, Some(ToolFailureKind::ToolError));
 
         app.session.tool_pipeline.tool_result_history.clear();
-        app.config.builtin_tools.enabled = vec!["list_providers".to_string()];
+        app.config.builtin_tools.enabled = vec!["models".to_string()];
         let command = prepare_tool_flow(&mut app, call(), default_ctx());
         assert!(command.is_none());
         assert!(app.ui.tool_prompt().is_some());
@@ -2271,6 +2271,7 @@ mod tests {
     fn interactive_execute_command_respects_yolo_and_session_allow() {
         let mut app = create_test_app();
         app.config.builtin_tools.enabled = vec!["execute_command".to_string()];
+        app.config.builtin_tools.allow_interactive_commands = true;
         app.config.builtin_tools.yolo = true;
         let call = |arguments: &str| {
             vec![(

@@ -116,13 +116,34 @@ fn require_string<'a>(
 pub(crate) async fn memory_read(
     arguments: &serde_json::Map<String, Value>,
 ) -> Result<String, String> {
-    let key = validate_key(require_string(arguments, "key")?)?;
+    let Some(raw_key) = arguments.get("key").filter(|value| !value.is_null()) else {
+        return list_memory_keys().await;
+    };
+    let raw_key = raw_key
+        .as_str()
+        .ok_or_else(|| "Memory tool requires string argument 'key'.".to_string())?;
+    let key = validate_key(raw_key)?;
     let path = memory_file_path()?;
     let store = load_store(&path)?;
     match store.get(&key) {
         Some(value) => Ok(value.clone()),
         None => Err(format!("No memory stored for key '{key}'.")),
     }
+}
+
+async fn list_memory_keys() -> Result<String, String> {
+    let path = memory_file_path()?;
+    let store = load_store(&path)?;
+    if store.is_empty() {
+        return Ok("No memories stored.".to_string());
+    }
+    let mut output = String::from("Stored memory keys:\n");
+    for key in store.keys() {
+        output.push_str("- ");
+        output.push_str(key);
+        output.push('\n');
+    }
+    Ok(output.trim_end().to_string())
 }
 
 pub(crate) async fn memory_write(
@@ -154,23 +175,6 @@ pub(crate) async fn memory_write(
     }
 }
 
-pub(crate) async fn memory_list(
-    _arguments: &serde_json::Map<String, Value>,
-) -> Result<String, String> {
-    let path = memory_file_path()?;
-    let store = load_store(&path)?;
-    if store.is_empty() {
-        return Ok("No memories stored.".to_string());
-    }
-    let mut output = String::from("Stored memory keys:\n");
-    for key in store.keys() {
-        output.push_str("- ");
-        output.push_str(key);
-        output.push('\n');
-    }
-    Ok(output.trim_end().to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,7 +195,7 @@ mod tests {
         env.set_var("CHABEAU_DATA_DIR", dir.path());
 
         assert_eq!(
-            memory_list(&serde_json::Map::new()).await.expect("list"),
+            memory_read(&serde_json::Map::new()).await.expect("list"),
             "No memories stored."
         );
         let write = memory_write(&args(&[("key", "user.name"), ("value", "Erik")]))
@@ -219,7 +223,7 @@ mod tests {
         memory_write(&args(&[("key", "style"), ("value", "concise")]))
             .await
             .expect("write second");
-        let keys = memory_list(&serde_json::Map::new()).await.expect("list");
+        let keys = memory_read(&serde_json::Map::new()).await.expect("list");
         assert!(keys.contains("- style"));
         assert!(keys.contains("- user.name"));
         assert!(keys.find("- style").unwrap() < keys.find("- user.name").unwrap());

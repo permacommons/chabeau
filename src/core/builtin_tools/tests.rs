@@ -11,12 +11,11 @@ use serde_json::json;
 use std::time::Duration;
 use tempfile::TempDir;
 
-fn definitions_for_single(name: &str) -> ChatToolDefinition {
+fn definitions_for_single(name: &str, config: &Config) -> ChatToolDefinition {
     let spec = find_spec_by_model_name(name).expect("spec");
-    definitions(&[spec.id.to_string()])
-        .into_iter()
-        .next()
-        .expect("definition")
+    let mut config = config.clone();
+    config.builtin_tools.enabled = vec![spec.id.to_string()];
+    definitions(&config).into_iter().next().expect("definition")
 }
 
 fn tool_request(name: &str, args: Value) -> ToolCallRequest {
@@ -53,22 +52,24 @@ fn test_context(config: Config) -> BuiltinToolContext {
 #[test]
 fn specs_cover_toolbox_and_defaults_are_off() {
     let specs = tool_specs();
-    assert_eq!(specs.len(), 10);
+    assert_eq!(specs.len(), 9);
     for spec in specs {
         assert!(spec.name.starts_with(BUILTIN_TOOL_PREFIX));
         assert!(find_spec_by_model_name(spec.name).is_some());
         assert!(find_spec_by_id(spec.id).is_some());
     }
     let config = Config::default();
-    assert!(definitions(&config.builtin_tools.enabled).is_empty());
+    assert!(definitions(&config).is_empty());
     assert!(enabled_for_config(&config).is_empty());
+    assert!(!config.builtin_tools.cross_provider_access);
+    assert!(!config.builtin_tools.allow_interactive_commands);
 
     let execute = find_spec_by_model_name(EXECUTE_COMMAND_TOOL).expect("execute spec");
     assert!(execute
         .warning
         .expect("execute command warning")
         .contains("DANGEROUS"));
-    assert!(execute.inspect_text().starts_with("⚠ DANGEROUS:"));
+    assert!(execute.inspect_text(&config).starts_with("⚠ DANGEROUS:"));
     assert!(tool_specs()
         .iter()
         .filter(|spec| spec.id != "execute_command")
@@ -77,24 +78,26 @@ fn specs_cover_toolbox_and_defaults_are_off() {
 
 #[test]
 fn definitions_include_only_enabled_tools_in_canonical_order() {
-    let definitions: Vec<ChatToolDefinition> = definitions(&[
-        "memory_list".to_string(),
+    let mut config = Config::default();
+    config.builtin_tools.enabled = vec![
+        "memory_read".to_string(),
         "read_file".to_string(),
         "unknown".to_string(),
         "read_file".to_string(),
-    ]);
+    ];
+    let definitions: Vec<ChatToolDefinition> = definitions(&config);
     let names: Vec<&str> = definitions
         .iter()
         .map(|definition| definition.function.name.as_str())
         .collect();
-    assert_eq!(names, vec![READ_FILE_TOOL, MEMORY_LIST_TOOL]);
+    assert_eq!(names, vec![READ_FILE_TOOL, MEMORY_READ_TOOL]);
     assert!(definitions[0]
         .function
         .description
         .as_deref()
         .expect("description")
         .starts_with("[Built-in]"));
-    let execute_definition = definitions_for_single(EXECUTE_COMMAND_TOOL);
+    let execute_definition = definitions_for_single(EXECUTE_COMMAND_TOOL, &Config::default());
     assert!(execute_definition
         .function
         .description
@@ -103,38 +106,250 @@ fn definitions_include_only_enabled_tools_in_canonical_order() {
         .contains("DANGEROUS"));
 
     let canonical = canonical_enabled_ids(&[
-        "Memory_List".to_string(),
+        "Memory_Read".to_string(),
+        "memory_list".to_string(),
         "read_file".to_string(),
         "unknown".to_string(),
     ]);
-    assert_eq!(canonical, vec!["read_file", "memory_list"]);
+    assert_eq!(canonical, vec!["read_file", "memory_read"]);
+    assert!(find_spec_by_model_name("builtin_memory_list").is_none());
+    let mut legacy_config = Config::default();
+    legacy_config.builtin_tools.enabled = vec!["memory_list".to_string()];
+    assert!(super::definitions(&legacy_config).is_empty());
 }
 
 #[test]
-fn validation_rejects_unknown_arguments_and_both_read_limits() {
-    let read = find_spec_by_model_name(READ_FILE_TOOL).expect("read spec");
-    assert!(validate_arguments(read, &json!({"path": "a.txt"})).is_ok());
-    assert!(validate_arguments(read, &json!({"path": "a.txt", "head": 2})).is_ok());
-    assert!(validate_arguments(read, &json!({"path": "a.txt", "head": 2, "tail": 2})).is_err());
-    assert!(validate_arguments(read, &json!({"path": "a.txt", "unknown": true})).is_err());
+fn schemas_adapt_to_permission_scopes() {
+    let default = Config::default();
+    let models = find_spec_by_model_name(MODELS_TOOL).expect("models spec");
+    let restricted = parameters_for_config(models, &default);
+    assert!(restricted["properties"].get("provider").is_none());
+    assert!(restricted["properties"].get("resource").is_none());
+    assert!(restricted["properties"].get("limit").is_some());
 
-    let memory = find_spec_by_model_name(MEMORY_WRITE_TOOL).expect("memory spec");
-    assert!(validate_arguments(memory, &json!({"key": "a"})).is_err());
+    let mut cross = Config::default();
+    cross.builtin_tools.cross_provider_access = true;
+    let expanded = parameters_for_config(models, &cross);
+    assert!(expanded["properties"].get("provider").is_some());
+    assert!(expanded["properties"].get("resource").is_some());
 
-    let models = find_spec_by_model_name(LIST_MODELS_TOOL).expect("models spec");
-    assert!(validate_arguments(models, &json!({})).is_ok());
-    assert!(validate_arguments(models, &json!({"limit": 5, "offset": 10})).is_ok());
-    assert!(validate_arguments(models, &json!({"limit": 0})).is_err());
-    assert!(validate_arguments(models, &json!({"limit": 201})).is_err());
-    assert!(validate_arguments(models, &json!({"offset": -1})).is_err());
+    let run = find_spec_by_model_name(RUN_PROMPT_TOOL).expect("run prompt spec");
+    let run_restricted = parameters_for_config(run, &default);
+    assert!(run_restricted["properties"].get("provider").is_none());
+    assert_eq!(run_restricted["required"], json!(["model", "prompt"]));
+    let run_cross = parameters_for_config(run, &cross);
+    assert!(run_cross["properties"].get("provider").is_some());
 
     let execute = find_spec_by_model_name(EXECUTE_COMMAND_TOOL).expect("execute spec");
+    assert!(parameters_for_config(execute, &default)["properties"]
+        .get("interactive")
+        .is_none());
+    let mut interactive = Config::default();
+    interactive.builtin_tools.allow_interactive_commands = true;
+    assert!(parameters_for_config(execute, &interactive)["properties"]
+        .get("interactive")
+        .is_some());
+
+    let models_definition = definitions_for_single(MODELS_TOOL, &cross);
+    assert!(models_definition
+        .function
+        .description
+        .unwrap()
+        .contains("resource"));
+    let interactive_definition = definitions_for_single(EXECUTE_COMMAND_TOOL, &interactive);
+    assert!(interactive_definition
+        .function
+        .description
+        .unwrap()
+        .contains("interactive=true"));
+}
+
+#[test]
+fn validation_rejects_unknown_arguments_and_respects_permission_scopes() {
+    let default = Config::default();
+    let read = find_spec_by_model_name(READ_FILE_TOOL).expect("read spec");
+    assert!(validate_arguments(read, &json!({"path": "a.txt"}), &default).is_ok());
+    assert!(validate_arguments(read, &json!({"path": "a.txt", "head": 2}), &default).is_ok());
     assert!(validate_arguments(
-        execute,
-        &json!({"command": "sudo apt update", "interactive": true})
+        read,
+        &json!({"path": "a.txt", "head": 2, "tail": 2}),
+        &default
+    )
+    .is_err());
+    assert!(
+        validate_arguments(read, &json!({"path": "a.txt", "unknown": true}), &default).is_err()
+    );
+
+    let memory_write = find_spec_by_model_name(MEMORY_WRITE_TOOL).expect("memory write spec");
+    assert!(validate_arguments(memory_write, &json!({"key": "a"}), &default).is_err());
+    let memory_read = find_spec_by_model_name(MEMORY_READ_TOOL).expect("memory read spec");
+    assert!(validate_arguments(memory_read, &json!({}), &default).is_ok());
+    assert!(validate_arguments(memory_read, &json!({"key": "a"}), &default).is_ok());
+    assert!(validate_arguments(memory_read, &json!({"key": ""}), &default).is_err());
+
+    let models = find_spec_by_model_name(MODELS_TOOL).expect("models spec");
+    assert!(validate_arguments(models, &json!({}), &default).is_ok());
+    assert!(validate_arguments(models, &json!({"limit": 5, "offset": 10}), &default).is_ok());
+    assert!(validate_arguments(models, &json!({"provider": "openai"}), &default).is_err());
+    assert!(validate_arguments(models, &json!({"resource": "providers"}), &default).is_err());
+    assert!(validate_arguments(models, &json!({"limit": 0}), &default).is_err());
+    assert!(validate_arguments(models, &json!({"limit": 201}), &default).is_err());
+    assert!(validate_arguments(models, &json!({"offset": -1}), &default).is_err());
+
+    let mut cross = Config::default();
+    cross.builtin_tools.cross_provider_access = true;
+    assert!(validate_arguments(
+        models,
+        &json!({"resource": "providers", "limit": 5}),
+        &cross
     )
     .is_ok());
-    assert!(validate_arguments(execute, &json!({"command": "id", "interactive": "yes"})).is_err());
+    assert!(validate_arguments(
+        models,
+        &json!({"resource": "providers", "provider": "openai"}),
+        &cross
+    )
+    .is_err());
+    assert!(validate_arguments(
+        models,
+        &json!({"resource": "models", "provider": "openai"}),
+        &cross
+    )
+    .is_ok());
+    assert!(validate_arguments(models, &json!({"provider": "openai"}), &cross).is_ok());
+    assert!(validate_arguments(models, &json!({"resource": "unknown"}), &cross).is_err());
+
+    let run_prompt = find_spec_by_model_name(RUN_PROMPT_TOOL).expect("run prompt spec");
+    assert!(
+        validate_arguments(run_prompt, &json!({"model": "m", "prompt": "hi"}), &default).is_ok()
+    );
+    assert!(validate_arguments(
+        run_prompt,
+        &json!({"provider": "x", "model": "m", "prompt": "hi"}),
+        &default
+    )
+    .is_err());
+    assert!(validate_arguments(
+        run_prompt,
+        &json!({"provider": "x", "model": "m", "prompt": "hi"}),
+        &cross
+    )
+    .is_ok());
+
+    let execute = find_spec_by_model_name(EXECUTE_COMMAND_TOOL).expect("execute spec");
+    assert!(validate_arguments(execute, &json!({"command": "id"}), &default).is_ok());
+    assert!(validate_arguments(
+        execute,
+        &json!({"command": "sudo apt update", "interactive": true}),
+        &default
+    )
+    .is_err());
+    assert!(validate_arguments(
+        execute,
+        &json!({"command": "id", "interactive": "yes"}),
+        &default
+    )
+    .is_err());
+
+    let mut interactive = Config::default();
+    interactive.builtin_tools.allow_interactive_commands = true;
+    assert!(validate_arguments(
+        execute,
+        &json!({"command": "sudo apt update", "interactive": true}),
+        &interactive
+    )
+    .is_ok());
+    assert!(validate_arguments(
+        execute,
+        &json!({"command": "id", "interactive": "yes"}),
+        &interactive
+    )
+    .is_err());
+
+    let write_text = find_spec_by_model_name(WRITE_TEXT_TOOL).expect("write text spec");
+    assert!(validate_arguments(
+        write_text,
+        &json!({"path": "new.txt", "mode": "write", "content": "hello"}),
+        &default
+    )
+    .is_ok());
+    assert!(validate_arguments(
+        write_text,
+        &json!({"path": "new.txt", "mode": "write"}),
+        &default
+    )
+    .is_err());
+    assert!(validate_arguments(
+        write_text,
+        &json!({"path": "new.txt", "mode": "write", "content": "hello", "old_text": "x"}),
+        &default
+    )
+    .is_err());
+    assert!(validate_arguments(
+        write_text,
+        &json!({"path": "new.txt", "mode": "append", "content": "more", "overwrite": true}),
+        &default
+    )
+    .is_err());
+    assert!(validate_arguments(
+        write_text,
+        &json!({"path": "new.txt", "mode": "append", "content": "more"}),
+        &default
+    )
+    .is_ok());
+    assert!(validate_arguments(
+        write_text,
+        &json!({"path": "new.txt", "mode": "replace", "old_text": "a"}),
+        &default
+    )
+    .is_err());
+    assert!(validate_arguments(
+        write_text,
+        &json!({"path": "new.txt", "mode": "replace", "old_text": "a", "new_text": "b"}),
+        &default
+    )
+    .is_ok());
+    assert!(validate_arguments(
+        write_text,
+        &json!({"path": "new.txt", "mode": "replace", "old_text": "a", "new_text": "b", "content": "c"}),
+        &default
+    )
+    .is_err());
+    assert!(validate_arguments(
+        write_text,
+        &json!({"path": "new.txt", "mode": "invalid", "content": "x"}),
+        &default
+    )
+    .is_err());
+
+    let search = find_spec_by_model_name(WEB_SEARCH_TOOL).expect("web search spec");
+    assert!(validate_arguments(search, &json!({"query": "rust release notes"}), &default).is_ok());
+    assert!(validate_arguments(
+        search,
+        &json!({"query": "rust release notes", "service": "brave", "num_results": 3}),
+        &default
+    )
+    .is_ok());
+    assert!(validate_arguments(
+        search,
+        &json!({"query": "x", "service": "unknown"}),
+        &default
+    )
+    .is_err());
+    assert!(validate_arguments(
+        search,
+        &json!({"query": "rust release notes", "num_results": 10, "objective": "find latest"}),
+        &default
+    )
+    .is_ok());
+    assert!(validate_arguments(search, &json!({}), &default).is_err());
+    assert!(validate_arguments(search, &json!({"query": ""}), &default).is_err());
+    assert!(
+        validate_arguments(search, &json!({"query": "x", "num_results": 0}), &default).is_err()
+    );
+    assert!(
+        validate_arguments(search, &json!({"query": "x", "num_results": 21}), &default).is_err()
+    );
 }
 
 #[tokio::test]
@@ -189,6 +404,7 @@ async fn list_models_and_run_prompt_use_configured_provider_credentials() {
     let provider_id = "builtin-models-test";
     crate::auth::set_test_token(provider_id, "test-key");
     let mut config = Config::default();
+    config.builtin_tools.cross_provider_access = true;
     config.custom_providers.push(CustomProvider::new(
         provider_id.to_string(),
         "Models Test".to_string(),
@@ -199,7 +415,7 @@ async fn list_models_and_run_prompt_use_configured_provider_credentials() {
 
     let output = execute_tool(
         &context,
-        &tool_request(LIST_MODELS_TOOL, json!({"provider": provider_id})),
+        &tool_request(MODELS_TOOL, json!({"provider": provider_id})),
     )
     .await;
     models_server.await.expect("models server");
@@ -214,6 +430,7 @@ async fn list_models_and_run_prompt_use_configured_provider_credentials() {
     let provider_id = "builtin-prompt-test";
     crate::auth::set_test_token(provider_id, "test-key");
     let mut config = Config::default();
+    config.builtin_tools.cross_provider_access = true;
     config.custom_providers.push(CustomProvider::new(
         provider_id.to_string(),
         "Prompt Test".to_string(),
@@ -254,8 +471,8 @@ async fn tools_operate_on_temp_files_and_global_memory() {
     let replace = execute_tool(
         &context,
         &tool_request(
-            REPLACE_TEXT_TOOL,
-            json!({"path": file, "old_text": "second", "new_text": "SECOND"}),
+            WRITE_TEXT_TOOL,
+            json!({"path": file, "mode": "replace", "old_text": "second", "new_text": "SECOND"}),
         ),
     )
     .await;
@@ -276,7 +493,7 @@ async fn tools_operate_on_temp_files_and_global_memory() {
     )
     .await;
     assert!(write.contains("Stored"));
-    let list = execute_tool(&context, &tool_request(MEMORY_LIST_TOOL, json!({}))).await;
+    let list = execute_tool(&context, &tool_request(MEMORY_READ_TOOL, json!({}))).await;
     assert!(list.contains("favorite.color"));
     let value = execute_tool(
         &context,
@@ -301,6 +518,7 @@ async fn run_prompt_supports_image_models_and_returns_image_blocks() {
     let provider_id = "builtin-image-test";
     crate::auth::set_test_token(provider_id, "test-key");
     let mut config = Config::default();
+    config.builtin_tools.cross_provider_access = true;
     let mut provider = CustomProvider::new(
         provider_id.to_string(),
         "Image Test".to_string(),
@@ -347,6 +565,7 @@ async fn run_prompt_supports_image_models_and_returns_image_blocks() {
     let no_protocol_provider = "builtin-text-only-test";
     crate::auth::set_test_token(no_protocol_provider, "test-key");
     let mut config = Config::default();
+    config.builtin_tools.cross_provider_access = true;
     config.custom_providers.push(CustomProvider::new(
         no_protocol_provider.to_string(),
         "Text Only".to_string(),
@@ -410,7 +629,7 @@ async fn list_models_defaults_to_current_provider_and_paginates() {
 
     let first_page = execute_tool(
         &context,
-        &tool_request(LIST_MODELS_TOOL, json!({"limit": 1, "offset": 0})),
+        &tool_request(MODELS_TOOL, json!({"limit": 1, "offset": 0})),
     )
     .await;
     assert!(first_page.contains(&format!("Models for {provider_id}")));
@@ -427,7 +646,7 @@ async fn list_models_defaults_to_current_provider_and_paginates() {
 
     let second_page = execute_tool(
         &context,
-        &tool_request(LIST_MODELS_TOOL, json!({"limit": 1, "offset": 2})),
+        &tool_request(MODELS_TOOL, json!({"limit": 1, "offset": 2})),
     )
     .await;
     assert!(second_page.contains("Page: offset 2 • limit 1 (default 50) • returning 1"));
@@ -438,6 +657,47 @@ async fn list_models_defaults_to_current_provider_and_paginates() {
     let (first_headers, second_headers) = server.await.expect("server");
     assert!(first_headers.starts_with("GET /v1/models HTTP/1.1"));
     assert!(second_headers.starts_with("GET /v1/models HTTP/1.1"));
+}
+
+#[tokio::test]
+async fn models_lists_providers_without_fetching_models_in_cross_scope() {
+    let mut config = Config::default();
+    config.builtin_tools.cross_provider_access = true;
+    config.default_provider = Some("openai".to_string());
+    config.set_default_model("openai".to_string(), "model-x".to_string());
+    config.custom_providers.push(CustomProvider::new(
+        "my-custom".to_string(),
+        "My Custom".to_string(),
+        "https://custom.invalid/v1".to_string(),
+        None,
+    ));
+    let mut context = test_context(config);
+    context.provider_name = "openai".to_string();
+
+    let output = execute_tool(
+        &context,
+        &tool_request(MODELS_TOOL, json!({"resource": "providers", "limit": 20})),
+    )
+    .await;
+    assert!(output.contains("Available providers:"));
+    assert!(output.contains("Default provider: openai"));
+    assert!(output.contains("- openai"));
+    assert!(output.contains("[current, default]"));
+    assert!(output.contains("default model: model-x"));
+    assert!(output.contains("- my-custom — My Custom (https://custom.invalid/v1) (custom)"));
+
+    let restricted = test_context(Config::default());
+    let rejected = execute_tool(
+        &restricted,
+        &tool_request(MODELS_TOOL, json!({"resource": "providers"})),
+    )
+    .await;
+    let payload: Value = serde_json::from_str(&rejected).expect("error payload");
+    assert_eq!(payload["isError"], Value::Bool(true));
+    assert!(payload["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Cross-provider access is not enabled"));
 }
 
 #[test]
@@ -481,4 +741,84 @@ fn interactive_command_result_includes_exit_status_and_sanitized_output() {
     let result = format_interactive_command_result(&failed).expect_err("failure result");
     assert!(result.contains("Exit code: 1"));
     assert!(result.contains("interactive output truncated"));
+}
+
+#[tokio::test]
+async fn web_search_calls_exa_mcp_endpoint_and_parses_sse_result() {
+    let rpc = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "content": [{
+                "type": "text",
+                "text": "Title: Example Result\nURL: https://example.com\nHighlights:\nUseful details."
+            }]
+        }
+    });
+    let response_body: &'static str =
+        Box::leak(format!("event: message\ndata: {rpc}\n\n").into_boxed_str());
+    let (base_url, server) = mock_json_http("text/event-stream", response_body).await;
+    let context = test_context(Config::default());
+    let endpoint = format!("{base_url}/mcp");
+    let arguments = json!({
+        "query": "rust async examples",
+        "num_results": 3
+    });
+    let output = super::operations::web_search_at_endpoint(
+        &context,
+        arguments.as_object().expect("object"),
+        &endpoint,
+    )
+    .await
+    .expect("search result");
+    let (headers, body) = server.await.expect("server");
+    assert!(headers.starts_with("POST /v1/mcp HTTP/1.1"));
+    assert_eq!(body["method"], Value::String("tools/call".to_string()));
+    assert_eq!(
+        body["params"]["name"],
+        Value::String("web_search_exa".to_string())
+    );
+    assert_eq!(
+        body["params"]["arguments"]["query"],
+        Value::String("rust async examples".to_string())
+    );
+    assert_eq!(body["params"]["arguments"]["numResults"], json!(3));
+    assert!(body["params"]["arguments"]["objective"]
+        .as_str()
+        .unwrap_or("")
+        .contains("rust async examples"));
+    assert!(output.contains("Title: Example Result"));
+    assert!(output.contains("https://example.com"));
+}
+
+#[tokio::test]
+async fn run_prompt_defaults_to_current_provider_without_cross_access() {
+    let (base_url, prompt_server) = mock_json_http(
+        "application/json",
+        r#"{"choices":[{"message":{"content":"PONG"},"finish_reason":"stop"}]}"#,
+    )
+    .await;
+    let provider_id = "active-prompt-test";
+    let mut context = test_context(Config::default());
+    context.provider_name = provider_id.to_string();
+    context.active_provider = crate::core::providers::ProviderSession {
+        api_key: "test-key".to_string(),
+        base_url,
+        provider_id: provider_id.to_string(),
+        provider_display_name: "Active Prompt Test".to_string(),
+        protocol: crate::core::providers::ProviderProtocol::default(),
+    };
+
+    let output = execute_tool(
+        &context,
+        &tool_request(
+            RUN_PROMPT_TOOL,
+            json!({"model": "model-x", "prompt": "ping"}),
+        ),
+    )
+    .await;
+    let (headers, body) = prompt_server.await.expect("prompt server");
+    assert!(headers.starts_with("POST /v1/chat/completions"));
+    assert_eq!(body["model"], Value::String("model-x".to_string()));
+    assert_eq!(output, "PONG");
 }

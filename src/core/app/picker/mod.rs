@@ -134,13 +134,19 @@ pub struct PresetPickerState {
     pub all_items: Vec<PickerItem>,
 }
 
-/// State for the saved-session picker.
 /// State for the built-in tools checkbox picker.
 #[derive(Debug, Clone)]
 pub struct ToolsPickerState {
     pub search_filter: String,
     pub all_items: Vec<PickerItem>,
     pub enabled: HashSet<String>,
+    pub cross_provider_access: bool,
+    pub allow_interactive_commands: bool,
+    pub original_enabled: HashSet<String>,
+    pub original_cross_provider_access: bool,
+    pub original_allow_interactive_commands: bool,
+    pub esc_discard_armed: bool,
+    pub web_search_behavior: String,
 }
 
 impl ToolsPickerState {
@@ -148,8 +154,28 @@ impl ToolsPickerState {
         self.enabled.iter().any(|candidate| candidate == id)
     }
 
+    pub fn is_checked(&self, id: &str) -> bool {
+        match id {
+            crate::core::builtin_tools::PERMISSION_CROSS_PROVIDER_ID => self.cross_provider_access,
+            crate::core::builtin_tools::PERMISSION_INTERACTIVE_COMMANDS_ID => {
+                self.allow_interactive_commands
+            }
+            _ => self.is_enabled(id),
+        }
+    }
+
     pub fn enabled_count(&self) -> usize {
         self.enabled.len()
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.enabled != self.original_enabled
+            || self.cross_provider_access != self.original_cross_provider_access
+            || self.allow_interactive_commands != self.original_allow_interactive_commands
+    }
+
+    pub fn clear_esc_warning(&mut self) {
+        self.esc_discard_armed = false;
     }
 }
 
@@ -170,7 +196,7 @@ pub enum PickerData {
     Persona(PersonaPickerState),
     Preset(PresetPickerState),
     SavedSession(SavedSessionPickerState),
-    Tools(ToolsPickerState),
+    Tools(Box<ToolsPickerState>),
 }
 
 impl PickerData {
@@ -331,7 +357,34 @@ picker_state_accessors! {
     (Persona, persona_state, persona_state_mut, PersonaPickerState),
     (Preset, preset_state, preset_state_mut, PresetPickerState),
     (SavedSession, saved_session_state, saved_session_state_mut, SavedSessionPickerState),
-    (Tools, tools_state, tools_state_mut, ToolsPickerState),
+}
+
+impl PickerData {
+    pub fn tools_state(&self) -> Option<&ToolsPickerState> {
+        if let Self::Tools(state) = self {
+            Some(state.as_ref())
+        } else {
+            None
+        }
+    }
+
+    pub fn tools_state_mut(&mut self) -> Option<&mut ToolsPickerState> {
+        if let Self::Tools(state) = self {
+            Some(state.as_mut())
+        } else {
+            None
+        }
+    }
+}
+
+impl ActivePicker {
+    pub fn tools_state(&self) -> Option<&ToolsPickerState> {
+        self.data.tools_state()
+    }
+
+    pub fn tools_state_mut(&mut self) -> Option<&mut ToolsPickerState> {
+        self.data.tools_state_mut()
+    }
 }
 
 pub struct PickerController {
@@ -497,6 +550,14 @@ impl PickerController {
     }
 
     pub fn sort_items(&mut self) {
+        if self.current_mode() == Some(PickerMode::Tools) {
+            if let Some(session) = self.active_mut() {
+                if session.state.selected >= session.state.items.len() {
+                    session.state.selected = 0;
+                }
+            }
+            return;
+        }
         let prefers_alpha = self.prefers_alphabetical();
         if let Some(session) = self.active_mut() {
             let picker = &mut session.state;
@@ -571,15 +632,16 @@ impl PickerController {
         let filtered_count = session.state.items.len();
         let picker = &mut session.state;
         if mode == PickerMode::Tools {
+            let total_tools = crate::core::builtin_tools::tool_specs().len();
             picker.title = if search_filter.is_empty() {
                 format!(
                     "{} ({} of {} enabled)",
-                    base_title, enabled_count, item_count
+                    base_title, enabled_count, total_tools
                 )
             } else {
                 format!(
                     "{} ({} of {} enabled - filter: '{}' - {} matches)",
-                    base_title, enabled_count, item_count, search_filter, filtered_count
+                    base_title, enabled_count, total_tools, search_filter, filtered_count
                 )
             };
             return;

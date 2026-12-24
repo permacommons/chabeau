@@ -337,18 +337,34 @@ Use `/tools` in the TUI to open a checkbox picker. Press `Space` to toggle the h
 [builtin_tools]
 enabled = ["read_file", "fetch_url"]
 yolo = false
+cross_provider_access = false
+allow_interactive_commands = false
 ```
+
+The picker has separate **Permission scopes** at the top:
+
+- **Allow cross-provider access** — lets `Models` browse other providers and lets `Run prompt` target other providers. When off, both tools are restricted to the current provider and their schemas omit provider/resource arguments.
+- **`[DANGEROUS]` Allow interactive commands** — lets `Execute command` expose and use `interactive: true` for terminal handoff (sudo/ssh). Normal tool approval/YOLO rules still apply.
 
 Available tools:
 
 - **Read file** — read a local text file, optionally limited with `head` or `tail` lines.
-- **Replace text** — replace exact text in a local file; multiple matches require `replace_all`.
-- **Execute command** — **DANGEROUS:** runs arbitrary shell commands with your user permissions. Runs in the working directory and returns exit code, stdout, and stderr. Set `interactive: true` for TTY commands such as sudo or ssh; Chabeau suspends the TUI, hands over the terminal through a PTY, and applies the normal tool approval/YOLO policy before running it.
+- **Write text** — create a file, overwrite an existing file (requires `overwrite: true`), append to a file, or replace exact text; replace mode rejects ambiguous matches unless `replace_all` is true. Writes are atomic and preserve permissions when replacing existing files.
+- **Execute command** — **DANGEROUS:** runs arbitrary shell commands with your user permissions. Runs in the working directory and returns exit code, stdout, and stderr. Set `interactive: true` for TTY commands such as sudo or ssh when the **Allow interactive commands** permission scope is enabled; Chabeau suspends the TUI, hands over the terminal through a PTY, and applies the normal tool approval/YOLO policy before running it. Starting Chabeau with this tool enabled displays a warning in the transcript; when YOLO mode is also on, the warning explicitly notes that shell commands will run without approval prompts.
 - **Fetch URL** — fetch an HTTP or HTTPS URL and return its response as text (HTML is reduced to readable text).
-- **List providers** — list available providers and mark the current/default provider.
-- **List models** — list models for a provider (defaults to the current provider), with `limit` (default 50, max 200), `offset` pagination, next-page hints, and default/current model markers.
-- **Run prompt** — send a stateless one-shot prompt to another provider/model with its credentials. Image models are detected automatically (or with an optional `model_kind` override) and generated images are returned inline in the tool result. The nested request has no tools and may consume provider credits.
-- **Read memory**, **Write memory**, **List memory keys** — read, upsert, and list keys in a global key/value store.
+- **Web search** — search the web via Brave Search when configured, otherwise through Exa's free anonymous public MCP endpoint (`https://mcp.exa.ai/mcp`). Use the optional `service` argument (`auto`, `exa`, `brave`) to force a backend, and `num_results` to choose result count. Exa requires no API key and is subject to Exa's free rate limits and keyless-access requirements; Brave requires a configured API key. Use Fetch URL to read a page in full.
+- **Models** — browse providers or list models with `limit` (default 50, max 200) and `offset` pagination. Without cross-provider access it lists models for the current provider only. With cross-provider access, `resource: "providers"` lists available providers, `resource: "models"` (the default) lists models for `provider` (which defaults to the current provider), and results include default/current markers and next-page hints.
+- **Run prompt** — send a stateless one-shot prompt to a model with its provider credentials. Without cross-provider access the current provider is used; with cross-provider access an optional `provider` may target another configured provider. Image models are detected automatically (or with an optional `model_kind` override) and generated images are returned inline in the tool result. The nested request has no tools and may consume provider credits.
+- **Read memory**, **Write memory** — read or upsert entries in a global key/value store; omit the key in Read memory to list stored keys.
+
+### Search services
+
+Built-in services are lightweight, built-in integrations listed with `chabeau service list`; custom services are not supported.
+
+- **Exa Search (`exa`)** requires no configuration and uses Exa's anonymous public search endpoint. It appears in `chabeau service list` as ready.
+- **Brave Search (`brave`)** requires an API key. Configure it in the system keyring with `chabeau service add brave` (remove with `chabeau service remove brave`), or set `BRAVE_SEARCH_API_KEY` (or `BRAVE_API_KEY`). Environment variables take precedence over the stored key.
+
+`builtin_web_search` defaults to `service: "auto"`, which uses Brave when an API key is configured and Exa otherwise. The `/tools` detail pane shows which backend auto currently selects under **Current behavior:**.
 
 Global memory is stored as JSON next to the saved-session directory, at `~/.local/share/chabeau/memory.json` on Linux (honoring `CHABEAU_DATA_DIR`). Memory values are strings; keys and values are bounded in size. Memories are only accessed through the memory tools, not injected automatically into prompts.
 
@@ -613,6 +629,7 @@ Chabeau uses a modular design with focused components:
   - `mod.rs` – Authentication manager implementation
   - `ui.rs` – Interactive prompts and input helpers for auth flows
 - `builtins/` – Build-time assets embedded into the binary
+  - `builtin-tools-preamble.md` – System prompt preamble explaining built-in tool usage to the model
   - `help.md` – In-app keyboard shortcut and command reference
   - `mcp-preamble.md` – System prompt preamble explaining MCP tool usage to the model
   - `models.toml` – Supported provider definitions
@@ -633,6 +650,7 @@ Chabeau uses a modular design with focused components:
   - `model_list.rs` – Model listing functionality
   - `provider_list.rs` – Provider listing functionality
   - `say.rs` – TUI-less `say` command for streaming single-turn chat output
+  - `service.rs` – `chabeau service` list/add/remove commands for built-in services
   - `settings/` – Trait-based `set`/`unset` handler registry
   - `theme_list.rs` – Theme listing functionality
 - `commands/` – Chat command processing and registry-driven dispatch
@@ -669,6 +687,10 @@ Chabeau uses a modular design with focused components:
   - `builtin_oauth.rs` – Built-in OAuth callback assets and helpers
   - `builtin_presets.rs` – Built-in preset loader
   - `builtin_providers.rs` – Built-in provider configuration (loads from `builtins/models.toml`)
+  - `builtin_tools/` – In-process built-in toolbox specifications, operations, and global key/value memory
+    - `mod.rs` – Tool specs, dynamic permission-scoped schemas, validation, dispatch, and preamble helper
+    - `operations.rs` – File, shell, URL, search, model/provider, and nested-prompt tool implementations
+    - `memory.rs` – Atomic global key/value memory store
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
   - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, data-URI parsing, and MCP image extraction helpers
   - `image_generation.rs` – Image-generation protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
@@ -687,6 +709,7 @@ Chabeau uses a modular design with focused components:
   - `persona.rs` – Persona management and variable substitution
   - `preset.rs` – System instruction preset management
   - `providers.rs` – Provider selection and shared provider utilities
+  - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
   - `session_store.rs` – Saved chat session bundle persistence (`session.json` + image files)
   - `shared_selection.rs` – Shared current-selection helpers
   - `text_wrapping.rs` – Text wrapping utilities
@@ -712,6 +735,7 @@ Chabeau uses a modular design with focused components:
     - `event_loop.rs` – Async terminal loop orchestration, event polling, terminal handoffs, and stream dispatch
     - `event_reader.rs` – Pausable terminal input reader with acknowledged editor suspend/resume coordination
     - `executors/` – Background task executors for model loading, image generation, and MCP operations
+      - `builtin_tools.rs` – Async in-process built-in tool executor with cancellation
       - `image_generation.rs` – Async cancellable image-generation request executor
       - `mcp_init.rs` – Async MCP server initialization spawner
       - `mcp_tools.rs` – Async MCP tool call executor with sampling support and timeout handling
@@ -722,6 +746,7 @@ Chabeau uses a modular design with focused components:
     - `lifecycle.rs` – Terminal setup/teardown helpers and resource guards
     - `modes.rs` – Mode-aware key handlers and text interaction utilities
     - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
+  - `detail_modal.rs` – Reusable responsive modal frame with wide list/detail split and narrow stacked fallback
   - `help.rs` – Help text rendering
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
   - `image_graphics.rs` – Inline image placement state, protocol dispatch, and Kitty upload conversion
@@ -740,6 +765,7 @@ Chabeau uses a modular design with focused components:
   - `osc.rs` / `osc_backend.rs` / `osc_state.rs` – OSC hyperlink support, terminal color sequences, and inline image placement/render state
   - `picker.rs` – Picker controls and rendering
   - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
+  - `tools_picker.rs` – Built-in `/tools` picker rendering: grouped rows, danger badges, detail pane, and footer
   - `span.rs` – Span metadata for clickable links
   - `theme.rs` – Theme loading and management
   - `title.rs` – Header bar rendering
@@ -748,6 +774,7 @@ Chabeau uses a modular design with focused components:
   - `clipboard.rs` – Cross-platform clipboard helper
   - `color.rs` – Terminal color detection and palette quantization
   - `editor.rs` – External editor command parsing, terminal handoff guard, and async process execution
+  - `interactive_command.rs` – PTY-backed interactive command runner, terminal handoff, output capture, and sanitization
   - `input.rs` – Keyboard/input utility helpers
   - `line_editor.rs` – Shared single-line terminal editor for interactive CLI/auth prompts
   - `logging.rs` – Chat logging functionality

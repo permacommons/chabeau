@@ -92,6 +92,10 @@ pub struct BuiltinToolsConfig {
     pub enabled: Vec<String>,
     #[serde(default)]
     pub yolo: bool,
+    #[serde(default)]
+    pub cross_provider_access: bool,
+    #[serde(default)]
+    pub allow_interactive_commands: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

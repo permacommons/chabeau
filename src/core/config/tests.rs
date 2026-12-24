@@ -1015,20 +1015,26 @@ fn builtin_tools_default_to_disabled_and_round_trip() {
     let config = Config::default();
     assert!(config.builtin_tools.enabled.is_empty());
     assert!(!config.builtin_tools.yolo);
+    assert!(!config.builtin_tools.cross_provider_access);
+    assert!(!config.builtin_tools.allow_interactive_commands);
 
     let parsed: Config = toml::from_str(
         r#"
             [builtin_tools]
-            enabled = ["read_file", "memory_list"]
+            enabled = ["read_file", "memory_read"]
             yolo = true
+            cross_provider_access = true
+            allow_interactive_commands = true
         "#,
     )
     .expect("parse builtin tools config");
     assert_eq!(
         parsed.builtin_tools.enabled,
-        vec!["read_file".to_string(), "memory_list".to_string()]
+        vec!["read_file".to_string(), "memory_read".to_string()]
     );
     assert!(parsed.builtin_tools.yolo);
+    assert!(parsed.builtin_tools.cross_provider_access);
+    assert!(parsed.builtin_tools.allow_interactive_commands);
 
     let config_path = tempfile::tempdir()
         .expect("tempdir")
@@ -1038,4 +1044,6 @@ fn builtin_tools_default_to_disabled_and_round_trip() {
     let loaded = Config::load_from_path(&config_path).expect("load");
     assert_eq!(loaded.builtin_tools.enabled, parsed.builtin_tools.enabled);
     assert!(loaded.builtin_tools.yolo);
+    assert!(loaded.builtin_tools.cross_provider_access);
+    assert!(loaded.builtin_tools.allow_interactive_commands);
 }

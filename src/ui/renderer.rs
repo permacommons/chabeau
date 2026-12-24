@@ -17,6 +17,7 @@ use crate::ui::layout::{LayoutConfig, LayoutEngine, TableOverflowPolicy};
 use crate::ui::osc_state::{compute_render_state, set_render_state, OscRenderState};
 use crate::ui::span::SpanKind;
 use crate::ui::title::build_main_title;
+use crate::ui::tools_picker::render_tools_picker_modal;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
@@ -490,6 +491,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let help = Paragraph::new(help_lines).style(theme.system_text_style);
         f.render_widget(help, help_area);
     } else if let Some(picker) = app.picker_state() {
+        if app.current_picker_mode() == Some(crate::core::app::PickerMode::Tools) {
+            render_tools_picker_modal(f, app, picker);
+            return;
+        }
         let area = centered_rect(60, 60, f.area());
 
         // Clear any content under the modal
@@ -520,22 +525,12 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let help_area = chunks[2];
 
         // Items styled to match theme; we render inside inner content area to create whitespace
-        let tools_mode = app.current_picker_mode() == Some(crate::core::app::PickerMode::Tools);
         let items: Vec<ListItem> = picker
             .items
             .iter()
             .map(|it| {
-                let label = if tools_mode {
-                    let checked = app
-                        .tools_picker_state()
-                        .map(|state| state.is_enabled(&it.id))
-                        .unwrap_or(false);
-                    format!("[{}] {}", if checked { "x" } else { " " }, it.label)
-                } else {
-                    it.label.clone()
-                };
                 ListItem::new(Line::from(Span::styled(
-                    label,
+                    it.label.clone(),
                     app.ui.theme.assistant_text_style,
                 )))
             })
@@ -874,21 +869,6 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
 
 /// Generate help text for picker dialogs with appropriate shortcuts
 fn generate_picker_help_text(app: &App) -> String {
-    if app.current_picker_mode() == Some(crate::core::app::PickerMode::Tools) {
-        let yolo = if app.config.builtin_tools.yolo {
-            "on"
-        } else {
-            "off"
-        };
-        let disabled_note = if app.session.tools_disabled {
-            " • disabled for this session (--disable-tools)"
-        } else {
-            ""
-        };
-        return format!(
-            "↑/↓=Navigate • Space=Toggle • Type=Filter • Enter=Save • Esc=Cancel\nYOLO: {yolo} (/yolo tools on|off){disabled_note}"
-        );
-    }
     // Check if current selection is a default (has asterisk)
     let selected_is_default = app
         .picker_state()

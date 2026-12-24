@@ -96,6 +96,10 @@ Server filtering and permission memory live in:
 - `src/mcp/registry.rs`
 - `src/mcp/permissions.rs`
 
+Built-in external services live in `src/core/services.rs` (Brave/Exa
+definitions, env-over-keyring API key resolution, and keyring storage) with CLI
+management in `src/cli/service.rs` and `chabeau service list/add/remove`.
+
 ## Tool-calling and MCP execution pipeline
 MCP tool/resource context is injected when building requests in
 `src/core/app/streaming.rs`.
@@ -119,9 +123,10 @@ shares the MCP tool-call pipeline while avoiding MCP transport/protocol work:
 - `mod.rs` – static tool specifications, JSON schemas, model-facing
   `builtin_*` definitions, enablement filtering, schema validation, preamble
   loading, and in-process dispatch. The reserved pseudo-origin is `builtin`.
-- `operations.rs` – file read/replace, shell command execution, HTTP(S)
-  fetching, provider/model listing, and stateless nested prompt requests for
-  chat and image models (image results are returned as MCP-style content blocks
+- `operations.rs` – file read/write (create, overwrite, append, replace), shell command execution, HTTP(S)
+  fetching, web search (Brave when configured, otherwise anonymous Exa),
+  consolidated model/provider directory (`builtin_models`), and stateless nested
+  prompt requests for chat and image models (image results are returned as MCP-style content blocks
   for inline transcript display). Interactive execute_command requests are
   handed off to the event loop instead of running in-process; the terminal is
   suspended and the command runs in a PTY with captured output, using the normal
@@ -131,10 +136,17 @@ shares the MCP tool-call pipeline while avoiding MCP transport/protocol work:
   size limits.
 
 Configuration lives in `Config::builtin_tools` (`BuiltinToolsConfig` with
-`enabled` tool ids and a global `yolo` flag). `/tools` opens a checkbox-style
-`PickerMode::Tools` picker implemented by `src/core/app/picker/tools.rs`.
-Selections and `/yolo tools on|off` persist to `config.toml`; built-in yolo is
-independent of MCP per-server settings. `--disable-tools` sets
+`enabled` tool ids, global `yolo`, `cross_provider_access`, and
+`allow_interactive_commands`). Permission scopes gate and reshape tool schemas
+dynamically: cross-provider access exposes `resource`/`provider` on
+`builtin_models` and optional `provider` on `builtin_run_prompt`; interactive
+commands expose the `interactive` argument on `builtin_execute_command`. `/tools`
+opens a grouped checkbox-style `PickerMode::Tools` picker backed by
+`src/core/app/picker/tools.rs`, with rendering extracted to
+`src/ui/tools_picker.rs` on top of the reusable `src/ui/detail_modal.rs`
+responsive split-modal layout. A separate Permission scopes section sits above
+the tool groups. Selections and `/yolo tools on|off` persist to `config.toml`;
+built-in yolo is independent of MCP per-server settings. `--disable-tools` sets
 `SessionContext::tools_disabled` so enabled tools are hidden and rejected for
 that session only.
 

@@ -166,6 +166,28 @@ fn test_disable_tools_flag_parsing() {
 }
 
 #[test]
+fn test_service_command_parsing() {
+    match parse_args(&["chabeau", "service", "list"]).command {
+        Some(Commands::Service {
+            command: ServiceCommands::List,
+        }) => {}
+        _ => panic!("expected service list command"),
+    }
+    match parse_args(&["chabeau", "service", "add", "brave"]).command {
+        Some(Commands::Service {
+            command: ServiceCommands::Add { service },
+        }) => assert_eq!(service, "brave"),
+        _ => panic!("expected service add command"),
+    }
+    match parse_args(&["chabeau", "service", "remove", "brave"]).command {
+        Some(Commands::Service {
+            command: ServiceCommands::Remove { service },
+        }) => assert_eq!(service, "brave"),
+        _ => panic!("expected service remove command"),
+    }
+}
+
+#[test]
 fn test_provider_add_command_parsing() {
     let cases: [(&[&str], Option<&str>, bool); 3] = [
         (&["chabeau", "provider", "add"], None, false),

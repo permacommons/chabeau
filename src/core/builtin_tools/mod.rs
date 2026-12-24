@@ -19,15 +19,17 @@ pub const BUILTIN_TOOLS_SERVER_ID: &str = "builtin";
 pub const BUILTIN_TOOL_PREFIX: &str = "builtin_";
 
 pub const READ_FILE_TOOL: &str = "builtin_read_file";
-pub const REPLACE_TEXT_TOOL: &str = "builtin_replace_text";
+pub const WRITE_TEXT_TOOL: &str = "builtin_write_text";
 pub const EXECUTE_COMMAND_TOOL: &str = "builtin_execute_command";
 pub const FETCH_URL_TOOL: &str = "builtin_fetch_url";
-pub const LIST_PROVIDERS_TOOL: &str = "builtin_list_providers";
-pub const LIST_MODELS_TOOL: &str = "builtin_list_models";
+pub const WEB_SEARCH_TOOL: &str = "builtin_web_search";
+pub const MODELS_TOOL: &str = "builtin_models";
 pub const RUN_PROMPT_TOOL: &str = "builtin_run_prompt";
 pub const MEMORY_READ_TOOL: &str = "builtin_memory_read";
 pub const MEMORY_WRITE_TOOL: &str = "builtin_memory_write";
-pub const MEMORY_LIST_TOOL: &str = "builtin_memory_list";
+
+pub const PERMISSION_CROSS_PROVIDER_ID: &str = "__permission_cross_provider__";
+pub const PERMISSION_INTERACTIVE_COMMANDS_ID: &str = "__permission_interactive_commands__";
 
 pub(crate) const MAX_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
 
@@ -44,20 +46,20 @@ pub struct BuiltinToolSpec {
 }
 
 impl BuiltinToolSpec {
-    pub fn inspect_text(&self) -> String {
+    pub fn inspect_text(&self, config: &Config) -> String {
         let warning = self
             .warning
             .map(|warning| format!("⚠ {warning}\n\n"))
             .unwrap_or_default();
+        let parameters = parameters_for_config(self, config);
         format!(
             "{warning}Tool: {} ({})\nModel name: {}\nGroup: {}\n\n{}\n\nArguments schema:\n{}",
             self.label,
             self.id,
             self.name,
             self.group,
-            self.description,
-            serde_json::to_string_pretty(&self.parameters)
-                .unwrap_or_else(|_| self.parameters.to_string())
+            description_for_config(self, config),
+            serde_json::to_string_pretty(&parameters).unwrap_or_else(|_| parameters.to_string())
         )
     }
 }
@@ -97,34 +99,47 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             }),
         },
         BuiltinToolSpec {
-            id: "replace_text",
-            name: REPLACE_TEXT_TOOL,
-            label: "Replace text",
+            id: "write_text",
+            name: WRITE_TEXT_TOOL,
+            label: "Write text",
             group: "Files",
-            summary: "Replace exact text in a local file.",
+            summary: "Create, overwrite, append to, or edit a local text file.",
             warning: None,
-            description: "Replace exact text in a local text file. Fails if the old text is missing or matches more than once unless `replace_all` is true.",
+            description: "Write, append, or replace text in a local text file. Use mode=\"write\" to create a file (or overwrite it with overwrite=true), mode=\"append\" to add to the end, or mode=\"replace\" for exact text replacement.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["path", "old_text", "new_text"],
+                "required": ["path", "mode"],
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Path to the file to edit."
+                        "description": "Path to the file to write or edit."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["write", "replace", "append"],
+                        "description": "Write/create a full file, replace exact text, or append to the end."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Content for mode=\"write\" or mode=\"append\"."
+                    },
+                    "overwrite": {
+                        "type": "boolean",
+                        "description": "For mode=\"write\", set true to replace an existing file."
                     },
                     "old_text": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Exact text to find."
+                        "description": "For mode=\"replace\", exact text to find."
                     },
                     "new_text": {
                         "type": "string",
-                        "description": "Replacement text."
+                        "description": "For mode=\"replace\", replacement text."
                     },
                     "replace_all": {
                         "type": "boolean",
-                        "description": "Replace every occurrence instead of requiring exactly one match."
+                        "description": "For mode=\"replace\", replace every occurrence instead of requiring exactly one match."
                     }
                 }
             }),
@@ -136,7 +151,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             group: "System & web",
             summary: "Run a shell command and return its exit code, stdout, and stderr.",
             warning: Some("DANGEROUS: Runs arbitrary shell commands with your user permissions."),
-            description: "Run a shell command in the session working directory and return its exit code, stdout, and stderr. Set interactive=true for commands that need a terminal (such as sudo or ssh); this hands the terminal to the command and uses the normal tool permission policy.",
+            description: "Run a shell command in the session working directory and return its exit code, stdout, and stderr.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -180,46 +195,75 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             }),
         },
         BuiltinToolSpec {
-            id: "list_providers",
-            name: LIST_PROVIDERS_TOOL,
-            label: "List providers",
-            group: "Models",
-            summary: "List configured model providers and mark the active provider.",
+            id: "web_search",
+            name: WEB_SEARCH_TOOL,
+            label: "Web search",
+            group: "System & web",
+            summary: "Search the web via Brave (when configured) or Exa's free anonymous endpoint.",
             warning: None,
-            description: "List model providers configured in Chabeau and mark the active provider.",
+            description: "Search the web for current information. Auto mode uses Brave Search when an API key is configured, otherwise Exa's keyless public MCP endpoint. Returns ranked results with titles, URLs, and snippets/highlights; use fetch_url to read a page in full when needed.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
-                "properties": {}
+                "required": ["query"],
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Semantically rich search query describing the ideal page, not just keywords (or Brave search terms)."
+                    },
+                    "service": {
+                        "type": "string",
+                        "enum": ["auto", "exa", "brave"],
+                        "description": "Search backend. auto uses Brave when an API key is configured, otherwise Exa. exa is always anonymous; brave requires BRAVE_SEARCH_API_KEY / BRAVE_API_KEY or `chabeau service add brave`."
+                    },
+                    "objective": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "description": "Optional search goal: what should rank first, what to exclude, and which facts to pull."
+                    },
+                    "num_results": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "Number of search results to request (default: 5, max: 20)."
+                    }
+                }
             }),
         },
         BuiltinToolSpec {
-            id: "list_models",
-            name: LIST_MODELS_TOOL,
-            label: "List models",
+            id: "models",
+            name: MODELS_TOOL,
+            label: "Models",
             group: "Models",
-            summary: "List models available from a configured provider, with limit/offset pagination.",
+            summary: "Browse available providers or list models for a provider.",
             warning: None,
-            description: "List models available from a configured provider. Defaults to the current provider; marks the default and current model and supports limit/offset pagination.",
+            description: "List models available from a provider with limit/offset pagination and mark the default/current model.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                    "resource": {
+                        "type": "string",
+                        "enum": ["models", "providers"],
+                        "description": "Resource to list: \"models\" (default) or \"providers\"."
+                    },
                     "provider": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Optional provider id to query. Defaults to the current provider."
+                        "description": "Provider id for resource=\"models\". Defaults to the current provider; cannot be used with resource=\"providers\"."
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 200,
-                        "description": "Maximum models to return in this page (default: 50, max: 200)."
+                        "description": "Maximum entries to return in this page (default: 50, max: 200)."
                     },
                     "offset": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Number of models to skip for pagination (default: 0)."
+                        "description": "Number of entries to skip for pagination (default: 0)."
                     }
                 }
             }),
@@ -229,18 +273,18 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             name: RUN_PROMPT_TOOL,
             label: "Run prompt",
             group: "Models",
-            summary: "Send a one-shot prompt to another provider/model and return its response or image.",
+            summary: "Send a one-shot prompt to a provider/model and return its response or image.",
             warning: None,
-            description: "Send a one-shot prompt to another configured provider/model and return the text response. If the target is an image model, generate images with the prompt and attach them to the tool result. The nested call has no tools and no conversation history.",
+            description: "Send a one-shot prompt to the current provider's model and return the text response. If the target is an image model, generate images with the prompt and attach them to the tool result. The nested call has no tools and no conversation history.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["provider", "model", "prompt"],
+                "required": ["model", "prompt"],
                 "properties": {
                     "provider": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Provider id to use."
+                        "description": "Optional provider id to use. Defaults to the current provider."
                     },
                     "model": {
                         "type": "string",
@@ -265,18 +309,17 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             name: MEMORY_READ_TOOL,
             label: "Read memory",
             group: "Memory",
-            summary: "Read a value from global key/value memory.",
+            summary: "Read a value from global key/value memory, or list stored keys when key is omitted.",
             warning: None,
-            description: "Read a value from Chabeau's global key/value memory.",
+            description: "Read a value from Chabeau's global key/value memory. Omit `key` to list all stored keys.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["key"],
                 "properties": {
                     "key": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Memory key to read."
+                        "description": "Optional memory key to read. Omit to list all stored keys."
                     }
                 }
             }),
@@ -306,20 +349,6 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                 }
             }),
         },
-        BuiltinToolSpec {
-            id: "memory_list",
-            name: MEMORY_LIST_TOOL,
-            label: "List memory keys",
-            group: "Memory",
-            summary: "List keys stored in global memory.",
-            warning: None,
-            description: "List the keys currently stored in Chabeau's global key/value memory.",
-            parameters: json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {}
-            }),
-        },
     ]
 });
 
@@ -346,11 +375,7 @@ pub fn is_builtin_tool_name(name: &str) -> bool {
 pub fn canonical_enabled_ids(enabled: &[String]) -> Vec<String> {
     tool_specs()
         .iter()
-        .filter(|spec| {
-            enabled
-                .iter()
-                .any(|candidate| candidate.trim().eq_ignore_ascii_case(spec.id))
-        })
+        .filter(|spec| is_id_enabled(enabled, spec.id))
         .map(|spec| spec.id.to_string())
         .collect()
 }
@@ -368,19 +393,67 @@ pub fn enabled_specs(enabled: &[String]) -> Vec<&'static BuiltinToolSpec> {
         .collect()
 }
 
-pub fn definitions(enabled: &[String]) -> Vec<ChatToolDefinition> {
-    enabled_specs(enabled)
+fn remove_schema_properties(schema: &mut Value, names: &[&str]) {
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        for name in names {
+            properties.remove(*name);
+        }
+    }
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|value| value.as_str().is_none_or(|name| !names.contains(&name)));
+    }
+}
+
+pub fn parameters_for_config(spec: &BuiltinToolSpec, config: &Config) -> Value {
+    let mut parameters = spec.parameters.clone();
+    match spec.id {
+        "execute_command" if !config.builtin_tools.allow_interactive_commands => {
+            remove_schema_properties(&mut parameters, &["interactive"]);
+        }
+        "models" if !config.builtin_tools.cross_provider_access => {
+            remove_schema_properties(&mut parameters, &["resource", "provider"]);
+        }
+        "run_prompt" if !config.builtin_tools.cross_provider_access => {
+            remove_schema_properties(&mut parameters, &["provider"]);
+        }
+        _ => {}
+    }
+    parameters
+}
+
+pub fn description_for_config(spec: &BuiltinToolSpec, config: &Config) -> String {
+    match spec.id {
+        "execute_command" if config.builtin_tools.allow_interactive_commands => format!(
+            "{} Set interactive=true for commands that need a terminal (such as sudo or ssh); this hands the terminal to the command and uses the normal tool permission policy.",
+            spec.description
+        ),
+        "models" if config.builtin_tools.cross_provider_access => {
+            "List models for a provider with limit/offset pagination and mark the default/current model. Set resource=\"providers\" to list available providers; provider defaults to the current provider for resource=\"models\" and cannot be used with resource=\"providers\".".to_string()
+        }
+        "run_prompt" if config.builtin_tools.cross_provider_access => format!(
+            "{} Any configured provider can be targeted by passing `provider`; it defaults to the current provider.",
+            spec.description
+        ),
+        _ => spec.description.to_string(),
+    }
+}
+
+pub fn definitions(config: &Config) -> Vec<ChatToolDefinition> {
+    enabled_specs(&config.builtin_tools.enabled)
         .into_iter()
-        .map(|spec| ChatToolDefinition {
-            kind: "function".to_string(),
-            function: ChatToolFunction {
-                name: spec.name.to_string(),
-                description: Some(match spec.warning {
-                    Some(warning) => format!("[Built-in] {warning} {}", spec.description),
-                    None => format!("[Built-in] {}", spec.description),
-                }),
-                parameters: spec.parameters.clone(),
-            },
+        .map(|spec| {
+            let description = description_for_config(spec, config);
+            ChatToolDefinition {
+                kind: "function".to_string(),
+                function: ChatToolFunction {
+                    name: spec.name.to_string(),
+                    description: Some(match spec.warning {
+                        Some(warning) => format!("[Built-in] {warning} {description}"),
+                        None => format!("[Built-in] {description}"),
+                    }),
+                    parameters: parameters_for_config(spec, config),
+                },
+            }
         })
         .collect()
 }
@@ -389,8 +462,13 @@ pub fn enabled_for_config(config: &Config) -> Vec<&'static BuiltinToolSpec> {
     enabled_specs(&config.builtin_tools.enabled)
 }
 
-pub fn validate_arguments(spec: &BuiltinToolSpec, arguments: &Value) -> Result<(), String> {
-    let validator = crate::mcp::client::build_tool_schema_validator(&spec.parameters)?;
+pub fn validate_arguments(
+    spec: &BuiltinToolSpec,
+    arguments: &Value,
+    config: &Config,
+) -> Result<(), String> {
+    let parameters = parameters_for_config(spec, config);
+    let validator = crate::mcp::client::build_tool_schema_validator(&parameters)?;
     let errors: Vec<String> = validator
         .iter_errors(arguments)
         .map(|error| error.to_string())
@@ -403,6 +481,59 @@ pub fn validate_arguments(spec: &BuiltinToolSpec, arguments: &Value) -> Result<(
         && arguments.get("tail").is_some_and(|value| !value.is_null())
     {
         return Err("Specify either head or tail, not both.".to_string());
+    }
+    if spec.id == "write_text" {
+        validate_write_text_arguments(arguments)?;
+    }
+    if spec.id == "models"
+        && config.builtin_tools.cross_provider_access
+        && arguments.get("resource").and_then(Value::as_str) == Some("providers")
+        && arguments
+            .get("provider")
+            .is_some_and(|value| !value.is_null())
+    {
+        return Err("provider cannot be used with resource=\"providers\".".to_string());
+    }
+    Ok(())
+}
+
+fn validate_write_text_arguments(arguments: &Value) -> Result<(), String> {
+    let has = |name: &str| arguments.get(name).is_some_and(|value| !value.is_null());
+    let mode = arguments
+        .get("mode")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "write_text requires mode.".to_string())?;
+    match mode {
+        "write" => {
+            if !has("content") {
+                return Err("mode=\"write\" requires content.".to_string());
+            }
+            if has("old_text") || has("new_text") || has("replace_all") {
+                return Err(
+                    "mode=\"write\" cannot use old_text, new_text, or replace_all.".to_string(),
+                );
+            }
+        }
+        "append" => {
+            if !has("content") {
+                return Err("mode=\"append\" requires content.".to_string());
+            }
+            if has("old_text") || has("new_text") || has("replace_all") || has("overwrite") {
+                return Err(
+                    "mode=\"append\" cannot use old_text, new_text, replace_all, or overwrite."
+                        .to_string(),
+                );
+            }
+        }
+        "replace" => {
+            if !has("old_text") || !has("new_text") {
+                return Err("mode=\"replace\" requires old_text and new_text.".to_string());
+            }
+            if has("content") || has("overwrite") {
+                return Err("mode=\"replace\" cannot use content or overwrite.".to_string());
+            }
+        }
+        other => return Err(format!("Unsupported write_text mode '{other}'.")),
     }
     Ok(())
 }
@@ -436,15 +567,14 @@ pub async fn execute_tool(context: &BuiltinToolContext, request: &ToolCallReques
     let arguments = request.arguments.clone().unwrap_or_default();
     let result = match spec.id {
         "read_file" => operations::read_file(&arguments).await,
-        "replace_text" => operations::replace_text(&arguments).await,
+        "write_text" => operations::write_text(&arguments).await,
         "execute_command" => operations::execute_command(&arguments).await,
         "fetch_url" => operations::fetch_url(context, &arguments).await,
-        "list_providers" => operations::list_providers(context, &arguments).await,
-        "list_models" => operations::list_models(context, &arguments).await,
+        "web_search" => operations::web_search(context, &arguments).await,
+        "models" => operations::models(context, &arguments).await,
         "run_prompt" => operations::run_prompt(context, &arguments).await,
         "memory_read" => memory::memory_read(&arguments).await,
         "memory_write" => memory::memory_write(&arguments).await,
-        "memory_list" => memory::memory_list(&arguments).await,
         _ => Err(format!("Unknown built-in tool: {}", spec.name)),
     };
     match result {

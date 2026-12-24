@@ -166,7 +166,7 @@ impl App {
         let builtin_tools = if self.session.tools_disabled {
             Vec::new()
         } else {
-            crate::core::builtin_tools::definitions(&self.config.builtin_tools.enabled)
+            crate::core::builtin_tools::definitions(&self.config)
         };
         let has_builtin_tools = !builtin_tools.is_empty();
 

@@ -2002,7 +2002,7 @@ fn builtin_tools_are_advertised_only_when_enabled_and_not_disabled_for_session()
         .iter()
         .any(|message| message.content.contains("built-in tools")));
 
-    app.config.builtin_tools.enabled = vec!["memory_list".to_string(), "read_file".to_string()];
+    app.config.builtin_tools.enabled = vec!["memory_read".to_string(), "read_file".to_string()];
     let params = app.build_stream_params(user_message(), CancellationToken::new(), 2);
     let tools = params.tools.expect("builtin tools");
     let names: Vec<&str> = tools
@@ -2013,7 +2013,7 @@ fn builtin_tools_are_advertised_only_when_enabled_and_not_disabled_for_session()
         names,
         vec![
             crate::core::builtin_tools::READ_FILE_TOOL,
-            crate::core::builtin_tools::MEMORY_LIST_TOOL,
+            crate::core::builtin_tools::MEMORY_READ_TOOL,
             crate::core::INSTANT_RECALL_TOOL
         ]
     );
@@ -2074,14 +2074,14 @@ fn builtin_tools_combine_with_mcp_tools() {
         .server_mut("alpha")
         .expect("alpha server")
         .set_cached_tools(list);
-    app.config.builtin_tools.enabled = vec!["list_providers".to_string()];
+    app.config.builtin_tools.enabled = vec!["models".to_string()];
 
     let params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
     let tools = params.tools.expect("tools");
     assert!(tools.iter().any(|tool| tool.function.name == "search"));
     assert!(tools
         .iter()
-        .any(|tool| { tool.function.name == crate::core::builtin_tools::LIST_PROVIDERS_TOOL }));
+        .any(|tool| { tool.function.name == crate::core::builtin_tools::MODELS_TOOL }));
     assert_eq!(
         tools
             .iter()
@@ -2089,4 +2089,39 @@ fn builtin_tools_combine_with_mcp_tools() {
             .count(),
         1
     );
+}
+
+#[test]
+fn startup_warns_when_builtin_command_execution_is_enabled() {
+    let mut app = create_test_app();
+    app.config.builtin_tools.enabled = vec!["execute_command".to_string()];
+
+    super::warn_if_command_execution_enabled(&mut app);
+
+    let warning = app.ui.messages.back().expect("warning message");
+    assert_eq!(warning.role, TranscriptRole::AppWarning);
+    assert!(warning.content.contains("command execution is enabled"));
+    assert!(warning.content.contains("--disable-tools"));
+
+    let mut disabled_for_session = create_test_app();
+    disabled_for_session.config.builtin_tools.enabled = vec!["execute_command".to_string()];
+    disabled_for_session.session.tools_disabled = true;
+    super::warn_if_command_execution_enabled(&mut disabled_for_session);
+    assert!(disabled_for_session.ui.messages.is_empty());
+
+    let mut other_tools = create_test_app();
+    other_tools.config.builtin_tools.enabled = vec!["read_file".to_string()];
+    super::warn_if_command_execution_enabled(&mut other_tools);
+    assert!(other_tools.ui.messages.is_empty());
+
+    let mut yolo_app = create_test_app();
+    yolo_app.config.builtin_tools.enabled = vec!["execute_command".to_string()];
+    yolo_app.config.builtin_tools.yolo = true;
+    super::warn_if_command_execution_enabled(&mut yolo_app);
+    let yolo_warning = yolo_app.ui.messages.back().expect("yolo warning");
+    assert_eq!(yolo_warning.role, TranscriptRole::AppWarning);
+    assert!(yolo_warning.content.contains("DANGEROUS"));
+    assert!(yolo_warning.content.contains("YOLO mode is on"));
+    assert!(yolo_warning.content.contains("WITHOUT approval prompts"));
+    assert!(yolo_warning.content.contains("/yolo tools off"));
 }

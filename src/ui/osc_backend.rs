@@ -3,7 +3,7 @@ use std::io::{self, Write};
 
 use ratatui::{
     backend::{Backend, ClearType, CrosstermBackend, IntoCrossterm, WindowSize},
-    buffer::Cell,
+    buffer::{Cell, CellWidth},
     crossterm::{
         cursor::MoveTo,
         execute, queue,
@@ -82,6 +82,21 @@ where
             starts,
             ends,
             spans,
+        }
+    }
+
+    /// Resolve the second column of a wide glyph to the column the glyph starts in.
+    fn lead_position(&self, (x, y): (u16, u16)) -> (u16, u16) {
+        match x.checked_sub(1).map(|lead_x| (lead_x, y)) {
+            Some(lead)
+                if self
+                    .cached_cells
+                    .get(&lead)
+                    .is_some_and(|cell| cell.cell_width() > 1) =>
+            {
+                lead
+            }
+            _ => (x, y),
         }
     }
 
@@ -217,6 +232,7 @@ where
             changed_cells.iter().map(|(x, y, _)| (*x, *y)).collect();
 
         for position in forced_cells {
+            let position = self.lead_position(position);
             if changed_positions.contains(&position) {
                 continue;
             }
@@ -229,9 +245,7 @@ where
 
         changed_cells.sort_by_key(|a| (a.1, a.0));
 
-        let mut fg = Color::Reset;
-        let mut bg = Color::Reset;
-        let mut modifier = Modifier::empty();
+        let mut pen = Pen::default();
         let mut last_pos: Option<Position> = None;
 
         for span in &stale_spans {
@@ -246,52 +260,48 @@ where
             self.queue_suffix()?;
         }
 
-        for (x, y, cell) in changed_cells {
+        let mut cells = changed_cells.iter().peekable();
+        while let Some((x, y, cell)) = cells.next() {
+            let (x, y) = (*x, *y);
+            let covered = x..x.saturating_add(cell.cell_width().max(1));
+
+            // Terminals disagree on how far emoji presentation sequences advance the
+            // cursor, and writing to the second column of a wide glyph can erase it.
+            // Clear covered columns first so that the glyph is always drawn last.
+            while let Some((trailing_x, _, trailing)) =
+                cells.next_if(|(next_x, next_y, _)| *next_y == y && covered.contains(next_x))
+            {
+                if !matches!(last_pos, Some(p) if *trailing_x == p.x + 1 && y == p.y) {
+                    queue!(self.inner, MoveTo(*trailing_x, y))?;
+                }
+                last_pos = Some(Position { x: *trailing_x, y });
+                pen.queue_cell(trailing, &mut self.inner)?;
+            }
+
             if !matches!(last_pos, Some(p) if x == p.x + 1 && y == p.y) {
                 queue!(self.inner, MoveTo(x, y))?;
             }
             last_pos = Some(Position { x, y });
 
-            if let Some(count) = pre_prefix_closures.get(&(x, y)) {
-                for _ in 0..*count {
+            // Link boundaries may fall on any column the glyph covers.
+            for column in covered.clone() {
+                for _ in 0..pre_prefix_closures.get(&(column, y)).copied().unwrap_or(0) {
                     self.queue_suffix()?;
                 }
             }
-
-            if let Some(hrefs) = events.starts.get(&(x, y)) {
-                for href in hrefs {
+            for column in covered.clone() {
+                for href in events.starts.get(&(column, y)).into_iter().flatten() {
                     self.queue_prefix(href)?;
                 }
             }
 
-            if cell.modifier != modifier {
-                let diff = ModifierDiff {
-                    from: modifier,
-                    to: cell.modifier,
-                };
-                diff.queue(&mut self.inner)?;
-                modifier = cell.modifier;
-            }
-            if cell.fg != fg || cell.bg != bg {
-                queue!(
-                    self.inner,
-                    SetColors(Colors::new(
-                        cell.fg.into_crossterm(),
-                        cell.bg.into_crossterm()
-                    ))
-                )?;
-                fg = cell.fg;
-                bg = cell.bg;
-            }
-            queue!(self.inner, Print(cell.symbol()))?;
+            pen.queue_cell(cell, &mut self.inner)?;
 
-            if let Some(hrefs) = events.ends.get(&(x, y)) {
-                for _ in hrefs {
+            for column in covered {
+                for _ in events.ends.get(&(column, y)).into_iter().flatten() {
                     self.queue_suffix()?;
                 }
             }
-
-            self.cached_cells.insert((x, y), cell.clone());
         }
 
         self.prev_links = events;
@@ -355,6 +365,40 @@ where
 
     fn flush(&mut self) -> io::Result<()> {
         Backend::flush(&mut self.inner)
+    }
+}
+
+/// Style currently active in the terminal while a frame is drawn.
+#[derive(Default)]
+struct Pen {
+    fg: Color,
+    bg: Color,
+    modifier: Modifier,
+}
+
+impl Pen {
+    /// Print `cell` at the cursor, emitting only the style changes it needs.
+    fn queue_cell<W: Write>(&mut self, cell: &Cell, w: &mut W) -> io::Result<()> {
+        if cell.modifier != self.modifier {
+            let diff = ModifierDiff {
+                from: self.modifier,
+                to: cell.modifier,
+            };
+            diff.queue(&mut *w)?;
+            self.modifier = cell.modifier;
+        }
+        if cell.fg != self.fg || cell.bg != self.bg {
+            queue!(
+                w,
+                SetColors(Colors::new(
+                    cell.fg.into_crossterm(),
+                    cell.bg.into_crossterm()
+                ))
+            )?;
+            self.fg = cell.fg;
+            self.bg = cell.bg;
+        }
+        queue!(w, Print(cell.symbol()))
     }
 }
 
@@ -429,6 +473,7 @@ mod tests {
     use super::*;
     use crate::ui::osc_state::{set_render_state, OscImage, OscRenderState, OscSpan};
     use crate::ui::span::LinkMeta;
+    use ratatui::{buffer::Buffer, style::Style};
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::{Arc, LazyLock, Mutex};
@@ -595,6 +640,75 @@ mod tests {
         assert!(output.contains("\x1b]8;;\x1b\\"));
 
         set_render_state(OscRenderState::default());
+    }
+
+    fn draw_rows(prev: &str, next: &str, spans: Vec<OscSpan>) -> String {
+        let (mut backend, storage) = backend_with_recorder();
+        set_render_state(OscRenderState {
+            spans,
+            images: Vec::new(),
+        });
+        let prev = Buffer::with_lines([prev]);
+        let mut row = Buffer::empty(prev.area);
+        row.set_string(0, 0, next, Style::new());
+        backend.draw(prev.diff_iter(&row)).unwrap();
+        set_render_state(OscRenderState::default());
+        let output = storage.borrow();
+        String::from_utf8(output.clone()).unwrap()
+    }
+
+    #[test]
+    fn clears_covered_column_before_drawing_emoji() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        let output = draw_rows("xxxxxx", "|⚠️ab|", Vec::new());
+        assert!(
+            output.starts_with("\x1b[1;1H|\x1b[1;3H \x1b[1;2H⚠️\x1b[1;4Hab|"),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn hyperlink_encloses_trailing_wide_glyph() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        for glyph in ["⚠️", "✅"] {
+            let link = OscSpan {
+                href: Arc::new(LinkMeta::new("https://a.example")),
+                y: 0,
+                x_range: 0..=2,
+            };
+            let output = draw_rows("xxxxxx", &format!("a{glyph}b"), vec![link]);
+            let close = "\x1b]8;;\x1b\\";
+            assert!(
+                output.contains(&format!("{glyph}{close}\x1b[1;4Hb")),
+                "{output:?}"
+            );
+            assert_eq!(output.matches(close).count(), 1, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn link_change_on_covered_column_redraws_whole_glyph() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        let (mut backend, storage) = backend_with_recorder();
+        set_render_state(OscRenderState::default());
+        let prev = Buffer::with_lines(["xxxx"]);
+        let mut next = Buffer::empty(prev.area);
+        next.set_string(0, 0, "a⚠️b", Style::new());
+        backend.draw(prev.diff_iter(&next)).unwrap();
+        storage.borrow_mut().clear();
+
+        set_render_state(OscRenderState {
+            spans: vec![span("https://a.example", 2, 0)],
+            images: Vec::new(),
+        });
+        draw_frame(&mut backend);
+        set_render_state(OscRenderState::default());
+
+        let output = storage.borrow();
+        let output = String::from_utf8_lossy(&output);
+        assert!(output.starts_with("\x1b[1;2H"), "{output:?}");
+        assert!(output.contains("⚠️\x1b]8;;\x1b\\"), "{output:?}");
+        assert!(!output.contains("\x1b[1;3H"), "{output:?}");
     }
 
     #[test]

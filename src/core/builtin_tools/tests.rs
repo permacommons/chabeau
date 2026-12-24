@@ -393,6 +393,7 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
 
 #[tokio::test]
 async fn list_models_and_run_prompt_use_configured_provider_credentials() {
+    let _token_cache_guard = TestEnvVarGuard::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("listener");
@@ -525,6 +526,7 @@ async fn tools_operate_on_temp_files_and_global_memory() {
 
 #[tokio::test]
 async fn run_prompt_supports_image_models_and_returns_image_blocks() {
+    let _token_cache_guard = TestEnvVarGuard::new();
     let image = test_png_attachment(16, 16);
     let payload = json!({
         "created": 1,

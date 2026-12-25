@@ -55,7 +55,7 @@ pub async fn reply_to_mock_http_get(listener: &tokio::net::TcpListener, reply: &
 #[cfg(test)]
 pub async fn mock_json_http(
     content_type: &'static str,
-    response: &'static str,
+    response: impl AsRef<[u8]> + Send + 'static,
 ) -> (String, tokio::task::JoinHandle<(String, serde_json::Value)>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
@@ -76,11 +76,13 @@ pub async fn mock_json_http(
             .unwrap();
         let mut body = vec![0; length];
         stream.read_exact(&mut body).await.unwrap();
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        let response = response.as_ref();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             response.len()
         );
-        stream.write_all(reply.as_bytes()).await.unwrap();
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(response).await.unwrap();
         (headers, serde_json::from_slice(&body).unwrap())
     });
     (base_url, server)

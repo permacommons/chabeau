@@ -35,6 +35,7 @@ fn generate_image(
         protocol,
         model: app.session.model.clone(),
         prompt,
+        input_images: Vec::new(),
         cancel_token,
         stream_id,
     })

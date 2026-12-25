@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use crate::api::{ChatToolDefinition, ChatToolFunction};
 use crate::core::app::session::{ToolCallOutput, ToolCallRequest};
 use crate::core::config::data::Config;
+use crate::core::image::ImageAttachment;
 
 pub const BUILTIN_TOOLS_SERVER_ID: &str = "builtin";
 
@@ -31,6 +32,11 @@ pub const PERMISSION_CROSS_PROVIDER_ID: &str = "__permission_cross_provider__";
 pub const PERMISSION_INTERACTIVE_COMMANDS_ID: &str = "__permission_interactive_commands__";
 
 pub(crate) const MAX_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
+
+/// Most source images accepted by one image edit.
+const MAX_INPUT_IMAGES: usize = 16;
+/// Most images listed when telling a model which ids it can edit.
+pub(crate) const MAX_LISTED_IMAGES: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct BuiltinToolSpec {
@@ -272,9 +278,9 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             name: RUN_PROMPT_TOOL,
             label: "Run prompt",
             group: "Models",
-            summary: "Send a one-shot prompt to a provider/model and return its response or image.",
+            summary: "Send a one-shot prompt to a provider/model and return its response or image, or edit images from this conversation.",
             warning: None,
-            description: "Send a one-shot prompt to the current provider's model and return the text response. If the target is an image model, generate images with the prompt and attach them to the tool result. The nested call has no tools and no conversation history.",
+            description: "Send a one-shot prompt to the current provider's model and return the text response. If the target is an image model, generate images with the prompt and attach them to the tool result. To edit or combine images already in this conversation, pass their ids in `input_images` and describe the change in the prompt; use a model marked [image-edit] by builtin_models. The nested call has no tools and no conversation history.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -293,7 +299,13 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                     "prompt": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Prompt text to send, or image description for image models."
+                        "description": "Prompt text to send, image description for image models, or the change to make when editing `input_images`."
+                    },
+                    "input_images": {
+                        "type": "array",
+                        "maxItems": MAX_INPUT_IMAGES,
+                        "items": {"type": "string"},
+                        "description": "Optional ids (`img_...`) of images in this conversation to edit or combine. Put the main image first. Some models accept fewer images."
                     },
                     "model_kind": {
                         "type": "string",
@@ -589,6 +601,72 @@ pub struct BuiltinToolContext {
     pub model: String,
     pub model_kind: crate::api::ModelKind,
     pub active_provider: crate::core::providers::ProviderSession,
+    /// Images named by the request's `input_images` argument.
+    pub input_images: Vec<ImageAttachment>,
+}
+
+/// Look up the images named by a run_prompt request's `input_images` ids.
+pub fn resolve_input_images<'a>(
+    request: &ToolCallRequest,
+    available: impl DoubleEndedIterator<Item = &'a ImageAttachment> + Clone,
+) -> Result<Vec<ImageAttachment>, String> {
+    if !request.tool_name.eq_ignore_ascii_case(RUN_PROMPT_TOOL) {
+        return Ok(Vec::new());
+    }
+    let ids = request
+        .arguments
+        .as_ref()
+        .and_then(|arguments| arguments.get("input_images"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim);
+    ids.map(|id| {
+        available
+            .clone()
+            .rev()
+            .find(|image| {
+                image
+                    .reference_id()
+                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(id))
+            })
+            .cloned()
+            .ok_or_else(|| {
+                let known: Vec<String> = recent_images(available.clone())
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                if known.is_empty() {
+                    format!("Unknown image id '{id}': this conversation has no editable images.")
+                } else {
+                    format!(
+                        "Unknown image id '{id}'. Available image ids: {}.",
+                        known.join(", ")
+                    )
+                }
+            })
+    })
+    .collect()
+}
+
+/// Most recent distinct images that can be edited, oldest first, with their ids.
+pub fn recent_images<'a>(
+    images: impl DoubleEndedIterator<Item = &'a ImageAttachment>,
+) -> Vec<(String, &'a ImageAttachment)> {
+    let mut recent: Vec<(String, &ImageAttachment)> = Vec::new();
+    for image in images.rev() {
+        if recent.len() == MAX_LISTED_IMAGES {
+            break;
+        }
+        if let Some(id) = image.reference_id() {
+            if !recent.iter().any(|(known, _)| *known == id) {
+                recent.push((id, image));
+            }
+        }
+    }
+    recent.reverse();
+    recent
 }
 
 pub async fn execute_tool(

@@ -402,6 +402,35 @@ bypassed in image mode; `chabeau say` rejects image models until image output
 handling is defined for headless mode. Image options beyond the description are
 intentionally deferred.
 
+## Image editing
+`ImageGenerationParams.input_images` turns a generation request into an edit.
+Image mode always leaves it empty; `builtin_run_prompt` fills it from its
+`input_images` argument.
+
+- **Ids.** `ImageAttachment::reference_id` derives `img_<hash>` from the content
+  hash cached by `inspect_image`, the same hash that names session image files.
+  Ids therefore need no stored state and survive saving and reloading.
+- **What the model sees.** `sanitize_tool_payload_images` puts the id in the
+  placeholder that replaces base64 data, which covers built-in and MCP results
+  within the current turn. Because raw results are dropped after that turn,
+  `App::inject_editable_images` also inserts a list of recent transcript images
+  (`builtin_tools::recent_images`) before the latest user message whenever
+  `builtin_run_prompt` is advertised. Image alt text carries a prompt excerpt and
+  the model name so entries can be told apart.
+- **Resolution.** The built-in tool executor resolves ids against
+  `UiState::transcript_images` while it holds the app, and copies only the
+  requested images into `BuiltinToolContext`. Unknown ids produce a tool error
+  that lists valid ones.
+- **Transport.** OpenAI posts JSON to `images/edits` with `images[].image_url`
+  data URIs; OpenRouter adds `input_references` to its usual `images` request;
+  Venice uses `image/edit` for one source and `image/multi-edit` for several,
+  and both answer with raw image bytes instead of JSON.
+- **Model metadata.** `ImageGenerationProtocol::supports_editing` drives the
+  `[image-edit]` label in `builtin_models`. Venice edit models (`type:
+  "inpaint"`) remain `ModelKind::Other`, so they stay out of the model picker;
+  `requires_source_image` rejects them when no source image is given. Requests
+  with source images skip model-kind detection.
+
 ## Inline image pipeline
 Image attachments live on `Message.images` as
 `core::image::ImageAttachment` values (`mime_type`, base64 `data`, optional
@@ -424,9 +453,10 @@ Images enter the transcript from three paths:
 
 After transcript extraction, tool/resource payloads are sanitized once before
 storage: tool results, tool-payload history, instant recall, and inspector views
-replace inline base64 `data`/`blob` fields with short placeholders via
-`sanitize_tool_payload_images`, so returned images stay in the transcript without
-counting against provider text-input limits or bloating the inspector.
+replace inline base64 `data`/`blob` fields with short placeholders (including the
+image id) via `sanitize_tool_payload_images`, so returned images stay in the
+transcript without counting against provider text-input limits or bloating the
+inspector.
 
 Non-streaming provider results also carry `ChatCompletionResult.images`, which
 MCP sampling converts into MCP image content blocks alongside any text.

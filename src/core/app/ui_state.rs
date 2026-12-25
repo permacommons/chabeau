@@ -262,6 +262,13 @@ pub enum VerticalCursorDirection {
 }
 
 impl UiState {
+    /// Every image attached to a transcript message, oldest first.
+    pub fn transcript_images(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &crate::core::image::ImageAttachment> + Clone {
+        self.messages.iter().flat_map(|message| &message.images)
+    }
+
     /// Returns whether the current mode accepts text input.
     pub fn is_input_active(&self) -> bool {
         matches!(

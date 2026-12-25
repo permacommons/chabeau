@@ -212,7 +212,18 @@ pub struct ModelSpecInfo {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ModelArchitecture {
     #[serde(default)]
+    pub input_modalities: Vec<String>,
+    #[serde(default)]
     pub output_modalities: Vec<String>,
+}
+
+impl ModelArchitecture {
+    /// Whether the model lists images among its inputs.
+    pub fn accepts_images(&self) -> bool {
+        self.input_modalities
+            .iter()
+            .any(|modality| modality.trim().eq_ignore_ascii_case("image"))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

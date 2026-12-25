@@ -46,6 +46,7 @@ fn test_context(config: Config) -> BuiltinToolContext {
             provider_display_name: "Test Provider".to_string(),
             protocol: crate::core::providers::ProviderProtocol::default(),
         },
+        input_images: Vec::new(),
     }
 }
 
@@ -842,4 +843,127 @@ async fn run_prompt_defaults_to_current_provider_without_cross_access() {
     assert!(headers.starts_with("POST /v1/chat/completions"));
     assert_eq!(body["model"], Value::String("model-x".to_string()));
     assert_eq!(output, "PONG");
+}
+
+#[test]
+fn input_images_resolve_by_reference_id() {
+    let images = [test_png_attachment(4, 4), test_png_attachment(5, 5)];
+    let ids: Vec<String> = images
+        .iter()
+        .map(|image| image.reference_id().expect("id"))
+        .collect();
+    let request = |value: Value| {
+        tool_request(
+            RUN_PROMPT_TOOL,
+            json!({"model": "m", "prompt": "p", "input_images": value}),
+        )
+    };
+
+    let requested = json!([format!(" {} ", ids[1].to_uppercase()), ids[0]]);
+    let resolved = resolve_input_images(&request(requested), images.iter()).expect("images");
+    assert_eq!(resolved, vec![images[1].clone(), images[0].clone()]);
+
+    for empty in [json!([]), Value::Null] {
+        assert!(resolve_input_images(&request(empty), images.iter())
+            .expect("no images")
+            .is_empty());
+    }
+    let other_tool = tool_request(READ_FILE_TOOL, json!({"input_images": ["img_missing"]}));
+    assert!(resolve_input_images(&other_tool, images.iter())
+        .expect("ignored")
+        .is_empty());
+
+    let missing = request(json!(["img_missing"]));
+    let error = resolve_input_images(&missing, images.iter()).unwrap_err();
+    assert!(error.contains("'img_missing'") && error.contains(&ids.join(", ")));
+    let error = resolve_input_images(&missing, [].iter()).unwrap_err();
+    assert!(error.contains("no editable images"));
+}
+
+#[test]
+fn recent_images_are_distinct_valid_and_bounded() {
+    let mut images: Vec<_> = (1..=MAX_LISTED_IMAGES as u32 + 5)
+        .map(|width| test_png_attachment(width, 1))
+        .collect();
+    images.push(images[10].clone());
+    images.push(crate::core::image::ImageAttachment::new(
+        "image/gif",
+        "AAAA",
+    ));
+    let recent = recent_images(images.iter());
+    assert_eq!(recent.len(), MAX_LISTED_IMAGES);
+    let last = recent.last().expect("last");
+    assert_eq!(Some(&last.0), images[10].reference_id().as_ref());
+    assert_eq!(
+        recent.iter().filter(|(id, _)| *id == last.0).count(),
+        1,
+        "duplicates are listed once"
+    );
+}
+
+#[tokio::test]
+async fn run_prompt_edits_input_images_without_model_lookup() {
+    let source = test_png_attachment(4, 4);
+    let edited = test_png_attachment(8, 8);
+    let payload = json!({"data": [{"b64_json": edited.data}]}).to_string();
+    let (base_url, server) = mock_json_http("application/json", payload).await;
+    let mut context = test_context(Config::default());
+    context.active_provider.base_url = base_url;
+    context.active_provider.protocol.image_protocol = Some(ImageGenerationProtocol::OpenAiImages);
+    context.input_images = vec![source.clone()];
+    let arguments = json!({
+        "model": "gpt-image-test",
+        "prompt": "make it red",
+        "input_images": [source.reference_id().expect("id")],
+    });
+
+    let output = run_tool(&context, &tool_request(RUN_PROMPT_TOOL, arguments.clone())).await;
+    let (headers, body) = server.await.expect("server");
+    assert!(headers.starts_with("POST /v1/images/edits"), "{headers}");
+    assert_eq!(body["images"][0]["image_url"], source.to_data_uri());
+    assert_eq!(
+        extract_mcp_images_from_payload(&output)[0].data,
+        edited.data
+    );
+    let model_view = crate::core::image::sanitize_tool_payload_images(&output);
+    assert!(model_view.contains(&edited.reference_id().expect("id")));
+    assert!(!model_view.contains(&edited.data));
+
+    let mut as_chat = arguments;
+    as_chat["model_kind"] = json!("chat");
+    let rejected = run_tool(&context, &tool_request(RUN_PROMPT_TOOL, as_chat)).await;
+    assert!(rejected.contains("requires an image model"), "{rejected}");
+}
+
+#[tokio::test]
+async fn venice_edit_models_are_labelled_and_need_source_images() {
+    let body = r#"{"data":[{"id":"flux-edit","type":"inpaint"},{"id":"flux","type":"image"}]}"#;
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let mut context = test_context(Config::default());
+    context.active_provider.base_url =
+        format!("http://{}/v1", listener.local_addr().expect("addr"));
+    context.active_provider.protocol.image_protocol = Some(ImageGenerationProtocol::Venice);
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            reply_to_mock_http_get(&listener, &reply).await;
+        }
+    });
+
+    let listing = run_tool(&context, &tool_request(MODELS_TOOL, json!({}))).await;
+    assert!(listing.contains("- flux-edit [image-edit]"), "{listing}");
+    assert!(listing.contains("- flux [image]\n"), "{listing}");
+
+    let arguments = json!({"model": "flux-edit", "prompt": "a canal"});
+    let rejected = run_tool(&context, &tool_request(RUN_PROMPT_TOOL, arguments)).await;
+    assert!(
+        rejected.contains("only edits existing images"),
+        "{rejected}"
+    );
+    server.await.expect("server");
 }

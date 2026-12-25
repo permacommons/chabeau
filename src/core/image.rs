@@ -88,6 +88,33 @@ impl ImageAttachment {
         }
         self
     }
+
+    /// Stable content-derived id that models use to refer to this image.
+    ///
+    /// Returns `None` for payloads that cannot be decoded as a supported image.
+    pub fn reference_id(&self) -> Option<String> {
+        inspect_image(self)
+            .ok()
+            .map(|info| format!("img_{:016x}", info.content_hash))
+    }
+
+    /// Base64 payload without embedded whitespace, for provider requests.
+    pub fn compact_data(&self) -> String {
+        self.data
+            .chars()
+            .filter(|ch| !ch.is_ascii_whitespace())
+            .collect()
+    }
+
+    /// Data URI for provider requests, using the MIME type detected from the
+    /// image bytes when available.
+    pub fn to_data_uri(&self) -> String {
+        let mime_type = inspect_image(self).map_or_else(
+            |_| normalized_mime(&self.mime_type),
+            |info| info.format.mime_type(),
+        );
+        format!("data:{mime_type};base64,{}", self.compact_data())
+    }
 }
 
 /// Supported inline image formats.
@@ -104,6 +131,14 @@ impl ImageFormat {
             Self::Png => "PNG",
             Self::Jpeg => "JPEG",
             Self::WebP => "WebP",
+        }
+    }
+
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::WebP => "image/webp",
         }
     }
 }
@@ -727,7 +762,8 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 const INLINE_IMAGE_OMITTED_PREFIX: &str = "[inline image omitted from text input:";
 
 /// Replace inline image base64 payloads in a serialized tool result with short
-/// text placeholders so they are not counted as model input text.
+/// text placeholders so they are not counted as model input text. Placeholders
+/// for valid images carry the image's reference id.
 pub fn sanitize_tool_payload_images(payload: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(payload) else {
         return payload.to_string();
@@ -762,8 +798,12 @@ fn sanitize_image_data_values(value: &mut Value) -> bool {
                         let trimmed = raw.trim();
                         if !trimmed.is_empty() && !trimmed.starts_with(INLINE_IMAGE_OMITTED_PREFIX)
                         {
+                            let image_id = ImageAttachment::new(mime.as_str(), trimmed)
+                                .reference_id()
+                                .map(|id| format!(", image_id: {id}"))
+                                .unwrap_or_default();
                             *raw = format!(
-                                "{INLINE_IMAGE_OMITTED_PREFIX} {mime}, {} base64 chars]",
+                                "{INLINE_IMAGE_OMITTED_PREFIX} {mime}, {} base64 chars{image_id}]",
                                 trimmed.len()
                             );
                             changed = true;
@@ -1096,6 +1136,41 @@ mod tests {
         assert_eq!(images[0].data, "AAAA");
         assert_eq!(images[0].alt.as_deref(), Some("file:///chart.png"));
         assert!(extract_mcp_images_from_payload("not json").is_empty());
+    }
+
+    #[test]
+    fn reference_ids_follow_image_content() {
+        let bytes = sample_png(4, 4, b"");
+        let encoded = base64::prelude::BASE64_STANDARD.encode(&bytes);
+        let image = ImageAttachment::new("image/png", encoded.clone()).with_alt("first");
+        let id = image.reference_id().expect("id");
+        assert_eq!(id, format!("img_{:016x}", content_hash(&bytes)));
+
+        let (head, tail) = encoded.split_at(8);
+        let wrapped = ImageAttachment::new("image/png", format!("{head}\n{tail}"));
+        assert_eq!(wrapped.reference_id(), Some(id.clone()));
+        assert_eq!(
+            wrapped.to_data_uri(),
+            format!("data:image/png;base64,{encoded}")
+        );
+
+        let other = ImageAttachment::new(
+            "image/png",
+            base64::prelude::BASE64_STANDARD.encode(sample_png(5, 4, b"")),
+        );
+        assert_ne!(other.reference_id(), Some(id.clone()));
+        assert_eq!(
+            ImageAttachment::new("image/png", "AAAA").reference_id(),
+            None
+        );
+
+        let payload = json!({
+            "content": [{"type": "image", "data": encoded, "mimeType": "image/png"}]
+        })
+        .to_string();
+        let sanitized = sanitize_tool_payload_images(&payload);
+        assert!(sanitized.contains(&format!("image_id: {id}")));
+        assert_eq!(sanitize_tool_payload_images(&sanitized), sanitized);
     }
 
     #[test]

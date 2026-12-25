@@ -9,6 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 const MCP_RESOURCES_MARKER: &str = "MCP resources and templates (by server id):";
 const MCP_PAYLOAD_NOTE_MARKER: &str = "MCP tool payload retention note:";
+const IMAGE_LIST_MARKER: &str = "IMAGES IN THIS CONVERSATION (system-added):";
+const MAX_IMAGE_LIST_ALT_CHARS: usize = 160;
 
 impl App {
     pub fn is_current_stream(&self, stream_id: u64) -> bool {
@@ -104,6 +106,7 @@ impl App {
         }
         self.inject_tool_payload_history(&mut api_messages);
         self.inject_tool_summary_history(&mut api_messages);
+        self.inject_editable_images(&mut api_messages, tools.as_deref());
         self.build_stream_params_from_prefix(
             api_messages,
             base_messages,
@@ -457,11 +460,7 @@ impl App {
             return;
         }
 
-        let insert_pos = api_messages
-            .iter()
-            .rposition(|msg| msg.role == "user")
-            .unwrap_or(api_messages.len());
-        api_messages.splice(insert_pos..insert_pos, history_messages);
+        insert_before_last_user_message(api_messages, history_messages);
     }
 
     fn inject_tool_summary_history(&self, api_messages: &mut Vec<ChatMessage>) {
@@ -511,12 +510,61 @@ impl App {
             return;
         }
 
-        let insert_pos = api_messages
-            .iter()
-            .rposition(|msg| msg.role == "user")
-            .unwrap_or(api_messages.len());
-        api_messages.splice(insert_pos..insert_pos, summaries);
+        insert_before_last_user_message(api_messages, summaries);
     }
+
+    /// List recent transcript images with their ids when the model can edit
+    /// them. Raw tool results are only kept for the current turn, so this is
+    /// how later turns and reloaded sessions refer to earlier images.
+    fn inject_editable_images(
+        &self,
+        api_messages: &mut Vec<ChatMessage>,
+        tools: Option<&[ChatToolDefinition]>,
+    ) {
+        // Requests that follow a tool round start from the previous request's
+        // messages, which already contain a list.
+        api_messages.retain(|message| {
+            message.role != "assistant" || !message.content.starts_with(IMAGE_LIST_MARKER)
+        });
+
+        let run_prompt = crate::core::builtin_tools::RUN_PROMPT_TOOL;
+        if !tools
+            .unwrap_or_default()
+            .iter()
+            .any(|tool| tool.function.name == run_prompt)
+        {
+            return;
+        }
+        let images = crate::core::builtin_tools::recent_images(self.ui.transcript_images());
+        if images.is_empty() {
+            return;
+        }
+
+        let mut note = format!(
+            "{IMAGE_LIST_MARKER} most recent images, oldest first; pass ids in `input_images` of {run_prompt} to edit them."
+        );
+        for (id, image) in images {
+            note.push_str("\n- ");
+            note.push_str(&id);
+            if let Some(alt) = image.alt.as_deref() {
+                note.push_str(": ");
+                note.push_str(&abbreviate(alt, MAX_IMAGE_LIST_ALT_CHARS));
+            }
+        }
+
+        insert_before_last_user_message(api_messages, [ChatMessage::assistant(note)]);
+    }
+}
+
+fn insert_before_last_user_message(
+    api_messages: &mut Vec<ChatMessage>,
+    notes: impl IntoIterator<Item = ChatMessage>,
+) {
+    let position = api_messages
+        .iter()
+        .rposition(|message| message.role == "user")
+        .unwrap_or(api_messages.len());
+    api_messages.splice(position..position, notes);
 }
 
 fn sanitize_tool_messages(messages: &mut [ChatMessage]) {
@@ -601,10 +649,14 @@ pub(crate) fn abbreviate_args(raw: &str) -> String {
     if trimmed.is_empty() {
         return "(none)".to_string();
     }
+    abbreviate(trimmed, 60)
+}
 
+/// Collapse whitespace onto one line and cut the text after `max_chars`.
+fn abbreviate(text: &str, max_chars: usize) -> String {
     let mut summary = String::new();
     let mut count = 0;
-    for ch in trimmed.chars() {
+    for ch in text.chars() {
         if ch.is_whitespace() {
             if summary.ends_with(' ') {
                 continue;
@@ -614,7 +666,7 @@ pub(crate) fn abbreviate_args(raw: &str) -> String {
             summary.push(ch);
         }
         count += 1;
-        if count >= 60 {
+        if count >= max_chars {
             summary.push('…');
             break;
         }

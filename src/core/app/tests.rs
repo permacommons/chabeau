@@ -3,10 +3,7 @@ use crate::api::{ChatMessage, ChatToolCall, ChatToolCallFunction};
 use crate::core::app::picker::{
     ActivePicker, ModelPickerState, PickerData, ProviderPickerState, ThemePickerState,
 };
-use crate::core::app::session::{
-    PendingToolCall, StreamContinuation, ToolCallRequest, ToolPayloadHistoryEntry,
-    ToolResultRecord, ToolResultStatus,
-};
+use crate::core::app::session::{PendingToolCall, StreamContinuation, ToolCallRequest};
 use crate::core::app::ui_state::VerticalCursorDirection;
 use crate::core::app::InputEdit;
 use crate::core::config::data::McpServerConfig;
@@ -14,7 +11,8 @@ use crate::core::message::{Message, TranscriptRole};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
 use crate::ui::picker::{PickerItem, PickerState};
 use crate::utils::test_utils::{
-    create_test_app, create_test_message, create_test_message_with_role,
+    create_test_app, create_test_message, create_test_message_with_role, push_tool_call,
+    tool_results,
 };
 use ratatui_textarea::CursorMove;
 use rust_mcp_schema::{
@@ -182,7 +180,7 @@ fn clear_transcript_resets_transcript_state() {
 }
 
 #[test]
-fn start_new_stream_preserves_tool_history_and_clears_transient_state() {
+fn start_new_stream_keeps_completed_tool_calls_and_clears_transient_state() {
     let mut app = create_test_app();
     app.session.tool_pipeline.pending_tool_calls.insert(
         0,
@@ -235,44 +233,7 @@ fn start_new_stream_preserves_tool_history_and_clears_transient_state() {
         origin: app.session.stream_origin(),
     });
 
-    app.session
-        .tool_pipeline
-        .tool_result_history
-        .push(ToolResultRecord {
-            tool_name: "lookup".to_string(),
-            server_name: Some("Alpha MCP".to_string()),
-            server_id: Some("alpha".to_string()),
-            status: ToolResultStatus::Success,
-            failure_kind: None,
-            content: "{\"ok\":true}".to_string(),
-            summary: "lookup on Alpha MCP (success)".to_string(),
-            tool_call_id: Some("call-1".to_string()),
-            raw_arguments: Some("{\"q\":\"now\"}".to_string()),
-            assistant_message_index: Some(0),
-        });
-    app.session
-        .tool_pipeline
-        .tool_payload_history
-        .push(ToolPayloadHistoryEntry {
-            server_id: Some("alpha".to_string()),
-            tool_call_id: Some("call-1".to_string()),
-            assistant_message: ChatMessage::assistant(String::new()).with_tool_calls(vec![
-                ChatToolCall {
-                    id: "call-1".to_string(),
-                    kind: "function".to_string(),
-                    function: ChatToolCallFunction {
-                        name: "lookup".to_string(),
-                        arguments: "{\"q\":\"now\"}".to_string(),
-                    },
-                },
-            ]),
-            tool_message: ChatMessage::tool_result(
-                Some("call-1".to_string()),
-                "{\"ok\":true}",
-                false,
-            ),
-            assistant_message_index: Some(0),
-        });
+    push_tool_call(&mut app, "call-1", "alpha", "{}", "result");
 
     {
         let mut conversation = app.conversation();
@@ -287,20 +248,7 @@ fn start_new_stream_preserves_tool_history_and_clears_transient_state() {
     assert!(app.session.tool_pipeline.tool_results.is_empty());
     assert!(app.session.tool_pipeline.continuation_messages.is_none());
 
-    assert_eq!(app.session.tool_pipeline.tool_result_history.len(), 1);
-    assert_eq!(app.session.tool_pipeline.tool_payload_history.len(), 1);
-    assert_eq!(
-        app.session.tool_pipeline.tool_result_history[0]
-            .tool_call_id
-            .as_deref(),
-        Some("call-1")
-    );
-    assert_eq!(
-        app.session.tool_pipeline.tool_payload_history[0]
-            .tool_call_id
-            .as_deref(),
-        Some("call-1")
-    );
+    assert_eq!(tool_results(&app).len(), 1);
 }
 
 #[test]
@@ -584,7 +532,7 @@ fn parse_resource_list_kind_accepts_templates() {
 }
 
 #[test]
-fn build_stream_params_includes_tool_history_and_payloads() {
+fn requests_show_earlier_tool_calls_in_place_and_omit_long_results() {
     let mut app = create_test_app();
     app.config.mcp_servers.push(McpServerConfig {
         id: "alpha".to_string(),
@@ -603,63 +551,17 @@ fn build_stream_params_includes_tool_history_and_payloads() {
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
-    app.session
-        .tool_pipeline
-        .tool_result_history
-        .push(ToolResultRecord {
-            tool_name: "lookup".to_string(),
-            server_name: Some("Alpha MCP".to_string()),
-            server_id: Some("alpha".to_string()),
-            status: ToolResultStatus::Success,
-            failure_kind: None,
-            content: "{\"ok\":true}".to_string(),
-            summary: "lookup on Alpha MCP (success)".to_string(),
-            tool_call_id: Some("call-1".to_string()),
-            raw_arguments: Some("{\"q\":\"test\"}".to_string()),
-            assistant_message_index: None,
-        });
-    app.session
-        .tool_pipeline
-        .tool_result_history
-        .push(ToolResultRecord {
-            tool_name: "lookup".to_string(),
-            server_name: Some("Alpha MCP".to_string()),
-            server_id: Some("alpha".to_string()),
-            status: ToolResultStatus::Success,
-            failure_kind: None,
-            content: "{\"ok\":true}".to_string(),
-            summary: "lookup on Alpha MCP (success) args: {\"q\":\"missing\"}".to_string(),
-            tool_call_id: Some("call-2".to_string()),
-            raw_arguments: Some("{\"q\":\"missing\"}".to_string()),
-            assistant_message_index: None,
-        });
+    let long = "x".repeat(2048);
+    app.ui
+        .messages
+        .push_back(Message::new(TranscriptRole::User, "First question"));
+    push_tool_call(&mut app, "call-1", "alpha", r#"{"q":"test"}"#, &long);
+    app.ui
+        .messages
+        .push_back(Message::new(TranscriptRole::Assistant, "First answer"));
 
-    let assistant_message =
-        ChatMessage::assistant(String::new()).with_tool_calls(vec![ChatToolCall {
-            id: "call-1".to_string(),
-            kind: "function".to_string(),
-            function: ChatToolCallFunction {
-                name: "lookup".to_string(),
-                arguments: "{\"q\":\"test\"}".to_string(),
-            },
-        }]);
-    let tool_message = ChatMessage::tool_result(Some("call-1".to_string()), "{\"ok\":true}", false);
-    app.session
-        .tool_pipeline
-        .tool_payload_history
-        .push(ToolPayloadHistoryEntry {
-            server_id: Some("alpha".to_string()),
-            tool_call_id: Some("call-1".to_string()),
-            assistant_message,
-            tool_message,
-            assistant_message_index: None,
-        });
-
-    let params = app.build_stream_params(
-        vec![ChatMessage::user("Hello")],
-        CancellationToken::new(),
-        1,
-    );
+    let messages = app.conversation().add_user_message("Hello".to_string());
+    let params = app.build_stream_params(messages, CancellationToken::new(), 1);
 
     let system = params
         .api_messages
@@ -667,7 +569,7 @@ fn build_stream_params_includes_tool_history_and_payloads() {
         .find(|msg| msg.role == "system")
         .expect("missing system message");
     assert!(system.content.contains(
-        "MCP tool payload retention note: Default MCP tool output policy: only the current turn's raw outputs stay in chat context to save tokens; older outputs are summarized. Full payloads remain available via chabeau_instant_recall using call_id, which reinserts earlier outputs from system memory (NO software limit on retention)."
+        "MCP tool payload retention note: Default MCP tool output policy: only the current turn's raw outputs stay in chat context to save tokens; longer outputs from earlier turns are replaced by a short note. Full payloads remain available via chabeau_instant_recall using tool_call_id, which reinserts earlier outputs from system memory (NO software limit on retention)."
     ));
     assert!(system.content.contains(
         "Configure per server in config.toml with tool_payloads: turn (current turn only), window (last N raw outputs; set tool_payload_window), all (keep all raw outputs in context; token-expensive)."
@@ -675,44 +577,63 @@ fn build_stream_params_includes_tool_history_and_payloads() {
     assert!(system
         .content
         .contains("MCP tool payload policy by server: alpha: default (turn)"));
-    assert!(!system
-        .content
-        .contains("SESSION TOOL LEDGER (call_id • tool • args • status):"));
-    assert!(!system.content.contains("SESSION MEMORY HINT:"));
-    assert!(!system.content.contains("Tool history (session summaries):"));
-    assert!(!system.content.contains("lookup on Alpha MCP (success)"));
 
-    let last_user_idx = params
+    let sent: Vec<_> = params
         .api_messages
         .iter()
-        .rposition(|msg| msg.role == "user")
-        .expect("missing user message");
-    let assistant_idx = params
-        .api_messages
+        .filter(|message| message.role != "system")
+        .collect();
+    let roles: Vec<_> = sent.iter().map(|message| message.role.as_str()).collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "assistant", "user"]);
+    let call = &sent[1].tool_calls.as_ref().expect("call")[0];
+    assert_eq!(call.function.arguments, r#"{"q":"test"}"#);
+    assert_eq!(
+        sent[2].content,
+        "[result omitted, 2 KB; call chabeau_instant_recall with tool_call_id \"call-1\" to read it]"
+    );
+    assert_eq!(tool_results(&app)[0].content, long);
+}
+
+#[test]
+fn retrying_an_answer_keeps_the_calls_before_it_and_drops_those_after() {
+    let mut app = create_test_app();
+    for (role, content) in [("user", "question"), ("assistant", "Looking.")] {
+        app.ui
+            .messages
+            .push_back(create_test_message(role, content));
+    }
+    push_tool_call(&mut app, "before", "alpha", "{}", &"x".repeat(2048));
+    app.ui
+        .messages
+        .push_back(create_test_message("assistant", "Let me check again."));
+    push_tool_call(&mut app, "after", "alpha", "{}", "stale");
+
+    let request = app.conversation().prepare_retry(20, 80).expect("retry");
+
+    let ids: Vec<_> = tool_results(&app)
         .iter()
-        .position(|msg| msg.role == "assistant" && msg.tool_calls.is_some())
-        .expect("missing assistant tool call");
-    let tool_idx = params
-        .api_messages
+        .map(|result| result.tool_call_id.clone().unwrap())
+        .collect();
+    assert_eq!(ids, ["before"]);
+    let last = request.last().expect("tool result");
+    assert_eq!((last.role.as_str(), last.content.len()), ("tool", 2048));
+}
+
+#[test]
+fn requests_without_tools_describe_earlier_calls() {
+    let mut app = create_test_app();
+    app.session.mcp_tools_unsupported = true;
+    push_tool_call(&mut app, "call-1", "alpha", "{}", "forty-two");
+
+    let messages = app.conversation().add_user_message("Hello".to_string());
+    let request = app
+        .build_stream_params(messages, CancellationToken::new(), 1)
+        .api_messages;
+
+    assert!(request
         .iter()
-        .position(|msg| msg.role == "tool" && msg.tool_call_id.as_deref() == Some("call-1"))
-        .expect("missing tool message");
-    let summary_idx = params
-        .api_messages
-        .iter()
-        .position(|msg| {
-            msg.role == "assistant"
-                && msg
-                    .content
-                    .starts_with("TOOL SUMMARY (system-added per MCP payload policy):")
-        })
-        .expect("missing summary message");
-    let summary_message = &params.api_messages[summary_idx].content;
-    assert!(summary_message.contains("missing"));
-    assert!(summary_message.contains("call_id=call-2"));
-    assert!(assistant_idx < tool_idx);
-    assert!(tool_idx < summary_idx);
-    assert!(summary_idx < last_user_idx);
+        .all(|message| message.role != "tool" && message.tool_calls.is_none()));
+    assert!(request.iter().any(|m| m.content.contains("forty-two")));
 }
 
 #[test]
@@ -758,41 +679,6 @@ fn stream_params_list_images_for_tools_that_use_them() {
     assert!(build(&["read_file"])
         .iter()
         .all(|message| !message.content.contains(&id)));
-}
-
-#[test]
-fn tool_summaries_are_not_repeated_after_tool_rounds() {
-    use crate::core::app::session::{ToolResultRecord, ToolResultStatus};
-
-    let mut app = create_test_app();
-    for id in ["call-1", "call-2"] {
-        app.session
-            .tool_pipeline
-            .tool_result_history
-            .push(ToolResultRecord {
-                tool_name: "lookup".into(),
-                server_name: None,
-                server_id: None,
-                status: ToolResultStatus::Success,
-                failure_kind: None,
-                content: "payload".into(),
-                summary: "lookup (success)".into(),
-                tool_call_id: Some(id.into()),
-                raw_arguments: None,
-                assistant_message_index: None,
-            });
-    }
-    let mut messages = vec![ChatMessage::user("hello")];
-    for _ in 0..3 {
-        messages = app
-            .build_stream_params(messages, tokio_util::sync::CancellationToken::new(), 1)
-            .api_messages;
-        let summaries = messages
-            .iter()
-            .filter(|message| message.content.starts_with("TOOL SUMMARY"))
-            .count();
-        assert_eq!(summaries, 2);
-    }
 }
 
 #[test]

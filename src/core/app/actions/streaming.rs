@@ -23,20 +23,20 @@ use super::{image_generation, App, AppActionContext, AppCommand, StreamingAction
 use crate::api::adapters::AdapterKind;
 use crate::api::{ChatMessage, ChatToolCall, ChatToolCallFunction};
 use crate::core::app::session::{
-    McpPromptRequest, McpSamplingRequest, PendingToolCall, ToolCallRequest, ToolFailureKind,
-    ToolPayloadHistoryEntry, ToolResultRecord, ToolResultStatus,
+    McpPromptRequest, McpSamplingRequest, PendingToolCall, ToolCallRequest,
 };
 use crate::core::app::ui_state::ToolPromptRequest;
 use crate::core::builtin_tools::{self, BuiltinToolUnavailable};
 use crate::core::chat_stream::StreamParams;
-use crate::core::config::data::McpToolPayloadRetention;
 use crate::core::image::ImageAttachment;
 use crate::core::mcp_sampling::{serialize_sampling_params, summarize_sampling_request};
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
+use crate::core::tool_history::{
+    self, summarize_arguments, ToolFailureKind, ToolResultRecord, ToolResultStatus,
+};
 use crate::core::INSTANT_RECALL_TOOL;
 use crate::mcp::permissions::ToolPermissionDecision;
 use crate::mcp::MCP_SESSION_MEMORY_SERVER_ID;
-use crate::utils::text::{collapse_whitespace, truncate_chars};
 use rust_mcp_schema::{ContentBlock, PromptMessage, Role, RpcError};
 use serde_json::{Map, Value};
 use tracing::debug;
@@ -281,10 +281,9 @@ impl RawToolCall {
         Box::new(tool_calls::PendingToolError {
             tool_name: self.tool_name,
             server_id: server_id.map(str::to_string),
-            tool_call_id: Some(self.tool_call_id),
-            raw_arguments: Some(self.raw_arguments),
+            tool_call_id: self.tool_call_id,
             error: error.into(),
-            failure_kind: Some(failure_kind),
+            failure_kind,
         })
     }
 }
@@ -473,25 +472,20 @@ fn prepare_tool_flow(
     app.session.tool_pipeline.tool_results.clear();
 
     for error in pending_errors {
-        let mut meta = tool_calls::ToolResultMeta::new(
-            error
+        let result = ToolResultRecord {
+            tool_name: error.tool_name,
+            server_name: error
                 .server_id
                 .as_ref()
                 .map(|id| resolve_server_label(app, id)),
-            error.server_id.clone(),
-            error.tool_call_id.clone(),
-            error.raw_arguments.clone(),
-        );
-        meta.failure_kind = error.failure_kind;
-        record_tool_result(
-            app,
-            &error.tool_name,
-            meta,
-            error.error,
-            Vec::new(),
-            ToolResultStatus::Error,
-            ctx,
-        );
+            server_id: error.server_id,
+            status: ToolResultStatus::Error,
+            failure_kind: Some(error.failure_kind),
+            content: error.error,
+            tool_call_id: Some(error.tool_call_id),
+            files: Vec::new(),
+        };
+        record_tool_result(app, result, Vec::new(), Vec::new(), ctx);
     }
 
     advance_tool_queue(app, ctx)
@@ -527,22 +521,7 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
         .decision_for(&request.server_id, &request.tool_name)
     {
         if decision == ToolPermissionDecision::Block {
-            let server_label = resolve_server_label(app, &request.server_id);
-            let meta = tool_calls::ToolResultMeta::new(
-                Some(server_label),
-                Some(request.server_id.clone()),
-                request.tool_call_id.clone(),
-                Some(request.raw_arguments.clone()),
-            );
-            record_tool_result(
-                app,
-                &request.tool_name,
-                meta,
-                "Tool blocked by user.".to_string(),
-                Vec::new(),
-                ToolResultStatus::Blocked,
-                ctx,
-            );
+            tool_calls::record_refusal(app, request, ToolResultStatus::Blocked, ctx);
             return advance_tool_queue(app, ctx);
         }
 
@@ -553,7 +532,7 @@ fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand
 
     let server_name = resolve_server_label(app, &request.server_id);
 
-    let args_summary = summarize_tool_arguments(&request.raw_arguments);
+    let args_summary = summarize_arguments(&request.raw_arguments);
     let server_id = request.server_id.clone();
     let tool_name = request.tool_name.clone();
     let raw_arguments = request.raw_arguments.clone();
@@ -919,11 +898,6 @@ fn is_instant_recall_tool(tool_name: &str) -> bool {
     tool_name.eq_ignore_ascii_case(INSTANT_RECALL_TOOL)
 }
 
-fn summarize_tool_arguments(raw: &str) -> String {
-    const MAX_ARGUMENT_SUMMARY_CHARS: usize = 60;
-    truncate_chars(&collapse_whitespace(raw), MAX_ARGUMENT_SUMMARY_CHARS)
-}
-
 fn handle_instant_recall_tool_request(
     app: &mut App,
     request: ToolCallRequest,
@@ -934,14 +908,11 @@ fn handle_instant_recall_tool_request(
     let result = recall_tool_payload(app, &request);
     let tool_result_is_error = result.is_err();
     let payload = match result {
-        Ok((payload, summary)) => {
-            let summary_label = summary.unwrap_or_else(|| "Unknown tool call".to_string());
-            let recall_label = tool_call_id.as_deref().map_or_else(
-                || format!("Recalling result from previous tool call: {summary_label}"),
-                |id| format!("Recalling result from previous tool call {id}: {summary_label}"),
+        Ok((payload, label)) => {
+            app.conversation().add_app_message(
+                AppMessageKind::Info,
+                format!("Recalling the result of an earlier tool call: {label}"),
             );
-            app.conversation()
-                .add_app_message(AppMessageKind::Info, recall_label);
             payload
         }
         Err(error) => {
@@ -961,10 +932,7 @@ fn handle_instant_recall_tool_request(
     advance_tool_queue(app, ctx)
 }
 
-fn recall_tool_payload(
-    app: &App,
-    request: &ToolCallRequest,
-) -> Result<(String, Option<String>), String> {
+fn recall_tool_payload(app: &App, request: &ToolCallRequest) -> Result<(String, String), String> {
     let arguments = request
         .arguments
         .as_ref()
@@ -978,208 +946,41 @@ fn recall_tool_payload(
     if tool_call_id.is_empty() {
         return Err("Instant recall requires tool_call_id.".to_string());
     }
-    let record = app
-        .session
-        .tool_pipeline
-        .tool_result_history
+    let results = tool_history::results(&app.ui.messages);
+    let (_, record, arguments) = results
         .iter()
-        .find(|entry| entry.tool_call_id.as_deref() == Some(tool_call_id.as_str()))
+        .rev()
+        .find(|(_, record, _)| record.tool_call_id.as_deref() == Some(&tool_call_id))
         .ok_or_else(|| format!("No tool result found for tool_call_id={tool_call_id}."))?;
-
-    Ok((
-        crate::core::image::sanitize_tool_payload_images(&record.content),
-        Some(record.summary.clone()),
-    ))
+    let arguments = summarize_arguments(arguments.unwrap_or_default());
+    let label = if arguments.is_empty() {
+        record.title()
+    } else {
+        format!("{} args: {arguments}", record.title())
+    };
+    Ok((record.content.clone(), label))
 }
 
+/// Adds a result to the transcript and to the request that follows the tool
+/// round. `images` are shown to the user, `model_images` to the model.
 fn record_tool_result(
     app: &mut App,
-    tool_name: &str,
-    meta: tool_calls::ToolResultMeta,
-    payload: String,
-    transcript_images: Vec<ImageAttachment>,
-    status: ToolResultStatus,
+    mut result: ToolResultRecord,
+    images: Vec<ImageAttachment>,
+    model_images: Vec<ImageAttachment>,
     ctx: AppActionContext,
 ) {
-    let assistant_message_index = app.session.active_assistant_message_index;
-    let summary = build_tool_result_summary(tool_name, &meta, status);
-    let (payload_policy, payload_window) =
-        resolve_tool_payload_policy(app, meta.server_id.as_deref());
-    let tool_calls::ToolResultMeta {
-        server_label,
-        server_id,
-        tool_call_id,
-        raw_arguments,
-        failure_kind,
-        model_images,
-    } = meta;
-    let mut transcript_payload = tool_name.to_string();
-    if let Some(server) = server_label.as_ref() {
-        if !server.trim().is_empty() {
-            transcript_payload.push_str(" on ");
-            transcript_payload.push_str(server);
-        }
-    }
-    transcript_payload.push_str(" (");
-    let status_label = match status {
-        ToolResultStatus::Error => failure_kind.map_or(status.label(), ToolFailureKind::label),
-        _ => status.label(),
-    };
-    transcript_payload.push_str(status_label);
-    transcript_payload.push(')');
-
-    {
-        let mut conversation = app.conversation();
-        conversation.add_tool_result_message(transcript_payload, transcript_images);
-        app.scroll_to_latest(ctx.term_width, ctx.term_height);
-    }
-
-    let context_payload = crate::core::image::sanitize_tool_payload_images(&payload);
-
+    result.content = crate::core::image::sanitize_tool_payload_images(&result.content);
     app.session.tool_pipeline.tool_results.push(
         ChatMessage::tool_result(
-            tool_call_id.clone(),
-            context_payload.clone(),
-            status != ToolResultStatus::Success,
+            result.tool_call_id.clone(),
+            result.content.clone(),
+            result.status != ToolResultStatus::Success,
         )
         .with_images(model_images),
     );
-
-    app.session
-        .tool_pipeline
-        .tool_result_history
-        .push(ToolResultRecord {
-            tool_name: tool_name.to_string(),
-            server_name: server_label,
-            server_id: server_id.clone(),
-            status,
-            failure_kind,
-            content: context_payload.clone(),
-            summary,
-            tool_call_id: tool_call_id.clone(),
-            raw_arguments: raw_arguments.clone(),
-            assistant_message_index,
-        });
-
-    if matches!(
-        payload_policy,
-        McpToolPayloadRetention::Window | McpToolPayloadRetention::All
-    ) {
-        if let Some(tool_call_id) = tool_call_id {
-            let assistant_message =
-                ChatMessage::assistant("").with_tool_calls(vec![ChatToolCall {
-                    id: tool_call_id.clone(),
-                    kind: "function".to_string(),
-                    function: ChatToolCallFunction {
-                        name: tool_name.to_string(),
-                        arguments: raw_arguments.unwrap_or_default(),
-                    },
-                }]);
-            let tool_message = ChatMessage::tool_result(
-                Some(tool_call_id.clone()),
-                context_payload,
-                status != ToolResultStatus::Success,
-            );
-            app.session
-                .tool_pipeline
-                .tool_payload_history
-                .push(ToolPayloadHistoryEntry {
-                    server_id: server_id.clone(),
-                    tool_call_id: Some(tool_call_id),
-                    assistant_message,
-                    tool_message,
-                    assistant_message_index,
-                });
-            if payload_policy == McpToolPayloadRetention::Window && payload_window > 0 {
-                trim_tool_payload_history(app, server_id.as_deref(), payload_window);
-            }
-        }
-    }
-}
-
-fn resolve_tool_payload_policy(
-    app: &App,
-    server_id: Option<&str>,
-) -> (McpToolPayloadRetention, usize) {
-    let Some(server_id) = server_id else {
-        return (McpToolPayloadRetention::Turn, 0);
-    };
-    let Some(server) = app.mcp.server(server_id) else {
-        return (McpToolPayloadRetention::Turn, 0);
-    };
-    (
-        server.config.tool_payloads(),
-        server.config.tool_payload_window(),
-    )
-}
-
-fn trim_tool_payload_history(app: &mut App, server_id: Option<&str>, window: usize) {
-    let Some(server_id) = server_id else {
-        return;
-    };
-    let count = app
-        .session
-        .tool_pipeline
-        .tool_payload_history
-        .iter()
-        .filter(|entry| {
-            entry
-                .server_id
-                .as_deref()
-                .is_some_and(|id| id.eq_ignore_ascii_case(server_id))
-        })
-        .count();
-    if count <= window {
-        return;
-    }
-
-    let mut keep = Vec::with_capacity(app.session.tool_pipeline.tool_payload_history.len());
-    let mut drop = count - window;
-    for entry in app.session.tool_pipeline.tool_payload_history.iter() {
-        let matches = entry
-            .server_id
-            .as_deref()
-            .is_some_and(|id| id.eq_ignore_ascii_case(server_id));
-        if matches && drop > 0 {
-            drop -= 1;
-            continue;
-        }
-        keep.push(entry.clone());
-    }
-    app.session.tool_pipeline.tool_payload_history = keep;
-}
-
-fn build_tool_result_summary(
-    tool_name: &str,
-    meta: &tool_calls::ToolResultMeta,
-    status: ToolResultStatus,
-) -> String {
-    let mut summary = tool_name.to_string();
-    if let Some(server) = meta.server_label.as_ref() {
-        if !server.trim().is_empty() {
-            summary.push_str(" on ");
-            summary.push_str(server);
-        }
-    }
-    summary.push_str(" (");
-    let status_label = match status {
-        ToolResultStatus::Error => meta
-            .failure_kind
-            .map_or(status.label(), ToolFailureKind::label),
-        _ => status.label(),
-    };
-    summary.push_str(status_label);
-    summary.push(')');
-
-    if let Some(raw_arguments) = meta.raw_arguments.as_ref() {
-        let arg_summary = summarize_tool_arguments(raw_arguments);
-        if !arg_summary.is_empty() {
-            summary.push_str(" args: ");
-            summary.push_str(&arg_summary);
-        }
-    }
-
-    summary
+    app.conversation().add_tool_result(result, images);
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 fn set_status_for_tool_run(app: &mut App, request: &ToolCallRequest, ctx: AppActionContext) {
@@ -1320,7 +1121,7 @@ fn prepare_refine_stream(
 mod tests {
     use super::*;
     use crate::core::config::data::McpServerConfig;
-    use crate::utils::test_utils::create_test_app;
+    use crate::utils::test_utils::{create_test_app, tool_results};
     use rust_mcp_schema::{ListToolsResult, Tool, ToolInputSchema};
     use std::collections::BTreeMap;
     use tokio_util::sync::CancellationToken;
@@ -1469,12 +1270,8 @@ mod tests {
         assert!(command.is_none());
         assert!(app.session.tool_pipeline.pending_tool_queue.is_empty());
 
-        let record = app
-            .session
-            .tool_pipeline
-            .tool_result_history
-            .last()
-            .expect("tool error record");
+        let results = tool_results(&app);
+        let record = results.last().expect("tool error record");
         assert_eq!(record.failure_kind, Some(ToolFailureKind::ToolError));
 
         let payload: Value = serde_json::from_str(&record.content).expect("validation payload");
@@ -1517,12 +1314,8 @@ mod tests {
         assert!(command.is_none());
         assert!(app.session.tool_pipeline.pending_tool_queue.is_empty());
 
-        let record = app
-            .session
-            .tool_pipeline
-            .tool_result_history
-            .last()
-            .expect("tool error record");
+        let results = tool_results(&app);
+        let record = results.last().expect("tool error record");
         assert_eq!(record.failure_kind, Some(ToolFailureKind::ToolError));
 
         let payload: Value = serde_json::from_str(&record.content).expect("validation payload");
@@ -1571,12 +1364,8 @@ mod tests {
         assert!(command.is_none());
         assert!(app.session.tool_pipeline.pending_tool_queue.is_empty());
 
-        let record = app
-            .session
-            .tool_pipeline
-            .tool_result_history
-            .last()
-            .expect("tool error record");
+        let results = tool_results(&app);
+        let record = results.last().expect("tool error record");
         let payload: Value = serde_json::from_str(&record.content).expect("validation payload");
         assert_eq!(payload["error"]["violations"][0]["path"], "/filters");
         assert_eq!(payload["error"]["violations"][0]["expected"], "anyOf");
@@ -1675,16 +1464,11 @@ mod tests {
         let command = prepare_tool_flow(&mut app, call(), default_ctx());
         assert!(command.is_none());
         assert!(app.session.tool_pipeline.pending_tool_queue.is_empty());
-        let record = app
-            .session
-            .tool_pipeline
-            .tool_result_history
-            .last()
-            .expect("disabled tool record");
+        let results = tool_results(&app);
+        let record = results.last().expect("disabled tool record");
         assert!(record.content.contains("Built-in tool is disabled"));
         assert_eq!(record.failure_kind, Some(ToolFailureKind::ToolError));
 
-        app.session.tool_pipeline.tool_result_history.clear();
         app.config.builtin_tools.enabled = vec!["models".to_string()];
         let command = prepare_tool_flow(&mut app, call(), default_ctx());
         assert!(command.is_none());
@@ -1758,36 +1542,39 @@ mod tests {
             "isError": false
         })
         .to_string();
-        let meta = tool_calls::ToolResultMeta::new(
-            Some("Built-in".to_string()),
-            Some(builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string()),
-            Some("call-image".to_string()),
-            Some("{}".to_string()),
-        );
+        let result = ToolResultRecord {
+            tool_name: builtin_tools::RUN_PROMPT_TOOL.to_string(),
+            server_name: Some("Built-in".to_string()),
+            server_id: Some(builtin_tools::BUILTIN_TOOLS_SERVER_ID.to_string()),
+            status: ToolResultStatus::Success,
+            failure_kind: None,
+            content: payload.clone(),
+            tool_call_id: Some("call-image".to_string()),
+            files: Vec::new(),
+        };
         record_tool_result(
             &mut app,
-            builtin_tools::RUN_PROMPT_TOOL,
-            meta,
-            payload.clone(),
+            result,
             crate::core::image::extract_mcp_images_from_payload(&payload),
-            ToolResultStatus::Success,
+            Vec::new(),
             default_ctx(),
         );
 
         assert_eq!(app.session.tool_pipeline.tool_results.len(), 1);
         let context = &app.session.tool_pipeline.tool_results[0].content;
         assert!(!context.contains("HUGEBASE64IMAGEDATA"));
-        assert!(context.contains("inline image omitted"));
+        assert!(context.contains("[attachment: image/png"));
         assert!(context.contains("Generated 1 image."));
         assert!(app
             .ui
             .messages
             .back()
             .is_some_and(|message| message.images.len() == 1));
-        assert_eq!(app.session.tool_pipeline.tool_result_history.len(), 1);
-        let history = &app.session.tool_pipeline.tool_result_history[0].content;
+        let results = tool_results(&app);
+        assert_eq!(results.len(), 1);
+        let history = &results[0].content;
         assert!(!history.contains("HUGEBASE64IMAGEDATA"));
-        assert!(history.contains("inline image omitted"));
+        assert!(history.contains("[attachment: image/png"));
     }
 
     #[test]
@@ -1840,12 +1627,8 @@ mod tests {
                 )],
                 default_ctx(),
             );
-            let record = app
-                .session
-                .tool_pipeline
-                .tool_result_history
-                .last()
-                .expect("error record");
+            let results = tool_results(&app);
+            let record = results.last().expect("error record");
             assert_eq!(record.server_id.as_deref(), server_id, "{name:?}");
             assert_eq!(record.failure_kind, Some(failure_kind), "{name:?}");
             assert_eq!(record.tool_call_id.as_deref(), Some("tool-call-3"));
@@ -1872,12 +1655,8 @@ mod tests {
         assert!(command.is_none());
         assert!(app.ui.tool_prompt().is_none());
         assert!(app.session.tool_pipeline.pending_tool_queue.is_empty());
-        let record = app
-            .session
-            .tool_pipeline
-            .tool_result_history
-            .last()
-            .expect("validation error record");
+        let results = tool_results(&app);
+        let record = results.last().expect("validation error record");
         assert_eq!(record.failure_kind, Some(ToolFailureKind::ToolError));
         assert!(record.content.contains("Invalid tool arguments"));
     }

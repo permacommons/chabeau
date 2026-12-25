@@ -348,8 +348,33 @@ Runtime tool execution and follow-up flow are dispatched from
 - `src/core/app/actions/stream_lifecycle.rs`
 - `src/core/app/actions/stream_errors.rs`
 
-These reducers coordinate permission prompts, MCP calls, sampling handshakes, and
-transcript summary updates.
+These reducers coordinate permission prompts, MCP calls, and sampling handshakes.
+
+## Tool history
+Completed tool calls are part of the conversation. `Message.tool` holds the data
+behind a tool message (`ToolEntry` in `src/core/tool_history.rs`): the call with its
+arguments, or the result with its full text and files. `ToolPipelineState` only
+covers the round in progress, so anything that cuts, clears, saves or replaces the
+transcript handles tool calls too.
+
+What the model sees is worked out for each request and never changes what is stored:
+
+- `ToolRounds` writes earlier calls where they happened, each followed by a result.
+  Providers reject requests where one is missing, so a call without a result is
+  reported as cancelled.
+- The server's `tool_payloads` setting decides whether an older result is sent in
+  full or as a note with its size and call id. Results of the current turn and very
+  short ones are always sent. `chabeau_instant_recall` returns the stored text.
+- `describe_calls` turns calls into plain notes for a request without tools, and for
+  calls made with another provider, which may not accept their ids.
+- Call ids are made unique within the conversation (`unique_call_id`), because some
+  providers number their calls from zero in every response.
+
+Binary data is taken out of a result when it arrives and leaves a placeholder such as
+`[attachment img_…: image/png, 412 KB]`. Images go to `Message.images`, and other
+files to `ToolResultRecord.files` (`src/core/attachments.rs`). The placeholder has no
+path, since that would tell the provider about the user's directories. File names
+suggested by a tool are only displayed, never used to decide where to write.
 
 ## Built-in tools subsystem
 Chabeau's optional built-in toolbox lives in `src/core/builtin_tools/` and
@@ -389,8 +414,7 @@ Tool advertisement happens in `src/core/app/streaming.rs`: enabled built-ins
 are merged with MCP definitions only when tools are not marked unsupported and
 the session is not tools-disabled. Once any MCP or built-in tools are present,
 the shared `chabeau_instant_recall` definition is added once; its dispatch
-shortcut looks up prior payloads across both origins in the shared
-`tool_result_history`. A compact built-in preamble
+shortcut looks up earlier results of both origins in the transcript. A compact built-in preamble
 (`src/builtins/builtin-tools-preamble.md`) is injected when built-ins are
 present. Calls are parsed/validated alongside MCP calls in
 `src/core/app/actions/streaming.rs`, permission-gated through the shared prompt
@@ -398,7 +422,7 @@ and `ToolPermissionStore`, and dispatched via `AppCommand::RunBuiltinTool` to
 `src/ui/chat_loop/executors/builtin_tools.rs`, which executes in-process and
 returns through `StreamingAction::ToolCallCompleted`. Results are typed as
 `ToolCallOutput` (`src/core/app/session.rs`): only `Structured` MCP-style payloads
-are inspected for `isError` and images, while `Text` output from built-in tools is
+are inspected for `isError`, images and other files, while `Text` output from built-in tools is
 never interpreted. A disabled tool or
 invalid arguments produce tool-error results before any permission prompt.
 
@@ -464,7 +488,8 @@ The chat loop schedules MCP refresh/call work via executor helpers in
 Tool inspection UI is managed by `InspectController`
 (`src/core/app/inspect.rs`) and input handlers in
 `src/core/app/actions/input/inspect.rs`. Rendering for inspection overlays lives
-in `src/ui/renderer.rs`.
+in `src/ui/renderer.rs`. A result's attachments are listed with their path once the
+session is saved (`SessionContext.saved_attachments`), and `s` exports them.
 
 ## Characters, personas, and presets
 Character loading/caching is implemented in `src/character/service.rs` and
@@ -610,38 +635,30 @@ Images enter the transcript from four paths:
   emitting a remote image link; remote Markdown image ALT links keep their
   existing OSC 8 behavior.
 
-After transcript extraction, tool/resource payloads are sanitized once before
-storage: tool results, tool-payload history, instant recall, and inspector views
-replace inline base64 `data`/`blob` fields with short placeholders (including the
-image id) via `sanitize_tool_payload_images`, so returned images stay in the
-transcript without counting against provider text-input limits or bloating the
-inspector.
+The base64 data of these images is replaced in tool results as described under
+[Tool history](#tool-history).
 
 Non-streaming provider results also carry `ChatCompletionResult.images`, which
 MCP sampling converts into MCP image content blocks alongside any text.
 Image-only assistant turns are retained in history, logged/dumped with an
 `[Image]` placeholder, and represented as `[Image]` when replayed to providers.
 
-Image saving is exposed through the existing file-prompt flow: `FilePromptKind::SaveImage`
-carries the selected attachments, `Ctrl+X` assistant selection accepts `s` to save
-one image directly or all images in the selected assistant turn (including
-tool-result images) with numbered names, and
-`FilePromptAction::CompleteSaveImage` handles overwrite prompts and writes raw
-decoded bytes via the shared image save helpers.
+Images are saved through the file-prompt flow, which handles any `Attachment`:
+`Ctrl+X` assistant selection accepts `s` to save one image directly or all images in
+the selected assistant turn (including tool-result images) with numbered names.
+`FilePromptKind::SaveAttachments` asks for another name if one is taken, and
+`attachments::save_attachments` writes the files.
 
 Session persistence stores each saved chat as a directory:
-`sessions/<id>/session.json` plus `images/<hash>.<ext>` files. Messages in the
-JSON reference images by relative path and metadata. Serialized MCP tool
-results and tool-payload history also externalize base64 image `data`/`blob`
-fields to session-file markers instead of embedding them in `session.json`;
-base64 is only used in-memory/transiently for transport and rendering. Saving
-writes image files atomically, deduplicates identical content, removes orphaned
-images, and drops any legacy flat session file after migration. Loading resolves
-message image files back into in-memory attachments, precomputes their
-inspection metadata from the file bytes, and keeps placeholder metadata if a
-file is missing; tool results and tool-payload history redact image markers on
-load rather than rehydrating base64 image data. Older flat text-only `<id>.json`
-sessions remain readable. `ImageAttachment` lazily caches `inspect_image` results
+`sessions/<id>/session.json` plus `attachments/<hash>.<ext>` files, which hold
+images, other files from tools, and tool results over 64 KB. The JSON refers to them
+by name and never embeds base64. Saving writes files atomically, stores identical
+content once, and removes files that are no longer used. Loading keeps a stand-in for
+a missing file. `format_version` must match `FORMAT_VERSION`; other sessions are
+refused with an explanation, and `list_sessions` counts them. Raise it for any change
+that would make older versions misread a session.
+
+`ImageAttachment` lazily caches `inspect_image` results
 so layout, backend upload, and session restoration do not repeatedly decode and
 hash the same image bytes. Terminal image payloads are always prepared on
 background worker threads (`ui::image_prepare`), and the TUI redraws as each cached
@@ -711,7 +728,7 @@ performance-sensitive encoding is covered by a Criterion bench.
 | --- | --- | --- |
 | Settings | `config.toml` in the config directory | `src/core/config/` |
 | Character cards | `cards/` in the config directory | `src/character/loader.rs` |
-| Saved sessions | `sessions/<id>/session.json` and `sessions/<id>/images/` in the data directory | `src/core/session_store.rs` |
+| Saved sessions | `sessions/<id>/session.json` and `sessions/<id>/attachments/` in the data directory | `src/core/session_store.rs` |
 | Built-in tool memory | `memory.json` in the data directory | `src/core/builtin_tools/memory.rs` |
 | Provider API keys | Keyring service `chabeau` | `src/auth/mod.rs` |
 | Search service keys | Keyring service `chabeau-service` | `src/core/services.rs` |
@@ -869,6 +886,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `ui_helpers.rs` – UI state transition helpers
     - `input_edit.rs` – Editing commands for the text input
     - `ui_state.rs` – UI state management and text input helpers
+  - `attachments.rs` – Files from tool results: extraction, placeholders, and saving
   - `builtin_mcp.rs` – Embedded MCP preamble loader
   - `builtin_oauth.rs` – Built-in OAuth callback assets and helpers
   - `builtin_presets.rs` – Built-in preset loader
@@ -901,9 +919,10 @@ Paths are relative to `src/`. Every source file is listed.
   - `preset.rs` – System instruction preset management
   - `providers.rs` – Provider selection and shared provider utilities
   - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
-  - `session_store.rs` – Saved chat session bundle persistence (`session.json` + image files)
+  - `session_store.rs` – Saved chat session bundle persistence (`session.json` + attachments)
   - `shared_selection.rs` – Active and default selection state shared by personas and presets
   - `text_wrapping.rs` – Input wrapping and cursor layout
+  - `tool_history.rs` – Tool calls stored in the transcript and how requests show them
 - `mcp/` – Model Context Protocol client integration
   - `client/` – MCP client orchestration, transport plumbing, protocol parsing, and operations
     - `mod.rs` – Public MCP client manager API, state, and shared context types

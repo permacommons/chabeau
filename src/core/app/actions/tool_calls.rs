@@ -1,45 +1,37 @@
 use super::{App, AppActionContext, AppCommand};
-use crate::core::app::session::{ToolCallOutput, ToolFailureKind, ToolResultStatus};
+use crate::core::app::session::{ToolCallOutput, ToolCallOutputParts, ToolCallRequest};
+use crate::core::tool_history::{ToolFailureKind, ToolResultRecord, ToolResultStatus};
 use crate::mcp::permissions::ToolPermissionDecision;
 use tracing::debug;
 
-#[derive(Debug, Clone)]
-pub(super) struct ToolResultMeta {
-    pub(super) server_label: Option<String>,
-    pub(super) server_id: Option<String>,
-    pub(super) tool_call_id: Option<String>,
-    pub(super) raw_arguments: Option<String>,
-    pub(super) failure_kind: Option<ToolFailureKind>,
-    /// Images to send to the model with this result.
-    pub(super) model_images: Vec<crate::core::image::ImageAttachment>,
-}
-
-impl ToolResultMeta {
-    pub(super) fn new(
-        server_label: Option<String>,
-        server_id: Option<String>,
-        tool_call_id: Option<String>,
-        raw_arguments: Option<String>,
-    ) -> Self {
-        Self {
-            server_label,
-            server_id,
-            tool_call_id,
-            raw_arguments,
-            failure_kind: None,
-            model_images: Vec::new(),
-        }
-    }
-}
-
+/// A call that failed before it could be queued.
 #[derive(Debug, Clone)]
 pub(super) struct PendingToolError {
     pub(super) tool_name: String,
     pub(super) server_id: Option<String>,
-    pub(super) tool_call_id: Option<String>,
-    pub(super) raw_arguments: Option<String>,
+    pub(super) tool_call_id: String,
     pub(super) error: String,
-    pub(super) failure_kind: Option<ToolFailureKind>,
+    pub(super) failure_kind: ToolFailureKind,
+}
+
+/// Records that the user did not let a call run.
+pub(super) fn record_refusal(
+    app: &mut App,
+    request: ToolCallRequest,
+    status: ToolResultStatus,
+    ctx: AppActionContext,
+) {
+    let result = ToolResultRecord {
+        tool_name: request.tool_name,
+        server_name: Some(super::resolve_server_label(app, &request.server_id)),
+        server_id: Some(request.server_id),
+        status,
+        failure_kind: None,
+        content: format!("Tool {} by user.", status.label()),
+        tool_call_id: request.tool_call_id,
+        files: Vec::new(),
+    };
+    super::record_tool_result(app, result, Vec::new(), Vec::new(), ctx);
 }
 
 pub(super) fn handle_tool_permission_decision(
@@ -80,32 +72,11 @@ pub(super) fn handle_tool_permission_decision(
             decision,
             ToolPermissionDecision::DenyOnce | ToolPermissionDecision::Block
         ) {
-            let message = match decision {
-                ToolPermissionDecision::Block => "Tool blocked by user.",
-                _ => "Tool denied by user.",
-            };
-            let server_label = super::resolve_server_label(app, &request.server_id);
             let status = match decision {
-                ToolPermissionDecision::Block => {
-                    crate::core::app::session::ToolResultStatus::Blocked
-                }
-                _ => crate::core::app::session::ToolResultStatus::Denied,
+                ToolPermissionDecision::Block => ToolResultStatus::Blocked,
+                _ => ToolResultStatus::Denied,
             };
-            let meta = ToolResultMeta::new(
-                Some(server_label),
-                Some(request.server_id.clone()),
-                request.tool_call_id.clone(),
-                Some(request.raw_arguments.clone()),
-            );
-            super::record_tool_result(
-                app,
-                &request.tool_name,
-                meta,
-                message.to_string(),
-                Vec::new(),
-                status,
-                ctx,
-            );
+            record_refusal(app, request, status, ctx);
             return super::advance_tool_queue(app, ctx);
         }
 
@@ -153,41 +124,37 @@ pub(super) fn handle_tool_call_completed(
         .active_tool_request
         .take()
         .expect("active tool request should still be present");
-    let server_label = Some(super::resolve_server_label(app, &request.server_id));
     app.end_tool_operation_if_active();
 
-    let mut meta = ToolResultMeta::new(
-        server_label,
-        Some(request.server_id),
-        tool_call_id,
-        Some(request.raw_arguments),
-    );
-    let (payload, transcript_images) = match result {
+    let (parts, failure_kind) = match result {
         Ok(output) => {
             let parts = output.into_parts();
-            meta.model_images = parts.model_images;
-            meta.failure_kind = parts.is_error.then_some(ToolFailureKind::ToolError);
-            (parts.payload, parts.images)
+            let failure_kind = parts.is_error.then_some(ToolFailureKind::ToolError);
+            (parts, failure_kind)
         }
-        Err(err) => {
-            meta.failure_kind = Some(ToolFailureKind::ToolCallFailure);
-            (format!("Tool call failure: {err}"), Vec::new())
-        }
+        Err(err) => (
+            ToolCallOutputParts {
+                payload: format!("Tool call failure: {err}"),
+                ..Default::default()
+            },
+            Some(ToolFailureKind::ToolCallFailure),
+        ),
     };
-    let status = if meta.failure_kind.is_some() {
-        ToolResultStatus::Error
-    } else {
-        ToolResultStatus::Success
+    let result = ToolResultRecord {
+        tool_name,
+        server_name: Some(super::resolve_server_label(app, &request.server_id)),
+        server_id: Some(request.server_id),
+        status: if failure_kind.is_some() {
+            ToolResultStatus::Error
+        } else {
+            ToolResultStatus::Success
+        },
+        failure_kind,
+        content: parts.payload,
+        tool_call_id,
+        files: parts.files,
     };
-    super::record_tool_result(
-        app,
-        &tool_name,
-        meta,
-        payload,
-        transcript_images,
-        status,
-        ctx,
-    );
+    super::record_tool_result(app, result, parts.images, parts.model_images, ctx);
 
     super::advance_tool_queue(app, ctx)
 }
@@ -195,8 +162,7 @@ pub(super) fn handle_tool_call_completed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::app::session::ToolCallRequest;
-    use crate::utils::test_utils::create_test_app;
+    use crate::utils::test_utils::{create_test_app, tool_results};
 
     fn default_ctx() -> AppActionContext {
         AppActionContext {
@@ -227,12 +193,8 @@ mod tests {
         );
         assert!(result.is_none());
 
-        let record = app
-            .session
-            .tool_pipeline
-            .tool_result_history
-            .last()
-            .expect("record");
+        let results = tool_results(&app);
+        let record = results.last().expect("record");
         assert_eq!(record.status, ToolResultStatus::Error);
         assert_eq!(record.failure_kind, Some(ToolFailureKind::ToolError));
     }
@@ -257,12 +219,8 @@ mod tests {
             default_ctx(),
         );
 
-        let record = app
-            .session
-            .tool_pipeline
-            .tool_result_history
-            .last()
-            .expect("record");
+        let results = tool_results(&app);
+        let record = results.last().expect("record");
         assert_eq!(record.status, ToolResultStatus::Success);
         assert_eq!(record.failure_kind, None);
         assert!(app.ui.messages.iter().all(|m| m.images.is_empty()));
@@ -284,7 +242,7 @@ mod tests {
         );
 
         assert!(result.is_none());
-        assert!(app.session.tool_pipeline.tool_result_history.is_empty());
+        assert!(tool_results(&app).is_empty());
         assert!(!app.ui.messages.iter().any(|message| matches!(
             message.role,
             crate::core::message::TranscriptRole::ToolResult
@@ -312,7 +270,7 @@ mod tests {
         );
 
         assert!(result.is_none());
-        assert!(app.session.tool_pipeline.tool_result_history.is_empty());
+        assert!(tool_results(&app).is_empty());
         assert_eq!(
             app.session
                 .tool_pipeline

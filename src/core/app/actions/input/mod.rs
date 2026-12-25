@@ -48,9 +48,13 @@ pub enum CommandAction {
 pub enum InspectAction {
     Open,
     ToggleView,
-    Step { delta: i32 },
+    Step {
+        delta: i32,
+    },
     Copy,
     ToggleDecode,
+    /// Exports the images and files that came with the inspected result.
+    SaveAttachments,
 }
 
 pub enum StatusAction {

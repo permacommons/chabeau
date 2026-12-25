@@ -1,13 +1,12 @@
 //! Image attachment parsing and validation shared by provider, MCP, and UI
 //! rendering paths.
 
+use crate::core::attachments::{encoded_size, is_placeholder, placeholder};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
-use std::path::Path;
 use std::sync::OnceLock;
 
 /// Maximum decoded image size accepted from remote payloads.
@@ -804,100 +803,21 @@ pub fn normalized_mime(mime: &str) -> &str {
     mime.split(';').next().unwrap_or("").trim()
 }
 
-/// File extension used when saving an image with the given MIME type.
+/// File extension used when saving data with the given MIME type.
 pub fn extension_for_mime(mime_type: &str) -> &'static str {
     match normalized_mime(mime_type).to_ascii_lowercase().as_str() {
         "image/png" => "png",
         "image/jpeg" | "image/jpg" => "jpg",
         "image/webp" => "webp",
         "image/gif" => "gif",
+        "application/pdf" => "pdf",
+        "application/zip" => "zip",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/ogg" => "ogg",
+        "video/mp4" => "mp4",
         _ => "bin",
     }
-}
-
-/// Expand one destination filename into one or more numbered paths for a
-/// multi-image message.
-pub fn image_output_paths(filename: &str, count: usize) -> Vec<String> {
-    if count <= 1 {
-        return vec![filename.to_string()];
-    }
-    let path = Path::new(filename);
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty());
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(filename);
-    let stem = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or(file_name);
-    let extension = path.extension().and_then(|extension| extension.to_str());
-    (1..=count)
-        .map(|index| {
-            let name = match extension {
-                Some(extension) => format!("{stem}-{index}.{extension}"),
-                None => format!("{stem}-{index}"),
-            };
-            match parent {
-                Some(parent) => parent.join(name).to_string_lossy().into_owned(),
-                None => name,
-            }
-        })
-        .collect()
-}
-
-#[derive(Debug)]
-pub enum SaveImageError {
-    InvalidImage(ImageError),
-    AlreadyExists,
-    Io(std::io::Error),
-}
-
-impl std::fmt::Display for SaveImageError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SaveImageError::InvalidImage(error) => write!(f, "invalid image data: {error}"),
-            SaveImageError::AlreadyExists => write!(f, "file already exists"),
-            SaveImageError::Io(error) => write!(f, "{error}"),
-        }
-    }
-}
-
-impl std::error::Error for SaveImageError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            SaveImageError::InvalidImage(error) => Some(error),
-            SaveImageError::Io(error) => Some(error),
-            SaveImageError::AlreadyExists => None,
-        }
-    }
-}
-
-/// Decode and write one or more image attachments to disk. Multiple images are
-/// saved with numbered filenames derived from `filename`.
-pub fn save_images_to_files(
-    filename: &str,
-    images: &[ImageAttachment],
-    overwrite: bool,
-) -> Result<Vec<String>, SaveImageError> {
-    if images.is_empty() {
-        return Ok(Vec::new());
-    }
-    let decoded = images
-        .iter()
-        .map(decode_image_bytes)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(SaveImageError::InvalidImage)?;
-    let paths = image_output_paths(filename, images.len());
-    if !overwrite && paths.iter().any(|path| Path::new(path).exists()) {
-        return Err(SaveImageError::AlreadyExists);
-    }
-    for (path, bytes) in paths.iter().zip(decoded.iter()) {
-        fs::write(path, bytes).map_err(SaveImageError::Io)?;
-    }
-    Ok(paths)
 }
 
 fn max_encoded_len() -> usize {
@@ -920,8 +840,6 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     }
     hash
 }
-
-const INLINE_IMAGE_OMITTED_PREFIX: &str = "[inline image omitted from text input:";
 
 /// Replace inline image base64 payloads in a serialized tool result with short
 /// text placeholders so they are not counted as model input text. Placeholders
@@ -958,16 +876,10 @@ fn sanitize_image_data_values(value: &mut Value) -> bool {
                 for key in ["data", "blob"] {
                     if let Some(Value::String(raw)) = map.get_mut(key) {
                         let trimmed = raw.trim();
-                        if !trimmed.is_empty() && !trimmed.starts_with(INLINE_IMAGE_OMITTED_PREFIX)
-                        {
-                            let image_id = ImageAttachment::new(mime.as_str(), trimmed)
-                                .reference_id()
-                                .map(|id| format!(", image_id: {id}"))
-                                .unwrap_or_default();
-                            *raw = format!(
-                                "{INLINE_IMAGE_OMITTED_PREFIX} {mime}, {} base64 chars{image_id}]",
-                                trimmed.len()
-                            );
+                        if !trimmed.is_empty() && !is_placeholder(trimmed) {
+                            let image_id =
+                                ImageAttachment::new(mime.as_str(), trimmed).reference_id();
+                            *raw = placeholder(image_id.as_deref(), &mime, encoded_size(trimmed));
                             changed = true;
                         }
                     }
@@ -1331,7 +1243,7 @@ mod tests {
         })
         .to_string();
         let sanitized = sanitize_tool_payload_images(&payload);
-        assert!(sanitized.contains(&format!("image_id: {id}")));
+        assert!(sanitized.contains(&format!("[attachment {id}: ")));
         assert_eq!(sanitize_tool_payload_images(&sanitized), sanitized);
     }
 
@@ -1407,7 +1319,7 @@ mod tests {
         let sanitized = sanitize_tool_payload_images(&payload);
         assert!(!sanitized.contains("AAAA"));
         assert!(!sanitized.contains("BBBBBBBB"));
-        assert!(sanitized.contains("inline image omitted"));
+        assert!(sanitized.contains("[attachment: "));
         assert!(sanitized.contains("image/png"));
         assert!(sanitized.contains("image/webp"));
         assert!(sanitized.contains("Generated 2 images."));
@@ -1426,74 +1338,5 @@ mod tests {
             base64::prelude::BASE64_STANDARD.encode(vec![0u8; MAX_IMAGE_BYTES + 1]),
         );
         assert_eq!(decode_image_bytes(&oversized), Err(ImageError::TooLarge));
-    }
-    #[test]
-    fn image_output_paths_numbers_multi_image_names_and_preserves_parent() {
-        assert_eq!(image_output_paths("chart.png", 1), vec!["chart.png"]);
-        assert_eq!(
-            image_output_paths("chart.png", 2),
-            vec!["chart-1.png", "chart-2.png"]
-        );
-        assert_eq!(
-            image_output_paths("out/chart", 2),
-            vec!["out/chart-1", "out/chart-2"]
-        );
-    }
-
-    #[test]
-    fn save_images_to_files_handles_single_multi_conflict_and_invalid() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let first = crate::utils::test_utils::test_png_attachment(16, 16);
-        let second = crate::utils::test_utils::test_png_attachment(32, 16);
-
-        let single = dir.path().join("one.png");
-        let saved = save_images_to_files(
-            single.to_str().unwrap(),
-            std::slice::from_ref(&first),
-            false,
-        )
-        .expect("save single");
-        assert_eq!(saved, vec![single.to_string_lossy().into_owned()]);
-        assert_eq!(
-            fs::read(&single).unwrap(),
-            decode_image_bytes(&first).unwrap()
-        );
-        assert!(matches!(
-            save_images_to_files(
-                single.to_str().unwrap(),
-                std::slice::from_ref(&first),
-                false
-            ),
-            Err(SaveImageError::AlreadyExists)
-        ));
-        save_images_to_files(single.to_str().unwrap(), std::slice::from_ref(&first), true)
-            .expect("overwrite");
-
-        let multi = dir.path().join("multi.png");
-        let saved = save_images_to_files(multi.to_str().unwrap(), &[first, second], false)
-            .expect("save multi");
-        assert_eq!(
-            saved,
-            vec![
-                dir.path()
-                    .join("multi-1.png")
-                    .to_string_lossy()
-                    .into_owned(),
-                dir.path()
-                    .join("multi-2.png")
-                    .to_string_lossy()
-                    .into_owned(),
-            ]
-        );
-        assert!(dir.path().join("multi-1.png").exists());
-        assert!(dir.path().join("multi-2.png").exists());
-
-        let invalid = ImageAttachment::new("image/png", "not-base64");
-        let invalid_path = dir.path().join("invalid.png");
-        assert!(matches!(
-            save_images_to_files(invalid_path.to_str().unwrap(), &[invalid], false),
-            Err(SaveImageError::InvalidImage(_))
-        ));
-        assert!(!invalid_path.exists());
     }
 }

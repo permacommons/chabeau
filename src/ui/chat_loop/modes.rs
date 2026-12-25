@@ -8,6 +8,7 @@ use crate::core::app::{
     AppActionContext, AppActionDispatcher, CommandAction, ComposeAction, FilePromptAction,
     InputAction, McpPromptAction, PickerAction, StatusAction, StreamingAction,
 };
+use crate::core::attachments::Attachment;
 use crate::core::chat_stream::ChatStreamService;
 use crate::utils::editor::ExternalEditorOutcome;
 
@@ -196,7 +197,6 @@ pub async fn handle_edit_select_mode_event(
                             }
                             app.end_tool_operation_if_active();
                             app.session.tool_pipeline.reset();
-                            app.session.tool_pipeline.prune_from_index(idx);
                             if app
                                 .session
                                 .active_assistant_message_index
@@ -271,7 +271,6 @@ pub async fn handle_edit_select_mode_event(
                             }
                             app.end_tool_operation_if_active();
                             app.session.tool_pipeline.reset();
-                            app.session.tool_pipeline.prune_from_index(idx);
                             if app
                                 .session
                                 .active_assistant_message_index
@@ -333,7 +332,14 @@ pub async fn handle_edit_select_mode_event(
                 }
 
                 let filename = default_image_filename(&images);
-                dispatcher.dispatch_many([FilePromptAction::SaveImages { filename, images }], ctx);
+                let attachments = images.into_iter().map(Attachment::from).collect();
+                dispatcher.dispatch_many(
+                    [FilePromptAction::SaveAttachments {
+                        filename,
+                        attachments,
+                    }],
+                    ctx,
+                );
                 app.ui.exit_edit_select_mode();
                 app.ui.auto_scroll = true;
                 app.scroll_to_latest(term_width, term_height);
@@ -696,12 +702,12 @@ pub async fn handle_enter_key(
                     );
                 }
             }
-            FilePromptKind::SaveImage => {
-                if !prompt.images.is_empty() {
+            FilePromptKind::SaveAttachments => {
+                if !prompt.attachments.is_empty() {
                     dispatcher.dispatch_many(
-                        [FilePromptAction::CompleteSaveImage {
+                        [FilePromptAction::CompleteSaveAttachments {
                             filename,
-                            images: prompt.images,
+                            attachments: prompt.attachments,
                             overwrite,
                         }],
                         ctx,
@@ -817,6 +823,14 @@ pub async fn handle_ctrl_j_shortcut(
 
 #[cfg(test)]
 mod tests {
+    /// Names given to several images of one type that are saved as `filename`.
+    fn numbered_paths(filename: &str, count: usize) -> Vec<String> {
+        let (stem, extension) = filename.rsplit_once('.').expect("extension");
+        (1..=count)
+            .map(|number| format!("{stem}-{number}.{extension}"))
+            .collect()
+    }
+
     use super::*;
     use crate::core::app::actions::{
         apply_actions, AppAction, AppActionDispatcher, AppActionEnvelope, AppCommand, InputAction,
@@ -1538,11 +1552,10 @@ mod tests {
             let image = test_png_attachment(16, 16);
             handle
                 .update(|app| {
-                    app.ui.messages.push_back(Message {
-                        images: vec![image.clone()],
-                        role: TranscriptRole::Assistant,
-                        content: String::new(),
-                    });
+                    app.ui.messages.push_back(
+                        Message::new(TranscriptRole::Assistant, String::new())
+                            .with_images(vec![image.clone()]),
+                    );
                     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
                 })
                 .await;
@@ -1573,11 +1586,10 @@ mod tests {
             let multiple = vec![test_png_attachment(16, 16), test_png_attachment(32, 16)];
             handle
                 .update(|app| {
-                    app.ui.messages.push_back(Message {
-                        images: multiple,
-                        role: TranscriptRole::Assistant,
-                        content: String::new(),
-                    });
+                    app.ui.messages.push_back(
+                        Message::new(TranscriptRole::Assistant, String::new())
+                            .with_images(multiple),
+                    );
                     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
                 })
                 .await;
@@ -1590,7 +1602,7 @@ mod tests {
                 })
                 .await
                 .expect("filename");
-            let paths: Vec<PathBuf> = crate::core::image::image_output_paths(&filename, 2)
+            let paths: Vec<PathBuf> = numbered_paths(&filename, 2)
                 .into_iter()
                 .map(PathBuf::from)
                 .collect();
@@ -1621,11 +1633,10 @@ mod tests {
             let image = test_png_attachment(16, 16);
             handle
                 .update(|app| {
-                    app.ui.messages.push_back(Message {
-                        images: vec![image],
-                        role: TranscriptRole::Assistant,
-                        content: String::new(),
-                    });
+                    app.ui.messages.push_back(
+                        Message::new(TranscriptRole::Assistant, String::new())
+                            .with_images(vec![image]),
+                    );
                     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
                 })
                 .await;
@@ -1656,7 +1667,7 @@ mod tests {
                         app.ui.status.clone(),
                         app.ui
                             .file_prompt()
-                            .map(|prompt| prompt.images.len())
+                            .map(|prompt| prompt.attachments.len())
                             .unwrap_or(0),
                     )
                 })
@@ -1713,7 +1724,7 @@ mod tests {
                     default_image_filename(&images)
                 })
                 .await;
-            let paths: Vec<PathBuf> = crate::core::image::image_output_paths(&filename, 3)
+            let paths: Vec<PathBuf> = numbered_paths(&filename, 3)
                 .into_iter()
                 .map(PathBuf::from)
                 .collect();
@@ -1779,8 +1790,10 @@ mod tests {
             let image = test_png_attachment(16, 16);
             handle
                 .update(|app| {
-                    app.ui
-                        .start_file_prompt_save_image("chart.png".into(), vec![image.clone()]);
+                    app.ui.start_file_prompt_save_attachments(
+                        "chart.png".into(),
+                        vec![image.clone().into()],
+                    );
                     app.ui.set_input_text("chart.png".into());
                 })
                 .await;
@@ -1800,13 +1813,15 @@ mod tests {
             let envelopes: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
             assert_eq!(envelopes.len(), 1);
             match &envelopes[0].action {
-                AppAction::Prompt(PromptAction::File(FilePromptAction::CompleteSaveImage {
-                    filename,
-                    images,
-                    overwrite,
-                })) => {
+                AppAction::Prompt(PromptAction::File(
+                    FilePromptAction::CompleteSaveAttachments {
+                        filename,
+                        attachments,
+                        overwrite,
+                    },
+                )) => {
                     assert_eq!(filename, "chart.png");
-                    assert_eq!(images.len(), 1);
+                    assert_eq!(attachments.len(), 1);
                     assert!(!overwrite);
                 }
                 _ => panic!("unexpected action"),

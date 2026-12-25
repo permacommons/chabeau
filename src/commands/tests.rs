@@ -6,7 +6,8 @@ use crate::core::export::ExportError;
 use crate::core::message::TranscriptRole;
 use crate::core::persona::PersonaManager;
 use crate::utils::test_utils::{
-    create_test_app, create_test_message, create_test_message_with_role, with_test_config_env,
+    create_test_app, create_test_message, create_test_message_with_role, push_tool_call,
+    with_test_config_env,
 };
 use rust_mcp_schema::{
     Implementation, InitializeResult, ListPromptsResult, ListResourceTemplatesResult,
@@ -1164,60 +1165,8 @@ fn mcp_command_forget_clears_permissions_and_history() {
             crate::mcp::permissions::ToolPermissionDecision::Block,
         );
 
-        app.session.tool_pipeline.tool_result_history.push(
-            crate::core::app::session::ToolResultRecord {
-                tool_name: "tool-a".to_string(),
-                server_name: Some("Alpha".to_string()),
-                server_id: Some("alpha".to_string()),
-                status: crate::core::app::session::ToolResultStatus::Success,
-                failure_kind: None,
-                content: "ok".to_string(),
-                summary: "ok".to_string(),
-                tool_call_id: None,
-                raw_arguments: None,
-                assistant_message_index: None,
-            },
-        );
-        app.session.tool_pipeline.tool_result_history.push(
-            crate::core::app::session::ToolResultRecord {
-                tool_name: "tool-b".to_string(),
-                server_name: Some("Beta".to_string()),
-                server_id: Some("beta".to_string()),
-                status: crate::core::app::session::ToolResultStatus::Success,
-                failure_kind: None,
-                content: "ok".to_string(),
-                summary: "ok".to_string(),
-                tool_call_id: None,
-                raw_arguments: None,
-                assistant_message_index: None,
-            },
-        );
-        app.session.tool_pipeline.tool_payload_history.push(
-            crate::core::app::session::ToolPayloadHistoryEntry {
-                server_id: Some("alpha".to_string()),
-                tool_call_id: Some("1".to_string()),
-                assistant_message: crate::api::ChatMessage::assistant("call"),
-                tool_message: crate::api::ChatMessage::tool_result(
-                    Some("1".to_string()),
-                    "result",
-                    false,
-                ),
-                assistant_message_index: None,
-            },
-        );
-        app.session.tool_pipeline.tool_payload_history.push(
-            crate::core::app::session::ToolPayloadHistoryEntry {
-                server_id: Some("beta".to_string()),
-                tool_call_id: Some("2".to_string()),
-                assistant_message: crate::api::ChatMessage::assistant("call"),
-                tool_message: crate::api::ChatMessage::tool_result(
-                    Some("2".to_string()),
-                    "result",
-                    false,
-                ),
-                assistant_message_index: None,
-            },
-        );
+        push_tool_call(&mut app, "1", "alpha", r#"{"q":"secret"}"#, "alpha result");
+        push_tool_call(&mut app, "2", "beta", "{}", "beta result");
 
         let result = process_input(&mut app, "/mcp alpha forget");
         assert!(matches!(result, CommandResult::Continue));
@@ -1226,19 +1175,16 @@ fn mcp_command_forget_clears_permissions_and_history() {
             .decision_for("alpha", "tool-a")
             .is_none());
         assert!(app.mcp_permissions.decision_for("beta", "tool-b").is_some());
-        assert_eq!(app.session.tool_pipeline.tool_result_history.len(), 1);
-        assert_eq!(app.session.tool_pipeline.tool_payload_history.len(), 1);
+        let contents: Vec<_> = crate::core::tool_history::results(&app.ui.messages)
+            .iter()
+            .map(|(_, record, arguments)| (record.content.clone(), arguments.map(str::to_string)))
+            .collect();
         assert_eq!(
-            app.session.tool_pipeline.tool_result_history[0]
-                .server_id
-                .as_deref(),
-            Some("beta")
-        );
-        assert_eq!(
-            app.session.tool_pipeline.tool_payload_history[0]
-                .server_id
-                .as_deref(),
-            Some("beta")
+            contents,
+            [
+                ("[result removed by the user]".into(), Some("{}".into())),
+                ("beta result".into(), Some("{}".into())),
+            ]
         );
 
         let config = read_config(&config_path);
@@ -1624,24 +1570,6 @@ mod session_tests {
         });
     }
 
-    fn record_old_tool_result(app: &mut App) {
-        let summary = "lookup on old server".to_string();
-        app.session.tool_pipeline.tool_result_history.push(
-            crate::core::app::session::ToolResultRecord {
-                tool_name: "lookup".into(),
-                server_name: None,
-                server_id: None,
-                status: crate::core::app::session::ToolResultStatus::Success,
-                failure_kind: None,
-                content: "old result".into(),
-                summary,
-                tool_call_id: Some("call-old".into()),
-                raw_arguments: None,
-                assistant_message_index: Some(1),
-            },
-        );
-    }
-
     fn next_request_mentions_old_tool_result(app: &mut App) -> bool {
         let messages = app
             .conversation()
@@ -1657,7 +1585,7 @@ mod session_tests {
     #[test]
     fn clearing_the_transcript_forgets_its_tool_results() {
         let mut app = create_test_app();
-        record_old_tool_result(&mut app);
+        push_tool_call(&mut app, "call-old", "old", "{}", "old server result");
 
         process_input(&mut app, "/clear");
 
@@ -1670,7 +1598,7 @@ mod session_tests {
             with_session_dir(|_| {
                 save_openai_session("new-session", "New Session");
                 let mut app = create_test_app();
-                record_old_tool_result(&mut app);
+                push_tool_call(&mut app, "call-old", "old", "{}", "old server result");
 
                 do_load_session(&mut app, "new-session").unwrap();
 

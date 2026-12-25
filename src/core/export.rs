@@ -1,4 +1,4 @@
-//! Writing conversations and code blocks to files the user names.
+//! Writing conversations, code blocks and attachments to files the user names.
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -33,7 +33,11 @@ impl std::error::Error for ExportError {
 
 /// Writes `contents` to `filename`. An existing file is only replaced when
 /// `overwrite` is set.
-pub fn write_file(filename: &str, contents: &str, overwrite: bool) -> Result<(), ExportError> {
+pub fn write_file(
+    filename: &str,
+    contents: impl AsRef<[u8]>,
+    overwrite: bool,
+) -> Result<(), ExportError> {
     let mut options = OpenOptions::new();
     options.write(true);
     if overwrite {
@@ -43,7 +47,7 @@ pub fn write_file(filename: &str, contents: &str, overwrite: bool) -> Result<(),
     }
     options
         .open(filename)
-        .and_then(|mut file| file.write_all(contents.as_bytes()))
+        .and_then(|mut file| file.write_all(contents.as_ref()))
         .map_err(|error| match error.kind() {
             ErrorKind::AlreadyExists => ExportError::AlreadyExists,
             _ => ExportError::Io(error),

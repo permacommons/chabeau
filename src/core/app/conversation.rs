@@ -20,8 +20,12 @@
 
 use super::{session::PendingToolCall, session::SessionContext, ui_state::UiState};
 use crate::character::card::CharacterCard;
+use crate::core::config::data::McpToolPayloadRetention;
 use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
+use crate::core::tool_history::{
+    unique_call_id, Retention, ToolCallRecord, ToolEntry, ToolResultRecord, ToolRounds,
+};
 use crate::utils::scroll::ScrollCalculator;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
 use serde_json::Value;
@@ -34,6 +38,7 @@ pub struct ConversationController<'a> {
     ui: &'a mut UiState,
     persona_manager: &'a crate::core::persona::PersonaManager,
     preset_manager: &'a crate::core::preset::PresetManager,
+    mcp: Option<&'a crate::mcp::client::McpClientManager>,
 }
 
 impl<'a> ConversationController<'a> {
@@ -49,6 +54,24 @@ impl<'a> ConversationController<'a> {
             ui,
             persona_manager,
             preset_manager,
+            mcp: None,
+        }
+    }
+
+    /// Applies the servers' settings for how long tool results stay in requests.
+    pub fn with_mcp(mut self, mcp: &'a crate::mcp::client::McpClientManager) -> Self {
+        self.mcp = Some(mcp);
+        self
+    }
+
+    fn tool_retention(&self, server_id: &str) -> Retention {
+        let Some(server) = self.mcp.and_then(|mcp| mcp.server(server_id)) else {
+            return Retention::CurrentTurn;
+        };
+        match server.config.tool_payloads() {
+            McpToolPayloadRetention::Turn => Retention::CurrentTurn,
+            McpToolPayloadRetention::Window => Retention::Last(server.config.tool_payload_window()),
+            McpToolPayloadRetention::All => Retention::All,
         }
     }
 
@@ -109,7 +132,7 @@ impl<'a> ConversationController<'a> {
         self.session.last_refine_prompt = None;
         self.session.has_received_assistant_message = false;
         self.session.character_greeting_shown = false;
-        self.session.tool_pipeline.clear();
+        self.session.tool_pipeline.reset();
     }
 
     pub fn remove_trailing_empty_assistant_messages(&mut self) {
@@ -172,12 +195,21 @@ impl<'a> ConversationController<'a> {
             api_messages.push(crate::api::ChatMessage::system(final_system_prompt));
         }
 
+        let history: Vec<&Message> = history.collect();
+        let mut tool_rounds = ToolRounds::new(&history, &self.session.provider_name, |server| {
+            self.tool_retention(server)
+        });
         for msg in history {
+            if let Some(entry) = msg.tool.as_deref() {
+                tool_rounds.add(entry, &mut api_messages);
+                continue;
+            }
             if msg.is_assistant() && msg.is_empty_for_history() {
                 continue;
             }
 
             if msg.is_user() || msg.is_assistant() {
+                tool_rounds.end_round(&mut api_messages);
                 let content =
                     if msg.is_assistant() && msg.content.trim().is_empty() && msg.has_images() {
                         "[Image]".to_string()
@@ -187,6 +219,7 @@ impl<'a> ConversationController<'a> {
                 api_messages.push(crate::api::ChatMessage::new(msg.role.as_str(), content));
             }
         }
+        tool_rounds.finish(&mut api_messages);
 
         if let Some(character) = character {
             if let Some(message) = self.post_history_system_message(character) {
@@ -286,9 +319,19 @@ impl<'a> ConversationController<'a> {
         }
 
         let pending_map = std::mem::take(&mut self.session.tool_pipeline.pending_tool_calls);
-        let pending: Vec<(u32, PendingToolCall)> = pending_map.into_iter().collect();
+        let mut pending: Vec<(u32, PendingToolCall)> = pending_map.into_iter().collect();
+        // Replayed Anthropic blocks contain the ids, which are unique already.
+        let ids_are_fixed = self.session.tool_pipeline.anthropic_replay.is_some();
 
-        for (_, tool_call) in pending.iter() {
+        for (index, tool_call) in pending.iter_mut() {
+            let mut id = tool_call
+                .id
+                .take()
+                .unwrap_or_else(|| format!("tool-call-{index}"));
+            if !ids_are_fixed {
+                id = unique_call_id(id, &self.ui.messages);
+            }
+            tool_call.id = Some(id.clone());
             if tool_call
                 .name
                 .as_deref()
@@ -311,7 +354,18 @@ impl<'a> ConversationController<'a> {
                 (None, Some(summary)) => format!("Arguments: {summary}"),
                 (None, None) => "Unknown tool call".to_string(),
             };
-            self.ui.messages.push_back(Message::tool_call(content));
+            let record = ToolCallRecord {
+                id,
+                name: tool_call
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_string()),
+                arguments: arguments.to_string(),
+                provider: self.session.provider_name.clone(),
+            };
+            self.ui
+                .messages
+                .push_back(Message::tool_call(content).with_tool(ToolEntry::Call(record)));
         }
 
         pending
@@ -321,10 +375,28 @@ impl<'a> ConversationController<'a> {
         self.session.tool_pipeline.pending_tool_calls.clear();
     }
 
-    pub fn add_tool_result_message(&mut self, content: String, images: Vec<ImageAttachment>) {
-        self.ui
-            .messages
-            .push_back(Message::tool_result(content).with_images(images));
+    pub fn add_tool_result(&mut self, result: ToolResultRecord, images: Vec<ImageAttachment>) {
+        self.ui.messages.push_back(
+            Message::tool_result(result.title())
+                .with_images(images)
+                .with_tool(ToolEntry::Result(result)),
+        );
+    }
+
+    /// Removes the tool calls that followed an answer which is being replaced.
+    fn remove_tool_messages_after(&mut self, index: usize) {
+        let mut position = index + 1;
+        while let Some(message) = self.ui.messages.get(position) {
+            if message.is_user() {
+                break;
+            }
+            if message.role.is_tool() {
+                self.ui.messages.remove(position);
+            } else {
+                position += 1;
+            }
+        }
+        self.ui.invalidate_prewrap_cache();
     }
 
     pub fn set_status<S: Into<String>>(&mut self, s: S) {
@@ -600,9 +672,7 @@ impl<'a> ConversationController<'a> {
         if let Some(retry_index) = self.session.retrying_message_index {
             if retry_index < self.ui.messages.len() {
                 self.session.active_assistant_message_index = Some(retry_index);
-                self.session
-                    .tool_pipeline
-                    .prune_for_assistant_index(retry_index);
+                self.remove_tool_messages_after(retry_index);
                 if !self.session.has_received_assistant_message {
                     if let Some(greeting) = self.character_greeting_text() {
                         if let Some(msg) = self.ui.messages.get_mut(retry_index) {
@@ -648,7 +718,7 @@ impl<'a> ConversationController<'a> {
 
             self.session.retrying_message_index = Some(index);
             self.session.active_assistant_message_index = Some(index);
-            self.session.tool_pipeline.prune_for_assistant_index(index);
+            self.remove_tool_messages_after(index);
 
             if let Some(msg) = self.ui.messages.get_mut(index) {
                 msg.content.clear();

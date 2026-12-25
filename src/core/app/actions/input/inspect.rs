@@ -19,8 +19,11 @@
 use super::{App, AppActionContext, AppCommand, InspectAction};
 use crate::core::app::actions::input::status::set_status_message;
 use crate::core::app::picker::build_inspect_text;
-use crate::core::app::session::{ToolCallRequest, ToolResultRecord, ToolResultStatus};
+use crate::core::app::session::ToolCallRequest;
 use crate::core::app::{InspectMode, ToolInspectKind, ToolInspectView};
+use crate::core::attachments::{Attachment, SavedAttachments};
+use crate::core::image::ImageAttachment;
+use crate::core::tool_history::{self, ToolResultRecord, ToolResultStatus};
 
 pub(super) fn handle_inspect_action(
     app: &mut App,
@@ -41,6 +44,7 @@ pub(super) fn handle_inspect_action(
             None
         }
         InspectAction::Copy => copy_tool_call_inspect_data(app, ctx),
+        InspectAction::SaveAttachments => save_inspected_attachments(app, ctx),
         InspectAction::ToggleDecode => {
             toggle_tool_call_inspect_decode(app, ctx);
             None
@@ -48,27 +52,72 @@ pub(super) fn handle_inspect_action(
     }
 }
 
-struct ToolInspectSnapshot {
-    results: Vec<ToolResultRecord>,
-    pending: Vec<ToolCallRequest>,
+#[derive(Clone, Copy)]
+struct CompletedCall<'a> {
+    record: &'a ToolResultRecord,
+    /// `None` for a call that was rejected before it became part of the transcript.
+    raw_arguments: Option<&'a str>,
+    images: &'a [ImageAttachment],
 }
 
-impl ToolInspectSnapshot {
+impl CompletedCall<'_> {
+    fn attachments(&self) -> Vec<Attachment> {
+        let images = self.images.iter().cloned().map(Attachment::from);
+        let files = self.record.files.iter().cloned().map(Attachment::from);
+        images.chain(files).collect()
+    }
+}
+
+struct ToolInspectSnapshot<'a> {
+    results: Vec<CompletedCall<'a>>,
+    pending: Vec<&'a ToolCallRequest>,
+}
+
+impl ToolInspectSnapshot<'_> {
     fn total(&self) -> usize {
         self.results.len().saturating_add(self.pending.len())
     }
 }
 
-fn tool_inspect_snapshot(app: &App) -> ToolInspectSnapshot {
-    let mut pending = Vec::new();
-    if let Some(request) = app.session.tool_pipeline.active_tool_request.clone() {
-        pending.push(request);
-    }
-    pending.extend(app.session.tool_pipeline.pending_tool_queue.iter().cloned());
+fn tool_inspect_snapshot(app: &App) -> ToolInspectSnapshot<'_> {
+    let pipeline = &app.session.tool_pipeline;
     ToolInspectSnapshot {
-        results: app.session.tool_pipeline.tool_result_history.clone(),
-        pending,
+        results: tool_history::results(&app.ui.messages)
+            .into_iter()
+            .map(|(message, record, raw_arguments)| CompletedCall {
+                record,
+                raw_arguments,
+                images: &message.images,
+            })
+            .collect(),
+        pending: pipeline
+            .active_tool_request
+            .iter()
+            .chain(&pipeline.pending_tool_queue)
+            .collect(),
     }
+}
+
+/// Exports the images and files of the inspected result.
+fn save_inspected_attachments(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
+    let InspectMode::ToolCalls { index, .. } = app.inspect_state()?.mode else {
+        return None;
+    };
+    let attachments = tool_inspect_snapshot(app)
+        .results
+        .get(index)
+        .map(CompletedCall::attachments)
+        .unwrap_or_default();
+    let Some(first) = attachments.first() else {
+        set_status_message(app, "This tool call has no attachments.".to_string(), ctx);
+        return None;
+    };
+    let filename = format!(
+        "chabeau-attachment-{}.{}",
+        chrono::Utc::now().format("%Y-%m-%d-%H%M%S"),
+        first.extension()
+    );
+    Some(crate::core::app::actions::save_new_attachments(filename, attachments).into())
 }
 
 fn open_latest_tool_call_inspect(app: &mut App, ctx: AppActionContext) {
@@ -83,25 +132,21 @@ fn open_latest_tool_call_inspect(app: &mut App, ctx: AppActionContext) {
         .map(|state| state.decoded)
         .unwrap_or(false);
 
-    if app.ui.tool_prompt().is_some() && !snapshot.pending.is_empty() {
-        let index = snapshot.results.len();
+    let completed = snapshot.results.len();
+    let has_pending = !snapshot.pending.is_empty();
+    if app.ui.tool_prompt().is_some() && has_pending {
+        let index = completed;
         open_tool_call_inspect_at(app, index, ToolInspectView::Request, decoded, ctx);
         return;
     }
 
-    if !snapshot.results.is_empty() {
-        let index = snapshot.results.len().saturating_sub(1);
+    if completed > 0 {
+        let index = completed - 1;
         open_tool_call_inspect_at(app, index, ToolInspectView::Result, decoded, ctx);
         return;
     }
 
-    open_tool_call_inspect_at(
-        app,
-        snapshot.results.len(),
-        ToolInspectView::Request,
-        decoded,
-        ctx,
-    );
+    open_tool_call_inspect_at(app, completed, ToolInspectView::Request, decoded, ctx);
 }
 
 fn step_tool_call_inspect(app: &mut App, delta: i32, ctx: AppActionContext) {
@@ -174,22 +219,24 @@ fn open_tool_call_inspect_at(
         let record = snapshot
             .results
             .get(index)
-            .cloned()
-            .unwrap_or_else(|| snapshot.results.last().cloned().unwrap());
+            .copied()
+            .unwrap_or_else(|| snapshot.results.last().copied().unwrap());
         let title = match view {
             ToolInspectView::Result => build_tool_result_title(
-                &record,
+                record.record,
                 index.min(snapshot.results.len().saturating_sub(1)),
                 snapshot.results.len(),
             ),
             ToolInspectView::Request => build_tool_request_title(
-                &record,
+                record.record,
                 index.min(snapshot.results.len().saturating_sub(1)),
                 snapshot.results.len(),
             ),
         };
         let content = match view {
-            ToolInspectView::Result => build_tool_result_content(&record, decoded),
+            ToolInspectView::Result => {
+                build_tool_result_content(&record, decoded, &app.session.saved_attachments)
+            }
             ToolInspectView::Request => build_tool_request_content(&record, decoded),
         };
         (title, content, ToolInspectKind::Result, view)
@@ -198,15 +245,15 @@ fn open_tool_call_inspect_at(
         let request = snapshot
             .pending
             .get(pending_index)
-            .cloned()
-            .unwrap_or_else(|| snapshot.pending.last().cloned().unwrap());
+            .copied()
+            .unwrap_or_else(|| snapshot.pending.last().copied().unwrap());
         let title = build_tool_pending_title(
-            &request,
+            request,
             pending_index.min(snapshot.pending.len().saturating_sub(1)),
             snapshot.pending.len(),
             app,
         );
-        let content = build_tool_pending_content(&request, app, decoded);
+        let content = build_tool_pending_content(request, app, decoded);
         (
             title,
             content,
@@ -273,17 +320,16 @@ fn tool_call_inspect_copy_data(app: &App) -> Option<ToolInspectCopyData> {
         let record = snapshot
             .results
             .get(index)
-            .cloned()
-            .or_else(|| snapshot.results.last().cloned())?;
+            .copied()
+            .or_else(|| snapshot.results.last().copied())?;
         match view {
             ToolInspectView::Result => (
                 ToolInspectCopyKind::Response,
-                format_tool_payload_for_inspect(&record.content, state.decoded),
+                format_tool_payload_for_inspect(&record.record.content, state.decoded),
             ),
             ToolInspectView::Request => {
                 let args_text = record
                     .raw_arguments
-                    .as_deref()
                     .map(|raw| format_tool_arguments_for_inspect(raw, state.decoded))
                     .unwrap_or_default();
                 (ToolInspectCopyKind::Request, args_text)
@@ -294,8 +340,8 @@ fn tool_call_inspect_copy_data(app: &App) -> Option<ToolInspectCopyData> {
         let request = snapshot
             .pending
             .get(pending_index)
-            .cloned()
-            .or_else(|| snapshot.pending.last().cloned())?;
+            .copied()
+            .or_else(|| snapshot.pending.last().copied())?;
         (
             ToolInspectCopyKind::Request,
             format_tool_arguments_for_inspect(&request.raw_arguments, state.decoded),
@@ -327,7 +373,12 @@ fn tool_result_status_display(record: &ToolResultRecord) -> &'static str {
     record.status.display()
 }
 
-fn build_tool_result_content(record: &ToolResultRecord, decoded: bool) -> String {
+fn build_tool_result_content(
+    call: &CompletedCall<'_>,
+    decoded: bool,
+    saved: &SavedAttachments,
+) -> String {
+    let record = call.record;
     let mut lines = Vec::new();
     lines.push(format!("Tool: {}", record.tool_name));
     lines.push(format!("Status: {}", tool_result_status_display(record)));
@@ -353,6 +404,18 @@ fn build_tool_result_content(record: &ToolResultRecord, decoded: bool) -> String
         }
     }
 
+    let attachments = call.attachments();
+    if !attachments.is_empty() {
+        lines.push(String::new());
+        lines.push("Attachments (S=Save):".to_string());
+        for attachment in attachments {
+            lines.push(format!("  {}", attachment.describe()));
+            if let Some(path) = saved.path_of(&attachment) {
+                lines.push(format!("    {}", path.display()));
+            }
+        }
+    }
+
     build_inspect_text(lines)
 }
 
@@ -361,7 +424,8 @@ fn build_tool_request_title(record: &ToolResultRecord, index: usize, total: usiz
     format!("Tool call (completed, {position}) – {}", record.tool_name)
 }
 
-fn build_tool_request_content(record: &ToolResultRecord, decoded: bool) -> String {
+fn build_tool_request_content(call: &CompletedCall<'_>, decoded: bool) -> String {
+    let record = call.record;
     let mut lines = Vec::new();
     lines.push(format!("Tool: {}", record.tool_name));
 
@@ -393,13 +457,12 @@ fn build_tool_request_content(record: &ToolResultRecord, decoded: bool) -> Strin
     lines.push(String::new());
     lines.push(arguments_label(decoded));
 
-    let args_text = record
+    let args_text = call
         .raw_arguments
-        .as_deref()
         .map(|raw| format_tool_arguments_for_inspect(raw, decoded))
         .unwrap_or_default();
     if args_text.trim().is_empty() {
-        if record.raw_arguments.is_some() {
+        if call.raw_arguments.is_some() {
             lines.push("  (none)".to_string());
         } else {
             lines.push("  (unavailable)".to_string());
@@ -540,16 +603,15 @@ fn tool_call_inspect_has_nested_json(app: &App, index: usize, view: ToolInspectV
         let record = snapshot
             .results
             .get(index)
-            .cloned()
-            .or_else(|| snapshot.results.last().cloned());
+            .copied()
+            .or_else(|| snapshot.results.last().copied());
         let Some(record) = record else {
             return false;
         };
         match view {
-            ToolInspectView::Result => contains_nested_json(&record.content),
+            ToolInspectView::Result => contains_nested_json(&record.record.content),
             ToolInspectView::Request => record
                 .raw_arguments
-                .as_deref()
                 .map(contains_nested_json)
                 .unwrap_or(false),
         }
@@ -558,8 +620,8 @@ fn tool_call_inspect_has_nested_json(app: &App, index: usize, view: ToolInspectV
         let request = snapshot
             .pending
             .get(pending_index)
-            .cloned()
-            .or_else(|| snapshot.pending.last().cloned());
+            .copied()
+            .or_else(|| snapshot.pending.last().copied());
         request
             .as_ref()
             .map(|req| contains_nested_json(&req.raw_arguments))
@@ -690,8 +752,7 @@ fn extract_fenced_json(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::app::session::ToolResultStatus;
-    use crate::utils::test_utils::create_test_app;
+    use crate::utils::test_utils::{create_test_app, push_tool_call};
 
     fn default_ctx() -> AppActionContext {
         AppActionContext {
@@ -702,40 +763,27 @@ mod tests {
 
     #[test]
     fn tool_request_inspect_formats_arguments() {
-        let record = ToolResultRecord {
-            tool_name: "mcp_read_resource".to_string(),
-            server_name: Some("Example Server".to_string()),
-            server_id: Some("example".to_string()),
-            status: ToolResultStatus::Success,
-            failure_kind: None,
-            content: "{\"ok\":true}".to_string(),
-            summary: "mcp_read_resource on Example Server (success)".to_string(),
-            tool_call_id: Some("tool-call-1".to_string()),
-            raw_arguments: Some("{\"uri\":\"mcp://example/resource\"}".to_string()),
-            assistant_message_index: None,
-        };
+        let mut app = create_test_app();
+        push_tool_call(
+            &mut app,
+            "tool-call-1",
+            "example",
+            "{\"uri\":\"mcp://example/resource\"}",
+            "{\"ok\":true}",
+        );
 
-        let content = build_tool_request_content(&record, false);
+        let content = build_tool_request_content(&tool_inspect_snapshot(&app).results[0], false);
         assert!(content.contains("Arguments:"));
         assert!(content.contains("\"uri\": \"mcp://example/resource\""));
     }
 
     #[test]
     fn tool_request_inspect_handles_missing_arguments() {
-        let record = ToolResultRecord {
-            tool_name: "no_args".to_string(),
-            server_name: None,
-            server_id: None,
-            status: ToolResultStatus::Success,
-            failure_kind: None,
-            content: "{}".to_string(),
-            summary: "no_args (success)".to_string(),
-            tool_call_id: None,
-            raw_arguments: None,
-            assistant_message_index: None,
-        };
+        let mut app = create_test_app();
+        push_tool_call(&mut app, "call-1", "example", "{}", "{}");
+        app.ui.messages.pop_front();
 
-        let content = build_tool_request_content(&record, false);
+        let content = build_tool_request_content(&tool_inspect_snapshot(&app).results[0], false);
         assert!(content.contains("(unavailable)"));
     }
 
@@ -743,21 +791,7 @@ mod tests {
     fn inspect_tool_calls_prefers_pending_prompt() {
         let mut app = create_test_app();
         let ctx = default_ctx();
-        app.session
-            .tool_pipeline
-            .tool_result_history
-            .push(ToolResultRecord {
-                tool_name: "completed_tool".to_string(),
-                server_name: Some("Alpha MCP".to_string()),
-                server_id: Some("alpha".to_string()),
-                status: ToolResultStatus::Success,
-                failure_kind: None,
-                content: "{}".to_string(),
-                summary: "completed_tool on Alpha MCP (success)".to_string(),
-                tool_call_id: Some("call-1".to_string()),
-                raw_arguments: Some("{\"ok\":true}".to_string()),
-                assistant_message_index: None,
-            });
+        push_tool_call(&mut app, "call-1", "alpha", "{\"ok\":true}", "{}");
         app.session
             .tool_pipeline
             .pending_tool_queue
@@ -797,21 +831,7 @@ mod tests {
     fn inspect_tool_calls_labels_completed() {
         let mut app = create_test_app();
         let ctx = default_ctx();
-        app.session
-            .tool_pipeline
-            .tool_result_history
-            .push(ToolResultRecord {
-                tool_name: "completed_tool".to_string(),
-                server_name: Some("Alpha MCP".to_string()),
-                server_id: Some("alpha".to_string()),
-                status: ToolResultStatus::Success,
-                failure_kind: None,
-                content: "{}".to_string(),
-                summary: "completed_tool on Alpha MCP (success)".to_string(),
-                tool_call_id: Some("call-1".to_string()),
-                raw_arguments: Some("{\"ok\":true}".to_string()),
-                assistant_message_index: None,
-            });
+        push_tool_call(&mut app, "call-1", "alpha", "{\"ok\":true}", "{}");
 
         let cmd = handle_inspect_action(&mut app, InspectAction::Open, ctx);
 
@@ -830,21 +850,13 @@ mod tests {
     #[test]
     fn tool_call_inspect_copy_data_uses_request_payload() {
         let mut app = create_test_app();
-        app.session
-            .tool_pipeline
-            .tool_result_history
-            .push(ToolResultRecord {
-                tool_name: "mcp_read_resource".to_string(),
-                server_name: Some("Alpha MCP".to_string()),
-                server_id: Some("alpha".to_string()),
-                status: ToolResultStatus::Success,
-                failure_kind: None,
-                content: "{\"ok\":true}".to_string(),
-                summary: "mcp_read_resource on Alpha MCP (success)".to_string(),
-                tool_call_id: Some("call-1".to_string()),
-                raw_arguments: Some("{\"uri\":\"mcp://alpha/doc\"}".to_string()),
-                assistant_message_index: None,
-            });
+        push_tool_call(
+            &mut app,
+            "call-1",
+            "alpha",
+            "{\"uri\":\"mcp://alpha/doc\"}",
+            "{\"ok\":true}",
+        );
         app.open_tool_call_inspect(
             "Inspect".to_string(),
             "Body".to_string(),
@@ -862,21 +874,13 @@ mod tests {
     #[test]
     fn tool_call_inspect_copy_data_uses_response_payload() {
         let mut app = create_test_app();
-        app.session
-            .tool_pipeline
-            .tool_result_history
-            .push(ToolResultRecord {
-                tool_name: "mcp_read_resource".to_string(),
-                server_name: Some("Alpha MCP".to_string()),
-                server_id: Some("alpha".to_string()),
-                status: ToolResultStatus::Success,
-                failure_kind: None,
-                content: "{\"ok\":true}".to_string(),
-                summary: "mcp_read_resource on Alpha MCP (success)".to_string(),
-                tool_call_id: Some("call-1".to_string()),
-                raw_arguments: Some("{\"uri\":\"mcp://alpha/doc\"}".to_string()),
-                assistant_message_index: None,
-            });
+        push_tool_call(
+            &mut app,
+            "call-1",
+            "alpha",
+            "{\"uri\":\"mcp://alpha/doc\"}",
+            "{\"ok\":true}",
+        );
         app.open_tool_call_inspect(
             "Inspect".to_string(),
             "Body".to_string(),
@@ -894,22 +898,13 @@ mod tests {
     #[test]
     fn tool_call_inspect_copy_data_decodes_nested_json() {
         let mut app = create_test_app();
-        app.session
-            .tool_pipeline
-            .tool_result_history
-            .push(ToolResultRecord {
-                tool_name: "mcp_list_documents".to_string(),
-                server_name: Some("Alpha MCP".to_string()),
-                server_id: Some("alpha".to_string()),
-                status: ToolResultStatus::Success,
-                failure_kind: None,
-                content: "{\"content\":[{\"text\":\"{\\\"ok\\\":true}\",\"type\":\"text\"}]}"
-                    .to_string(),
-                summary: "mcp_list_documents on Alpha MCP (success)".to_string(),
-                tool_call_id: Some("call-1".to_string()),
-                raw_arguments: Some("{\"q\":\"nested\"}".to_string()),
-                assistant_message_index: None,
-            });
+        push_tool_call(
+            &mut app,
+            "call-1",
+            "alpha",
+            "{\"q\":\"nested\"}",
+            "{\"content\":[{\"text\":\"{\\\"ok\\\":true}\",\"type\":\"text\"}]}",
+        );
         app.open_tool_call_inspect(
             "Inspect".to_string(),
             "Body".to_string(),
@@ -937,5 +932,40 @@ mod tests {
     fn nested_json_detection_handles_fenced_json() {
         let payload = r#"{"content":[{"text":"Error\n```json\n{\n  \"error\": {\"code\": \"bad\"}\n}\n```","type":"text"}]}"#;
         assert!(contains_nested_json(payload));
+    }
+
+    #[test]
+    fn attachments_are_listed_with_their_path_once_saved() {
+        use crate::core::attachments::FileAttachment;
+        use crate::core::tool_history::ToolEntry;
+
+        let mut app = create_test_app();
+        push_tool_call(&mut app, "call-1", "alpha", "{}", "report attached");
+        let file = FileAttachment::new("application/pdf", None, b"%PDF".to_vec());
+        let Some(ToolEntry::Result(result)) =
+            app.ui.messages.back_mut().unwrap().tool.as_deref_mut()
+        else {
+            panic!("expected a result");
+        };
+        result.files.push(file.clone());
+        let id = file.reference_id();
+        let name = Attachment::from(file).stored_name().expect("name");
+
+        handle_inspect_action(&mut app, InspectAction::Open, default_ctx());
+        let content = app.inspect_state().expect("inspector").content.clone();
+        assert!(content.contains(&format!("{id}: application/pdf, 4 bytes")));
+        assert!(!content.contains(&name));
+
+        app.session.saved_attachments = SavedAttachments {
+            dir: "/sessions/s/attachments".into(),
+            names: [name.clone()].into(),
+        };
+        handle_inspect_action(&mut app, InspectAction::Open, default_ctx());
+        let content = &app.inspect_state().expect("inspector").content;
+        assert!(content.contains(&format!("/sessions/s/attachments/{name}")));
+        assert!(matches!(
+            handle_inspect_action(&mut app, InspectAction::SaveAttachments, default_ctx()),
+            Some(AppCommand::Blocking(_))
+        ));
     }
 }

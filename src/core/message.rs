@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::core::image::ImageAttachment;
+use crate::core::tool_history::ToolEntry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -15,12 +16,13 @@ pub enum TranscriptRole {
     ToolResult,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Message {
     pub role: TranscriptRole,
     pub content: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageAttachment>,
+    /// What a tool message stands for. `content` is only its display text.
+    pub tool: Option<Box<ToolEntry>>,
 }
 
 impl TranscriptRole {
@@ -55,6 +57,10 @@ impl TranscriptRole {
 
     pub fn is_assistant(self) -> bool {
         self == TranscriptRole::Assistant
+    }
+
+    pub fn is_tool(self) -> bool {
+        matches!(self, TranscriptRole::ToolCall | TranscriptRole::ToolResult)
     }
 
     pub fn is_app(self) -> bool {
@@ -156,7 +162,13 @@ impl Message {
             role,
             content: content.into(),
             images: Vec::new(),
+            tool: None,
         }
+    }
+
+    pub fn with_tool(mut self, entry: ToolEntry) -> Self {
+        self.tool = Some(Box::new(entry));
+        self
     }
 
     pub fn with_images(mut self, images: Vec<ImageAttachment>) -> Self {
@@ -230,15 +242,6 @@ mod tests {
     #[test]
     fn invalid_role_strings_are_rejected() {
         assert!(TranscriptRole::try_from("app/unknown").is_err());
-    }
-
-    #[test]
-    fn message_images_default_when_deserializing_legacy_data() {
-        let message: Message =
-            serde_json::from_str(r#"{"role":"assistant","content":"hello"}"#).expect("decode");
-        assert!(message.images.is_empty());
-        let encoded = serde_json::to_string(&message).expect("encode");
-        assert!(!encoded.contains("\"images\""));
     }
 
     #[test]

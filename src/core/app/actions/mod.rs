@@ -30,7 +30,7 @@ mod streaming;
 
 pub use queue::ActionQueue;
 
-pub(crate) use file_prompt::dump_job;
+pub(crate) use file_prompt::{dump_job, save_new_attachments};
 pub(crate) use input::set_status_message;
 pub use input::{CommandAction, ComposeAction, InputAction, InspectAction, StatusAction};
 pub(crate) use streaming::{parse_resource_list_kind, ResourceListKind};
@@ -42,6 +42,7 @@ use super::App;
 use crate::api::ModelsResponse;
 use crate::core::app::session::{McpPromptRequest, ToolCallOutput, ToolCallRequest};
 use crate::core::app::ModelPickerRequest;
+use crate::core::attachments::Attachment;
 use crate::core::chat_stream::StreamParams;
 use crate::core::chat_stream::ToolCallDelta;
 use crate::core::message::AppMessageKind;
@@ -201,9 +202,9 @@ pub enum FilePromptAction {
         content: String,
     },
     /// Saves under a generated name, and asks for another if it is taken.
-    SaveImages {
+    SaveAttachments {
         filename: String,
-        images: Vec<crate::core::image::ImageAttachment>,
+        attachments: Vec<Attachment>,
     },
     CompleteDump {
         filename: String,
@@ -214,9 +215,9 @@ pub enum FilePromptAction {
         content: String,
         overwrite: bool,
     },
-    CompleteSaveImage {
+    CompleteSaveAttachments {
         filename: String,
-        images: Vec<crate::core::image::ImageAttachment>,
+        attachments: Vec<Attachment>,
         overwrite: bool,
     },
 }

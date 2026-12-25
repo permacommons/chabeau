@@ -12,7 +12,6 @@ use std::time::Instant;
 
 use reqwest::Client;
 use rust_mcp_schema::CreateMessageRequest;
-use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{ChatMessage, ChatToolCall, ChatToolDefinition, ModelKind};
@@ -73,6 +72,8 @@ pub struct SessionContext {
     pub mcp_tools_unsupported: bool,
     /// UUID for the current conversation session. Used for save/load operations.
     pub session_id: String,
+    /// Attachments that the last save or load of this session left on disk.
+    pub saved_attachments: crate::core::attachments::SavedAttachments,
 }
 
 #[derive(Default, Clone)]
@@ -85,8 +86,6 @@ pub struct ToolPipelineState {
     pub tool_call_records: Vec<ChatToolCall>,
     pub tool_results: Vec<ChatMessage>,
     pub anthropic_replay: Option<Vec<serde_json::Value>>,
-    pub tool_result_history: Vec<ToolResultRecord>,
-    pub tool_payload_history: Vec<ToolPayloadHistoryEntry>,
     pub continuation_messages: Option<StreamContinuation>,
 }
 
@@ -128,79 +127,6 @@ pub struct PendingToolCall {
     pub arguments: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ToolResultStatus {
-    Success,
-    Error,
-    Denied,
-    Blocked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolFailureKind {
-    ToolError,
-    ToolCallFailure,
-}
-
-impl ToolFailureKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            ToolFailureKind::ToolError => "tool error",
-            ToolFailureKind::ToolCallFailure => "tool call failure",
-        }
-    }
-
-    pub fn display(self) -> &'static str {
-        match self {
-            ToolFailureKind::ToolError => "Tool error",
-            ToolFailureKind::ToolCallFailure => "Tool call failure",
-        }
-    }
-}
-
-impl ToolResultStatus {
-    pub fn label(self) -> &'static str {
-        match self {
-            ToolResultStatus::Success => "success",
-            ToolResultStatus::Error => "failed",
-            ToolResultStatus::Denied => "denied",
-            ToolResultStatus::Blocked => "blocked",
-        }
-    }
-
-    pub fn display(self) -> &'static str {
-        match self {
-            ToolResultStatus::Success => "Success",
-            ToolResultStatus::Error => "Failed",
-            ToolResultStatus::Denied => "Denied",
-            ToolResultStatus::Blocked => "Blocked",
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ToolResultRecord {
-    pub tool_name: String,
-    pub server_name: Option<String>,
-    pub server_id: Option<String>,
-    pub status: ToolResultStatus,
-    pub failure_kind: Option<ToolFailureKind>,
-    pub content: String,
-    pub summary: String,
-    pub tool_call_id: Option<String>,
-    pub raw_arguments: Option<String>,
-    pub assistant_message_index: Option<usize>,
-}
-
-#[derive(Clone)]
-pub struct ToolPayloadHistoryEntry {
-    pub server_id: Option<String>,
-    pub tool_call_id: Option<String>,
-    pub assistant_message: ChatMessage,
-    pub tool_message: ChatMessage,
-    pub assistant_message_index: Option<usize>,
-}
-
 /// Output of a completed tool call, tagged by how its payload may be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolCallOutput {
@@ -217,7 +143,8 @@ pub enum ToolCallOutput {
     Error(String),
 }
 
-/// Payload, error state, and images resolved from a [`ToolCallOutput`].
+/// What a [`ToolCallOutput`] contains.
+#[derive(Default)]
 pub struct ToolCallOutputParts {
     pub payload: String,
     pub is_error: bool,
@@ -225,39 +152,33 @@ pub struct ToolCallOutputParts {
     pub images: Vec<crate::core::image::ImageAttachment>,
     /// Images to send to the model.
     pub model_images: Vec<crate::core::image::ImageAttachment>,
+    /// Other binary files, taken out of the payload.
+    pub files: Vec<crate::core::attachments::FileAttachment>,
 }
 
 impl ToolCallOutput {
     pub fn into_parts(self) -> ToolCallOutputParts {
+        let mut parts = ToolCallOutputParts::default();
         match self {
-            Self::Structured(payload) => ToolCallOutputParts {
-                is_error: serde_json::from_str::<serde_json::Value>(&payload)
+            Self::Structured(payload) => {
+                parts.is_error = serde_json::from_str::<serde_json::Value>(&payload)
                     .ok()
                     .and_then(|value| value.get("isError").and_then(serde_json::Value::as_bool))
-                    .unwrap_or(false),
-                images: crate::core::image::extract_mcp_images_from_payload(&payload),
-                model_images: Vec::new(),
-                payload,
-            },
-            Self::Text(payload) => ToolCallOutputParts {
-                payload,
-                is_error: false,
-                images: Vec::new(),
-                model_images: Vec::new(),
-            },
-            Self::ModelImages { text, images } => ToolCallOutputParts {
-                payload: text,
-                is_error: false,
-                images: Vec::new(),
-                model_images: images,
-            },
-            Self::Error(payload) => ToolCallOutputParts {
-                payload,
-                is_error: true,
-                images: Vec::new(),
-                model_images: Vec::new(),
-            },
+                    .unwrap_or(false);
+                parts.images = crate::core::image::extract_mcp_images_from_payload(&payload);
+                (parts.payload, parts.files) = crate::core::attachments::extract_files(payload);
+            }
+            Self::Text(payload) => parts.payload = payload,
+            Self::ModelImages { text, images } => {
+                parts.payload = text;
+                parts.model_images = images;
+            }
+            Self::Error(payload) => {
+                parts.payload = payload;
+                parts.is_error = true;
+            }
         }
+        parts
     }
 }
 
@@ -421,53 +342,15 @@ impl SessionContext {
             mcp_tools_enabled: false,
             mcp_tools_unsupported: false,
             session_id: String::new(),
+            saved_attachments: Default::default(),
         }
     }
 }
 
 impl ToolPipelineState {
-    /// Forgets everything, including the history of completed calls. Use it when
-    /// the conversation they belong to is replaced.
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    /// Drops the state of the current tool round and keeps completed calls.
+    /// Abandons the current tool round. Completed calls are in the transcript.
     pub fn reset(&mut self) {
-        self.pending_tool_calls.clear();
-        self.pending_tool_queue.clear();
-        self.active_tool_request = None;
-        self.pending_sampling_queue.clear();
-        self.active_sampling_request = None;
-        self.tool_call_records.clear();
-        self.tool_results.clear();
-        self.anthropic_replay = None;
-        self.continuation_messages = None;
-    }
-
-    pub fn prune_for_assistant_index(&mut self, index: usize) {
-        self.prune_records(|candidate| candidate == index);
-    }
-
-    pub fn prune_from_index(&mut self, start: usize) {
-        self.prune_records(|candidate| candidate >= start);
-    }
-
-    pub fn clear_server_records(&mut self, server_id: &str) {
-        self.tool_result_history.retain(|record| {
-            record
-                .server_id
-                .as_deref()
-                .map(|id| !id.eq_ignore_ascii_case(server_id))
-                .unwrap_or(true)
-        });
-        self.tool_payload_history.retain(|entry| {
-            entry
-                .server_id
-                .as_deref()
-                .map(|id| !id.eq_ignore_ascii_case(server_id))
-                .unwrap_or(true)
-        });
+        *self = Self::default();
     }
 
     pub(crate) fn set_continuation(
@@ -497,24 +380,6 @@ impl ToolPipelineState {
 
     pub fn take_continuation(&mut self) -> Option<StreamContinuation> {
         self.continuation_messages.take()
-    }
-
-    fn prune_records<F>(&mut self, predicate: F)
-    where
-        F: Fn(usize) -> bool,
-    {
-        self.tool_result_history.retain(|record| {
-            record
-                .assistant_message_index
-                .map(|idx| !predicate(idx))
-                .unwrap_or(true)
-        });
-        self.tool_payload_history.retain(|entry| {
-            entry
-                .assistant_message_index
-                .map(|idx| !predicate(idx))
-                .unwrap_or(true)
-        });
     }
 }
 
@@ -764,6 +629,7 @@ pub(crate) async fn prepare_with_auth(
         mcp_tools_enabled: false,
         mcp_tools_unsupported: false,
         session_id: generate_session_id(),
+        saved_attachments: Default::default(),
     };
 
     Ok(SessionBootstrap {
@@ -814,6 +680,7 @@ pub(crate) async fn prepare_uninitialized(
         mcp_tools_enabled: false,
         mcp_tools_unsupported: false,
         session_id: generate_session_id(),
+        saved_attachments: Default::default(),
     };
 
     Ok(UninitializedSessionBootstrap {
@@ -978,40 +845,6 @@ mod tests {
         assert!(pipeline.active_tool_request.is_none());
         assert!(pipeline.active_sampling_request.is_none());
         assert!(pipeline.continuation_messages.is_none());
-    }
-
-    #[test]
-    fn tool_pipeline_prune_for_assistant_index_removes_matching_records() {
-        let mut pipeline = ToolPipelineState::default();
-        pipeline.tool_result_history.push(ToolResultRecord {
-            tool_name: "keep".into(),
-            server_name: None,
-            server_id: Some("server".into()),
-            status: ToolResultStatus::Success,
-            failure_kind: None,
-            content: "ok".into(),
-            summary: "ok".into(),
-            tool_call_id: Some("keep".into()),
-            raw_arguments: None,
-            assistant_message_index: Some(1),
-        });
-        pipeline.tool_result_history.push(ToolResultRecord {
-            tool_name: "drop".into(),
-            server_name: None,
-            server_id: Some("server".into()),
-            status: ToolResultStatus::Error,
-            failure_kind: Some(ToolFailureKind::ToolError),
-            content: "fail".into(),
-            summary: "fail".into(),
-            tool_call_id: Some("drop".into()),
-            raw_arguments: None,
-            assistant_message_index: Some(3),
-        });
-
-        pipeline.prune_for_assistant_index(3);
-
-        assert_eq!(pipeline.tool_result_history.len(), 1);
-        assert_eq!(pipeline.tool_result_history[0].tool_name, "keep");
     }
 
     #[test]

@@ -183,6 +183,9 @@ fn resolve_pending_session_delete(
                 input::set_status_message(app, format!("Delete error: {err}"), ctx);
                 return None;
             }
+            if app.session.session_id == item.id {
+                app.session.saved_attachments = Default::default();
+            }
             app.picker.remove_saved_session(&item.id);
             if app
                 .saved_session_picker_state()

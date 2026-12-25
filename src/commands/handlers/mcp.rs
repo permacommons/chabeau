@@ -406,7 +406,7 @@ fn handle_mcp_forget(app: &mut App, server_id: &str) -> CommandResult {
     let change = change_server_config(server_id, |server| server.enabled = Some(false));
 
     app.mcp_permissions.clear_server(server_id);
-    app.session.tool_pipeline.clear_server_records(server_id);
+    crate::core::tool_history::forget_server(&mut app.ui.messages, server_id);
 
     CommandResult::Blocking(BlockingJob::save_config(change, move |app, saved, _| {
         app.conversation().set_status(format!(

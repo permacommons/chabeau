@@ -1,16 +1,15 @@
-use std::collections::HashSet;
 use std::time::Instant;
 
 use super::{App, AppActionContext};
 use crate::api::{ChatMessage, ChatToolDefinition, ChatToolFunction};
 use crate::core::chat_stream::StreamParams;
+use crate::core::tool_history::describe_calls;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 const MCP_RESOURCES_MARKER: &str = "MCP resources and templates (by server id):";
 const MCP_PAYLOAD_NOTE_MARKER: &str = "MCP tool payload retention note:";
-const TOOL_SUMMARY_MARKER: &str = "TOOL SUMMARY (system-added per MCP payload policy):";
 const IMAGE_LIST_MARKER: &str = "IMAGES IN THIS CONVERSATION (system-added):";
 const MAX_IMAGE_LIST_ALT_CHARS: usize = 160;
 
@@ -106,8 +105,9 @@ impl App {
         if let Some(note) = self.build_mcp_payload_note() {
             inject_mcp_payload_note(&mut api_messages, &note);
         }
-        self.inject_tool_payload_history(&mut api_messages);
-        self.inject_tool_summary_history(&mut api_messages);
+        if tools.is_none() {
+            describe_calls(&mut api_messages, false, |_| true);
+        }
         self.inject_image_list(&mut api_messages, tools.as_deref());
         self.build_stream_params_from_prefix(
             api_messages,
@@ -120,14 +120,12 @@ impl App {
 
     pub(super) fn build_stream_params_from_prefix(
         &mut self,
-        mut api_messages: Vec<ChatMessage>,
-        mut base_messages: Vec<ChatMessage>,
+        api_messages: Vec<ChatMessage>,
+        base_messages: Vec<ChatMessage>,
         tools: Option<Vec<ChatToolDefinition>>,
         cancel_token: CancellationToken,
         stream_id: u64,
     ) -> StreamParams {
-        sanitize_tool_messages(&mut api_messages);
-        sanitize_tool_messages(&mut base_messages);
         self.session.mcp_tools_enabled = tools.is_some();
         let origin = self.session.stream_origin();
         self.session.tool_pipeline.set_continuation(
@@ -425,7 +423,7 @@ impl App {
         }
 
         let mut note = format!(
-            "{MCP_PAYLOAD_NOTE_MARKER} Default MCP tool output policy: only the current turn's raw outputs stay in chat context to save tokens; older outputs are summarized. Full payloads remain available via chabeau_instant_recall using call_id, which reinserts earlier outputs from system memory (NO software limit on retention)."
+            "{MCP_PAYLOAD_NOTE_MARKER} Default MCP tool output policy: only the current turn's raw outputs stay in chat context to save tokens; longer outputs from earlier turns are replaced by a short note. Full payloads remain available via chabeau_instant_recall using tool_call_id, which reinserts earlier outputs from system memory (NO software limit on retention)."
         );
         note.push_str("\nConfigure per server in config.toml with tool_payloads: turn (current turn only), window (last N raw outputs; set tool_payload_window), all (keep all raw outputs in context; token-expensive).");
         note.push_str("\nMCP tool payload policy by server: ");
@@ -433,88 +431,8 @@ impl App {
         Some(note)
     }
 
-    fn inject_tool_payload_history(&self, api_messages: &mut Vec<ChatMessage>) {
-        if self.session.tool_pipeline.tool_payload_history.is_empty() {
-            return;
-        }
-
-        let mut existing = HashSet::new();
-        for message in api_messages.iter() {
-            if message.role == "tool" {
-                if let Some(id) = message.tool_call_id.as_ref() {
-                    existing.insert(id.clone());
-                }
-            }
-        }
-
-        let mut history_messages = Vec::new();
-        for entry in &self.session.tool_pipeline.tool_payload_history {
-            if let Some(id) = entry.tool_call_id.as_ref() {
-                if existing.contains(id) {
-                    continue;
-                }
-            }
-            history_messages.push(entry.assistant_message.clone());
-            history_messages.push(entry.tool_message.clone());
-        }
-
-        if history_messages.is_empty() {
-            return;
-        }
-
-        insert_before_last_user_message(api_messages, history_messages);
-    }
-
-    fn inject_tool_summary_history(&self, api_messages: &mut Vec<ChatMessage>) {
-        remove_injected_notes(api_messages, TOOL_SUMMARY_MARKER);
-        if self.session.tool_pipeline.tool_result_history.is_empty() {
-            return;
-        }
-
-        let mut raw_ids = HashSet::new();
-        for entry in &self.session.tool_pipeline.tool_payload_history {
-            if let Some(id) = entry.tool_call_id.as_ref() {
-                raw_ids.insert(id.clone());
-            }
-        }
-        for message in &self.session.tool_pipeline.tool_results {
-            if let Some(id) = message.tool_call_id.as_ref() {
-                raw_ids.insert(id.clone());
-            }
-        }
-
-        let mut summaries = Vec::new();
-        for record in &self.session.tool_pipeline.tool_result_history {
-            if let Some(id) = record.tool_call_id.as_ref() {
-                if raw_ids.contains(id) {
-                    continue;
-                }
-            }
-            summaries.push(ChatMessage::assistant({
-                let mut summary = format!("{TOOL_SUMMARY_MARKER} {}", record.summary);
-                if let Some(id) = record
-                    .tool_call_id
-                    .as_ref()
-                    .map(|value| value.trim())
-                    .filter(|value| !value.is_empty())
-                {
-                    summary.push_str(&format!(
-                        " (call_id={id}; use chabeau_instant_recall for full output)"
-                    ));
-                }
-                summary
-            }));
-        }
-
-        if summaries.is_empty() {
-            return;
-        }
-
-        insert_before_last_user_message(api_messages, summaries);
-    }
-
     /// List recent transcript images with their ids when a tool can use them.
-    /// Raw tool results are only kept for the current turn, so this is how later
+    /// Older tool results may be left out of a request, so this is how later
     /// turns and reloaded sessions refer to earlier images.
     fn inject_image_list(
         &self,
@@ -575,14 +493,6 @@ fn insert_before_last_user_message(
         .rposition(|message| message.role == "user")
         .unwrap_or(api_messages.len());
     api_messages.splice(position..position, notes);
-}
-
-fn sanitize_tool_messages(messages: &mut [ChatMessage]) {
-    for message in messages {
-        if message.role == "tool" {
-            message.content = crate::core::image::sanitize_tool_payload_images(&message.content);
-        }
-    }
 }
 
 fn instant_recall_tool_definition() -> ChatToolDefinition {

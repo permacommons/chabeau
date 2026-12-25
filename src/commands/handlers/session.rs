@@ -118,8 +118,6 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
     let persona = app.persona_manager.get_active_persona().cloned();
     let preset = app.preset_manager.get_active_preset().cloned();
     let messages = app.ui.messages.iter().cloned().collect::<Vec<_>>();
-    let tool_results = app.session.tool_pipeline.tool_results.clone();
-    let tool_payloads = app.session.tool_pipeline.tool_payload_history.clone();
     let mcp_init_complete = app.session.mcp_init.complete;
     let refine_instructions = app.session.refine_instructions.clone();
     let refine_prefix = app.session.refine_prefix.clone();
@@ -141,18 +139,22 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
                 persona,
                 preset,
                 messages: &messages,
-                tool_results: &tool_results,
-                tool_payloads: &tool_payloads,
                 mcp_init_complete,
                 refine_instructions: &refine_instructions,
                 refine_prefix: &refine_prefix,
                 markdown_enabled,
                 syntax_enabled,
             })
-            .map(|()| format!("Session saved: {} ({})", name, session_id))
-            .unwrap_or_else(|e| format!("Save error: {}", e))
+            .map(|saved| (saved, format!("Session saved: {} ({})", name, session_id)))
         },
-        |app, status, _| {
+        |app, saved, _| {
+            let status = match saved {
+                Ok((attachments, status)) => {
+                    app.session.saved_attachments = attachments;
+                    status
+                }
+                Err(e) => format!("Save error: {}", e),
+            };
             app.conversation().set_status(status);
             CommandResult::ContinueWithTranscriptFocus
         },
@@ -187,10 +189,22 @@ fn session_picker_result() -> CommandResult {
         || list_sessions().map_err(|e| e.to_string()),
         |app, sessions, _| {
             let status = match sessions {
-                Ok(sessions) if sessions.is_empty() => "No saved sessions found.".to_string(),
-                Ok(sessions) => {
-                    show_session_picker(app, &sessions);
-                    return CommandResult::Continue;
+                Ok(list) => {
+                    let hidden = match list.unsupported {
+                        0 => None,
+                        1 => Some("1 session from another version of Chabeau is not shown.".into()),
+                        count => Some(format!(
+                            "{count} sessions from another version of Chabeau are not shown."
+                        )),
+                    };
+                    if !list.sessions.is_empty() {
+                        show_session_picker(app, &list.sessions);
+                        if let Some(hidden) = hidden {
+                            app.conversation().set_status(hidden);
+                        }
+                        return CommandResult::Continue;
+                    }
+                    hidden.unwrap_or_else(|| "No saved sessions found.".to_string())
                 }
                 Err(e) => format!("Session list error: {}", e),
             };
@@ -295,23 +309,12 @@ fn restore_session(
     app.end_tool_operation_if_active();
     app.ui.cancel_tool_prompt();
     app.session.current_stream_id += 1;
-    app.session.tool_pipeline.clear();
+    app.session.tool_pipeline.reset();
     app.session.session_id = snapshot.id.clone();
     app.ui.messages = snapshot.messages.into_iter().collect();
     app.ui.invalidate_prewrap_cache();
 
-    app.session.tool_pipeline.tool_results = snapshot.tool_results;
-    app.session.tool_pipeline.tool_payload_history = snapshot
-        .tool_payloads
-        .into_iter()
-        .map(|tp| crate::core::app::session::ToolPayloadHistoryEntry {
-            server_id: tp.server_id,
-            tool_call_id: tp.tool_call_id,
-            assistant_message: tp.assistant_message,
-            tool_message: tp.tool_message,
-            assistant_message_index: tp.assistant_message_index,
-        })
-        .collect();
+    app.session.saved_attachments = snapshot.saved_attachments;
 
     app.session.mcp_init = crate::core::app::session::McpInitState {
         in_progress: false,

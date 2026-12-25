@@ -48,6 +48,7 @@ impl App {
             &self.persona_manager,
             &self.preset_manager,
         )
+        .with_mcp(&self.mcp)
     }
 
     #[cfg(any(test, feature = "bench"))]
@@ -83,6 +84,7 @@ impl App {
             mcp_tools_enabled: false,
             mcp_tools_unsupported: false,
             session_id: String::new(),
+            saved_attachments: Default::default(),
         };
 
         let ui = UiState::new_basic(theme, markdown_enabled, syntax_enabled, None);

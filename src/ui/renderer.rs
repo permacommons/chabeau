@@ -11,6 +11,7 @@
 use crate::core::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt};
 use crate::core::app::App;
 use crate::core::app::InspectMode;
+use crate::core::attachments::Attachment;
 use crate::core::message::{AppMessageKind, TranscriptRole};
 use crate::core::text_wrapping::{display_text, TextWrapper, VisualLine, WrapConfig};
 use crate::ui::layout::{LayoutConfig, LayoutEngine, TableOverflowPolicy};
@@ -734,8 +735,16 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
         ))
     } else if let Some(prompt) = app.ui.file_prompt() {
         match prompt.kind {
-            FilePromptKind::SaveImage => {
+            FilePromptKind::SaveAttachments
+                if prompt
+                    .attachments
+                    .iter()
+                    .all(|attachment| matches!(attachment, Attachment::Image(_))) =>
+            {
                 Cow::Borrowed("Save image filename (Esc=Cancel • Alt+Enter=Overwrite)")
+            }
+            FilePromptKind::SaveAttachments => {
+                Cow::Borrowed("Save attachment filename (Esc=Cancel • Alt+Enter=Overwrite)")
             }
             _ => Cow::Borrowed("Specify new filename (Esc=Cancel • Alt+Enter=Overwrite)"),
         }
@@ -1742,8 +1751,10 @@ mod tests {
         app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
         assert!(input_title_base(&app, 80).contains("s=Save images"));
 
-        app.ui
-            .start_file_prompt_save_image("chart.png".into(), vec![test_png_attachment(16, 16)]);
+        app.ui.start_file_prompt_save_attachments(
+            "chart.png".into(),
+            vec![test_png_attachment(16, 16).into()],
+        );
         assert!(input_title_base(&app, 80).contains("Save image filename"));
     }
 }

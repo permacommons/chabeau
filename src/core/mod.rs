@@ -20,6 +20,7 @@
 pub const INSTANT_RECALL_TOOL: &str = "chabeau_instant_recall";
 
 pub mod app;
+pub mod attachments;
 pub mod builtin_mcp;
 pub mod builtin_oauth;
 pub mod builtin_presets;
@@ -44,3 +45,4 @@ pub mod services;
 pub mod session_store;
 mod shared_selection;
 pub mod text_wrapping;
+pub mod tool_history;

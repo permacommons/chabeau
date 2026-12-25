@@ -25,6 +25,7 @@
 //! by `actions` reducers rather than this module.
 
 use super::input_edit::UndoSteps;
+use crate::core::attachments::Attachment;
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
@@ -71,8 +72,8 @@ pub enum FilePromptKind {
     /// Saving a specific code block to a file.
     SaveCodeBlock,
 
-    /// Saving one or more image attachments to disk.
-    SaveImage,
+    /// Saving images or other files from the conversation.
+    SaveAttachments,
 }
 
 /// Payload for file-path prompts used by save and dump flows.
@@ -80,7 +81,7 @@ pub enum FilePromptKind {
 pub struct FilePrompt {
     pub kind: FilePromptKind,
     pub content: Option<String>,
-    pub images: Vec<ImageAttachment>,
+    pub attachments: Vec<Attachment>,
 }
 
 /// Tool permission prompt metadata.
@@ -1159,7 +1160,7 @@ impl UiState {
         self.set_mode(UiMode::FilePrompt(FilePrompt {
             kind: FilePromptKind::Dump,
             content: None,
-            images: Vec::new(),
+            attachments: Vec::new(),
         }));
         self.stash_draft();
         self.set_input_text(filename);
@@ -1170,18 +1171,22 @@ impl UiState {
         self.set_mode(UiMode::FilePrompt(FilePrompt {
             kind: FilePromptKind::SaveCodeBlock,
             content: Some(content),
-            images: Vec::new(),
+            attachments: Vec::new(),
         }));
         self.stash_draft();
         self.set_input_text(filename);
     }
 
-    pub fn start_file_prompt_save_image(&mut self, filename: String, images: Vec<ImageAttachment>) {
+    pub fn start_file_prompt_save_attachments(
+        &mut self,
+        filename: String,
+        attachments: Vec<Attachment>,
+    ) {
         self.focus_input();
         self.set_mode(UiMode::FilePrompt(FilePrompt {
-            kind: FilePromptKind::SaveImage,
+            kind: FilePromptKind::SaveAttachments,
             content: None,
-            images,
+            attachments,
         }));
         self.stash_draft();
         self.set_input_text(filename);

@@ -194,6 +194,11 @@ fn inspect_shortcut(key: &event::KeyEvent, mode: InspectMode) -> Option<InspectA
         }
         event::KeyCode::Char('c' | 'C') if !command_modifier => Some(InspectAction::Copy),
         event::KeyCode::Char('d' | 'D') if !command_modifier => Some(InspectAction::ToggleDecode),
+        event::KeyCode::Char('s' | 'S')
+            if !command_modifier && kind == crate::core::app::ToolInspectKind::Result =>
+        {
+            Some(InspectAction::SaveAttachments)
+        }
         _ => None,
     }
 }

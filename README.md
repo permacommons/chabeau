@@ -212,12 +212,19 @@ permanently delete the selected session; any other key cancels.
 
 Saved sessions are directories under Chabeau's data directory, such as
 `~/.local/share/chabeau/sessions/<session-id>/` on Linux. Each contains
-`session.json` and an `images/` directory for image attachments, keeping image
-bytes out of the session JSON. Set `CHABEAU_DATA_DIR` to use a different data
-directory; sessions are stored in its `sessions/` subdirectory. Sessions include transcript and session context,
-but not API keys. Start from a saved session with
-`chabeau --session <session-id>`. Older flat `<session-id>.json` sessions remain
-readable and move to the directory layout when saved again.
+`session.json` and an `attachments/` directory for images, other files returned
+by tools, and very long tool results. Set `CHABEAU_DATA_DIR` to use a different
+data directory; sessions are stored in its `sessions/` subdirectory. Start from a
+saved session with `chabeau --session <session-id>`.
+
+**Privacy:** a saved session contains the whole conversation and the full
+arguments and results of every tool call. That can include file contents, command
+output and any secrets in them. Chabeau's own API keys are not saved. Conversations
+that you don't save are not written to disk, unless you turn on logging or export
+them.
+
+Sessions saved in an older format can't be loaded. The session picker says how
+many there are.
 
 ## Configuration
 
@@ -328,6 +335,8 @@ Chabeau lets you connect MCP servers (HTTP or stdio) and use their tools/resourc
 - For OAuth-backed MCP HTTP servers, Chabeau automatically refreshes expiring access tokens when a refresh token is available; if refresh fails, re-run `chabeau mcp oauth add <server-id>`.
 - Stdio servers run a local command with optional `args` and `env`.
 - In the TUI, `/mcp` lists servers and `/mcp <server-id>` shows server info, including whether cached MCP tool schemas have client-side validation available. Toggle with `/mcp <server-id> on|off` (or `chabeau set mcp <server-id> on|off`). To also clear session runtime MCP state, use `/mcp <server-id> forget` instead.
+- By default, the model sees the full text of a tool result only during the turn that produced it. After that, longer results are replaced by a short note, and the model can call them up again when needed. Set `tool_payloads = "all"` in `[[mcp_servers]]` to always send a server's results in full, or `tool_payloads = "window"` with `tool_payload_window = <count>` for its most recent ones.
+- Images and other binary files in a tool result are kept as attachments, and the model sees a placeholder with an id. Press Ctrl+O to inspect tool calls and `s` to save the attachments of the one shown.
 - If a tool requires approval, Chabeau prompts you; use `/yolo <server-id> on|off` (or `chabeau set mcp <server-id> yolo on|off`) for per-server auto-approve.
 - `--disable-mcp` turns MCP off for a session. `--debug-mcp` writes verbose MCP logs to `mcp.log`.
 

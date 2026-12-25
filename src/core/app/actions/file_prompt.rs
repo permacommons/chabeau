@@ -1,8 +1,8 @@
-//! Saving conversations, code blocks and images to files.
+//! Saving conversations, code blocks and attachments to files.
 
 use super::{input, App, AppActionContext, AppCommand, BlockingJob, FilePromptAction};
+use crate::core::attachments::{self, Attachment};
 use crate::core::export::{conversation_text, write_file, ExportError};
-use crate::core::image::{save_images_to_files, ImageAttachment, SaveImageError};
 
 pub(super) fn handle_file_prompt_action(
     app: &mut App,
@@ -16,15 +16,13 @@ pub(super) fn handle_file_prompt_action(
                 "File already exists."
             })
         }
-        FilePromptAction::SaveImages { filename, images } => {
-            save_images(filename, images, false, |app, filename, images| {
-                app.ui.start_file_prompt_save_image(filename, images);
-                "File already exists."
-            })
-        }
+        FilePromptAction::SaveAttachments {
+            filename,
+            attachments,
+        } => save_new_attachments(filename, attachments),
         FilePromptAction::CompleteDump { filename, .. }
         | FilePromptAction::CompleteSaveBlock { filename, .. }
-        | FilePromptAction::CompleteSaveImage { filename, .. }
+        | FilePromptAction::CompleteSaveAttachments { filename, .. }
             if filename.is_empty() =>
         {
             return None;
@@ -59,11 +57,11 @@ pub(super) fn handle_file_prompt_action(
         } => save_block(filename, content, overwrite, |_, _, _| {
             "File already exists."
         }),
-        FilePromptAction::CompleteSaveImage {
+        FilePromptAction::CompleteSaveAttachments {
             filename,
-            images,
+            attachments,
             overwrite,
-        } => save_images(filename, images, overwrite, |_, _, _| {
+        } => save_attachments(filename, attachments, overwrite, |_, _, _| {
             "File already exists (Alt+Enter to overwrite)"
         }),
     };
@@ -121,37 +119,60 @@ fn save_block(
     )
 }
 
-fn saved_images_status(paths: &[String]) -> String {
-    if paths.len() == 1 {
-        format!("Saved to {}", paths[0])
-    } else {
-        format!("Saved {} images: {}", paths.len(), paths.join(", "))
+/// Saves under a generated name, and asks for another if it is taken.
+pub(crate) fn save_new_attachments(filename: String, attachments: Vec<Attachment>) -> BlockingJob {
+    save_attachments(
+        filename,
+        attachments,
+        false,
+        |app, filename, attachments| {
+            app.close_inspect();
+            app.ui
+                .start_file_prompt_save_attachments(filename, attachments);
+            "File already exists."
+        },
+    )
+}
+
+/// Whether a message about these should speak of attachments or of files.
+fn noun(attachments: &[Attachment]) -> &'static str {
+    let only_images = attachments
+        .iter()
+        .all(|attachment| matches!(attachment, Attachment::Image(_)));
+    match (only_images, attachments.len()) {
+        (true, 1) => "image",
+        (true, _) => "images",
+        (false, 1) => "file",
+        (false, _) => "files",
     }
 }
 
-fn save_images(
+fn save_attachments(
     filename: String,
-    images: Vec<ImageAttachment>,
+    attachments: Vec<Attachment>,
     overwrite: bool,
-    on_conflict: impl FnOnce(&mut App, String, Vec<ImageAttachment>) -> &'static str + Send + 'static,
+    on_conflict: impl FnOnce(&mut App, String, Vec<Attachment>) -> &'static str + Send + 'static,
 ) -> BlockingJob {
     BlockingJob::new(
-        "Saving images",
+        "Saving file",
         move || {
-            let saved = save_images_to_files(&filename, &images, overwrite);
-            (saved, filename, images)
+            let saved = attachments::save_attachments(&filename, &attachments, overwrite);
+            (saved, filename, attachments)
         },
-        move |app, (saved, filename, images), ctx| {
+        move |app, (saved, filename, attachments), ctx| {
+            let noun = noun(&attachments);
             let status = match saved {
                 Ok(paths) => {
                     close_file_prompt(app);
-                    saved_images_status(&paths)
+                    match paths.as_slice() {
+                        [path] => format!("Saved to {path}"),
+                        paths => format!("Saved {} {noun}: {}", paths.len(), paths.join(", ")),
+                    }
                 }
-                Err(SaveImageError::AlreadyExists) => {
-                    on_conflict(app, filename, images).to_string()
+                Err(ExportError::AlreadyExists) => {
+                    on_conflict(app, filename, attachments).to_string()
                 }
-                Err(SaveImageError::InvalidImage(error)) => format!("Image error: {}", error),
-                Err(SaveImageError::Io(error)) => format!("Error saving image: {}", error),
+                Err(ExportError::Io(error)) => format!("Error saving {noun}: {error}"),
             };
             input::set_status_message(app, status, ctx);
             None
@@ -270,12 +291,12 @@ mod tests {
         let image = crate::utils::test_utils::test_png_attachment(32, 16);
 
         app.ui
-            .start_file_prompt_save_image(filename.clone(), vec![image.clone()]);
+            .start_file_prompt_save_attachments(filename.clone(), vec![image.clone().into()]);
         handle_file_prompt_action(
             &mut app,
-            FilePromptAction::CompleteSaveImage {
+            FilePromptAction::CompleteSaveAttachments {
                 filename: filename.clone(),
-                images: vec![image],
+                attachments: vec![image.into()],
                 overwrite: false,
             },
             default_ctx(),
@@ -300,12 +321,12 @@ mod tests {
         std::fs::write(&path, b"existing").unwrap();
 
         app.ui
-            .start_file_prompt_save_image(filename.clone(), vec![first.clone()]);
+            .start_file_prompt_save_attachments(filename.clone(), vec![first.clone().into()]);
         handle_file_prompt_action(
             &mut app,
-            FilePromptAction::CompleteSaveImage {
+            FilePromptAction::CompleteSaveAttachments {
                 filename: filename.clone(),
-                images: vec![first],
+                attachments: vec![first.into()],
                 overwrite: false,
             },
             default_ctx(),
@@ -317,12 +338,12 @@ mod tests {
         assert!(app.ui.file_prompt().is_some());
 
         let multi_base = dir.path().join("variants.png");
-        let images = vec![second.clone(), second];
+        let attachments: Vec<Attachment> = vec![second.clone().into(), second.into()];
         handle_file_prompt_action(
             &mut app,
-            FilePromptAction::CompleteSaveImage {
+            FilePromptAction::CompleteSaveAttachments {
                 filename: multi_base.to_str().unwrap().to_string(),
-                images,
+                attachments,
                 overwrite: false,
             },
             default_ctx(),

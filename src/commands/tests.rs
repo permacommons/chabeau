@@ -1865,6 +1865,37 @@ mod session_tests {
     }
 
     #[test]
+    fn loading_from_the_picker_shows_that_the_saved_provider_is_unavailable() {
+        use crate::core::app::actions::{apply_action, AppCommand, PickerAction};
+
+        with_test_config_env(|_| {
+            with_session_dir(|_| {
+                save_session_fixture(
+                    "sess-picker-warning",
+                    "Picker Warning",
+                    "missing-provider",
+                    "saved-model",
+                    "https://saved-missing.example/v1",
+                );
+                let mut app = create_test_app();
+                process_input(&mut app, "/sessions");
+
+                let action = PickerAction::PickerApplySelection { persistent: false };
+                let command = apply_action(&mut app, action.into(), Default::default());
+                let Some(AppCommand::Blocking(job)) = command else {
+                    panic!("expected a load job");
+                };
+                job.run()(&mut app, Default::default());
+
+                assert!(app.active_picker().is_none());
+                assert_eq!(app.session.session_id, "sess-picker-warning");
+                assert_status_contains(&app, "Loaded session: Picker Warning");
+                assert_status_contains(&app, "provider 'missing-provider' unavailable");
+            });
+        });
+    }
+
+    #[test]
     fn load_command_by_id_rejects_wrong_env_provider_fallback() {
         with_test_config_env(|_| {
             with_session_dir(|_| {

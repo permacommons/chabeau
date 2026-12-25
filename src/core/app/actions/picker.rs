@@ -646,11 +646,14 @@ fn handle_picker_apply_selection(
                 return None;
             };
             let job = crate::commands::load_session_job(app, &id).then(move |app, loaded, ctx| {
-                let status = match loaded {
-                    Ok(()) => format!("Loaded session: {}", id),
-                    Err(e) => format!("Load error: {}", e),
-                };
-                input::set_status_message(app, status, ctx);
+                match loaded {
+                    // Loading has already set a status, which may carry a warning.
+                    Ok(()) if ctx.term_width > 0 && ctx.term_height > 0 => {
+                        app.scroll_to_latest(ctx.term_width, ctx.term_height);
+                    }
+                    Ok(()) => {}
+                    Err(e) => input::set_status_message(app, format!("Load error: {e}"), ctx),
+                }
                 app.close_picker();
                 None
             });

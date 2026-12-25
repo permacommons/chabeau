@@ -1044,6 +1044,33 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_session_picker_returns_to_a_needed_startup_picker() {
+        for (base_url, model, expected) in [
+            ("", "", Some("Loading providers")),
+            ("https://example.invalid", "test-model", None),
+        ] {
+            let mut app = create_test_app();
+            app.session.base_url = base_url.to_string();
+            app.session.model = model.to_string();
+            app.picker.startup_requires_provider = true;
+            app.picker.open_saved_session_picker(Vec::new());
+
+            // The job is not run, because it would read the keyring.
+            let command =
+                super::handle_picker_action(&mut app, PickerAction::PickerEscape, default_ctx());
+
+            assert!(app.active_picker().is_none());
+            let next = match &command {
+                Some(AppCommand::Blocking(job)) => Some(job.description()),
+                Some(_) => panic!("expected a job"),
+                None => None,
+            };
+            assert_eq!(next, expected);
+            assert_eq!(app.picker.startup_requires_provider, expected.is_some());
+        }
+    }
+
+    #[test]
     fn model_picker_escape_reverts_provider_transition() {
         let mut app = create_test_app();
         let ctx = default_ctx();

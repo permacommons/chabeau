@@ -1760,27 +1760,3 @@ fn ctrl_d_saves_and_quits_only_if_saving_succeeds() {
         assert!(flow.exit_requested);
     });
 }
-
-#[test]
-fn leaving_the_resume_picker_returns_to_provider_selection() {
-    let data_dir = tempfile::tempdir().expect("tempdir");
-    let mut env_guard = TestEnvVarGuard::new();
-    env_guard.set_var("CHABEAU_DATA_DIR", data_dir.path());
-    save_session_fixture("sess-alpha", "Alpha");
-
-    let runtime = tokio::runtime::Runtime::new().expect("runtime");
-    runtime.block_on(async {
-        let mut app = create_test_app();
-        app.session.base_url.clear();
-        app.session.model.clear();
-        app.picker.startup_requires_provider = true;
-        crate::commands::session_picker_job().run()(&mut app, AppActionContext::default());
-        let mut flow = KeyFlow::new(app);
-        assert_eq!(flow.selected_label().await.as_deref(), Some("Alpha"));
-
-        flow.press(KeyCode::Esc).await;
-
-        let mode = flow.read(|app| app.current_picker_mode()).await;
-        assert_eq!(mode, Some(PickerMode::Provider));
-    });
-}

@@ -78,7 +78,9 @@ fn waits_for_job(action: &AppAction) -> bool {
             InputAction::Inspect(_) => true,
             InputAction::Command(action) => matches!(
                 action,
-                CommandAction::ProcessCommand { .. } | CommandAction::CopyText { .. }
+                CommandAction::ProcessCommand { .. }
+                    | CommandAction::CopyText { .. }
+                    | CommandAction::SaveAndQuit
             ),
             InputAction::Compose(_) | InputAction::Status(_) => false,
         },

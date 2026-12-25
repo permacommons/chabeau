@@ -85,6 +85,7 @@ impl App {
             mcp_tools_unsupported: false,
             session_id: String::new(),
             saved_attachments: Default::default(),
+            saved_conversation: None,
         };
 
         let ui = UiState::new_basic(theme, markdown_enabled, syntax_enabled, None);

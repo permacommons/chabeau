@@ -200,6 +200,15 @@ struct StashedDraft {
     editing_assistant_message: bool,
 }
 
+/// A question to answer before quitting with an unsaved conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitPrompt {
+    /// Ctrl+D: save the session first?
+    Save,
+    /// Ctrl+C: press it again to quit without saving.
+    ConfirmDiscard,
+}
+
 /// Root UI state consumed by renderers and mutated by action reducers.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -229,6 +238,8 @@ pub struct UiState {
     pub user_display_name: String,
     pub exit_requested: bool,
     pub print_transcript_on_exit: bool,
+    /// Takes the next key while set.
+    pub exit_prompt: Option<ExitPrompt>,
     pub compose_mode: bool,
     pub last_term_size: Size,
     pub focus: UiFocus,
@@ -693,6 +704,7 @@ impl UiState {
             user_display_name: "You".to_string(),
             exit_requested: false,
             print_transcript_on_exit: false,
+            exit_prompt: None,
             compose_mode: false,
             last_term_size: Size::default(),
             focus: UiFocus::Transcript,

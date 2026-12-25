@@ -9,8 +9,8 @@
 //! to keep redraws responsive.
 
 use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt};
-use crate::app::App;
-use crate::app::InspectMode;
+use crate::app::{App, ExitPrompt, InspectMode};
+use crate::chat_loop::session_picker::render_session_picker_modal;
 use crate::chat_loop::title::build_main_title;
 use crate::chat_loop::tools_picker::render_tools_picker_modal;
 use crate::core::attachments::Attachment;
@@ -403,6 +403,11 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         f.render_widget(blank, text_area);
     }
 
+    // An overlay could cover the exit prompt.
+    if app.ui.exit_prompt.is_some() {
+        return;
+    }
+
     // Render modal picker or inspect overlay if present
     if app.inspect_state().is_some() {
         let theme = app.ui.theme.clone();
@@ -498,9 +503,14 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let help = Paragraph::new(help_lines).style(theme.system_text_style);
         f.render_widget(help, help_area);
     } else if let Some(picker) = app.picker_state() {
-        if app.current_picker_mode() == Some(crate::app::PickerMode::Tools) {
-            render_tools_picker_modal(f, app, picker);
-            return;
+        match app.current_picker_mode() {
+            Some(crate::app::PickerMode::Tools) => {
+                return render_tools_picker_modal(f, app, picker);
+            }
+            Some(crate::app::PickerMode::SavedSession) => {
+                return render_session_picker_modal(f, app, picker);
+            }
+            _ => {}
         }
         let area = centered_rect(60, 60, f.area());
 
@@ -616,8 +626,29 @@ fn input_line<'a>(
     Line::from(spans)
 }
 
+/// The first of the alternatives that fits in the input title.
+fn exit_prompt_title(prompt: ExitPrompt, input_width: u16) -> &'static str {
+    let (long, short) = match prompt {
+        ExitPrompt::Save => (
+            "Save session before quitting? (y=Save • n=Don't save • Esc=Cancel)",
+            "Save session? (y/n • Esc)",
+        ),
+        ExitPrompt::ConfirmDiscard => (
+            "Press Ctrl+C again to quit without saving (Esc=Cancel)",
+            "Ctrl+C again: quit unsaved",
+        ),
+    };
+    if UnicodeWidthStr::width(long) <= usize::from(input_width.saturating_sub(2)) {
+        long
+    } else {
+        short
+    }
+}
+
 fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
-    if app.ui.input_command_pending
+    if let Some(prompt) = app.ui.exit_prompt {
+        Cow::Borrowed(exit_prompt_title(prompt, input_width))
+    } else if app.ui.input_command_pending
         && app.active_picker().is_none()
         && app.ui.tool_prompt().is_none()
     {
@@ -897,7 +928,7 @@ fn tool_prompt_title(prompt: &ToolPrompt, width: u16, frame: &str) -> String {
     truncate_to_width("❓ Tool permission", available)
 }
 
-fn truncate_to_width(text: &str, max_width: usize) -> String {
+pub(super) fn truncate_to_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
@@ -919,23 +950,18 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
 }
 
 /// The saved session awaiting delete confirmation, if any.
-fn pending_session_delete(app: &App) -> Option<&crate::ui::picker::PickerItem> {
+pub(super) fn pending_session_delete(app: &App) -> Option<&crate::ui::picker::PickerItem> {
     app.saved_session_picker_state()?.pending_delete.as_ref()
 }
 
 /// Generate help text for picker dialogs with appropriate shortcuts
 fn generate_picker_help_text(app: &App) -> String {
-    if pending_session_delete(app).is_some() {
-        return "y=Delete session • Any other key=Cancel".to_string();
-    }
-
     // Check if current selection is a default (has asterisk)
     let selected_is_default = app
         .picker_state()
         .and_then(|picker| picker.get_selected_item())
         .map(|item| item.label.ends_with('*'))
-        .unwrap_or(false)
-        && app.current_picker_mode() != Some(crate::app::PickerMode::SavedSession);
+        .unwrap_or(false);
 
     let del_help = if selected_is_default {
         " • Del=Remove default"
@@ -969,10 +995,6 @@ fn generate_picker_help_text(app: &App) -> String {
             .preset_picker_state()
             .map(|state| state.search_filter.as_str())
             .unwrap_or(""),
-        Some(crate::app::PickerMode::SavedSession) => app
-            .saved_session_picker_state()
-            .map(|state| state.search_filter.as_str())
-            .unwrap_or(""),
         _ => "",
     };
 
@@ -988,10 +1010,6 @@ fn generate_picker_help_text(app: &App) -> String {
             inspect_help, del_help
         )
     };
-
-    if app.current_picker_mode() == Some(crate::app::PickerMode::SavedSession) {
-        return format!("{first_line}\nEnter=Load session • Del=Delete session");
-    }
 
     // Suppress persistent save option during env-only startup model selection
     let show_persist = !(app.session.startup_env_only

@@ -33,7 +33,7 @@ use crate::ui::theme::Theme;
 use crate::utils::logging::LoggingState;
 
 /// Generate a new session ID using a hex-encoded random value.
-fn generate_session_id() -> String {
+pub(super) fn generate_session_id() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).unwrap_or_else(|_| {
         bytes.copy_from_slice(b"0000000000000000");
@@ -75,6 +75,8 @@ pub struct SessionContext {
     pub session_id: String,
     /// Attachments that the last save or load of this session left on disk.
     pub saved_attachments: crate::core::attachments::SavedAttachments,
+    /// What the last save or load of this session left on disk, if any.
+    pub saved_conversation: Option<super::SavedConversation>,
 }
 
 #[derive(Default, Clone)]
@@ -273,6 +275,7 @@ impl SessionContext {
             mcp_tools_unsupported: false,
             session_id: String::new(),
             saved_attachments: Default::default(),
+            saved_conversation: None,
         }
     }
 }
@@ -560,6 +563,7 @@ pub(crate) async fn prepare_with_auth(
         mcp_tools_unsupported: false,
         session_id: generate_session_id(),
         saved_attachments: Default::default(),
+        saved_conversation: None,
     };
 
     Ok(SessionBootstrap {
@@ -611,6 +615,7 @@ pub(crate) async fn prepare_uninitialized(
         mcp_tools_unsupported: false,
         session_id: generate_session_id(),
         saved_attachments: Default::default(),
+        saved_conversation: None,
     };
 
     Ok(UninitializedSessionBootstrap {

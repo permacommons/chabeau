@@ -2,11 +2,12 @@
 
 use crate::app::App;
 use crate::core::message::AppMessageKind;
+use crate::ui::detail_modal::{render_detail_list, render_detail_modal_frame, LIST_MARKER_WIDTH};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{List, ListItem, Paragraph, Wrap},
+    widgets::{ListItem, Paragraph, Wrap},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -474,28 +475,13 @@ pub(crate) fn render_tools_picker_modal(
     app: &App,
     picker: &crate::ui::picker::PickerState,
 ) {
-    let layout =
-        crate::ui::detail_modal::render_detail_modal_frame(f, &picker.title, &app.ui.theme);
-    let (items, selected_row) =
-        build_tools_picker_rows(app, picker, layout.list.width.saturating_sub(2) as usize);
-    let list = List::new(items)
-        .style(Style::default().bg(app.ui.theme.background_color))
-        .highlight_style(
-            app.ui
-                .theme
-                .streaming_indicator_style
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED),
-        )
-        .highlight_symbol("▶ ");
-    f.render_stateful_widget(list, layout.list, &mut make_list_state(selected_row));
+    let theme = &app.ui.theme;
+    let layout = render_detail_modal_frame(f, &picker.title, theme);
+    let row_width = layout.list.width.saturating_sub(LIST_MARKER_WIDTH);
+    let (rows, selected_row) = build_tools_picker_rows(app, picker, row_width as usize);
+    render_detail_list(f, layout.list, rows, selected_row, theme);
     render_tools_detail(f, app, picker, layout.detail);
     render_tools_footer(f, app, layout.footer);
-}
-
-fn make_list_state(selected: usize) -> ratatui::widgets::ListState {
-    let mut state = ratatui::widgets::ListState::default();
-    state.select(Some(selected));
-    state
 }
 
 #[cfg(test)]

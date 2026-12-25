@@ -5,8 +5,9 @@
 
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
+    style::{Modifier, Style},
     text::Span,
-    widgets::{Block, Borders, Clear},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState},
     Frame,
 };
 
@@ -152,7 +153,7 @@ pub(crate) fn render_detail_modal_frame(
     let layout = detail_modal_layout(frame.area());
     frame.render_widget(Clear, layout.area);
     frame.render_widget(
-        Block::default().style(ratatui::style::Style::default().bg(theme.background_color)),
+        Block::default().style(Style::default().bg(theme.background_color)),
         layout.area,
     );
     let modal_block = Block::default()
@@ -174,6 +175,29 @@ pub(crate) fn render_detail_modal_frame(
         );
     }
     layout
+}
+
+/// Columns that [`render_detail_list`] uses for the selection marker.
+pub(crate) const LIST_MARKER_WIDTH: u16 = 2;
+
+/// Renders the rows of the list pane with one of them highlighted.
+pub(crate) fn render_detail_list(
+    frame: &mut Frame,
+    area: Rect,
+    rows: Vec<ListItem<'_>>,
+    selected_row: usize,
+    theme: &Theme,
+) {
+    let list = List::new(rows)
+        .style(Style::default().bg(theme.background_color))
+        .highlight_style(
+            theme
+                .streaming_indicator_style
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED),
+        )
+        .highlight_symbol("▶ ");
+    let mut state = ListState::default().with_selected(Some(selected_row));
+    frame.render_stateful_widget(list, area, &mut state);
 }
 
 #[cfg(test)]

@@ -36,6 +36,7 @@ mod streaming;
 #[cfg(test)]
 mod tests;
 mod ui_helpers;
+pub mod unsaved;
 
 #[cfg(test)]
 pub use actions::apply_actions;
@@ -54,7 +55,8 @@ pub use picker::PickerData;
 pub use picker::PickerMode;
 pub use pickers::ModelPickerRequest;
 pub use session::{SessionBootstrap, SessionContext, UninitializedSessionBootstrap};
-pub use ui_state::ActivityKind;
+pub use ui_state::{ActivityKind, ExitPrompt};
+pub use unsaved::SavedConversation;
 
 /// Configuration parameters for initializing an App with authentication.
 ///

@@ -227,14 +227,15 @@ fn handle_mcp_prompt_completed(
             ),
         );
     }
-    app.scroll_to_latest(term_width, term_height);
 
     let (cancel_token, stream_id, api_messages) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         let api_messages = conversation.api_messages_from_history();
+        conversation.add_assistant_placeholder();
         (cancel_token, stream_id, api_messages)
     };
+    app.scroll_to_latest(term_width, term_height);
 
     Some(AppCommand::SpawnStream(app.build_stream_params(
         api_messages,

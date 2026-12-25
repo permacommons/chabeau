@@ -2499,3 +2499,47 @@ mod interrupting_a_response {
         assert_eq!(app.session.mcp_init.complete().as_deref(), Some("queued"));
     }
 }
+
+#[test]
+fn a_direct_answer_to_an_mcp_prompt_is_shown() {
+    use crate::app::actions::{apply_action, AppActionContext};
+    use crate::app::{AppCommand, StreamingAction};
+
+    let ctx = AppActionContext {
+        term_width: 80,
+        term_height: 24,
+    };
+    let mut app = create_test_app();
+    let prompt = serde_json::json!({
+        "messages": [{"role": "user", "content": {"type": "text", "text": "prompt"}}]
+    });
+    let completed = StreamingAction::McpPromptCompleted {
+        request: crate::core::tool_call::McpPromptRequest {
+            server_id: "alpha".into(),
+            prompt_name: "greet".into(),
+            arguments: HashMap::new(),
+        },
+        result: Ok(serde_json::from_value(prompt).unwrap()),
+    };
+    let Some(AppCommand::SpawnStream(params)) = apply_action(&mut app, completed.into(), ctx)
+    else {
+        panic!("expected a stream");
+    };
+    assert_eq!(params.api_messages.last().unwrap().content, "prompt");
+
+    let stream_id = params.stream_id;
+    for content in ["the ", "answer"] {
+        let content = content.to_string();
+        let chunk = StreamingAction::AppendResponseChunk { content, stream_id };
+        apply_action(&mut app, chunk.into(), ctx);
+    }
+    apply_action(
+        &mut app,
+        StreamingAction::StreamCompleted { stream_id }.into(),
+        ctx,
+    );
+
+    let last = app.ui.messages.back().unwrap();
+    assert!(last.is_assistant());
+    assert_eq!(last.content, "the answer");
+}

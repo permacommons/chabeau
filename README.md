@@ -639,7 +639,7 @@ Once set, press Ctrl+T in the TUI to launch the external editor. Chabeau parses 
 
 ## Architecture Overview
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough of the design and an annotated [source file tree](ARCHITECTURE.md#source-file-tree).
+See [ARCHITECTURE.md](ARCHITECTURE.md) for a walkthrough of the design, a guide to [making common changes](ARCHITECTURE.md#making-common-changes), and an annotated [source file tree](ARCHITECTURE.md#source-file-tree).
 
 ## Development
 

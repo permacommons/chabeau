@@ -37,6 +37,14 @@ pub enum CommandAction {
     CompleteAssistantEdit {
         content: String,
     },
+    /// Removes a message and everything after it.
+    DeleteFromMessage {
+        index: usize,
+    },
+    /// Like `DeleteFromMessage`, and puts the message's text in the input.
+    EditFromMessage {
+        index: usize,
+    },
     /// Copies text to the system clipboard and shows how it went.
     CopyText {
         text: String,

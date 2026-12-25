@@ -176,54 +176,18 @@ pub async fn handle_edit_select_mode_event(
                 }
                 true
             }
-            KeyCode::Enter => {
-                let idx_opt = match target {
+            KeyCode::Enter | KeyCode::Delete => {
+                let selected = match target {
                     EditSelectTarget::User => app.ui.selected_user_message_index(),
                     EditSelectTarget::Assistant => app.ui.selected_assistant_message_index(),
                 };
-
-                if let Some(idx) = idx_opt {
-                    if idx < app.ui.messages.len() {
-                        let role_matches = match target {
-                            EditSelectTarget::User => app.ui.messages[idx].is_user(),
-                            EditSelectTarget::Assistant => app.ui.messages[idx].is_assistant(),
-                        };
-
-                        if role_matches {
-                            let content = app.ui.messages[idx].content.clone();
-                            {
-                                let mut conversation = app.conversation();
-                                conversation.cancel_current_stream();
-                            }
-                            app.end_tool_operation_if_active();
-                            app.session.tool_pipeline.reset();
-                            if app
-                                .session
-                                .active_assistant_message_index
-                                .is_some_and(|active| active >= idx)
-                            {
-                                app.session.active_assistant_message_index = None;
-                            }
-                            app.ui.messages.truncate(idx);
-                            app.invalidate_prewrap_cache();
-                            let user_display_name = app.persona_manager.get_display_name();
-                            app.session
-                                .logging
-                                .rewrite_log(&app.ui.messages, &user_display_name);
-                            app.ui.stash_draft();
-                            match target {
-                                EditSelectTarget::User => {
-                                    app.ui.set_input_text(content);
-                                }
-                                EditSelectTarget::Assistant => {
-                                    app.ui.set_input_text_for_assistant_edit(content);
-                                }
-                            }
-                            app.ui.exit_edit_select_mode();
-                            app.ui.focus_input();
-                            app.scroll_to_latest(term_width, term_height);
-                        }
-                    }
+                if let Some(index) = selected {
+                    let action = if key.code == KeyCode::Enter {
+                        CommandAction::EditFromMessage { index }
+                    } else {
+                        CommandAction::DeleteFromMessage { index }
+                    };
+                    dispatcher.dispatch_input_many([action], ctx);
                 }
                 true
             }
@@ -246,46 +210,6 @@ pub async fn handle_edit_select_mode_event(
                             app.ui.set_input_text(content);
                             app.ui.start_in_place_edit(idx);
                             app.ui.exit_edit_select_mode();
-                        }
-                    }
-                }
-                true
-            }
-            KeyCode::Delete => {
-                let idx_opt = match target {
-                    EditSelectTarget::User => app.ui.selected_user_message_index(),
-                    EditSelectTarget::Assistant => app.ui.selected_assistant_message_index(),
-                };
-
-                if let Some(idx) = idx_opt {
-                    if idx < app.ui.messages.len() {
-                        let role_matches = match target {
-                            EditSelectTarget::User => app.ui.messages[idx].is_user(),
-                            EditSelectTarget::Assistant => app.ui.messages[idx].is_assistant(),
-                        };
-
-                        if role_matches {
-                            {
-                                let mut conversation = app.conversation();
-                                conversation.cancel_current_stream();
-                            }
-                            app.end_tool_operation_if_active();
-                            app.session.tool_pipeline.reset();
-                            if app
-                                .session
-                                .active_assistant_message_index
-                                .is_some_and(|active| active >= idx)
-                            {
-                                app.session.active_assistant_message_index = None;
-                            }
-                            app.ui.messages.truncate(idx);
-                            app.invalidate_prewrap_cache();
-                            let user_display_name = app.persona_manager.get_display_name();
-                            app.session
-                                .logging
-                                .rewrite_log(&app.ui.messages, &user_display_name);
-                            app.ui.exit_edit_select_mode();
-                            app.scroll_to_latest(term_width, term_height);
                         }
                     }
                 }

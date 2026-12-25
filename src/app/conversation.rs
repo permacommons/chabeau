@@ -615,6 +615,29 @@ impl<'a> ConversationController<'a> {
             .is_some_and(Message::has_images)
     }
 
+    /// Removes the message at `index` and everything after it, along with any
+    /// work in progress. Results that are still on their way are dropped.
+    pub fn cut_history(&mut self, index: usize) {
+        self.cancel_current_stream();
+        self.session.current_stream_id += 1;
+        self.session.tool_pipeline.reset();
+        self.session.active_assistant_message_index = self
+            .session
+            .active_assistant_message_index
+            .filter(|active| *active < index);
+        self.session.retrying_message_index = None;
+        self.session.original_refining_content = None;
+        self.session.is_refining = false;
+
+        self.ui.messages.truncate(index);
+        self.ui.current_response.clear();
+        self.ui.invalidate_prewrap_cache();
+        let user_display_name = self.persona_manager.get_display_name();
+        self.session
+            .logging
+            .rewrite_log(&self.ui.messages, &user_display_name);
+    }
+
     pub fn cancel_current_stream(&mut self) {
         if let Some(token) = &self.session.stream_cancel_token {
             token.cancel();

@@ -97,8 +97,13 @@ by one loop:
   held across an `.await` inside them.
 - **Changes.** Tasks and most key handlers send `AppAction`s through
   `AppActionDispatcher`. The event loop moves them into an `ActionQueue`, which
-  applies them in order. Some key handlers and startup code update `App` directly
-  through the handle.
+  applies them in order. Key handlers change `App` directly only for what the user
+  is looking at or typing: scrolling, focus, selections, the text and cursor of the
+  input, and the status line. Everything else is an action: the conversation, the
+  session, settings, and results of background work. The one exception is the MCP
+  session id, which executors store as soon as a server returns it.
+- **Key order.** Once a key has queued an action, `process_ui_events` leaves later
+  keys for the next pass, so they act on the state that the action led to.
 - **Side effects.** Reducers and `update` closures run with the lock held, so a slow
   call in one freezes the interface. They must not touch files, the keyring or other
   programs. Such work is returned as an `AppCommand`, which `drain_action_queue` in
@@ -145,6 +150,9 @@ Conventions that are easy to miss:
   the file if it changed on disk, which keeps edits made since startup.
 - Include the stream id in any action that carries results for a turn, and check it
   in the reducer.
+- A background task that works on a copy of some state must not write the whole copy
+  back, since the user may have changed the original. Send the result in an action
+  and merge it, as `McpClientManager::adopt` does.
 - Keep provider response shapes inside `src/api/`; the rest of the code sees only the
   neutral types.
 - Do image decoding and scaling off the event loop.

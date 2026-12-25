@@ -1560,3 +1560,76 @@ async fn text_typed_right_after_enter_goes_into_the_next_message() {
     assert_eq!(sent, ["one", "two"]);
     assert_eq!(flow.input().await, "three");
 }
+
+async fn flow_with_two_turns() -> KeyFlow {
+    let flow = KeyFlow::with_default_app();
+    flow.update(|app| {
+        for (role, content) in [
+            (TranscriptRole::User, "first question"),
+            (TranscriptRole::Assistant, "first answer"),
+            (TranscriptRole::User, "second question"),
+            (TranscriptRole::Assistant, "second answer"),
+        ] {
+            app.ui.messages.push_back(Message::new(role, content));
+        }
+    })
+    .await;
+    flow
+}
+
+async fn contents(flow: &KeyFlow) -> Vec<String> {
+    flow.read(|app| app.ui.messages.iter().map(|m| m.content.clone()).collect())
+        .await
+}
+
+#[tokio::test]
+async fn late_text_of_a_deleted_answer_is_dropped() {
+    for (code, input) in [(KeyCode::Delete, ""), (KeyCode::Enter, "second question")] {
+        let mut flow = flow_with_two_turns().await;
+        let stream_id = flow
+            .update(|app| app.conversation().start_new_stream().1)
+            .await;
+
+        flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
+            .await;
+        flow.press(code).await;
+        flow.dispatcher.dispatch_streaming_many(
+            [StreamingAction::AppendResponseChunk {
+                content: " late".into(),
+                stream_id,
+            }],
+            AppActionContext::default(),
+        );
+        flow.settle().await;
+
+        assert_eq!(contents(&flow).await, ["first question", "first answer"]);
+        assert_eq!(flow.input().await, input);
+    }
+}
+
+#[tokio::test]
+async fn retrying_after_deleting_a_refined_answer_does_not_bring_it_back() {
+    let mut flow = flow_with_two_turns().await;
+    flow.update(|app| {
+        app.conversation()
+            .prepare_refine("shorter".into(), 20, TERM_WIDTH, false)
+            .expect("refine");
+        app.conversation().finalize_response();
+    })
+    .await;
+
+    flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .await;
+    flow.press(KeyCode::Delete).await;
+    let request = flow
+        .update(|app| app.conversation().prepare_retry(20, TERM_WIDTH))
+        .await
+        .expect("retry");
+
+    let sent: Vec<_> = request
+        .iter()
+        .filter(|message| message.role != "system")
+        .map(|message| message.content.clone())
+        .collect();
+    assert_eq!(sent, ["first question"]);
+}

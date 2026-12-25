@@ -2,6 +2,7 @@ use super::{update_scroll_after_command, App, AppActionContext, AppCommand, Comm
 use crate::app::actions::streaming;
 use crate::app::StreamingAction;
 use crate::commands::{process_input, CommandResult};
+use crate::core::message::Message;
 
 pub(super) fn handle_command_action(
     app: &mut App,
@@ -19,12 +20,50 @@ pub(super) fn handle_command_action(
             update_scroll_after_command(app, ctx);
             None
         }
+        CommandAction::DeleteFromMessage { index } => {
+            cut_history(app, index, ctx);
+            None
+        }
+        CommandAction::EditFromMessage { index } => {
+            edit_from_message(app, index, ctx);
+            None
+        }
         CommandAction::CopyText {
             text,
             copied,
             failed,
         } => Some(super::copy_text(text, copied, failed)),
     }
+}
+
+/// Removes a user or assistant message and everything after it. Returns the
+/// message, or `None` if there is none at `index`.
+fn cut_history(app: &mut App, index: usize, ctx: AppActionContext) -> Option<Message> {
+    let message = app
+        .ui
+        .messages
+        .get(index)
+        .filter(|message| message.is_user() || message.is_assistant())?
+        .clone();
+    app.conversation().cut_history(index);
+    app.end_tool_operation_if_active();
+    app.ui.exit_edit_select_mode();
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
+    Some(message)
+}
+
+fn edit_from_message(app: &mut App, index: usize, ctx: AppActionContext) {
+    let Some(message) = cut_history(app, index, ctx) else {
+        return;
+    };
+    app.ui.stash_draft();
+    if message.is_user() {
+        app.ui.set_input_text(message.content);
+    } else {
+        app.ui.set_input_text_for_assistant_edit(message.content);
+    }
+    app.ui.focus_input();
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 fn handle_process_command(

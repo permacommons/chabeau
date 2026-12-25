@@ -593,7 +593,7 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - Compose mode (F4) flips the newline/send defaults; focus behavior stays the same.
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
 - Unsent text is kept while you edit an earlier message or answer a filename or MCP prompt. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
-- The input supports common editor keys: Ctrl+Left/Right moves by word, Ctrl+Z/Ctrl+Y undoes and redoes, and Shift with a movement key selects text.
+- The input supports common editor keys: Ctrl+Left/Right moves by word, Ctrl+Z/Ctrl+Y undoes and redoes by word, and Shift with a movement key selects text.
 - Ctrl+G starts an input command: press `c` to copy the selection, `x` to cut it, `v` to paste the last copied or cut text, or `a` to select everything. Copied and cut text also goes to the system clipboard when a clipboard tool is available.
 - PgUp/PgDn scroll the focused area — the transcript or the multi-line input — by a page at a time.
 - Ctrl+N repeats your most recent `/refine` prompt on the latest assistant reply.

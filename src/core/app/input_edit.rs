@@ -45,12 +45,72 @@ pub enum InputEdit {
     },
 }
 
+/// A run of single-character edits that share an undo step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditRun {
+    Typing,
+    DeletingBack,
+    DeletingForward,
+}
+
+/// Groups the text area's edits into undo steps.
+///
+/// The text area undoes one edit at a time and records one per typed character.
+/// This keeps the number of edits in each step, so that undo and redo move by
+/// word. Once the text area drops its oldest edits, their steps do nothing.
+#[derive(Debug, Clone, Default)]
+pub(super) struct UndoSteps {
+    done: Vec<usize>,
+    undone: Vec<usize>,
+    /// The run in progress, the cursor position it left, and its last character.
+    run: Option<(EditRun, usize, char)>,
+}
+
+impl UndoSteps {
+    /// Records one text area edit as its own step.
+    pub(super) fn record(&mut self) {
+        self.done.push(1);
+        self.undone.clear();
+        self.run = None;
+    }
+
+    /// Merges the latest step into the one before it.
+    fn join_last(&mut self) {
+        if let Some(edits) = self.done.pop() {
+            match self.done.last_mut() {
+                Some(previous) => *previous += edits,
+                None => self.done.push(edits),
+            }
+        }
+    }
+
+    /// Whether editing `c` at `cursor` belongs to the run in progress. Typed words
+    /// form steps together with the separators before them.
+    fn continues(&self, run: EditRun, cursor: usize, c: char) -> bool {
+        let Some((last_run, last_cursor, last)) = self.run else {
+            return false;
+        };
+        let new_word = if run == EditRun::Typing {
+            is_separator(c) && !is_separator(last)
+        } else {
+            !is_separator(c) && is_separator(last)
+        };
+        last_run == run && last_cursor == cursor && c != '\n' && !new_word
+    }
+}
+
+/// Whether a character ends a word for undo. Chinese and Japanese text has no
+/// spaces, so its punctuation counts too.
+fn is_separator(c: char) -> bool {
+    c.is_whitespace() || "。、，！？；：".contains(c)
+}
+
 impl UiState {
     /// Applies an editing command to the input. Deletions and insertions replace
     /// the selection when there is one.
     pub fn apply_input_edit(&mut self, edit: InputEdit, term_width: u16) {
         match edit {
-            InputEdit::Insert(c) => self.apply_textarea_edit(|ta| ta.insert_char(c)),
+            InputEdit::Insert(c) => self.type_input_char(c),
             InputEdit::DeleteBack => self.delete_input_grapheme(CursorMotion::Left),
             InputEdit::DeleteForward => self.delete_input_grapheme(CursorMotion::Right),
             InputEdit::DeleteWordBack => self.apply_textarea_edit(|ta| {
@@ -65,12 +125,8 @@ impl UiState {
             InputEdit::DeleteToLineEnd => self.apply_textarea_edit(|ta| {
                 ta.delete_line_by_end();
             }),
-            InputEdit::Undo => self.apply_textarea_edit(|ta| {
-                ta.undo();
-            }),
-            InputEdit::Redo => self.apply_textarea_edit(|ta| {
-                ta.redo();
-            }),
+            InputEdit::Undo => self.undo_input_step(),
+            InputEdit::Redo => self.redo_input_step(),
             InputEdit::Move { motion, select } => {
                 self.move_input_cursor(motion, select, term_width)
             }
@@ -78,12 +134,85 @@ impl UiState {
     }
 
     fn delete_input_grapheme(&mut self, direction: CursorMotion) {
-        if self.input_selection().is_none() {
-            // Deleting through a selection removes the whole grapheme as one undo step.
-            self.start_input_selection();
-            self.move_input_grapheme(direction);
+        if self.input_selection().is_some() {
+            self.delete_input_selection();
+            return;
         }
+
+        let cursor = self.get_input_cursor_position();
+        // Deleting through a selection removes the whole grapheme as one edit.
+        self.clear_input_selection();
+        self.start_input_selection();
+        self.move_input_grapheme(direction);
+        let deleted = self
+            .input_selection_bytes()
+            .and_then(|range| self.get_input_text()[range].chars().next());
+        let run = if direction == CursorMotion::Left {
+            EditRun::DeletingBack
+        } else {
+            EditRun::DeletingForward
+        };
+        let continues = deleted.is_some_and(|c| self.undo_steps.continues(run, cursor, c));
         self.delete_input_selection();
+
+        if let Some(c) = deleted {
+            self.finish_run_edit(run, c, continues);
+        }
+    }
+
+    fn type_input_char(&mut self, c: char) {
+        let continues = self.input_selection().is_none()
+            && self
+                .undo_steps
+                .continues(EditRun::Typing, self.get_input_cursor_position(), c);
+        self.insert_input_text(c.encode_utf8(&mut [0; 4]));
+        self.finish_run_edit(EditRun::Typing, c, continues);
+    }
+
+    fn finish_run_edit(&mut self, run: EditRun, c: char, continues: bool) {
+        if continues {
+            self.undo_steps.join_last();
+        }
+        self.undo_steps.run = Some((run, self.get_input_cursor_position(), c));
+    }
+
+    /// Inserts text at the cursor as one undo step, replacing the selection.
+    pub fn insert_input_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let replaces = self.input_selection().is_some();
+        self.delete_input_selection();
+        self.apply_textarea_edit(|ta| {
+            ta.insert_str(text);
+        });
+        if replaces {
+            self.undo_steps.join_last();
+        }
+    }
+
+    fn undo_input_step(&mut self) {
+        self.undo_steps.run = None;
+        if let Some(edits) = self.undo_steps.done.pop() {
+            self.undo_steps.undone.push(edits);
+            self.update_textarea(|ta| {
+                for _ in 0..edits {
+                    ta.undo();
+                }
+            });
+        }
+    }
+
+    fn redo_input_step(&mut self) {
+        self.undo_steps.run = None;
+        if let Some(edits) = self.undo_steps.undone.pop() {
+            self.undo_steps.done.push(edits);
+            self.update_textarea(|ta| {
+                for _ in 0..edits {
+                    ta.redo();
+                }
+            });
+        }
     }
 
     fn move_input_grapheme(&mut self, direction: CursorMotion) {

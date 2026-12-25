@@ -235,6 +235,7 @@ Key modules and responsibilities:
   the text input. Each mode that accepts text maps keys through the shared table in
   `src/ui/chat_loop/keybindings/input_keys.rs` after the mode-specific registry
   declines them. `ratatui_textarea` stores the text, selection, and undo history;
+  `UndoSteps` groups its single-character edits so that undo moves by word.
   `src/core/text_wrapping.rs` decides line breaks and grapheme positions for both
   cursor movement and rendering.
 - `src/core/app/conversation.rs` — owns transcript/session mutation logic through

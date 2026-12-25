@@ -3,6 +3,7 @@ use std::error::Error;
 use ratatui::crossterm::event::{self, KeyCode};
 
 use crate::core::app::ui_state::{EditSelectTarget, FilePromptKind};
+use crate::core::app::InputEdit;
 use crate::core::app::{
     AppActionContext, AppActionDispatcher, CommandAction, ComposeAction, FilePromptAction,
     InputAction, McpPromptAction, PickerAction, StatusAction, StreamingAction,
@@ -752,9 +753,7 @@ pub async fn handle_enter_key(
 
     if should_insert_newline {
         app.update(|app| {
-            app.ui.apply_textarea_edit(|ta| {
-                ta.insert_str("\n");
-            });
+            app.ui.apply_input_edit(InputEdit::Insert('\n'), term_width);
         })
         .await;
         return Ok(Some(KeyLoopAction::Continue));
@@ -832,9 +831,7 @@ pub async fn handle_ctrl_j_shortcut(
 
     if !send_now {
         app.update(|app| {
-            app.ui.apply_textarea_edit(|ta| {
-                ta.insert_str("\n");
-            });
+            app.ui.apply_input_edit(InputEdit::Insert('\n'), term_width);
         })
         .await;
         return Ok(Some(KeyLoopAction::Continue));

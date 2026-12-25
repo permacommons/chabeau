@@ -792,11 +792,11 @@ async fn draft_returns_after_in_place_edit() {
         // The cursor and undo history come back with the text.
         flow.type_text("!").await;
         assert_eq!(flow.input().await, "my draf!t");
-        for _ in 0..2 {
+        for expected in ["my draft", "my"] {
             flow.press_with(KeyCode::Char('z'), KeyModifiers::CONTROL)
                 .await;
+            assert_eq!(flow.input().await, expected);
         }
-        assert_eq!(flow.input().await, "my draf");
     }
 }
 
@@ -1012,7 +1012,14 @@ async fn undo_and_redo_step_through_edits() {
     flow.press_with(KeyCode::Char('u'), CTRL).await;
     assert_eq!(flow.input().await, "");
 
-    for (key, expected) in [('z', "hi"), ('z', "h"), ('y', "hi"), ('y', "")] {
+    for (key, expected) in [
+        ('z', "hi"),
+        ('z', ""),
+        ('z', ""),
+        ('y', "hi"),
+        ('y', ""),
+        ('y', ""),
+    ] {
         flow.press_with(KeyCode::Char(key), CTRL).await;
         assert_eq!(flow.input().await, expected, "after Ctrl+{key}");
     }
@@ -1031,7 +1038,6 @@ async fn shift_movement_selects_and_typing_replaces() {
         );
         flow.press(KeyCode::Char('X')).await;
         assert_eq!(input_with_cursor(&flow).await, "chat-logX|", "{mode}");
-        flow.press_with(KeyCode::Char('z'), CTRL).await;
         flow.press_with(KeyCode::Char('z'), CTRL).await;
         assert_eq!(flow.input().await, "chat-log.txt", "{mode}");
     }
@@ -1350,4 +1356,122 @@ async fn choosing_a_user_message_replaces_an_assistant_edit() {
     assert_eq!(flow.commands, ["SpawnStream"]);
     assert_eq!(flow.input().await, "second answer!");
     assert!(flow.read(|app| app.ui.is_editing_assistant_message()).await);
+}
+
+/// Presses Ctrl+Z until nothing changes and returns each text on the way, then
+/// checks that Ctrl+Y retraces the same steps.
+async fn undo_all(flow: &mut KeyFlow) -> Vec<String> {
+    let mut texts = vec![flow.input().await];
+    loop {
+        flow.press_with(KeyCode::Char('z'), CTRL).await;
+        let text = flow.input().await;
+        if texts.last() == Some(&text) {
+            break;
+        }
+        texts.push(text);
+    }
+    for expected in texts.iter().rev().skip(1) {
+        flow.press_with(KeyCode::Char('y'), CTRL).await;
+        assert_eq!(&flow.input().await, expected, "redo");
+    }
+    texts.split_off(1)
+}
+
+#[tokio::test]
+async fn undo_steps_back_by_word_in_every_text_mode() {
+    for (mode, mut flow) in text_mode_flows("", 0).await {
+        flow.type_text("one two  three, four").await;
+        assert_eq!(
+            undo_all(&mut flow).await,
+            ["one two  three,", "one two", "one", ""],
+            "{mode}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn undo_separates_lines_and_cjk_clauses() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text("one").await;
+    for _ in 0..2 {
+        flow.press_with(KeyCode::Enter, ALT).await;
+    }
+    flow.type_text("two").await;
+    assert_eq!(undo_all(&mut flow).await, ["one\n", "one", ""]);
+
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text("你好，世界。再见").await;
+    assert_eq!(undo_all(&mut flow).await, ["你好，世界", "你好", ""]);
+}
+
+#[tokio::test]
+async fn undo_groups_repeated_deletions_by_word() {
+    for (key, cursor, expected) in [
+        (KeyCode::Backspace, 13, ["one", "one two", "one two three"]),
+        (KeyCode::Delete, 0, ["three", "two three", "one two three"]),
+    ] {
+        let mut flow = KeyFlow::with_default_app();
+        flow.update(|app| {
+            app.ui.focus_input();
+            app.ui
+                .set_input_text_with_cursor("one two three".into(), cursor);
+        })
+        .await;
+        for _ in 0..13 {
+            flow.press(key).await;
+        }
+        assert_eq!(flow.input().await, "");
+        assert_eq!(undo_all(&mut flow).await, expected, "{key:?}");
+    }
+}
+
+#[tokio::test]
+async fn undo_starts_a_new_step_when_the_kind_of_edit_changes() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text("abc").await;
+    flow.press(KeyCode::Backspace).await;
+    flow.type_text("d").await;
+    flow.press(KeyCode::Left).await;
+    flow.type_text("e").await;
+    flow.paste("two words").await;
+    flow.type_text("f").await;
+    assert_eq!(
+        undo_all(&mut flow).await,
+        ["abetwo wordsd", "abed", "abd", "ab", "abc", ""]
+    );
+}
+
+#[tokio::test]
+async fn pasting_over_a_selection_is_one_undo_step() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text("one two").await;
+    flow.press_with(KeyCode::Left, CTRL | SHIFT).await;
+    flow.paste("three\nfour").await;
+    assert_eq!(flow.input().await, "one three\nfour");
+    assert_eq!(undo_all(&mut flow).await, ["one two", "one", ""]);
+}
+
+#[tokio::test]
+async fn typing_after_undo_discards_redo() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text("one two").await;
+    flow.press_with(KeyCode::Char('z'), CTRL).await;
+    flow.type_text("!").await;
+    flow.press_with(KeyCode::Char('y'), CTRL).await;
+    assert_eq!(flow.input().await, "one!");
+    assert_eq!(undo_all(&mut flow).await, ["one", ""]);
+}
+
+#[tokio::test]
+async fn undo_steps_survive_stashing_a_draft() {
+    let mut flow = flow_with_draft("").await;
+    flow.type_text("one two").await;
+    flow.update(|app| app.ui.start_in_place_edit(0)).await;
+    flow.update(|app| {
+        app.ui.stash_draft();
+        app.ui.set_input_text("other".into());
+    })
+    .await;
+    flow.press(KeyCode::Esc).await;
+    assert_eq!(undo_all(&mut flow).await, ["one", ""]);
 }

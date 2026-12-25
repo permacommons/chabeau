@@ -24,6 +24,7 @@
 //! transitions drive the next render pass directly; command emission is handled
 //! by `actions` reducers rather than this module.
 
+use super::input_edit::UndoSteps;
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
@@ -194,6 +195,7 @@ struct InputLayoutCache {
 #[derive(Debug, Clone)]
 struct StashedDraft {
     textarea: TextArea<'static>,
+    undo_steps: UndoSteps,
     editing_assistant_message: bool,
 }
 
@@ -214,6 +216,7 @@ pub struct UiState {
     pub stream_interrupted: bool,
     pub input_scroll_offset: usize,
     textarea: TextArea<'static>,
+    pub(super) undo_steps: UndoSteps,
     pub theme: Theme,
     pub current_theme_id: Option<String>,
     pub markdown_enabled: bool,
@@ -243,7 +246,7 @@ pub struct UiState {
 }
 
 /// Edits kept for undo. Typing records one per character.
-const INPUT_UNDO_LIMIT: usize = 1_000;
+const INPUT_UNDO_LIMIT: usize = 10_000;
 
 fn new_textarea(lines: Vec<String>) -> TextArea<'static> {
     let mut textarea = TextArea::from(lines);
@@ -670,6 +673,7 @@ impl UiState {
             stream_interrupted: false,
             input_scroll_offset: 0,
             textarea: new_textarea(Vec::new()),
+            undo_steps: UndoSteps::default(),
             theme,
             current_theme_id,
             markdown_enabled,
@@ -755,6 +759,7 @@ impl UiState {
             self.input.split('\n').map(|s| s.to_string()).collect()
         };
         self.textarea = new_textarea(lines);
+        self.undo_steps = UndoSteps::default();
         self.input_cursor_at_line_end = false;
         self.input_cursor_position = self.input.chars().count();
         self.input_cursor_preferred_column = None;
@@ -915,9 +920,7 @@ impl UiState {
             return false;
         }
         let text = self.input_clipboard.clone();
-        self.apply_textarea_edit(|ta| {
-            ta.insert_str(text);
-        });
+        self.insert_input_text(&text);
         true
     }
 
@@ -934,6 +937,7 @@ impl UiState {
         self.clear_input_selection();
         self.stashed_drafts.push(StashedDraft {
             textarea: self.textarea.clone(),
+            undo_steps: self.undo_steps.clone(),
             editing_assistant_message: self.editing_assistant_message,
         });
     }
@@ -946,6 +950,7 @@ impl UiState {
             return;
         };
         self.textarea = draft.textarea;
+        self.undo_steps = draft.undo_steps;
         self.editing_assistant_message = draft.editing_assistant_message;
         self.input_cursor_preferred_column = None;
         self.configure_textarea();
@@ -1004,7 +1009,20 @@ impl UiState {
             .min(line_count.saturating_sub(height));
     }
 
+    /// Runs a text area operation that moves the cursor or makes a single edit,
+    /// and records the edit as an undo step.
     pub fn apply_textarea_edit<F>(&mut self, f: F)
+    where
+        F: FnOnce(&mut TextArea<'static>),
+    {
+        let revision = self.input_revision;
+        self.update_textarea(f);
+        if self.input_revision != revision {
+            self.undo_steps.record();
+        }
+    }
+
+    pub(super) fn update_textarea<F>(&mut self, f: F)
     where
         F: FnOnce(&mut TextArea<'static>),
     {
@@ -1567,6 +1585,27 @@ mod tests {
         assert_eq!(ui.assistant_turn_image_count(6), 1);
         assert_eq!(ui.assistant_turn_image_count(0), 0);
         assert!(ui.assistant_turn_images(0).is_empty());
+    }
+
+    #[test]
+    fn undo_stops_cleanly_when_the_oldest_edits_are_gone() {
+        use crate::core::app::InputEdit;
+
+        let mut ui = UiState::new_basic(Theme::dark_default(), true, true, None);
+        ui.textarea.set_max_histories(10);
+        for c in "one two three four".chars() {
+            ui.apply_input_edit(InputEdit::Insert(c), 80);
+        }
+
+        // The last 10 edits cover " four" and "three", but not the space before it.
+        for expected in ["one two three", "one two ", "one two "] {
+            ui.apply_input_edit(InputEdit::Undo, 80);
+            assert_eq!(ui.get_input_text(), expected);
+        }
+        for _ in 0..5 {
+            ui.apply_input_edit(InputEdit::Redo, 80);
+        }
+        assert_eq!(ui.get_input_text(), "one two three four");
     }
 }
 

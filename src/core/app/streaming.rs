@@ -9,6 +9,9 @@ use tokio_util::sync::CancellationToken;
 
 const MCP_RESOURCES_MARKER: &str = "MCP resources and templates (by server id):";
 const MCP_PAYLOAD_NOTE_MARKER: &str = "MCP tool payload retention note:";
+const TOOL_SUMMARY_MARKER: &str = "TOOL SUMMARY (system-added per MCP payload policy):";
+const IMAGE_LIST_MARKER: &str = "IMAGES IN THIS CONVERSATION (system-added):";
+const MAX_IMAGE_LIST_ALT_CHARS: usize = 160;
 
 impl App {
     pub fn is_current_stream(&self, stream_id: u64) -> bool {
@@ -104,6 +107,7 @@ impl App {
         }
         self.inject_tool_payload_history(&mut api_messages);
         self.inject_tool_summary_history(&mut api_messages);
+        self.inject_image_list(&mut api_messages, tools.as_deref());
         self.build_stream_params_from_prefix(
             api_messages,
             base_messages,
@@ -457,14 +461,11 @@ impl App {
             return;
         }
 
-        let insert_pos = api_messages
-            .iter()
-            .rposition(|msg| msg.role == "user")
-            .unwrap_or(api_messages.len());
-        api_messages.splice(insert_pos..insert_pos, history_messages);
+        insert_before_last_user_message(api_messages, history_messages);
     }
 
     fn inject_tool_summary_history(&self, api_messages: &mut Vec<ChatMessage>) {
+        remove_injected_notes(api_messages, TOOL_SUMMARY_MARKER);
         if self.session.tool_pipeline.tool_result_history.is_empty() {
             return;
         }
@@ -489,10 +490,7 @@ impl App {
                 }
             }
             summaries.push(ChatMessage::assistant({
-                let mut summary = format!(
-                    "TOOL SUMMARY (system-added per MCP payload policy): {}",
-                    record.summary
-                );
+                let mut summary = format!("{TOOL_SUMMARY_MARKER} {}", record.summary);
                 if let Some(id) = record
                     .tool_call_id
                     .as_ref()
@@ -511,12 +509,68 @@ impl App {
             return;
         }
 
-        let insert_pos = api_messages
-            .iter()
-            .rposition(|msg| msg.role == "user")
-            .unwrap_or(api_messages.len());
-        api_messages.splice(insert_pos..insert_pos, summaries);
+        insert_before_last_user_message(api_messages, summaries);
     }
+
+    /// List recent transcript images with their ids when a tool can use them.
+    /// Raw tool results are only kept for the current turn, so this is how later
+    /// turns and reloaded sessions refer to earlier images.
+    fn inject_image_list(
+        &self,
+        api_messages: &mut Vec<ChatMessage>,
+        tools: Option<&[ChatToolDefinition]>,
+    ) {
+        remove_injected_notes(api_messages, IMAGE_LIST_MARKER);
+        let uses: Vec<String> = tools
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|tool| {
+                let name = &tool.function.name;
+                crate::core::builtin_tools::image_ids_argument(name)
+                    .map(|argument| format!("`{argument}` of {name}"))
+            })
+            .collect();
+        if uses.is_empty() {
+            return;
+        }
+        let images = crate::core::builtin_tools::recent_images(self.ui.transcript_images());
+        if images.is_empty() {
+            return;
+        }
+
+        let mut note = format!(
+            "{IMAGE_LIST_MARKER} most recent images, oldest first; pass ids in {}.",
+            uses.join(" or ")
+        );
+        for (id, image) in images {
+            note.push_str("\n- ");
+            note.push_str(&id);
+            if let Some(alt) = image.alt.as_deref() {
+                note.push_str(": ");
+                note.push_str(&abbreviate(alt, MAX_IMAGE_LIST_ALT_CHARS));
+            }
+        }
+
+        insert_before_last_user_message(api_messages, [ChatMessage::assistant(note)]);
+    }
+}
+
+/// Drop notes injected into an earlier request. Requests that follow a tool
+/// round start from the previous request's messages, which already contain them.
+fn remove_injected_notes(api_messages: &mut Vec<ChatMessage>, marker: &str) {
+    api_messages
+        .retain(|message| message.role != "assistant" || !message.content.starts_with(marker));
+}
+
+fn insert_before_last_user_message(
+    api_messages: &mut Vec<ChatMessage>,
+    notes: impl IntoIterator<Item = ChatMessage>,
+) {
+    let position = api_messages
+        .iter()
+        .rposition(|message| message.role == "user")
+        .unwrap_or(api_messages.len());
+    api_messages.splice(position..position, notes);
 }
 
 fn sanitize_tool_messages(messages: &mut [ChatMessage]) {
@@ -601,10 +655,14 @@ pub(crate) fn abbreviate_args(raw: &str) -> String {
     if trimmed.is_empty() {
         return "(none)".to_string();
     }
+    abbreviate(trimmed, 60)
+}
 
+/// Collapse whitespace onto one line and cut the text after `max_chars`.
+fn abbreviate(text: &str, max_chars: usize) -> String {
     let mut summary = String::new();
     let mut count = 0;
-    for ch in trimmed.chars() {
+    for ch in text.chars() {
         if ch.is_whitespace() {
             if summary.ends_with(' ') {
                 continue;
@@ -614,7 +672,7 @@ pub(crate) fn abbreviate_args(raw: &str) -> String {
             summary.push(ch);
         }
         count += 1;
-        if count >= 60 {
+        if count >= max_chars {
             summary.push('…');
             break;
         }

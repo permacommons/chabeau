@@ -51,6 +51,8 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Markdown rendering in the chat area (headings, lists, quotes, tables, callouts, horizontal rules, superscript/subscript, inline/fenced code) with clickable OSC 8 hyperlinks
 - Inline image display on Kitty-compatible terminals (Kitty, Ghostty, WezTerm, Konsole) and Sixel-capable terminals for PNG, JPEG, and WebP images returned by models, MCP tool results/resources, and Markdown data URIs, with descriptive text fallbacks elsewhere
 - OpenAI, OpenRouter, and Venice AI image models in the model picker: selecting an image model switches Chabeau into image mode, where your input describes an image to generate (description only for now)
+- Image editing in chat: with the **Run prompt** built-in tool enabled, ask your chat model to change or combine images already in the conversation
+- Image viewing in chat: with the **View image** built-in tool enabled, chat models that accept images can look at generated images and images from MCP tools
 - Modal pickers and inspectors temporarily suspend hyperlink rendering to keep the screen clean
 - Built-in support for many common providers (OpenAI, OpenRouter, Poe, Anthropic, Venice AI, Groq, Mistral, Cerebras)
 - Support for quick custom configuration of new OpenAI-compatible providers
@@ -355,8 +357,26 @@ Available tools:
 - **Fetch URL** — fetch an HTTP or HTTPS URL and return its response as text (HTML is reduced to readable text).
 - **Web search** — search the web via Brave Search when configured, otherwise through Exa's free anonymous public MCP endpoint (`https://mcp.exa.ai/mcp`). Use the optional `service` argument (`auto`, `exa`, `brave`) to force a backend, and `num_results` to choose result count. Exa requires no API key and is subject to Exa's free rate limits and keyless-access requirements; Brave requires a configured API key. Use Fetch URL to read a page in full.
 - **Models** — browse providers or list models with `limit` (default 50, max 200) and `offset` pagination. Without cross-provider access it lists models for the current provider only. With cross-provider access, `resource: "providers"` lists available providers, `resource: "models"` (the default) lists models for `provider` (which defaults to the current provider), and results include default/current markers and next-page hints.
-- **Run prompt** — send a stateless one-shot prompt to a model with its provider credentials. Without cross-provider access the current provider is used; with cross-provider access an optional `provider` may target another configured provider. Image models are detected automatically (or with an optional `model_kind` override) and generated images are returned inline in the tool result. The nested request has no tools and may consume provider credits.
+- **Run prompt** — send a stateless one-shot prompt to a model with its provider credentials. Without cross-provider access the current provider is used; with cross-provider access an optional `provider` may target another configured provider. Image models are detected automatically (or with an optional `model_kind` override) and generated images are returned inline in the tool result. See [Editing images](#editing-images) for changing existing images. The nested request has no tools and may consume provider credits.
+- **View image** — let the current chat model look at images in the conversation. See [Viewing images](#viewing-images).
 - **Read memory**, **Write memory** — read or upsert entries in a global key/value store; omit the key in Read memory to list stored keys.
+
+### Editing images
+
+With **Run prompt** enabled, you can ask your chat model to edit images already in the conversation, for example "make the sky in that last picture red" or "put the cat from the first image into the second". This works for PNG, JPEG, and WebP images from image models, MCP tools, and reloaded sessions. The result is added as a new image; the original stays in the transcript.
+
+- Each image has an id such as `img_3fa9c1d2e4b50617`. Chabeau gives the chat model a list of the 20 most recent images with their ids and descriptions, and the model passes the ones to edit in the tool's `input_images` argument (up to 16; some image models accept fewer).
+- Editing works with OpenAI, OpenRouter, and Venice AI. The **Models** tool marks suitable models `[image-edit]`; Venice AI uses separate models for editing, usually with an `-edit` suffix.
+- Unless [View image](#viewing-images) is also enabled, the chat model knows only the ids and descriptions of images, so describe what you want changed.
+- Source images are uploaded to the provider that performs the edit. With cross-provider access enabled, this can be a different provider than the one that created the image.
+
+### Viewing images
+
+With **View image** enabled, your chat model can look at images in the conversation, for example to answer questions about a screenshot from an MCP tool. Together with **Run prompt**, it can check its own edits and try again.
+
+- Images are only sent when the model asks to see them, up to 4 at a time, and only for the current turn. They are sent to your chat provider and use input tokens each time.
+- Images larger than 1568 pixels on the longest side, or about 5 MB when encoded, are scaled down first. The original is not changed.
+- The chat model must accept image input. If the provider reports that it does not, or that it accepts fewer images, the model gets an error instead. If the provider does not report this, Chabeau sends the image and shows any API error.
 
 ### Search services
 
@@ -698,8 +718,8 @@ Chabeau uses a modular design with focused components:
     - `operations.rs` – File, shell, URL, search, model/provider, and nested-prompt tool implementations
     - `memory.rs` – Atomic global key/value memory store
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
-  - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, data-URI parsing, and MCP image extraction helpers
-  - `image_generation.rs` – Image-generation protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
+  - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, scaling, data-URI parsing, and MCP image extraction helpers
+  - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
   - `config/` – Configuration data, defaults, caching, and persistence
     - `data.rs` – Configuration data types and pure helpers
     - `defaults.rs` – Default selection helpers and `Config` implementations

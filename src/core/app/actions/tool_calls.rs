@@ -10,6 +10,8 @@ pub(super) struct ToolResultMeta {
     pub(super) tool_call_id: Option<String>,
     pub(super) raw_arguments: Option<String>,
     pub(super) failure_kind: Option<ToolFailureKind>,
+    /// Images to send to the model with this result.
+    pub(super) model_images: Vec<crate::core::image::ImageAttachment>,
 }
 
 impl ToolResultMeta {
@@ -25,6 +27,7 @@ impl ToolResultMeta {
             tool_call_id,
             raw_arguments,
             failure_kind: None,
+            model_images: Vec::new(),
         }
     }
 }
@@ -162,6 +165,7 @@ pub(super) fn handle_tool_call_completed(
                 tool_call_id.clone(),
                 Some(request.raw_arguments.clone()),
             );
+            meta.model_images = parts.model_images;
             if parts.is_error {
                 meta.failure_kind = Some(ToolFailureKind::ToolError);
             }
@@ -381,5 +385,49 @@ mod tests {
             result_message.images[1].alt.as_deref(),
             Some("file:///chart.png")
         );
+    }
+
+    #[test]
+    fn viewed_images_reach_only_the_follow_up_request() {
+        use crate::core::app::AppCommand;
+        use crate::core::builtin_tools::{BUILTIN_TOOLS_SERVER_ID, VIEW_IMAGE_TOOL};
+        use crate::utils::test_utils::test_png_attachment;
+
+        let mut app = create_test_app();
+        app.build_stream_params(
+            vec![crate::api::ChatMessage::user("what is in the picture?")],
+            tokio_util::sync::CancellationToken::new(),
+            app.session.current_stream_id,
+        );
+        app.session.tool_pipeline.active_tool_request = Some(ToolCallRequest {
+            server_id: BUILTIN_TOOLS_SERVER_ID.to_string(),
+            tool_name: VIEW_IMAGE_TOOL.to_string(),
+            arguments: None,
+            raw_arguments: "{}".to_string(),
+            tool_call_id: Some("call-view".to_string()),
+        });
+        let image = test_png_attachment(4, 4).with_alt("img_1");
+        let command = handle_tool_call_completed(
+            &mut app,
+            VIEW_IMAGE_TOOL.to_string(),
+            Some("call-view".to_string()),
+            Ok(ToolCallOutput::ModelImages {
+                text: "Showing 1 image(s)".to_string(),
+                images: vec![image.clone()],
+            }),
+            default_ctx(),
+        );
+
+        let Some(AppCommand::SpawnStream(params)) = command else {
+            panic!("expected follow-up request");
+        };
+        let result = params.api_messages.last().expect("tool result");
+        assert_eq!(result.role, "tool");
+        assert_eq!(result.images, vec![image]);
+        assert_eq!(app.session.tool_pipeline.model_image_count(), 1);
+        assert_eq!(app.ui.transcript_images().count(), 0);
+
+        let next_turn = app.conversation().api_messages_from_history();
+        assert!(next_turn.iter().all(|message| message.images.is_empty()));
     }
 }

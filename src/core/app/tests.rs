@@ -715,6 +715,111 @@ fn build_stream_params_includes_tool_history_and_payloads() {
 }
 
 #[test]
+fn stream_params_list_images_for_tools_that_use_them() {
+    use crate::utils::test_utils::test_png_attachment;
+
+    let image = test_png_attachment(4, 4).with_alt("a quiet\ncanal (generated with m)");
+    let id = image.reference_id().expect("id");
+    let mut app = create_test_app();
+    app.ui
+        .messages
+        .push_back(Message::tool_result("run_prompt").with_images(vec![image.clone()]));
+    let mut build = |enabled: &[&str]| {
+        app.config.builtin_tools.enabled = enabled.iter().map(|id| id.to_string()).collect();
+        app.build_stream_params(
+            vec![
+                ChatMessage::user("draw a canal"),
+                ChatMessage::assistant("Done."),
+                ChatMessage::user("make the sky red"),
+            ],
+            tokio_util::sync::CancellationToken::new(),
+            1,
+        )
+        .api_messages
+    };
+
+    let messages = build(&["run_prompt"]);
+    let note = &messages[messages.len() - 2];
+    assert_eq!(note.role, "assistant");
+    assert!(note
+        .content
+        .ends_with(&format!("- {id}: a quiet canal (generated with m)")));
+    assert!(note
+        .content
+        .contains("`input_images` of builtin_run_prompt."));
+    assert_eq!(messages.last().unwrap().content, "make the sky red");
+
+    let messages = build(&["run_prompt", "view_image"]);
+    assert!(messages[messages.len() - 2]
+        .content
+        .contains("`input_images` of builtin_run_prompt or `images` of builtin_view_image."));
+
+    assert!(build(&["read_file"])
+        .iter()
+        .all(|message| !message.content.contains(&id)));
+}
+
+#[test]
+fn tool_summaries_are_not_repeated_after_tool_rounds() {
+    use crate::core::app::session::{ToolResultRecord, ToolResultStatus};
+
+    let mut app = create_test_app();
+    for id in ["call-1", "call-2"] {
+        app.session
+            .tool_pipeline
+            .tool_result_history
+            .push(ToolResultRecord {
+                tool_name: "lookup".into(),
+                server_name: None,
+                server_id: None,
+                status: ToolResultStatus::Success,
+                failure_kind: None,
+                content: "payload".into(),
+                summary: "lookup (success)".into(),
+                tool_call_id: Some(id.into()),
+                raw_arguments: None,
+                assistant_message_index: None,
+            });
+    }
+    let mut messages = vec![ChatMessage::user("hello")];
+    for _ in 0..3 {
+        messages = app
+            .build_stream_params(messages, tokio_util::sync::CancellationToken::new(), 1)
+            .api_messages;
+        let summaries = messages
+            .iter()
+            .filter(|message| message.content.starts_with("TOOL SUMMARY"))
+            .count();
+        assert_eq!(summaries, 2);
+    }
+}
+
+#[test]
+fn image_list_is_refreshed_after_tool_rounds() {
+    use crate::utils::test_utils::test_png_attachment;
+
+    let mut app = create_test_app();
+    app.config.builtin_tools.enabled = vec!["run_prompt".to_string()];
+    let mut messages = vec![ChatMessage::user("draw canals")];
+    for width in 1..=3 {
+        let image = test_png_attachment(width, 1);
+        let id = image.reference_id().expect("id");
+        app.ui
+            .messages
+            .push_back(Message::tool_result("run_prompt").with_images(vec![image]));
+        messages = app
+            .build_stream_params(messages, tokio_util::sync::CancellationToken::new(), 1)
+            .api_messages;
+        let lists: Vec<_> = messages
+            .iter()
+            .filter(|message| message.content.starts_with("IMAGES IN THIS CONVERSATION"))
+            .collect();
+        assert_eq!(lists.len(), 1);
+        assert!(lists[0].content.contains(&id));
+    }
+}
+
+#[test]
 fn test_prewrap_cache_reuse_when_unchanged() {
     let mut app = create_test_app();
     for i in 0..50 {

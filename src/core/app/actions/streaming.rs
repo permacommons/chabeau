@@ -998,12 +998,13 @@ fn recall_tool_payload(
 fn record_tool_result(
     app: &mut App,
     tool_name: &str,
-    meta: tool_calls::ToolResultMeta,
+    mut meta: tool_calls::ToolResultMeta,
     payload: String,
     transcript_images: Vec<ImageAttachment>,
     status: ToolResultStatus,
     ctx: AppActionContext,
 ) {
+    let model_images = std::mem::take(&mut meta.model_images);
     let tool_call_id = meta.tool_call_id.clone();
     let raw_arguments = meta.raw_arguments.clone();
     let assistant_message_index = app.session.active_assistant_message_index;
@@ -1036,14 +1037,14 @@ fn record_tool_result(
 
     let context_payload = crate::core::image::sanitize_tool_payload_images(&payload);
 
-    app.session
-        .tool_pipeline
-        .tool_results
-        .push(ChatMessage::tool_result(
+    app.session.tool_pipeline.tool_results.push(
+        ChatMessage::tool_result(
             tool_call_id.clone(),
             context_payload.clone(),
             status != ToolResultStatus::Success,
-        ));
+        )
+        .with_images(model_images),
+    );
 
     app.session
         .tool_pipeline

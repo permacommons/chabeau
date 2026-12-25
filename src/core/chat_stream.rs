@@ -144,6 +144,7 @@ impl From<ChatMessage> for Message {
                 tool_call_id,
                 content: message.content,
                 is_error: message.tool_result_is_error,
+                images: message.images,
             }]
         } else {
             let mut content = vec![ContentPart::Text {

@@ -51,36 +51,46 @@ pub fn check_builtin_tool_gate(
     BuiltinToolGate::Ready
 }
 
+/// Snapshot what a tool needs from the app so it can run without holding it.
+fn build_tool_context(app: &App, request: &ToolCallRequest) -> Result<BuiltinToolContext, String> {
+    Ok(BuiltinToolContext {
+        config: app.config.clone(),
+        client: app.session.client.clone(),
+        provider_name: app.session.provider_name.clone(),
+        model: app.session.model.clone(),
+        model_kind: app.session.model_kind,
+        active_provider: app.session.active_provider(),
+        input_images: builtin_tools::resolve_input_images(request, app.ui.transcript_images())?,
+        images_in_context: app.session.tool_pipeline.model_image_count(),
+    })
+}
+
 pub fn spawn_builtin_tool_call(context: ExecutorContext, request: ToolCallRequest, stream_id: u64) {
     tokio::spawn(async move {
         let ctx = context.action_context();
 
-        let (gate, tool_context) = context
+        let prepared = context
             .app
-            .read(|app| {
-                let gate = check_builtin_tool_gate(app, &request, stream_id);
-                let tool_context =
-                    matches!(gate, BuiltinToolGate::Ready).then(|| BuiltinToolContext {
-                        config: app.config.clone(),
-                        client: app.session.client.clone(),
-                        provider_name: app.session.provider_name.clone(),
-                        model: app.session.model.clone(),
-                        model_kind: app.session.model_kind,
-                        active_provider: app.session.active_provider(),
-                    });
-                (gate, tool_context)
-            })
+            .read(
+                |app| match check_builtin_tool_gate(app, &request, stream_id) {
+                    BuiltinToolGate::Stale => None,
+                    BuiltinToolGate::Unavailable(message) => Some(Err(message)),
+                    BuiltinToolGate::Ready => Some(build_tool_context(app, &request)),
+                },
+            )
             .await;
+        let Some(prepared) = prepared else {
+            return;
+        };
 
-        let result = match (gate, tool_context) {
-            (BuiltinToolGate::Unavailable(message), _) => Ok(builtin_tools::error_output(&message)),
-            (BuiltinToolGate::Ready, Some(tool_context)) => {
+        let result = match prepared {
+            Err(message) => Ok(builtin_tools::error_output(&message)),
+            Ok(tool_context) => {
                 run_cancellable(context.cancel_token.as_ref(), async {
                     Ok::<_, String>(builtin_tools::execute_tool(&tool_context, &request).await)
                 })
                 .await
             }
-            (BuiltinToolGate::Stale, _) | (BuiltinToolGate::Ready, None) => return,
         };
 
         context.dispatcher.dispatch_many(
@@ -148,5 +158,35 @@ mod tests {
 
         app.session.tools_disabled = true;
         assert!(unavailable(&app, &request(false)).contains("disabled for this session"));
+    }
+
+    #[test]
+    fn tool_context_carries_only_requested_images() {
+        use crate::core::builtin_tools::RUN_PROMPT_TOOL;
+        use crate::core::message::Message;
+        use crate::utils::test_utils::test_png_attachment;
+
+        let (first, second) = (test_png_attachment(4, 4), test_png_attachment(5, 5));
+        let mut app = create_test_app();
+        app.ui.messages.push_back(
+            Message::tool_result("run_prompt").with_images(vec![first.clone(), second.clone()]),
+        );
+        let edit = |id: &str| {
+            let arguments = json!({"model": "m", "prompt": "p", "input_images": [id]});
+            ToolCallRequest {
+                tool_name: RUN_PROMPT_TOOL.to_string(),
+                arguments: arguments.as_object().cloned(),
+                raw_arguments: arguments.to_string(),
+                ..request(false)
+            }
+        };
+
+        let context =
+            build_tool_context(&app, &edit(&second.reference_id().unwrap())).expect("context");
+        assert_eq!(context.input_images, vec![second]);
+        let error = build_tool_context(&app, &edit("img_unknown"))
+            .err()
+            .expect("unknown id");
+        assert!(error.contains(&first.reference_id().unwrap()));
     }
 }

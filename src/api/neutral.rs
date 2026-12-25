@@ -48,6 +48,8 @@ pub enum ContentPart {
         tool_call_id: String,
         content: String,
         is_error: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImageAttachment>,
     },
     AnthropicReplay {
         blocks: Vec<Value>,

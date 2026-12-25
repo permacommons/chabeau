@@ -8,13 +8,11 @@ use std::thread;
 
 use crate::core::image::{
     decode_image_bytes, decode_rgba_from_bytes_fitted, encode_png_rgba, inspect_image,
-    DecodedImage, ImageAttachment, ImageFormat,
+    resize_bilinear, DecodedImage, ImageAttachment, ImageFormat,
 };
 use crate::ui::image::cell_pixel_size;
 use crate::ui::osc_state::OscImage;
-use crate::ui::sixel::{
-    decode_resized_sixel_source, encode_sixel_crop_from_source, resize_bilinear,
-};
+use crate::ui::sixel::{decode_resized_sixel_source, encode_sixel_crop_from_source};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PreparedKitty {

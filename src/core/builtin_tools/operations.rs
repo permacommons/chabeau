@@ -8,11 +8,12 @@ use serde_json::{json, Map, Value};
 
 use super::{truncate_output, BuiltinToolContext, MAX_TOOL_OUTPUT_BYTES};
 use crate::api::models::{fetch_models_for_provider, sort_models};
-use crate::api::{ChatMessage, ChatRequest, ModelKind};
+use crate::api::{ChatMessage, ChatRequest, ModelInfo, ModelKind};
 use crate::auth::AuthManager;
 use crate::core::app::session::ToolCallOutput;
 use crate::core::builtin_providers::load_builtin_providers;
 use crate::core::chat_stream::request_chat_completion;
+use crate::core::image::{fit_image_for_model, inspect_image, ImageAttachment};
 use crate::core::image_generation::{request_image_generation, ImageGenerationParams};
 use tokio_util::sync::CancellationToken;
 
@@ -32,6 +33,7 @@ const DEFAULT_MODEL_LIST_LIMIT: usize = 50;
 const MAX_MODEL_LIST_LIMIT: usize = 200;
 const MAX_MODEL_DESCRIPTION_CHARS: usize = 100;
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(300);
 const PROMPT_MAX_TOKENS: i64 = 2048;
 
 fn require_string<'a>(arguments: &'a Map<String, Value>, name: &str) -> Result<&'a str, String> {
@@ -1099,6 +1101,13 @@ async fn list_models_for_provider(
         if model.kind().is_image() {
             line.push_str(" [image]");
         }
+        if session
+            .protocol
+            .image_protocol
+            .is_some_and(|protocol| protocol.supports_editing(model))
+        {
+            line.push_str(" [image-edit]");
+        }
         if default_model.is_some_and(|default| default.eq_ignore_ascii_case(&model.id)) {
             line.push_str(" (default)");
         }
@@ -1187,6 +1196,32 @@ fn looks_like_image_model(model: &str) -> bool {
         || model.contains("sd35")
 }
 
+/// Find a model in its provider's model list. Returns `None` when it is not
+/// listed or the list cannot be fetched.
+async fn fetch_model_info(
+    context: &BuiltinToolContext,
+    session: &crate::core::providers::ProviderSession,
+    model: &str,
+) -> Option<ModelInfo> {
+    let response = tokio::time::timeout(
+        MODELS_TIMEOUT,
+        fetch_models_for_provider(
+            &context.client,
+            &session.base_url,
+            &session.api_key,
+            &session.protocol.auth_mode,
+            session.protocol.image_protocol,
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    response
+        .data
+        .into_iter()
+        .find(|info| info.id.eq_ignore_ascii_case(model))
+}
+
 async fn resolve_model_kind(
     context: &BuiltinToolContext,
     session: &crate::core::providers::ProviderSession,
@@ -1210,29 +1245,17 @@ async fn resolve_model_kind(
     {
         return Ok(context.config.get_default_model_kind(&session.provider_id));
     }
-    if session.protocol.image_protocol.is_none() {
+    let Some(image_protocol) = session.protocol.image_protocol else {
         return Ok(ModelKind::Chat);
-    }
+    };
 
-    if let Ok(Ok(response)) = tokio::time::timeout(
-        MODELS_TIMEOUT,
-        fetch_models_for_provider(
-            &context.client,
-            &session.base_url,
-            &session.api_key,
-            &session.protocol.auth_mode,
-            session.protocol.image_protocol,
-        ),
-    )
-    .await
-    {
-        if let Some(info) = response
-            .data
-            .iter()
-            .find(|info| info.id.eq_ignore_ascii_case(model))
-        {
-            return Ok(info.kind());
+    if let Some(info) = fetch_model_info(context, session, model).await {
+        if image_protocol.requires_source_image(&info) {
+            return Err(format!(
+                "Model '{model}' only edits existing images; pass their ids in input_images."
+            ));
         }
+        return Ok(info.kind());
     }
 
     if looks_like_image_model(model) {
@@ -1260,20 +1283,32 @@ async fn run_image_prompt(
         protocol,
         model: model.to_string(),
         prompt: prompt.to_string(),
+        input_images: context.input_images.clone(),
         cancel_token: CancellationToken::new(),
         stream_id: 0,
     };
-    let images = tokio::time::timeout(PROMPT_TIMEOUT, request_image_generation(&params))
+    let operation = if params.input_images.is_empty() {
+        "generation"
+    } else {
+        "editing"
+    };
+    let images = tokio::time::timeout(IMAGE_TIMEOUT, request_image_generation(&params))
         .await
         .map_err(|_| format!("Timed out waiting for image model {provider}/{model}."))?
-        .map_err(|err| format!("Image generation with {provider}/{model} failed: {err}"))?;
+        .map_err(|err| format!("Image {operation} with {provider}/{model} failed: {err}"))?;
+    let summary = if params.input_images.is_empty() {
+        format!("Generated {} image(s)", images.len())
+    } else {
+        format!(
+            "Edited {} source image(s) into {} new image(s)",
+            params.input_images.len(),
+            images.len()
+        )
+    };
     let mut content = vec![json!({
         "type": "text",
         "text": format!(
-            "Generated {} image(s) with {}/{}; images are attached to this tool result and shown in the transcript.",
-            images.len(),
-            provider,
-            model
+            "{summary} with {provider}/{model}; images are attached to this tool result and shown in the transcript."
         )
     })];
     for image in images {
@@ -1281,7 +1316,7 @@ async fn run_image_prompt(
             "type": "image",
             "data": image.data,
             "mimeType": image.mime_type,
-            "alt": image.alt.unwrap_or_else(|| format!("generated with {model}")),
+            "alt": image.alt,
         }));
     }
     Ok(ToolCallOutput::Structured(
@@ -1291,6 +1326,66 @@ async fn run_image_prompt(
         })
         .to_string(),
     ))
+}
+
+pub(crate) async fn view_image(context: &BuiltinToolContext) -> Result<ToolCallOutput, String> {
+    let images = context.input_images.clone();
+    if images.is_empty() {
+        return Err("images must name at least one image id.".to_string());
+    }
+    let model_info = fetch_model_info(context, &context.active_provider, &context.model).await;
+    match model_info.and_then(|info| info.image_input_limit()) {
+        Some(0) => {
+            return Err(format!(
+                "The current model '{}' cannot view images.",
+                context.model
+            ));
+        }
+        Some(limit) if context.images_in_context + images.len() > limit => {
+            return Err(format!(
+                "The current model '{}' accepts at most {limit} image(s) per turn; {} already shown.",
+                context.model, context.images_in_context
+            ));
+        }
+        _ => {}
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let mut text = format!("Showing {} image(s):", images.len());
+        let mut fitted_images = Vec::with_capacity(images.len());
+        for image in &images {
+            let (id, fitted) = fit_viewed_image(image)?;
+            text.push_str(&format!("\n- {id}"));
+            if let (Ok(source), Ok(shown)) = (inspect_image(image), inspect_image(&fitted)) {
+                text.push_str(&format!(" ({}x{}", source.width, source.height));
+                if (source.width, source.height) != (shown.width, shown.height) {
+                    text.push_str(&format!(
+                        ", scaled to {}x{} for viewing",
+                        shown.width, shown.height
+                    ));
+                }
+                text.push(')');
+            }
+            // Scaling changes the content hash, so label the copy with the
+            // original id.
+            fitted_images.push(fitted.with_alt(id));
+        }
+        Ok(ToolCallOutput::ModelImages {
+            text,
+            images: fitted_images,
+        })
+    })
+    .await
+    .map_err(|err| format!("Preparing images failed: {err}"))?
+}
+
+fn fit_viewed_image(image: &ImageAttachment) -> Result<(String, ImageAttachment), String> {
+    let id = image
+        .reference_id()
+        .ok_or_else(|| "Image could not be read.".to_string())?;
+    let fitted = fit_image_for_model(image)
+        .map_err(|err| format!("Image '{id}' could not be prepared for viewing: {err}"))?;
+    Ok((id, fitted))
 }
 
 pub(crate) async fn run_prompt(
@@ -1321,8 +1416,14 @@ pub(crate) async fn run_prompt(
         return Err("model and prompt cannot be empty.".to_string());
     }
     let session = resolve_provider(context, &provider)?;
-    let kind =
-        resolve_model_kind(context, &session, model, requested_model_kind(arguments)?).await?;
+    let requested_kind = requested_model_kind(arguments)?;
+    let kind = if context.input_images.is_empty() {
+        resolve_model_kind(context, &session, model, requested_kind).await?
+    } else if requested_kind == Some(ModelKind::Chat) {
+        return Err("input_images requires an image model, not model_kind=\"chat\".".to_string());
+    } else {
+        ModelKind::Image
+    };
     if kind.is_image() {
         return run_image_prompt(context, &session, &provider, model, prompt).await;
     }
@@ -1533,6 +1634,8 @@ mod tests {
                 provider_display_name: "Test Provider".to_string(),
                 protocol: crate::core::providers::ProviderProtocol::default(),
             },
+            input_images: Vec::new(),
+            images_in_context: 0,
         };
         let session = crate::core::providers::ProviderSession {
             api_key: "test-key".to_string(),
@@ -1646,6 +1749,8 @@ mod tests {
                 provider_display_name: "Test Provider".to_string(),
                 protocol: crate::core::providers::ProviderProtocol::default(),
             },
+            input_images: Vec::new(),
+            images_in_context: 0,
         };
         let arguments = json!({"query": "rust search", "num_results": 2});
         let endpoint = format!("http://{address}/res/v1/web/search");

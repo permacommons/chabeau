@@ -1,5 +1,5 @@
 use super::*;
-use crate::api::{ChatMessage, ChatToolCall, ChatToolCallFunction};
+use crate::api::{ChatMessage, Role, ToolCall};
 use crate::app::picker::{
     ActivePicker, ModelPickerState, PickerData, ProviderPickerState, ThemePickerState,
 };
@@ -208,17 +208,11 @@ fn start_new_stream_keeps_completed_tool_calls_and_clears_transient_state() {
         raw_arguments: "{\"q\":\"active\"}".to_string(),
         tool_call_id: Some("call-3".to_string()),
     });
-    app.session
-        .tool_pipeline
-        .tool_call_records
-        .push(ChatToolCall {
-            id: "call-1".to_string(),
-            kind: "function".to_string(),
-            function: ChatToolCallFunction {
-                name: "lookup".to_string(),
-                arguments: "{\"q\":\"now\"}".to_string(),
-            },
-        });
+    app.session.tool_pipeline.tool_call_records.push(ToolCall {
+        id: "call-1".to_string(),
+        name: "lookup".to_string(),
+        arguments: "{\"q\":\"now\"}".to_string(),
+    });
     app.session
         .tool_pipeline
         .tool_results
@@ -387,17 +381,17 @@ fn build_stream_params_includes_mcp_tools() {
 
     let tools = params.tools.expect("expected MCP tools");
     assert_eq!(tools.len(), 3);
-    assert!(tools.iter().any(|tool| tool.function.name == "search"));
+    assert!(tools.iter().any(|tool| tool.name == "search"));
     assert!(tools
         .iter()
-        .any(|tool| { tool.function.name == crate::core::INSTANT_RECALL_TOOL }));
+        .any(|tool| { tool.name == crate::core::INSTANT_RECALL_TOOL }));
     assert!(tools
         .iter()
-        .any(|tool| { tool.function.name == crate::mcp::MCP_LIST_RESOURCES_TOOL }));
+        .any(|tool| { tool.name == crate::mcp::MCP_LIST_RESOURCES_TOOL }));
     let description = tools
         .iter()
-        .find(|tool| tool.function.name == "search")
-        .and_then(|tool| tool.function.description.as_ref())
+        .find(|tool| tool.name == "search")
+        .and_then(|tool| tool.description.as_ref())
         .expect("missing tool description");
     assert!(description.contains("Alpha MCP"));
 }
@@ -472,15 +466,15 @@ fn build_stream_params_includes_mcp_resources() {
     let tools = params.tools.expect("expected MCP tools");
     assert!(tools
         .iter()
-        .any(|tool| tool.function.name == crate::mcp::MCP_READ_RESOURCE_TOOL));
+        .any(|tool| tool.name == crate::mcp::MCP_READ_RESOURCE_TOOL));
     assert!(tools
         .iter()
-        .any(|tool| tool.function.name == crate::mcp::MCP_LIST_RESOURCES_TOOL));
+        .any(|tool| tool.name == crate::mcp::MCP_LIST_RESOURCES_TOOL));
 
     let system_message = params
         .api_messages
         .iter()
-        .find(|msg| msg.role == "system")
+        .find(|msg| msg.role == Role::System)
         .expect("missing system message");
     assert!(system_message
         .content
@@ -567,7 +561,7 @@ fn requests_show_earlier_tool_calls_in_place_and_omit_long_results() {
     let system = params
         .api_messages
         .iter()
-        .find(|msg| msg.role == "system")
+        .find(|msg| msg.role == Role::System)
         .expect("missing system message");
     assert!(system.content.contains(
         "MCP tool payload retention note: Default MCP tool output policy: only the current turn's raw outputs stay in chat context to save tokens; longer outputs from earlier turns are replaced by a short note. Full payloads remain available via chabeau_instant_recall using tool_call_id, which reinserts earlier outputs from system memory (NO software limit on retention)."
@@ -582,12 +576,12 @@ fn requests_show_earlier_tool_calls_in_place_and_omit_long_results() {
     let sent: Vec<_> = params
         .api_messages
         .iter()
-        .filter(|message| message.role != "system")
+        .filter(|message| message.role != Role::System)
         .collect();
     let roles: Vec<_> = sent.iter().map(|message| message.role.as_str()).collect();
     assert_eq!(roles, ["user", "assistant", "tool", "assistant", "user"]);
-    let call = &sent[1].tool_calls.as_ref().expect("call")[0];
-    assert_eq!(call.function.arguments, r#"{"q":"test"}"#);
+    let call = &sent[1].tool_calls[0];
+    assert_eq!(call.arguments, r#"{"q":"test"}"#);
     assert_eq!(
         sent[2].content,
         "[result omitted, 2 KB; call chabeau_instant_recall with tool_call_id \"call-1\" to read it]"
@@ -633,7 +627,7 @@ fn requests_without_tools_describe_earlier_calls() {
 
     assert!(request
         .iter()
-        .all(|message| message.role != "tool" && message.tool_calls.is_none()));
+        .all(|message| message.role != Role::Tool && message.tool_calls.is_empty()));
     assert!(request.iter().any(|m| m.content.contains("forty-two")));
 }
 
@@ -663,7 +657,7 @@ fn stream_params_list_images_for_tools_that_use_them() {
 
     let messages = build(&["run_prompt"]);
     let note = &messages[messages.len() - 2];
-    assert_eq!(note.role, "assistant");
+    assert_eq!(note.role, Role::Assistant);
     assert!(note
         .content
         .ends_with(&format!("- {id}: a quiet canal (generated with m)")));
@@ -1880,10 +1874,7 @@ fn builtin_tools_are_advertised_only_when_enabled_and_not_disabled_for_session()
     app.config.builtin_tools.enabled = vec!["memory_read".to_string(), "read_file".to_string()];
     let params = app.build_stream_params(user_message(), CancellationToken::new(), 2);
     let tools = params.tools.expect("builtin tools");
-    let names: Vec<&str> = tools
-        .iter()
-        .map(|tool| tool.function.name.as_str())
-        .collect();
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(
         names,
         vec![
@@ -1953,14 +1944,14 @@ fn builtin_tools_combine_with_mcp_tools() {
 
     let params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
     let tools = params.tools.expect("tools");
-    assert!(tools.iter().any(|tool| tool.function.name == "search"));
+    assert!(tools.iter().any(|tool| tool.name == "search"));
     assert!(tools
         .iter()
-        .any(|tool| { tool.function.name == crate::core::builtin_tools::MODELS_TOOL }));
+        .any(|tool| { tool.name == crate::core::builtin_tools::MODELS_TOOL }));
     assert_eq!(
         tools
             .iter()
-            .filter(|tool| tool.function.name == crate::core::INSTANT_RECALL_TOOL)
+            .filter(|tool| tool.name == crate::core::INSTANT_RECALL_TOOL)
             .count(),
         1
     );

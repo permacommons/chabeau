@@ -366,7 +366,7 @@ mod tests {
             panic!("expected follow-up request");
         };
         let result = params.api_messages.last().expect("tool result");
-        assert_eq!(result.role, "tool");
+        assert_eq!(result.role, crate::api::Role::Tool);
         assert_eq!(result.images, vec![image]);
         assert_eq!(app.session.tool_pipeline.model_image_count(), 1);
         assert_eq!(app.ui.transcript_images().count(), 0);

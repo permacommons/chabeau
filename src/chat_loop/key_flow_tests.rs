@@ -1628,7 +1628,7 @@ async fn retrying_after_deleting_a_refined_answer_does_not_bring_it_back() {
 
     let sent: Vec<_> = request
         .iter()
-        .filter(|message| message.role != "system")
+        .filter(|message| message.role != crate::api::Role::System)
         .map(|message| message.content.clone())
         .collect();
     assert_eq!(sent, ["first question"]);

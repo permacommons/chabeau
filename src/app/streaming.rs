@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use super::{App, AppActionContext};
-use crate::api::{ChatMessage, ChatToolDefinition, ChatToolFunction};
+use crate::api::{ChatMessage, Role, Tool};
 use crate::core::chat_stream::StreamParams;
 use crate::core::tool_history::describe_calls;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
@@ -122,7 +122,7 @@ impl App {
         &mut self,
         api_messages: Vec<ChatMessage>,
         base_messages: Vec<ChatMessage>,
-        tools: Option<Vec<ChatToolDefinition>>,
+        tools: Option<Vec<Tool>>,
         cancel_token: CancellationToken,
         stream_id: u64,
     ) -> StreamParams {
@@ -157,7 +157,7 @@ impl App {
         self.session.last_retry_time = instant;
     }
 
-    fn collect_tools(&self) -> (Option<Vec<ChatToolDefinition>>, bool, bool) {
+    fn collect_tools(&self) -> (Option<Vec<Tool>>, bool, bool) {
         let mcp_tools = self.collect_mcp_tools();
         let has_mcp_tools = mcp_tools.is_some();
 
@@ -189,7 +189,7 @@ impl App {
         (combined, has_mcp_tools, has_builtin_tools)
     }
 
-    fn collect_mcp_tools(&self) -> Option<Vec<ChatToolDefinition>> {
+    fn collect_mcp_tools(&self) -> Option<Vec<Tool>> {
         let mut tools = Vec::new();
         let mut has_resources = false;
         let mut can_list_resources = false;
@@ -257,27 +257,22 @@ impl App {
                     .map(|desc| format!("[MCP: {}] {}", server_label, desc))
                     .or_else(|| Some(format!("[MCP: {}] MCP tool", server_label)));
 
-                tools.push(ChatToolDefinition {
-                    kind: "function".to_string(),
-                    function: ChatToolFunction {
-                        name: tool.name.clone(),
-                        description,
-                        parameters,
-                    },
+                tools.push(Tool {
+                    name: tool.name.clone(),
+                    description,
+                    input_schema: parameters,
                 });
             }
         }
 
         if has_resources {
-            tools.push(ChatToolDefinition {
-                kind: "function".to_string(),
-                function: ChatToolFunction {
-                    name: crate::mcp::MCP_READ_RESOURCE_TOOL.to_string(),
+            tools.push(Tool {
+                name: crate::mcp::MCP_READ_RESOURCE_TOOL.to_string(),
                     description: Some(
                         "Read an MCP resource by server_id and uri from the MCP resources list (including templates)."
                             .to_string(),
                     ),
-                    parameters: json!({
+                    input_schema: json!({
                         "type": "object",
                         "required": ["server_id", "uri"],
                         "properties": {
@@ -291,20 +286,17 @@ impl App {
                             }
                         }
                     }),
-                },
             });
         }
 
         if can_list_resources {
-            tools.push(ChatToolDefinition {
-                kind: "function".to_string(),
-                function: ChatToolFunction {
-                    name: crate::mcp::MCP_LIST_RESOURCES_TOOL.to_string(),
+            tools.push(Tool {
+                name: crate::mcp::MCP_LIST_RESOURCES_TOOL.to_string(),
                     description: Some(
                         "List MCP resources or templates for a server. Use the cursor from the MCP resources list to page results. Set kind to \"resources\" (default) or \"templates\"."
                             .to_string(),
                     ),
-                    parameters: json!({
+                    input_schema: json!({
                         "type": "object",
                         "required": ["server_id"],
                         "properties": {
@@ -322,7 +314,6 @@ impl App {
                             }
                         }
                     }),
-                },
             });
         }
 
@@ -434,17 +425,13 @@ impl App {
     /// List recent transcript images with their ids when a tool can use them.
     /// Older tool results may be left out of a request, so this is how later
     /// turns and reloaded sessions refer to earlier images.
-    fn inject_image_list(
-        &self,
-        api_messages: &mut Vec<ChatMessage>,
-        tools: Option<&[ChatToolDefinition]>,
-    ) {
+    fn inject_image_list(&self, api_messages: &mut Vec<ChatMessage>, tools: Option<&[Tool]>) {
         remove_injected_notes(api_messages, IMAGE_LIST_MARKER);
         let uses: Vec<String> = tools
             .unwrap_or_default()
             .iter()
             .filter_map(|tool| {
-                let name = &tool.function.name;
+                let name = &tool.name;
                 crate::core::builtin_tools::image_ids_argument(name)
                     .map(|argument| format!("`{argument}` of {name}"))
             })
@@ -481,7 +468,7 @@ impl App {
 /// round start from the previous request's messages, which already contain them.
 fn remove_injected_notes(api_messages: &mut Vec<ChatMessage>, marker: &str) {
     api_messages
-        .retain(|message| message.role != "assistant" || !message.content.starts_with(marker));
+        .retain(|message| message.role != Role::Assistant || !message.content.starts_with(marker));
 }
 
 fn insert_before_last_user_message(
@@ -490,31 +477,28 @@ fn insert_before_last_user_message(
 ) {
     let position = api_messages
         .iter()
-        .rposition(|message| message.role == "user")
+        .rposition(|message| message.role == Role::User)
         .unwrap_or(api_messages.len());
     api_messages.splice(position..position, notes);
 }
 
-fn instant_recall_tool_definition() -> ChatToolDefinition {
-    ChatToolDefinition {
-        kind: "function".to_string(),
-        function: ChatToolFunction {
-            name: crate::core::INSTANT_RECALL_TOOL.to_string(),
-            description: Some(
-                "Recall the full payload from a prior MCP or built-in tool call using a tool_call_id."
-                    .to_string(),
-            ),
-            parameters: json!({
-                "type": "object",
-                "required": ["tool_call_id"],
-                "properties": {
-                    "tool_call_id": {
-                        "type": "string",
-                        "description": "Tool call id to recall."
-                    }
+fn instant_recall_tool_definition() -> Tool {
+    Tool {
+        name: crate::core::INSTANT_RECALL_TOOL.to_string(),
+        description: Some(
+            "Recall the full payload from a prior MCP or built-in tool call using a tool_call_id."
+                .to_string(),
+        ),
+        input_schema: json!({
+            "type": "object",
+            "required": ["tool_call_id"],
+            "properties": {
+                "tool_call_id": {
+                    "type": "string",
+                    "description": "Tool call id to recall."
                 }
-            }),
-        },
+            }
+        }),
     }
 }
 
@@ -535,7 +519,7 @@ fn inject_system_preamble(api_messages: &mut Vec<ChatMessage>, preamble: &str) {
         return;
     }
 
-    if let Some(message) = api_messages.iter_mut().find(|msg| msg.role == "system") {
+    if let Some(message) = api_messages.iter_mut().find(|msg| msg.role == Role::System) {
         if !message.content.contains(preamble) {
             if !message.content.trim().is_empty() {
                 message.content.push_str("\n\n");
@@ -565,7 +549,7 @@ fn inject_mcp_payload_note(api_messages: &mut Vec<ChatMessage>, note: &str) {
 }
 
 fn inject_or_replace_system_block(api_messages: &mut Vec<ChatMessage>, marker: &str, block: &str) {
-    if let Some(message) = api_messages.iter_mut().find(|msg| msg.role == "system") {
+    if let Some(message) = api_messages.iter_mut().find(|msg| msg.role == Role::System) {
         if let Some(start) = message.content.find(marker) {
             let suffix_start = message.content[start..]
                 .find("\n\n")

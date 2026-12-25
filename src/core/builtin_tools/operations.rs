@@ -1414,7 +1414,7 @@ pub(crate) async fn run_prompt(
         model: model.to_string(),
         messages: vec![ChatMessage::user(prompt)],
         stream: false,
-        tools: None,
+        tools: Vec::new(),
         max_tokens: Some(PROMPT_MAX_TOKENS),
         temperature: None,
         stop: None,

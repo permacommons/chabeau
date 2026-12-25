@@ -8,10 +8,9 @@ use serde_json::{json, Value};
 use crate::core::image::{parse_data_uri_image, ImageAttachment};
 
 use super::neutral::{
-    ChatCompletionResult, ContentPart, FinishReason, ProviderError, Request, Role, StreamEvent,
+    ChatCompletionResult, ChatMessage, ChatRequest, FinishReason, ProviderError, Role, StreamEvent,
     ToolCallDelta, Usage,
 };
-use super::ChatResponseChoice;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -39,7 +38,7 @@ impl AdapterKind {
 
 pub trait ProviderAdapter: Send + Sync {
     fn endpoint(&self) -> &'static str;
-    fn encode_request(&self, request: &Request) -> Value;
+    fn encode_request(&self, request: &ChatRequest) -> Value;
     fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String>;
     fn decode_stream_event(&self, payload: &str, state: &mut StreamState) -> Vec<StreamEvent>;
 
@@ -202,6 +201,27 @@ fn openai_tool_images_message(images: &[&ImageAttachment]) -> Value {
     json!({"role":"user","content":content})
 }
 
+fn anthropic_content(message: &ChatMessage) -> Vec<Value> {
+    if let Some(id) = &message.tool_call_id {
+        return vec![json!({
+            "type": "tool_result",
+            "tool_use_id": id,
+            "content": anthropic_tool_result_content(&message.content, &message.images),
+            "is_error": message.tool_result_is_error,
+        })];
+    }
+    let mut content = Vec::new();
+    if !message.content.is_empty() {
+        content.push(json!({"type":"text","text":message.content}));
+    }
+    content.extend(message.tool_calls.iter().map(|call| {
+        let input = serde_json::from_str::<Value>(&call.arguments)
+            .unwrap_or_else(|_| json!({"raw":call.arguments}));
+        json!({"type":"tool_use","id":call.id,"name":call.name,"input":input})
+    }));
+    content
+}
+
 fn anthropic_tool_result_content(text: &str, images: &[ImageAttachment]) -> Value {
     if images.is_empty() {
         return json!(text);
@@ -234,11 +254,38 @@ fn parse_anthropic_image_block(block: &Value) -> Option<ImageAttachment> {
     Some(attachment)
 }
 
+#[derive(Deserialize)]
+struct OpenAiChoice {
+    delta: OpenAiDelta,
+    #[serde(default)]
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiDelta {
+    content: Option<Value>,
+    #[serde(default)]
+    tool_calls: Option<Vec<OpenAiToolCallDelta>>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiToolCallDelta {
+    index: Option<u32>,
+    id: Option<String>,
+    function: Option<OpenAiFunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiFunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
 impl ProviderAdapter for OpenAiAdapter {
     fn endpoint(&self) -> &'static str {
         "chat/completions"
     }
-    fn encode_request(&self, request: &Request) -> Value {
+    fn encode_request(&self, request: &ChatRequest) -> Value {
         let mut messages: Vec<Value> = Vec::new();
         // Tool messages only accept text, so images from a run of tool results
         // follow it in a user message.
@@ -248,37 +295,20 @@ impl ProviderAdapter for OpenAiAdapter {
                 messages.push(openai_tool_images_message(&tool_images));
                 tool_images.clear();
             }
-            let text = m
-                .content
-                .iter()
-                .filter_map(|part| match part {
-                    ContentPart::Text { text } => Some(text.as_str()),
-                    ContentPart::ToolResult { content, .. } => Some(content.as_str()),
-                    ContentPart::ToolCall { .. } | ContentPart::AnthropicReplay { .. } => None,
-                })
-                .collect::<String>();
-            let mut value =
-                json!({"role": format!("{:?}", m.role).to_lowercase(), "content": text});
-            if let Some(name) = &m.name {
-                value["name"] = json!(name);
+            let mut value = json!({"role": m.role.as_str(), "content": m.content});
+            if !m.tool_calls.is_empty() {
+                let calls = m.tool_calls.iter().map(|call| {
+                    json!({
+                        "id": call.id,
+                        "type": "function",
+                        "function": {"name": call.name, "arguments": call.arguments},
+                    })
+                });
+                value["tool_calls"] = calls.collect();
             }
-            let calls: Vec<Value> = m.content.iter().filter_map(|part| match part {
-                    ContentPart::ToolCall { id, name, arguments } => Some(json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}})),
-                    _ => None,
-                }).collect();
-            if !calls.is_empty() {
-                value["tool_calls"] = json!(calls);
-            }
-            for part in &m.content {
-                if let ContentPart::ToolResult {
-                    tool_call_id,
-                    images,
-                    ..
-                } = part
-                {
-                    value["tool_call_id"] = json!(tool_call_id);
-                    tool_images.extend(images);
-                }
+            if let Some(id) = &m.tool_call_id {
+                value["tool_call_id"] = json!(id);
+                tool_images.extend(&m.images);
             }
             messages.push(value);
         }
@@ -387,7 +417,7 @@ impl ProviderAdapter for OpenAiAdapter {
                 .get("delta")
                 .and_then(|delta| delta.get("reasoning_content"))
                 .and_then(Value::as_str);
-            let Ok(choice) = ChatResponseChoice::deserialize(choice) else {
+            let Ok(choice) = OpenAiChoice::deserialize(choice) else {
                 return vec![stream_error(payload)];
             };
             if let Some(content) = choice.delta.content {
@@ -439,40 +469,22 @@ impl ProviderAdapter for AnthropicAdapter {
         stream_error("Anthropic stream ended before message_stop.")
     }
 
-    fn encode_request(&self, request: &Request) -> Value {
+    fn encode_request(&self, request: &ChatRequest) -> Value {
         let mut system = Vec::new();
         let mut messages: Vec<(Role, Vec<Value>)> = Vec::new();
         for m in &request.messages {
-            if matches!(m.role, Role::System) {
-                system.push(
-                    m.content
-                        .iter()
-                        .filter_map(|p| match p {
-                            ContentPart::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<String>(),
-                );
+            if m.role == Role::System {
+                system.push(m.content.as_str());
             } else {
-                let replay = m.content.iter().find_map(|part| match part {
-                    ContentPart::AnthropicReplay { blocks } => Some(blocks),
-                    _ => None,
-                });
-                let content = match replay {
+                let content = match &m.anthropic_replay {
                     Some(blocks) => blocks.clone(),
-                    None => m.content.iter().filter_map(|part| match part {
-                        ContentPart::Text { text } if text.is_empty() => None,
-                        ContentPart::Text { text } => Some(json!({"type":"text","text":text})),
-                        ContentPart::ToolCall { id, name, arguments } => Some(json!({"type":"tool_use","id":id,"name":name,"input":serde_json::from_str::<Value>(arguments).unwrap_or_else(|_| json!({"raw":arguments}))})),
-                        ContentPart::ToolResult { tool_call_id, content, is_error, images } => Some(json!({"type":"tool_result","tool_use_id":tool_call_id,"content":anthropic_tool_result_content(content, images),"is_error":is_error})),
-                        ContentPart::AnthropicReplay { .. } => None,
-                    }).collect(),
+                    None => anthropic_content(m),
                 };
                 match messages.last_mut() {
                     Some((Role::Tool, previous)) if m.role == Role::Tool => {
                         previous.extend(content)
                     }
-                    _ => messages.push((m.role.clone(), content)),
+                    _ => messages.push((m.role, content)),
                 }
             }
         }
@@ -751,7 +763,7 @@ impl AnthropicBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::neutral::Message;
+    use crate::api::ToolCall;
 
     const ANTHROPIC_TOOL_START: &str = r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}"#;
     const ANTHROPIC_TOOL_STOP: &str = r#"{"type":"content_block_stop","index":1}"#;
@@ -906,26 +918,14 @@ mod tests {
 
     #[test]
     fn tool_result_images_use_each_providers_placement() {
-        let tool = |id: &str, images: Vec<ImageAttachment>| Message {
-            role: Role::Tool,
-            content: vec![ContentPart::ToolResult {
-                tool_call_id: id.into(),
-                content: id.into(),
-                is_error: false,
-                images,
-            }],
-            name: None,
-        };
-        let text = |role: Role, text: &str| Message {
-            role,
-            content: vec![ContentPart::Text { text: text.into() }],
-            name: None,
+        let tool = |id: &str, images: Vec<ImageAttachment>| {
+            ChatMessage::tool_result(Some(id.into()), id, false).with_images(images)
         };
         let image = crate::utils::test_utils::test_png_attachment(4, 4).with_alt("img_1");
         let request = request(vec![
             tool("first", vec![image.clone()]),
             tool("second", Vec::new()),
-            text(Role::Assistant, "Looks good."),
+            ChatMessage::assistant("Looks good."),
             tool("third", vec![image.clone()]),
         ]);
 
@@ -966,27 +966,65 @@ mod tests {
     }
 
     #[test]
+    fn tool_rounds_are_written_in_each_providers_format() {
+        let call = |id: &str, arguments: &str| ToolCall {
+            id: id.into(),
+            name: "lookup".into(),
+            arguments: arguments.into(),
+        };
+        let mut replayed = ChatMessage::assistant("ignored").with_tool_calls(vec![call("b", "{}")]);
+        replayed.anthropic_replay = Some(vec![json!({"type":"thinking","signature":"s"})]);
+        let request = request(vec![
+            ChatMessage::system("Be brief."),
+            ChatMessage::assistant("Checking.").with_tool_calls(vec![call("a", "{\"q\":1}")]),
+            ChatMessage::tool_result(Some("a".into()), "failed", true),
+            replayed,
+        ]);
+
+        let body = AdapterKind::OpenaiChatCompletions
+            .adapter()
+            .encode_request(&request);
+        let function = |arguments: &str| json!({"name":"lookup","arguments":arguments});
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role":"system","content":"Be brief."},
+                {"role":"assistant","content":"Checking.","tool_calls":[
+                    {"id":"a","type":"function","function":function("{\"q\":1}")},
+                ]},
+                {"role":"tool","content":"failed","tool_call_id":"a"},
+                {"role":"assistant","content":"ignored","tool_calls":[
+                    {"id":"b","type":"function","function":function("{}")},
+                ]},
+            ])
+        );
+
+        let body = AdapterKind::AnthropicMessages
+            .adapter()
+            .encode_request(&request);
+        assert_eq!(body["system"], "Be brief.");
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role":"assistant","content":[
+                    {"type":"text","text":"Checking."},
+                    {"type":"tool_use","id":"a","name":"lookup","input":{"q":1}},
+                ]},
+                {"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"a","content":"failed","is_error":true},
+                ]},
+                {"role":"assistant","content":[{"type":"thinking","signature":"s"}]},
+            ])
+        );
+    }
+
+    #[test]
     fn anthropic_groups_consecutive_tool_results() {
         let mut messages: Vec<_> = ["first", "second"]
             .into_iter()
-            .map(|id| Message {
-                role: Role::Tool,
-                content: vec![ContentPart::ToolResult {
-                    tool_call_id: id.into(),
-                    content: id.into(),
-                    is_error: false,
-                    images: Vec::new(),
-                }],
-                name: None,
-            })
+            .map(|id| ChatMessage::tool_result(Some(id.into()), id, false))
             .collect();
-        messages.push(Message {
-            role: Role::User,
-            content: vec![ContentPart::Text {
-                text: "Next question".into(),
-            }],
-            name: None,
-        });
+        messages.push(ChatMessage::user("Next question"));
         let body = AdapterKind::AnthropicMessages
             .adapter()
             .encode_request(&request(messages));
@@ -1066,8 +1104,8 @@ mod tests {
         }
     }
 
-    fn request(messages: Vec<Message>) -> Request {
-        Request {
+    fn request(messages: Vec<ChatMessage>) -> ChatRequest {
+        ChatRequest {
             model: "test-model".into(),
             messages,
             stream: true,
@@ -1176,20 +1214,11 @@ mod tests {
 
     #[test]
     fn anthropic_tool_call_omits_empty_text_block() {
-        let message = Message {
-            role: Role::Assistant,
-            content: vec![
-                ContentPart::Text {
-                    text: String::new(),
-                },
-                ContentPart::ToolCall {
-                    id: "call_1".into(),
-                    name: "lookup".into(),
-                    arguments: "{}".into(),
-                },
-            ],
-            name: None,
-        };
+        let message = ChatMessage::assistant("").with_tool_calls(vec![ToolCall {
+            id: "call_1".into(),
+            name: "lookup".into(),
+            arguments: "{}".into(),
+        }]);
         let body = AdapterKind::AnthropicMessages
             .adapter()
             .encode_request(&request(vec![message]));

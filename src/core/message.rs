@@ -1,3 +1,4 @@
+use crate::api::Role;
 use serde::{Deserialize, Serialize};
 
 use crate::core::image::ImageAttachment;
@@ -39,16 +40,13 @@ impl TranscriptRole {
         }
     }
 
-    pub fn to_api_role(self) -> Option<&'static str> {
+    /// The role this entry has in a request, if its text is sent as such.
+    pub fn to_api_role(self) -> Option<Role> {
         match self {
-            TranscriptRole::User => Some("user"),
-            TranscriptRole::Assistant => Some("assistant"),
+            TranscriptRole::User => Some(Role::User),
+            TranscriptRole::Assistant => Some(Role::Assistant),
             _ => None,
         }
-    }
-
-    pub fn from_api_role(role: &str) -> Result<Self, String> {
-        Self::try_from(role)
     }
 
     pub fn is_user(self) -> bool {
@@ -205,30 +203,14 @@ impl Message {
     }
 }
 
-pub fn is_app_message_role(role: impl AsRef<str>) -> bool {
-    matches!(
-        role.as_ref(),
-        "app/info" | "app/warning" | "app/error" | "app/log"
-    )
-}
-
-pub fn app_message_kind_from_role(role: impl AsRef<str>) -> AppMessageKind {
-    match role.as_ref() {
-        "app/warning" => AppMessageKind::Warning,
-        "app/error" => AppMessageKind::Error,
-        "app/log" => AppMessageKind::Log,
-        _ => AppMessageKind::Info,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn tool_roles_are_not_app_roles() {
-        assert!(!is_app_message_role(TranscriptRole::ToolCall));
-        assert!(!is_app_message_role(TranscriptRole::ToolResult));
+        assert!(!TranscriptRole::ToolCall.is_app());
+        assert!(!TranscriptRole::ToolResult.is_app());
     }
 
     #[test]

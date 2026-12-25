@@ -14,7 +14,7 @@ use reqwest::Client;
 use rust_mcp_schema::CreateMessageRequest;
 use tokio_util::sync::CancellationToken;
 
-use crate::api::{ChatMessage, ChatToolCall, ChatToolDefinition, ModelKind};
+use crate::api::{ChatMessage, ModelKind, Tool, ToolCall};
 use crate::auth::AuthManager;
 use crate::character::card::CharacterCard;
 use crate::character::service::CharacterService;
@@ -84,7 +84,7 @@ pub struct ToolPipelineState {
     pub active_tool_request: Option<ToolCallRequest>,
     pub pending_sampling_queue: VecDeque<McpSamplingRequest>,
     pub active_sampling_request: Option<McpSamplingRequest>,
-    pub tool_call_records: Vec<ChatToolCall>,
+    pub tool_call_records: Vec<ToolCall>,
     pub tool_results: Vec<ChatMessage>,
     pub anthropic_replay: Option<Vec<serde_json::Value>>,
     pub continuation_messages: Option<StreamContinuation>,
@@ -94,7 +94,7 @@ pub struct ToolPipelineState {
 pub struct StreamContinuation {
     pub api_messages: Vec<ChatMessage>,
     pub api_messages_base: Vec<ChatMessage>,
-    pub tools: Option<Vec<ChatToolDefinition>>,
+    pub tools: Option<Vec<Tool>>,
     pub(crate) origin: StreamOrigin,
 }
 
@@ -287,7 +287,7 @@ impl ToolPipelineState {
         &mut self,
         messages: Vec<ChatMessage>,
         base: Vec<ChatMessage>,
-        tools: Option<Vec<ChatToolDefinition>>,
+        tools: Option<Vec<Tool>>,
         origin: StreamOrigin,
     ) {
         self.continuation_messages = Some(StreamContinuation {

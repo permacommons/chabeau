@@ -34,8 +34,8 @@ pub fn build_sampling_messages(request: &CreateMessageRequest) -> Result<Vec<Cha
     for message in &request.params.messages {
         let content = sampling_content_to_text(&message.content)?;
         let role = match message.role {
-            Role::User => "user",
-            Role::Assistant => "assistant",
+            Role::User => crate::api::Role::User,
+            Role::Assistant => crate::api::Role::Assistant,
         };
         messages.push(ChatMessage::new(role, content));
     }
@@ -202,9 +202,9 @@ mod tests {
         let messages = build_sampling_messages(&request).expect("messages");
 
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].role, "system");
+        assert_eq!(messages[0].role, crate::api::Role::System);
         assert_eq!(messages[0].content, "System prompt");
-        assert_eq!(messages[1].role, "user");
+        assert_eq!(messages[1].role, crate::api::Role::User);
         assert_eq!(messages[1].content, "Hello");
     }
 

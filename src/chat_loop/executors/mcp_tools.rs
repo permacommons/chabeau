@@ -244,7 +244,7 @@ pub fn spawn_mcp_sampling_call(
             model: model.clone(),
             messages,
             stream: false,
-            tools: None,
+            tools: Vec::new(),
             max_tokens: Some(request.request.params.max_tokens),
             temperature: request.request.params.temperature,
             stop,

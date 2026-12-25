@@ -335,7 +335,7 @@ malformed chunks and propagates cancellation/error signaling back to the UI
 loop.
 
 The adapter boundary lives under `src/api/`. `neutral.rs` owns the request
-model (including multipart text, tool calls, and tool results) and the event
+model (`ChatRequest`, `ChatMessage`, tool definitions and calls) and the event
 model (text/tool/reasoning/status deltas, usage, completion, and
 provider failures). `adapters.rs` owns endpoint selection, request encoding,
 and response decoding. Provider resolution binds the adapter and auth mode to
@@ -358,6 +358,19 @@ the transport also closes a stream cleanly at EOF, so protocols do not need an
 OpenAI-style `[DONE]` sentinel. Provider-specific events that do not mutate the
 conversation remain typed status, reasoning, or usage events until the
 consumer decides how to expose them.
+
+### Message types
+A message has a different type in each place it lives, because each holds things the
+others must not:
+
+| Type | Used for | Only it has |
+| --- | --- | --- |
+| `Message` in `core/message.rs` | The transcript | App notices, pictures to show, tool entries |
+| `ChatMessage` in `api/neutral.rs` | One request to a model | System prompts, notes for the model, Anthropic replay blocks |
+| `StoredMessage` in `core/session_store.rs` | Saved sessions | A stable file format, with images as file references |
+
+`ConversationController::assemble_api_messages` builds the request from the
+transcript, and adapters write it straight to each provider's JSON.
 
 ## Tool-calling and MCP execution pipeline
 MCP tool/resource context is injected when building requests in
@@ -804,10 +817,10 @@ Paths are relative to `src/`. Every source file is listed.
 - `main.rs` – Entry point
 - `lib.rs` – Library crate root and module declarations
 - `layering_tests.rs` – Test that modules only depend on lower layers
-- `api/` – API data structures and model-related helpers
-  - `mod.rs` – API data structures
+- `api/` – Provider requests, protocols and model listings
+  - `mod.rs` – Model listings and model abilities
   - `fixtures/` – Recorded provider streams and errors for adapter tests
-  - `neutral.rs` – provider-neutral requests, content parts, usage, errors, and events
+  - `neutral.rs` – Provider-neutral requests, messages, tools, usage, errors, and events
   - `adapters.rs` – OpenAI-compatible and native Anthropic wire adapters
   - `models.rs` – Model fetching and sorting functionality
 - `app/` – Application state and controllers

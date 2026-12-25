@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write as _};
 
-use crate::core::message::{is_app_message_role, Message, TranscriptRole};
+use crate::core::message::{Message, TranscriptRole};
 
 #[derive(Debug)]
 pub enum ExportError {
@@ -59,7 +59,7 @@ pub fn write_file(
 pub fn conversation_text(messages: &VecDeque<Message>, user_display_name: &str) -> Option<String> {
     let mut text = String::new();
     for msg in messages {
-        if is_app_message_role(msg.role) && msg.role != TranscriptRole::AppLog {
+        if msg.role.is_app() && msg.role != TranscriptRole::AppLog {
             continue;
         }
         let content = if msg.content.is_empty() && msg.has_images() {

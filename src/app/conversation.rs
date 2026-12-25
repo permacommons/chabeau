@@ -208,7 +208,7 @@ impl<'a> ConversationController<'a> {
                 continue;
             }
 
-            if msg.is_user() || msg.is_assistant() {
+            if let Some(role) = msg.role.to_api_role() {
                 tool_rounds.end_round(&mut api_messages);
                 let content =
                     if msg.is_assistant() && msg.content.trim().is_empty() && msg.has_images() {
@@ -216,7 +216,7 @@ impl<'a> ConversationController<'a> {
                     } else {
                         msg.content.clone()
                     };
-                api_messages.push(crate::api::ChatMessage::new(msg.role.as_str(), content));
+                api_messages.push(crate::api::ChatMessage::new(role, content));
             }
         }
         tool_rounds.finish(&mut api_messages);

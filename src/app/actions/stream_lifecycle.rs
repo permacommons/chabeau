@@ -90,10 +90,7 @@ pub(super) fn append_stream_app_message(
     app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
-pub(super) fn append_tool_call_delta(
-    app: &mut App,
-    delta: crate::core::chat_stream::ToolCallDelta,
-) {
+pub(super) fn append_tool_call_delta(app: &mut App, delta: crate::api::ToolCallDelta) {
     let entry = app
         .session
         .tool_pipeline
@@ -161,7 +158,7 @@ mod tests {
         assert!(matches!(command, Some(AppCommand::SpawnStream(_))));
         append_tool_call_delta(
             &mut app,
-            crate::core::chat_stream::ToolCallDelta {
+            crate::api::ToolCallDelta {
                 index: 0,
                 id: Some("call-1".into()),
                 name: Some("lookup".into()),
@@ -170,7 +167,7 @@ mod tests {
         );
         append_tool_call_delta(
             &mut app,
-            crate::core::chat_stream::ToolCallDelta {
+            crate::api::ToolCallDelta {
                 index: 0,
                 id: None,
                 name: None,

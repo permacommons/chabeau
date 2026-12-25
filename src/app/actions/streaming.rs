@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use super::{image_generation, App, AppActionContext, AppCommand, StreamingAction};
 use crate::api::adapters::AdapterKind;
-use crate::api::{ChatMessage, ChatToolCall, ChatToolCallFunction};
+use crate::api::{ChatMessage, ToolCall};
 use crate::app::session::{McpSamplingRequest, PendingToolCall};
 use crate::app::ui_state::ToolPromptRequest;
 use crate::core::builtin_tools::{self, BuiltinToolUnavailable};
@@ -451,13 +451,10 @@ fn prepare_tool_flow(
             tool_call_id: pending.id.unwrap_or_else(|| format!("tool-call-{index}")),
             raw_arguments: pending.arguments.trim().to_string(),
         };
-        tool_call_records.push(ChatToolCall {
+        tool_call_records.push(ToolCall {
             id: call.tool_call_id.clone(),
-            kind: "function".to_string(),
-            function: ChatToolCallFunction {
-                name: call.tool_name.clone(),
-                arguments: call.raw_arguments.clone(),
-            },
+            name: call.tool_name.clone(),
+            arguments: call.raw_arguments.clone(),
         });
 
         let resolution = if has_name {
@@ -1168,17 +1165,11 @@ mod tests {
             app.session.tool_pipeline.anthropic_replay = Some(vec![serde_json::json!({
                 "type":"thinking","thinking":"","signature":"original-provider"
             })]);
-            app.session
-                .tool_pipeline
-                .tool_call_records
-                .push(ChatToolCall {
-                    id: "toolu_1".into(),
-                    kind: "function".into(),
-                    function: ChatToolCallFunction {
-                        name: "lookup".into(),
-                        arguments: "{}".into(),
-                    },
-                });
+            app.session.tool_pipeline.tool_call_records.push(ToolCall {
+                id: "toolu_1".into(),
+                name: "lookup".into(),
+                arguments: "{}".into(),
+            });
             if change_provider {
                 let mut provider = app.session.active_provider();
                 provider.provider_id = "other".into();

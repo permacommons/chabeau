@@ -5,7 +5,7 @@
 //! [`ToolRounds`] turns them into request messages. How much of a result is sent
 //! is decided for each request and never changes what is stored.
 
-use crate::api::{ChatMessage, ChatToolCall, ChatToolCallFunction};
+use crate::api::{ChatMessage, Role, ToolCall};
 use crate::core::attachments::{format_size, FileAttachment};
 use crate::core::message::Message;
 use crate::core::INSTANT_RECALL_TOOL;
@@ -271,18 +271,15 @@ impl<'a> ToolRounds<'a> {
         }
         let tool_calls = calls
             .iter()
-            .map(|call| ChatToolCall {
+            .map(|call| ToolCall {
                 id: call.id.clone(),
-                kind: "function".to_string(),
-                function: ChatToolCallFunction {
-                    name: call.name.clone(),
-                    arguments: call.arguments.clone(),
-                },
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
             })
             .collect();
         match request.last_mut() {
-            Some(message) if message.role == "assistant" && message.tool_calls.is_none() => {
-                message.tool_calls = Some(tool_calls);
+            Some(message) if message.role == Role::Assistant && message.tool_calls.is_empty() => {
+                message.tool_calls = tool_calls;
             }
             _ => request.push(ChatMessage::assistant("").with_tool_calls(tool_calls)),
         }
@@ -335,21 +332,24 @@ pub fn describe_calls(
     can_recall: bool,
     selected: impl Fn(&str) -> bool,
 ) {
-    let last_user = request.iter().rposition(|message| message.role == "user");
+    let last_user = request
+        .iter()
+        .rposition(|message| message.role == Role::User);
     let mut described: HashMap<String, String> = HashMap::new();
     let mut kept = Vec::with_capacity(request.len());
     let mut current_turn = Vec::new();
     for (index, mut message) in std::mem::take(request).into_iter().enumerate() {
-        if let Some(calls) = message.tool_calls.take() {
+        if !message.tool_calls.is_empty() {
+            let calls = std::mem::take(&mut message.tool_calls);
             let (notes, rest): (Vec<_>, Vec<_>) =
                 calls.into_iter().partition(|call| selected(&call.id));
             for call in notes {
-                let arguments = summarize_arguments(&call.function.arguments);
-                described.insert(call.id, format!("{} {arguments}", call.function.name));
+                let arguments = summarize_arguments(&call.arguments);
+                described.insert(call.id, format!("{} {arguments}", call.name));
                 message.anthropic_replay = None;
             }
             if !rest.is_empty() {
-                message.tool_calls = Some(rest);
+                message.tool_calls = rest;
             } else if message.content.is_empty() {
                 continue;
             }
@@ -375,7 +375,7 @@ pub fn describe_calls(
     }
     let position = kept
         .iter()
-        .rposition(|message| message.role == "user")
+        .rposition(|message| message.role == Role::User)
         .unwrap_or(kept.len());
     kept.splice(position..position, current_turn);
     *request = kept;
@@ -425,7 +425,10 @@ mod tests {
                 Some(entry) => rounds.add(entry, &mut request),
                 None => {
                     rounds.end_round(&mut request);
-                    request.push(ChatMessage::new(message.role.as_str(), &*message.content));
+                    request.push(ChatMessage::new(
+                        message.role.to_api_role().expect("api role"),
+                        &*message.content,
+                    ));
                 }
             }
         }
@@ -438,9 +441,9 @@ mod tests {
         request
             .iter()
             .map(|message| {
-                let calls = message.tool_calls.iter().flatten().map(|call| &call.id);
+                let calls = message.tool_calls.iter().map(|call| &call.id);
                 let ids: Vec<_> = calls.chain(&message.tool_call_id).cloned().collect();
-                format!("{} {}", message.role, ids.join("+"))
+                format!("{} {}", message.role.as_str(), ids.join("+"))
                     .trim()
                     .to_string()
             })
@@ -504,7 +507,7 @@ mod tests {
         let in_full = |retention| -> Vec<String> {
             request(&history, retention)
                 .into_iter()
-                .filter(|message| message.role == "tool" && !message.content.starts_with('['))
+                .filter(|message| message.role == Role::Tool && !message.content.starts_with('['))
                 .filter_map(|message| message.tool_call_id)
                 .collect()
         };

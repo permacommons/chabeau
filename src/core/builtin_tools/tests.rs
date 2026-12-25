@@ -1,5 +1,5 @@
 use super::*;
-use crate::api::ChatToolDefinition;
+use crate::api::Tool;
 use crate::core::config::data::CustomProvider;
 use crate::core::image::extract_mcp_images_from_payload;
 use crate::core::image_generation::ImageGenerationProtocol;
@@ -11,7 +11,7 @@ use serde_json::json;
 use std::time::Duration;
 use tempfile::TempDir;
 
-fn definitions_for_single(name: &str, config: &Config) -> ChatToolDefinition {
+fn definitions_for_single(name: &str, config: &Config) -> Tool {
     let spec = find_spec_by_model_name(name).expect("spec");
     let mut config = config.clone();
     config.builtin_tools.enabled = vec![spec.id.to_string()];
@@ -90,21 +90,19 @@ fn definitions_include_only_enabled_tools_in_canonical_order() {
         "unknown".to_string(),
         "read_file".to_string(),
     ];
-    let definitions: Vec<ChatToolDefinition> = definitions(&config);
+    let definitions: Vec<Tool> = definitions(&config);
     let names: Vec<&str> = definitions
         .iter()
-        .map(|definition| definition.function.name.as_str())
+        .map(|definition| definition.name.as_str())
         .collect();
     assert_eq!(names, vec![READ_FILE_TOOL, MEMORY_READ_TOOL]);
     assert!(definitions[0]
-        .function
         .description
         .as_deref()
         .expect("description")
         .starts_with("[Built-in]"));
     let execute_definition = definitions_for_single(EXECUTE_COMMAND_TOOL, &Config::default());
     assert!(execute_definition
-        .function
         .description
         .as_deref()
         .expect("execute description")
@@ -156,14 +154,9 @@ fn schemas_adapt_to_permission_scopes() {
         .is_some());
 
     let models_definition = definitions_for_single(MODELS_TOOL, &cross);
-    assert!(models_definition
-        .function
-        .description
-        .unwrap()
-        .contains("resource"));
+    assert!(models_definition.description.unwrap().contains("resource"));
     let interactive_definition = definitions_for_single(EXECUTE_COMMAND_TOOL, &interactive);
     assert!(interactive_definition
-        .function
         .description
         .unwrap()
         .contains("interactive=true"));

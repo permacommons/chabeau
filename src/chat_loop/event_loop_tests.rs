@@ -4,7 +4,7 @@ use crate::app::actions::{
     AppActionEnvelope, AppCommand, InputAction, StreamingAction,
 };
 use crate::app::App;
-use crate::core::message::{self, Message, TranscriptRole};
+use crate::core::message::{Message, TranscriptRole};
 use crate::ui::theme::Theme;
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
@@ -205,12 +205,7 @@ fn process_stream_updates_dispatches_actions() {
     assert_eq!(app.ui.messages.back().unwrap().content, "Hello world");
     assert!(!app.ui.is_streaming);
 
-    let last_message = app
-        .ui
-        .messages
-        .iter()
-        .rev()
-        .find(|msg| message::is_app_message_role(msg.role));
+    let last_message = app.ui.messages.iter().rev().find(|msg| msg.role.is_app());
     assert!(last_message.is_none(), "non-matching error message ignored");
 }
 

@@ -1,7 +1,8 @@
 use super::*;
+use crate::api::Role;
 use crate::character::test_helpers::helpers::empty_character_data;
 use crate::core::config::data::{Config, Persona};
-use crate::core::message::{self, Message, TranscriptRole};
+use crate::core::message::{Message, TranscriptRole};
 use crate::core::persona::PersonaManager;
 use crate::utils::test_utils::{
     create_test_app, create_test_message, create_test_message_with_role,
@@ -69,16 +70,12 @@ fn test_app_messages_excluded_from_api() {
     };
 
     assert_eq!(api_messages.len(), 3);
-    assert_eq!(api_messages[0].role, "user");
+    assert_eq!(api_messages[0].role, Role::User);
     assert_eq!(api_messages[0].content, "Hello");
-    assert_eq!(api_messages[1].role, "assistant");
+    assert_eq!(api_messages[1].role, Role::Assistant);
     assert_eq!(api_messages[1].content, "Hi there!");
-    assert_eq!(api_messages[2].role, "user");
+    assert_eq!(api_messages[2].role, Role::User);
     assert_eq!(api_messages[2].content, "How are you?");
-
-    for msg in &api_messages {
-        assert!(!message::is_app_message_role(&msg.role));
-    }
 }
 
 #[test]
@@ -146,13 +143,13 @@ fn add_user_message_omits_trailing_empty_assistant_turns() {
     };
 
     assert_eq!(api_messages.len(), 2);
-    assert_eq!(api_messages[0].role, "user");
+    assert_eq!(api_messages[0].role, Role::User);
     assert_eq!(api_messages[0].content, "First attempt");
-    assert_eq!(api_messages[1].role, "user");
+    assert_eq!(api_messages[1].role, Role::User);
     assert_eq!(api_messages[1].content, "Try again?");
     assert!(api_messages
         .iter()
-        .all(|msg| msg.role != "assistant" || !msg.content.trim().is_empty()));
+        .all(|msg| msg.role != Role::Assistant || !msg.content.trim().is_empty()));
 
     let mut iter = app.ui.messages.iter().rev();
     let last = iter.next().expect("missing assistant placeholder");
@@ -212,12 +209,8 @@ fn test_prepare_retry_excludes_system_messages() {
     };
 
     assert_eq!(api_messages.len(), 1);
-    assert_eq!(api_messages[0].role, "user");
+    assert_eq!(api_messages[0].role, Role::User);
     assert_eq!(api_messages[0].content, "Test question");
-
-    for msg in &api_messages {
-        assert!(!message::is_app_message_role(&msg.role));
-    }
 }
 
 #[test]
@@ -267,20 +260,20 @@ fn test_add_user_message_with_character_active() {
     assert_eq!(api_messages.len(), 5);
 
     // First message should be character system prompt
-    assert_eq!(api_messages[0].role, "system");
+    assert_eq!(api_messages[0].role, Role::System);
     assert!(api_messages[0].content.contains("You are TestBot."));
     assert!(api_messages[0].content.contains("Character: TestBot"));
 
     // Middle messages should be conversation history
-    assert_eq!(api_messages[1].role, "user");
+    assert_eq!(api_messages[1].role, Role::User);
     assert_eq!(api_messages[1].content, "Previous message");
-    assert_eq!(api_messages[2].role, "assistant");
+    assert_eq!(api_messages[2].role, Role::Assistant);
     assert_eq!(api_messages[2].content, "Previous response");
-    assert_eq!(api_messages[3].role, "user");
+    assert_eq!(api_messages[3].role, Role::User);
     assert_eq!(api_messages[3].content, "New message");
 
     // Last message should be post-history instructions
-    assert_eq!(api_messages[4].role, "system");
+    assert_eq!(api_messages[4].role, Role::System);
     assert_eq!(api_messages[4].content, "Always be polite.");
 }
 
@@ -332,7 +325,7 @@ fn test_persona_bio_char_placeholder_with_active_character() {
     };
 
     assert!(!api_messages.is_empty());
-    assert_eq!(api_messages[0].role, "system");
+    assert_eq!(api_messages[0].role, Role::System);
     assert!(
         api_messages[0].content.contains("Guide Aria with wisdom."),
         "System prompt should include character name substitution: {}",
@@ -486,9 +479,9 @@ fn test_add_user_message_with_character_no_post_history() {
 
     // Should have: system prompt, user message (no post-history)
     assert_eq!(api_messages.len(), 2);
-    assert_eq!(api_messages[0].role, "system");
+    assert_eq!(api_messages[0].role, Role::System);
     assert!(api_messages[0].content.contains("Character: TestBot"));
-    assert_eq!(api_messages[1].role, "user");
+    assert_eq!(api_messages[1].role, Role::User);
     assert_eq!(api_messages[1].content, "Test message");
 }
 
@@ -511,7 +504,7 @@ fn test_add_user_message_without_character() {
 
     // Should only have the user message, no system messages
     assert_eq!(api_messages.len(), 1);
-    assert_eq!(api_messages[0].role, "user");
+    assert_eq!(api_messages[0].role, Role::User);
     assert_eq!(api_messages[0].content, "Test message");
 }
 
@@ -571,19 +564,19 @@ fn test_prepare_retry_with_character_active() {
     assert_eq!(api_messages.len(), 5);
 
     // First should be character system prompt
-    assert_eq!(api_messages[0].role, "system");
+    assert_eq!(api_messages[0].role, Role::System);
     assert!(api_messages[0].content.contains("You are TestBot."));
 
     // Middle should be conversation history up to retry point
-    assert_eq!(api_messages[1].role, "user");
+    assert_eq!(api_messages[1].role, Role::User);
     assert_eq!(api_messages[1].content, "First question");
-    assert_eq!(api_messages[2].role, "assistant");
+    assert_eq!(api_messages[2].role, Role::Assistant);
     assert_eq!(api_messages[2].content, "First response");
-    assert_eq!(api_messages[3].role, "user");
+    assert_eq!(api_messages[3].role, Role::User);
     assert_eq!(api_messages[3].content, "Second question");
 
     // Last should be post-history instructions
-    assert_eq!(api_messages[4].role, "system");
+    assert_eq!(api_messages[4].role, Role::System);
     assert_eq!(api_messages[4].content, "Be concise.");
 }
 
@@ -617,7 +610,7 @@ fn test_prepare_retry_without_character() {
 
     // Should only have the user message, no system messages
     assert_eq!(api_messages.len(), 1);
-    assert_eq!(api_messages[0].role, "user");
+    assert_eq!(api_messages[0].role, Role::User);
     assert_eq!(api_messages[0].content, "Question");
 }
 
@@ -814,16 +807,16 @@ fn test_character_messages_with_transcript_system_messages() {
     // Transcript app message should be excluded
     assert_eq!(api_messages.len(), 4);
 
-    assert_eq!(api_messages[0].role, "system");
+    assert_eq!(api_messages[0].role, Role::System);
     assert!(api_messages[0].content.contains("You are TestBot."));
 
-    assert_eq!(api_messages[1].role, "user");
+    assert_eq!(api_messages[1].role, Role::User);
     assert_eq!(api_messages[1].content, "Hello");
 
-    assert_eq!(api_messages[2].role, "assistant");
+    assert_eq!(api_messages[2].role, Role::Assistant);
     assert_eq!(api_messages[2].content, "Hi there!");
 
-    assert_eq!(api_messages[3].role, "user");
+    assert_eq!(api_messages[3].role, Role::User);
     assert_eq!(api_messages[3].content, "How are you?");
 
     // Verify transcript system message is not in API messages
@@ -1046,10 +1039,10 @@ fn test_persona_system_prompt_integration_with_character() {
 
     // Should have character system prompt (potentially modified by persona)
     assert_eq!(api_messages.len(), 2);
-    assert_eq!(api_messages[0].role, "system");
+    assert_eq!(api_messages[0].role, Role::System);
     // The content should contain the character system prompt
     assert!(api_messages[0].content.contains("You are TestBot."));
-    assert_eq!(api_messages[1].role, "user");
+    assert_eq!(api_messages[1].role, Role::User);
     assert_eq!(api_messages[1].content, "Test message");
 }
 
@@ -1073,7 +1066,7 @@ fn test_persona_system_prompt_integration_without_character() {
     // Should only have the user message since no persona is active
     // (PersonaManager is created fresh each time with no active persona)
     assert_eq!(api_messages.len(), 1);
-    assert_eq!(api_messages[0].role, "user");
+    assert_eq!(api_messages[0].role, Role::User);
     assert_eq!(api_messages[0].content, "Test message");
 }
 
@@ -1125,13 +1118,13 @@ fn test_character_greeting_included_in_api_messages() {
     // Should have: system prompt, greeting (assistant), user message
     assert_eq!(api_messages.len(), 3);
 
-    assert_eq!(api_messages[0].role, "system");
+    assert_eq!(api_messages[0].role, Role::System);
     assert!(api_messages[0].content.contains("You are TestBot."));
 
-    assert_eq!(api_messages[1].role, "assistant");
+    assert_eq!(api_messages[1].role, Role::Assistant);
     assert_eq!(api_messages[1].content, "Greetings!");
 
-    assert_eq!(api_messages[2].role, "user");
+    assert_eq!(api_messages[2].role, Role::User);
     assert_eq!(api_messages[2].content, "Hello");
 }
 
@@ -1171,7 +1164,7 @@ fn test_persona_with_blank_bio_does_not_add_system_message() {
         };
 
         assert!(
-            api_messages.iter().all(|msg| msg.role != "system"),
+            api_messages.iter().all(|msg| msg.role != Role::System),
             "system message injected for persona {persona_id}"
         );
     }
@@ -1223,7 +1216,7 @@ fn image_only_response_is_retained_and_logged_as_image_placeholder() {
     };
     let assistant = api_messages
         .iter()
-        .find(|message| message.role == "assistant")
+        .find(|message| message.role == Role::Assistant)
         .expect("assistant history entry");
     assert_eq!(assistant.content, "[Image]");
 }

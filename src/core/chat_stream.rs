@@ -14,10 +14,8 @@ use memchr::memchr2;
 use tokio::sync::mpsc;
 
 use crate::api::adapters::{AdapterKind, StreamDecoder};
-use crate::api::neutral::{
-    ChatCompletionResult, ContentPart, Message, Request, Role, StreamEvent, Tool, Usage,
-};
-use crate::api::{ChatMessage, ChatRequest, ChatToolDefinition};
+use crate::api::neutral::{ChatCompletionResult, StreamEvent, Usage};
+use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
 use crate::core::message::AppMessageKind;
 use crate::utils::text::collapse_whitespace;
@@ -62,14 +60,6 @@ pub enum StreamMessage {
     End,
 }
 
-#[derive(Clone, Debug)]
-pub struct ToolCallDelta {
-    pub index: u32,
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub arguments: Option<String>,
-}
-
 /// Request a non-streaming completion. Anthropic authentication uses the shared
 /// same-origin client. Bearer authentication uses the supplied client.
 pub async fn request_chat_completion(
@@ -92,7 +82,7 @@ pub async fn request_chat_completion(
     .map_err(|error| error.to_string())?;
 
     let response = http_request
-        .json(&adapter.encode_request(&request.into()))
+        .json(&adapter.encode_request(&request))
         .send()
         .await
         .map_err(|err| err.to_string())?;
@@ -109,68 +99,6 @@ pub async fn request_chat_completion(
     adapter.decode_completion(&body)
 }
 
-impl From<ChatRequest> for Request {
-    fn from(request: ChatRequest) -> Self {
-        Self {
-            model: request.model,
-            messages: request.messages.into_iter().map(Message::from).collect(),
-            stream: request.stream,
-            tools: request
-                .tools
-                .unwrap_or_default()
-                .into_iter()
-                .map(|tool| Tool {
-                    name: tool.function.name,
-                    description: tool.function.description,
-                    input_schema: tool.function.parameters,
-                })
-                .collect(),
-            max_tokens: request.max_tokens,
-            temperature: request.temperature,
-            stop: request.stop,
-        }
-    }
-}
-
-impl From<ChatMessage> for Message {
-    fn from(message: ChatMessage) -> Self {
-        let role = match message.role.as_str() {
-            "system" => Role::System,
-            "assistant" => Role::Assistant,
-            "tool" => Role::Tool,
-            _ => Role::User,
-        };
-        let content = if let Some(tool_call_id) = message.tool_call_id {
-            vec![ContentPart::ToolResult {
-                tool_call_id,
-                content: message.content,
-                is_error: message.tool_result_is_error,
-                images: message.images,
-            }]
-        } else {
-            let mut content = vec![ContentPart::Text {
-                text: message.content,
-            }];
-            content.extend(message.tool_calls.into_iter().flatten().map(|call| {
-                ContentPart::ToolCall {
-                    id: call.id,
-                    name: call.function.name,
-                    arguments: call.function.arguments,
-                }
-            }));
-            if let Some(blocks) = message.anthropic_replay {
-                content.push(ContentPart::AnthropicReplay { blocks });
-            }
-            content
-        };
-        Self {
-            role,
-            content,
-            name: message.name,
-        }
-    }
-}
-
 fn route_normalized_event(
     event: StreamEvent,
     tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
@@ -179,12 +107,7 @@ fn route_normalized_event(
     let message = match event {
         StreamEvent::TextDelta(text) => Some(StreamMessage::Chunk(text)),
         StreamEvent::Image(image) => Some(StreamMessage::Image(image)),
-        StreamEvent::ToolCallDelta(delta) => Some(StreamMessage::ToolCallDelta(ToolCallDelta {
-            index: delta.index,
-            id: delta.id,
-            name: delta.name,
-            arguments: delta.arguments,
-        })),
+        StreamEvent::ToolCallDelta(delta) => Some(StreamMessage::ToolCallDelta(delta)),
         StreamEvent::Usage(usage) => Some(StreamMessage::Usage(usage)),
         StreamEvent::AnthropicReplay(blocks) => Some(StreamMessage::AnthropicReplay(blocks)),
         StreamEvent::Failed(error) => {
@@ -469,7 +392,7 @@ pub struct StreamParams {
     pub api_messages: Vec<ChatMessage>,
 
     /// Optional tool definitions to include with the request.
-    pub tools: Option<Vec<ChatToolDefinition>>,
+    pub tools: Option<Vec<Tool>>,
 
     /// Cancellation token to allow aborting the stream mid-flight.
     pub cancel_token: tokio_util::sync::CancellationToken,
@@ -598,12 +521,11 @@ impl ChatStreamService {
                 model,
                 messages: api_messages,
                 stream: true,
-                tools,
+                tools: tools.unwrap_or_default(),
                 max_tokens: None,
                 temperature: None,
                 stop: None,
-            }
-            .into();
+            };
 
             tokio::select! {
                 _ = async {
@@ -837,7 +759,7 @@ mod tests {
                 model: "sampling-model".into(),
                 messages: vec![ChatMessage::user("Hi")],
                 stream: false,
-                tools: None,
+                tools: Vec::new(),
                 max_tokens: Some(64),
                 temperature: Some(0.5),
                 stop: Some(vec!["END".into()]),

@@ -1,6 +1,6 @@
 use super::config::ConfigChange;
 use super::shared_selection::{ManagedItem, SelectionState};
-use crate::api::ChatMessage;
+use crate::api::{ChatMessage, Role};
 use crate::core::builtin_presets;
 use crate::core::config::data::{Config, Preset};
 use crate::core::persona::PersonaManager;
@@ -118,7 +118,7 @@ impl PresetManager {
         if substituted_pre.is_some()
             && messages
                 .first()
-                .map(|msg| msg.role != "system")
+                .map(|msg| msg.role != Role::System)
                 .unwrap_or(true)
         {
             messages.insert(0, ChatMessage::system(""));
@@ -127,7 +127,7 @@ impl PresetManager {
         if substituted_post.is_some()
             && messages
                 .last()
-                .map(|msg| msg.role != "system")
+                .map(|msg| msg.role != Role::System)
                 .unwrap_or(true)
         {
             messages.push(ChatMessage::system(""));
@@ -295,8 +295,8 @@ mod tests {
         let mut messages = create_messages();
         manager.apply_to_messages(&mut messages, &persona_manager, Some("HelperBot"));
 
-        assert!(messages.first().unwrap().role == "system");
-        assert!(messages.last().unwrap().role == "system");
+        assert!(messages.first().unwrap().role == Role::System);
+        assert!(messages.last().unwrap().role == Role::System);
         assert!(messages[0]
             .content
             .contains("Focus on Tester\'s requirements."));
@@ -322,7 +322,7 @@ mod tests {
         manager.apply_to_messages(&mut messages, &persona_manager, None);
 
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].role, Role::User);
     }
 
     #[test]

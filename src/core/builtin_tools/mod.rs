@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use serde_json::{json, Value};
 
-use crate::api::{ChatToolDefinition, ChatToolFunction};
+use crate::api::Tool;
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
 use crate::core::tool_call::{ToolCallOutput, ToolCallRequest};
@@ -513,21 +513,18 @@ pub fn description_for_config(spec: &BuiltinToolSpec, config: &Config) -> String
     }
 }
 
-pub fn definitions(config: &Config) -> Vec<ChatToolDefinition> {
+pub fn definitions(config: &Config) -> Vec<Tool> {
     enabled_specs(&config.builtin_tools.enabled)
         .into_iter()
         .map(|spec| {
             let description = description_for_config(spec, config);
-            ChatToolDefinition {
-                kind: "function".to_string(),
-                function: ChatToolFunction {
-                    name: spec.name.to_string(),
-                    description: Some(match spec.warning {
-                        Some(warning) => format!("[Built-in] {warning} {description}"),
-                        None => format!("[Built-in] {description}"),
-                    }),
-                    parameters: parameters_for_config(spec, config),
-                },
+            Tool {
+                name: spec.name.to_string(),
+                description: Some(match spec.warning {
+                    Some(warning) => format!("[Built-in] {warning} {description}"),
+                    None => format!("[Built-in] {description}"),
+                }),
+                input_schema: parameters_for_config(spec, config),
             }
         })
         .collect()

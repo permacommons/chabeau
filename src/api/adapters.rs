@@ -186,6 +186,37 @@ fn parse_openai_content_parts(parts: &[Value]) -> (String, Vec<ImageAttachment>)
     (text, images)
 }
 
+/// Text that introduces an image, so models can tell several apart.
+fn image_label(image: &ImageAttachment) -> String {
+    format!("{}:", image.alt.as_deref().unwrap_or("Image"))
+}
+
+fn openai_tool_images_message(images: &[&ImageAttachment]) -> Value {
+    let mut content = vec![
+        json!({"type":"text","text":"[System-added: images returned by the tool calls above.]"}),
+    ];
+    for image in images {
+        content.push(json!({"type":"text","text":image_label(image)}));
+        content.push(json!({"type":"image_url","image_url":{"url":image.to_data_uri()}}));
+    }
+    json!({"role":"user","content":content})
+}
+
+fn anthropic_tool_result_content(text: &str, images: &[ImageAttachment]) -> Value {
+    if images.is_empty() {
+        return json!(text);
+    }
+    let mut content = vec![json!({"type":"text","text":text})];
+    for image in images {
+        content.push(json!({"type":"text","text":image_label(image)}));
+        content.push(json!({
+            "type":"image",
+            "source":{"type":"base64","media_type":image.mime_type,"data":image.data},
+        }));
+    }
+    json!(content)
+}
+
 fn parse_anthropic_image_block(block: &Value) -> Option<ImageAttachment> {
     if block.get("type").and_then(Value::as_str) != Some("image") {
         return None;
@@ -208,26 +239,52 @@ impl ProviderAdapter for OpenAiAdapter {
         "chat/completions"
     }
     fn encode_request(&self, request: &Request) -> Value {
-        let messages: Vec<Value> = request
-            .messages
-            .iter()
-            .map(|m| {
-                let text = m.content.iter().filter_map(|part| match part {
+        let mut messages: Vec<Value> = Vec::new();
+        // Tool messages only accept text, so images from a run of tool results
+        // follow it in a user message.
+        let mut tool_images: Vec<&ImageAttachment> = Vec::new();
+        for m in &request.messages {
+            if m.role != Role::Tool && !tool_images.is_empty() {
+                messages.push(openai_tool_images_message(&tool_images));
+                tool_images.clear();
+            }
+            let text = m
+                .content
+                .iter()
+                .filter_map(|part| match part {
                     ContentPart::Text { text } => Some(text.as_str()),
                     ContentPart::ToolResult { content, .. } => Some(content.as_str()),
                     ContentPart::ToolCall { .. } | ContentPart::AnthropicReplay { .. } => None,
-                }).collect::<String>();
-                let mut value = json!({"role": format!("{:?}", m.role).to_lowercase(), "content": text});
-                if let Some(name) = &m.name { value["name"] = json!(name); }
-                let calls: Vec<Value> = m.content.iter().filter_map(|part| match part {
+                })
+                .collect::<String>();
+            let mut value =
+                json!({"role": format!("{:?}", m.role).to_lowercase(), "content": text});
+            if let Some(name) = &m.name {
+                value["name"] = json!(name);
+            }
+            let calls: Vec<Value> = m.content.iter().filter_map(|part| match part {
                     ContentPart::ToolCall { id, name, arguments } => Some(json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}})),
                     _ => None,
                 }).collect();
-                if !calls.is_empty() { value["tool_calls"] = json!(calls); }
-                if let Some(ContentPart::ToolResult { tool_call_id, .. }) = m.content.iter().find(|part| matches!(part, ContentPart::ToolResult { .. })) { value["tool_call_id"] = json!(tool_call_id); }
-                value
-            })
-            .collect();
+            if !calls.is_empty() {
+                value["tool_calls"] = json!(calls);
+            }
+            for part in &m.content {
+                if let ContentPart::ToolResult {
+                    tool_call_id,
+                    images,
+                    ..
+                } = part
+                {
+                    value["tool_call_id"] = json!(tool_call_id);
+                    tool_images.extend(images);
+                }
+            }
+            messages.push(value);
+        }
+        if !tool_images.is_empty() {
+            messages.push(openai_tool_images_message(&tool_images));
+        }
         let mut body = json!({"model":request.model,"messages":messages,"stream":request.stream});
         if !request.tools.is_empty() {
             body["tools"] = json!(request.tools.iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.input_schema}})).collect::<Vec<_>>());
@@ -407,7 +464,7 @@ impl ProviderAdapter for AnthropicAdapter {
                         ContentPart::Text { text } if text.is_empty() => None,
                         ContentPart::Text { text } => Some(json!({"type":"text","text":text})),
                         ContentPart::ToolCall { id, name, arguments } => Some(json!({"type":"tool_use","id":id,"name":name,"input":serde_json::from_str::<Value>(arguments).unwrap_or_else(|_| json!({"raw":arguments}))})),
-                        ContentPart::ToolResult { tool_call_id, content, is_error } => Some(json!({"type":"tool_result","tool_use_id":tool_call_id,"content":content,"is_error":is_error})),
+                        ContentPart::ToolResult { tool_call_id, content, is_error, images } => Some(json!({"type":"tool_result","tool_use_id":tool_call_id,"content":anthropic_tool_result_content(content, images),"is_error":is_error})),
                         ContentPart::AnthropicReplay { .. } => None,
                     }).collect(),
                 };
@@ -848,6 +905,67 @@ mod tests {
     }
 
     #[test]
+    fn tool_result_images_use_each_providers_placement() {
+        let tool = |id: &str, images: Vec<ImageAttachment>| Message {
+            role: Role::Tool,
+            content: vec![ContentPart::ToolResult {
+                tool_call_id: id.into(),
+                content: id.into(),
+                is_error: false,
+                images,
+            }],
+            name: None,
+        };
+        let text = |role: Role, text: &str| Message {
+            role,
+            content: vec![ContentPart::Text { text: text.into() }],
+            name: None,
+        };
+        let image = crate::utils::test_utils::test_png_attachment(4, 4).with_alt("img_1");
+        let request = request(vec![
+            tool("first", vec![image.clone()]),
+            tool("second", Vec::new()),
+            text(Role::Assistant, "Looks good."),
+            tool("third", vec![image.clone()]),
+        ]);
+
+        let body = AdapterKind::OpenaiChatCompletions
+            .adapter()
+            .encode_request(&request);
+        let images = json!({"role":"user","content":[
+            {"type":"text","text":"[System-added: images returned by the tool calls above.]"},
+            {"type":"text","text":"img_1:"},
+            {"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}", image.data)}},
+        ]});
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role":"tool","content":"first","tool_call_id":"first"},
+                {"role":"tool","content":"second","tool_call_id":"second"},
+                images,
+                {"role":"assistant","content":"Looks good."},
+                {"role":"tool","content":"third","tool_call_id":"third"},
+                images,
+            ])
+        );
+
+        let body = AdapterKind::AnthropicMessages
+            .adapter()
+            .encode_request(&request);
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([
+                {"type":"tool_result","tool_use_id":"first","is_error":false,"content":[
+                    {"type":"text","text":"first"},
+                    {"type":"text","text":"img_1:"},
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":image.data}},
+                ]},
+                {"type":"tool_result","tool_use_id":"second","is_error":false,"content":"second"},
+            ])
+        );
+    }
+
+    #[test]
     fn anthropic_groups_consecutive_tool_results() {
         let mut messages: Vec<_> = ["first", "second"]
             .into_iter()
@@ -857,6 +975,7 @@ mod tests {
                     tool_call_id: id.into(),
                     content: id.into(),
                     is_error: false,
+                    images: Vec::new(),
                 }],
                 name: None,
             })

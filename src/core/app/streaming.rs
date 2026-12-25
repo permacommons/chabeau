@@ -107,7 +107,7 @@ impl App {
         }
         self.inject_tool_payload_history(&mut api_messages);
         self.inject_tool_summary_history(&mut api_messages);
-        self.inject_editable_images(&mut api_messages, tools.as_deref());
+        self.inject_image_list(&mut api_messages, tools.as_deref());
         self.build_stream_params_from_prefix(
             api_messages,
             base_messages,
@@ -512,21 +512,25 @@ impl App {
         insert_before_last_user_message(api_messages, summaries);
     }
 
-    /// List recent transcript images with their ids when the model can edit
-    /// them. Raw tool results are only kept for the current turn, so this is
-    /// how later turns and reloaded sessions refer to earlier images.
-    fn inject_editable_images(
+    /// List recent transcript images with their ids when a tool can use them.
+    /// Raw tool results are only kept for the current turn, so this is how later
+    /// turns and reloaded sessions refer to earlier images.
+    fn inject_image_list(
         &self,
         api_messages: &mut Vec<ChatMessage>,
         tools: Option<&[ChatToolDefinition]>,
     ) {
         remove_injected_notes(api_messages, IMAGE_LIST_MARKER);
-        let run_prompt = crate::core::builtin_tools::RUN_PROMPT_TOOL;
-        if !tools
+        let uses: Vec<String> = tools
             .unwrap_or_default()
             .iter()
-            .any(|tool| tool.function.name == run_prompt)
-        {
+            .filter_map(|tool| {
+                let name = &tool.function.name;
+                crate::core::builtin_tools::image_ids_argument(name)
+                    .map(|argument| format!("`{argument}` of {name}"))
+            })
+            .collect();
+        if uses.is_empty() {
             return;
         }
         let images = crate::core::builtin_tools::recent_images(self.ui.transcript_images());
@@ -535,7 +539,8 @@ impl App {
         }
 
         let mut note = format!(
-            "{IMAGE_LIST_MARKER} most recent images, oldest first; pass ids in `input_images` of {run_prompt} to edit them."
+            "{IMAGE_LIST_MARKER} most recent images, oldest first; pass ids in {}.",
+            uses.join(" or ")
         );
         for (id, image) in images {
             note.push_str("\n- ");

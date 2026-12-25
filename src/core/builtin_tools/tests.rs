@@ -47,6 +47,7 @@ fn test_context(config: Config) -> BuiltinToolContext {
             protocol: crate::core::providers::ProviderProtocol::default(),
         },
         input_images: Vec::new(),
+        images_in_context: 0,
     }
 }
 
@@ -57,7 +58,7 @@ async fn run_tool(context: &BuiltinToolContext, request: &ToolCallRequest) -> St
 #[test]
 fn specs_cover_toolbox_and_defaults_are_off() {
     let specs = tool_specs();
-    assert_eq!(specs.len(), 9);
+    assert_eq!(specs.len(), 10);
     for spec in specs {
         assert!(spec.name.starts_with("builtin_"));
         assert!(find_spec_by_model_name(spec.name).is_some());
@@ -877,7 +878,7 @@ fn input_images_resolve_by_reference_id() {
     let error = resolve_input_images(&missing, images.iter()).unwrap_err();
     assert!(error.contains("'img_missing'") && error.contains(&ids.join(", ")));
     let error = resolve_input_images(&missing, [].iter()).unwrap_err();
-    assert!(error.contains("no editable images"));
+    assert!(error.contains("no usable images"));
 }
 
 #[test]
@@ -966,4 +967,95 @@ async fn venice_edit_models_are_labelled_and_need_source_images() {
         "{rejected}"
     );
     server.await.expect("server");
+}
+
+#[tokio::test]
+async fn view_image_shows_images_within_the_models_limit() {
+    use base64::Engine as _;
+
+    let png = crate::core::image::encode_png_rgba(&crate::core::image::DecodedImage {
+        width: 2000,
+        height: 10,
+        pixels: vec![255; 2000 * 10 * 4],
+    })
+    .expect("png");
+    let image = crate::core::image::ImageAttachment::new(
+        "image/png",
+        base64::prelude::BASE64_STANDARD.encode(png),
+    );
+    let id = image.reference_id().expect("id");
+    let request = tool_request(VIEW_IMAGE_TOOL, json!({"images": [id]}));
+    let view = |capabilities: Value, images_in_context: usize| {
+        let (image, request) = (image.clone(), &request);
+        async move {
+            let models = json!({"data": [
+                {"id": "test-model", "model_spec": {"capabilities": capabilities}}
+            ]})
+            .to_string();
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{models}",
+                models.len()
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("listener");
+            let mut context = test_context(Config::default());
+            context.active_provider.base_url =
+                format!("http://{}/v1", listener.local_addr().expect("addr"));
+            context.input_images = vec![image];
+            context.images_in_context = images_in_context;
+            let (_, output) = tokio::join!(
+                reply_to_mock_http_get(&listener, &reply),
+                execute_tool(&context, request)
+            );
+            output.into_parts()
+        }
+    };
+
+    let single = json!({"supportsVision": true, "supportsMultipleImages": false});
+    for capabilities in [single.clone(), json!({})] {
+        let shown = view(capabilities, 0).await;
+        assert!(!shown.is_error, "{}", shown.payload);
+        assert!(shown.images.is_empty(), "already in the transcript");
+        assert!(shown
+            .payload
+            .contains(&format!("{id} (2000x10, scaled to 1568x8 for viewing)")));
+        assert_eq!(shown.model_images.len(), 1);
+        assert_eq!(shown.model_images[0].alt.as_deref(), Some(id.as_str()));
+    }
+
+    let full = view(single, 1).await;
+    assert!(full.is_error && full.model_images.is_empty());
+    assert!(
+        full.payload.contains("at most 1 image(s)"),
+        "{}",
+        full.payload
+    );
+    let blind = view(json!({"supportsVision": false}), 0).await;
+    assert!(blind.is_error);
+    assert!(
+        blind.payload.contains("cannot view images"),
+        "{}",
+        blind.payload
+    );
+}
+
+#[test]
+fn view_image_suggests_checking_edits_only_with_run_prompt() {
+    let spec = find_spec_by_id("view_image").expect("spec");
+    let mut config = Config::default();
+    config.builtin_tools.enabled = vec!["view_image".to_string()];
+    assert!(!description_for_config(spec, &config).contains(RUN_PROMPT_TOOL));
+    config.builtin_tools.enabled.push("run_prompt".to_string());
+    assert!(description_for_config(spec, &config).contains(RUN_PROMPT_TOOL));
+
+    let valid = json!({"images": ["img_1"]});
+    assert!(validate_arguments(spec, &valid, &config).is_ok());
+    for invalid in [
+        json!({}),
+        json!({"images": []}),
+        json!({"images": vec!["i"; 5]}),
+    ] {
+        assert!(validate_arguments(spec, &invalid, &config).is_err());
+    }
 }

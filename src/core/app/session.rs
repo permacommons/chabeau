@@ -208,6 +208,11 @@ pub enum ToolCallOutput {
     Structured(String),
     /// Plain text that is never inspected for error flags or images.
     Text(String),
+    /// Text plus images for the model, not the transcript, to view.
+    ModelImages {
+        text: String,
+        images: Vec<crate::core::image::ImageAttachment>,
+    },
     /// Payload describing a failure reported by the tool.
     Error(String),
 }
@@ -216,7 +221,10 @@ pub enum ToolCallOutput {
 pub struct ToolCallOutputParts {
     pub payload: String,
     pub is_error: bool,
+    /// Images to show in the transcript.
     pub images: Vec<crate::core::image::ImageAttachment>,
+    /// Images to send to the model.
+    pub model_images: Vec<crate::core::image::ImageAttachment>,
 }
 
 impl ToolCallOutput {
@@ -228,17 +236,26 @@ impl ToolCallOutput {
                     .and_then(|value| value.get("isError").and_then(serde_json::Value::as_bool))
                     .unwrap_or(false),
                 images: crate::core::image::extract_mcp_images_from_payload(&payload),
+                model_images: Vec::new(),
                 payload,
             },
             Self::Text(payload) => ToolCallOutputParts {
                 payload,
                 is_error: false,
                 images: Vec::new(),
+                model_images: Vec::new(),
+            },
+            Self::ModelImages { text, images } => ToolCallOutputParts {
+                payload: text,
+                is_error: false,
+                images: Vec::new(),
+                model_images: images,
             },
             Self::Error(payload) => ToolCallOutputParts {
                 payload,
                 is_error: true,
                 images: Vec::new(),
+                model_images: Vec::new(),
             },
         }
     }
@@ -459,6 +476,16 @@ impl ToolPipelineState {
             tools,
             origin,
         });
+    }
+
+    /// Images the next request already carries for the model to view.
+    pub fn model_image_count(&self) -> usize {
+        self.continuation_messages
+            .iter()
+            .flat_map(|continuation| &continuation.api_messages)
+            .chain(&self.tool_results)
+            .map(|message| message.images.len())
+            .sum()
     }
 
     pub fn take_continuation(&mut self) -> Option<StreamContinuation> {

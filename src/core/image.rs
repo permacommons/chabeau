@@ -622,20 +622,186 @@ fn decode_webp_rgba(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
 
 /// Encode RGBA8 pixels as a PNG payload suitable for Kitty graphics uploads.
 pub fn encode_png_rgba(image: &DecodedImage) -> Result<Vec<u8>, ImageError> {
+    encode_png(
+        image,
+        png::ColorType::Rgba,
+        &image.pixels,
+        png::Compression::Fastest,
+    )
+}
+
+/// Encode a PNG for upload, favoring size over speed and omitting the alpha
+/// channel of opaque images.
+fn encode_compact_png(image: &DecodedImage) -> Result<Vec<u8>, ImageError> {
+    let (pixels, _) = image.pixels.as_chunks::<4>();
+    if pixels.iter().any(|pixel| pixel[3] != u8::MAX) {
+        return encode_png(
+            image,
+            png::ColorType::Rgba,
+            &image.pixels,
+            png::Compression::Balanced,
+        );
+    }
+    let rgb: Vec<u8> = pixels
+        .iter()
+        .flat_map(|[red, green, blue, _]| [*red, *green, *blue])
+        .collect();
+    encode_png(image, png::ColorType::Rgb, &rgb, png::Compression::Balanced)
+}
+
+fn encode_png(
+    image: &DecodedImage,
+    color: png::ColorType,
+    data: &[u8],
+    compression: png::Compression,
+) -> Result<Vec<u8>, ImageError> {
     let mut bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut bytes, image.width, image.height);
-        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_color(color);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fastest);
+        encoder.set_compression(compression);
         let mut writer = encoder
             .write_header()
             .map_err(|_| ImageError::InvalidImage)?;
         writer
-            .write_image_data(&image.pixels)
+            .write_image_data(data)
             .map_err(|_| ImageError::InvalidImage)?;
     }
     Ok(bytes)
+}
+
+/// Longest edge sent to models that view an image.
+const MAX_MODEL_IMAGE_EDGE: u32 = 1568;
+/// Largest payload sent to models that view an image (5 MB as base64).
+const MAX_MODEL_IMAGE_BYTES: usize = 3_750_000;
+
+/// Prepare an image for a model to view, scaling it down when its dimensions or
+/// payload exceed what providers commonly accept.
+pub fn fit_image_for_model(attachment: &ImageAttachment) -> Result<ImageAttachment, ImageError> {
+    fit_image(attachment, MAX_MODEL_IMAGE_EDGE, MAX_MODEL_IMAGE_BYTES)
+}
+
+fn fit_image(
+    attachment: &ImageAttachment,
+    max_edge: u32,
+    max_bytes: usize,
+) -> Result<ImageAttachment, ImageError> {
+    let info = inspect_image(attachment)?;
+    let bytes = decode_image_bytes(attachment)?;
+    let mut edge = info.width.max(info.height).min(max_edge);
+    if edge == info.width.max(info.height) && bytes.len() <= max_bytes {
+        return Ok(ImageAttachment::from_encoded_with_info(
+            info.format.mime_type(),
+            attachment.compact_data(),
+            attachment.alt.clone(),
+            info,
+        ));
+    }
+
+    let (width, height) = scale_to_edge(info.width, info.height, edge);
+    let mut image = decode_rgba_from_bytes_fitted(&bytes, width, height)?;
+    loop {
+        let (width, height) = scale_to_edge(info.width, info.height, edge);
+        image = downscale(image, width, height);
+        let png = encode_compact_png(&image)?;
+        if png.len() <= max_bytes {
+            let info = inspect_image_bytes(&png, "image/png")?;
+            return Ok(ImageAttachment::from_encoded_with_info(
+                "image/png",
+                base64::prelude::BASE64_STANDARD.encode(png),
+                attachment.alt.clone(),
+                info,
+            ));
+        }
+        edge = edge * 3 / 4;
+    }
+}
+
+/// Dimensions with the given longest edge and the same aspect ratio.
+fn scale_to_edge(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let longest = u64::from(width.max(height)).max(1);
+    let scale = |side: u32| {
+        let scaled = (u64::from(side) * u64::from(edge) + longest / 2) / longest;
+        u32::try_from(scaled).unwrap_or(edge).max(1)
+    };
+    (scale(width), scale(height))
+}
+
+/// Downscale in halving steps so every source pixel contributes to the result.
+fn downscale(mut image: DecodedImage, width: u32, height: u32) -> DecodedImage {
+    while image.width / 2 >= width && image.height / 2 >= height {
+        let (half_width, half_height) = (image.width / 2, image.height / 2);
+        image = resize_bilinear(&image, half_width, half_height);
+    }
+    resize_bilinear(&image, width, height)
+}
+
+pub(crate) fn resize_bilinear(
+    source: &DecodedImage,
+    target_width: u32,
+    target_height: u32,
+) -> DecodedImage {
+    if source.width == target_width && source.height == target_height {
+        return source.clone();
+    }
+    let mut pixels = vec![0u8; (target_width as usize) * (target_height as usize) * 4];
+    let scale_x = f64::from(source.width) / f64::from(target_width);
+    let scale_y = f64::from(source.height) / f64::from(target_height);
+    let max_x = f64::from(source.width.saturating_sub(1));
+    let max_y = f64::from(source.height.saturating_sub(1));
+    let sample = |x: u32, y: u32| -> [u8; 4] {
+        let offset = ((y as usize) * (source.width as usize) + x as usize) * 4;
+        [
+            source.pixels[offset],
+            source.pixels[offset + 1],
+            source.pixels[offset + 2],
+            source.pixels[offset + 3],
+        ]
+    };
+    for y in 0..target_height {
+        let sy = ((f64::from(y) + 0.5) * scale_y - 0.5).clamp(0.0, max_y);
+        let y0 = sy.floor() as u32;
+        let y1 = (y0 + 1).min(source.height - 1);
+        let fy = sy - f64::from(y0);
+        for x in 0..target_width {
+            let sx = ((f64::from(x) + 0.5) * scale_x - 0.5).clamp(0.0, max_x);
+            let x0 = sx.floor() as u32;
+            let x1 = (x0 + 1).min(source.width - 1);
+            let fx = sx - f64::from(x0);
+            let neighbors = [
+                (sample(x0, y0), (1.0 - fx) * (1.0 - fy)),
+                (sample(x1, y0), fx * (1.0 - fy)),
+                (sample(x0, y1), (1.0 - fx) * fy),
+                (sample(x1, y1), fx * fy),
+            ];
+            let mut alpha = 0.0f64;
+            let mut red = 0.0f64;
+            let mut green = 0.0f64;
+            let mut blue = 0.0f64;
+            for (pixel, weight) in neighbors {
+                let weight_alpha = weight * f64::from(pixel[3]);
+                alpha += weight_alpha;
+                red += f64::from(pixel[0]) * weight_alpha;
+                green += f64::from(pixel[1]) * weight_alpha;
+                blue += f64::from(pixel[2]) * weight_alpha;
+            }
+            let offset = ((y as usize) * (target_width as usize) + x as usize) * 4;
+            if alpha <= 0.0 {
+                pixels[offset..offset + 4].fill(0);
+            } else {
+                pixels[offset] = (red / alpha).round().clamp(0.0, 255.0) as u8;
+                pixels[offset + 1] = (green / alpha).round().clamp(0.0, 255.0) as u8;
+                pixels[offset + 2] = (blue / alpha).round().clamp(0.0, 255.0) as u8;
+                pixels[offset + 3] = alpha.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    DecodedImage {
+        width: target_width,
+        height: target_height,
+        pixels,
+    }
 }
 
 pub fn normalized_mime(mime: &str) -> &str {
@@ -1171,6 +1337,55 @@ mod tests {
         let sanitized = sanitize_tool_payload_images(&payload);
         assert!(sanitized.contains(&format!("image_id: {id}")));
         assert_eq!(sanitize_tool_payload_images(&sanitized), sanitized);
+    }
+
+    #[test]
+    fn images_are_scaled_to_model_limits() {
+        let encode = |image: &DecodedImage| {
+            ImageAttachment::new(
+                "image/png",
+                base64::prelude::BASE64_STANDARD.encode(encode_png_rgba(image).expect("png")),
+            )
+            .with_alt("chart")
+        };
+        let solid = |width: u32, height: u32| DecodedImage {
+            width,
+            height,
+            pixels: [10, 20, 30, 255].repeat((width * height) as usize),
+        };
+
+        let small = encode(&solid(40, 20));
+        assert_eq!(fit_image_for_model(&small).expect("small"), small);
+
+        let wide = encode(&solid(MAX_MODEL_IMAGE_EDGE * 4, 100));
+        let fitted = fit_image_for_model(&wide).expect("wide");
+        let info = inspect_image(&fitted).expect("info");
+        assert_eq!((info.width, info.height), (MAX_MODEL_IMAGE_EDGE, 25));
+        assert_eq!(fitted.alt.as_deref(), Some("chart"));
+        let pixels =
+            decode_rgba_from_bytes(&decode_image_bytes(&fitted).expect("bytes")).expect("pixels");
+        assert_eq!(pixels.pixels[..4], [10, 20, 30, 255]);
+
+        let mut state = 1u32;
+        let noise = DecodedImage {
+            width: 64,
+            height: 48,
+            pixels: (0..64 * 48 * 4)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                })
+                .collect(),
+        };
+        let fitted = fit_image(&encode(&noise), 64, 4096).expect("noisy");
+        assert!(decode_image_bytes(&fitted).expect("bytes").len() <= 4096);
+        let info = inspect_image(&fitted).expect("info");
+        assert!(
+            info.width < 64 && info.width * 3 / 4 == info.height,
+            "{info:?}"
+        );
+
+        assert!(fit_image_for_model(&ImageAttachment::new("image/png", "AAAA")).is_err());
     }
 
     #[test]

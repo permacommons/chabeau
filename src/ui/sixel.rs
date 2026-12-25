@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::core::image::{decode_rgba_from_bytes_fitted, DecodedImage};
+use crate::core::image::{decode_rgba_from_bytes_fitted, resize_bilinear, DecodedImage};
 use crate::ui::image::cell_pixel_size;
 
 const CHANNEL_LEVELS: usize = 6;
@@ -127,73 +127,6 @@ fn crop_image(image: &DecodedImage, x: u32, y: u32, width: u32, height: u32) -> 
     DecodedImage {
         width,
         height,
-        pixels,
-    }
-}
-
-pub(crate) fn resize_bilinear(
-    source: &DecodedImage,
-    target_width: u32,
-    target_height: u32,
-) -> DecodedImage {
-    if source.width == target_width && source.height == target_height {
-        return source.clone();
-    }
-    let mut pixels = vec![0u8; (target_width as usize) * (target_height as usize) * 4];
-    let scale_x = f64::from(source.width) / f64::from(target_width);
-    let scale_y = f64::from(source.height) / f64::from(target_height);
-    let max_x = f64::from(source.width.saturating_sub(1));
-    let max_y = f64::from(source.height.saturating_sub(1));
-    let sample = |x: u32, y: u32| -> [u8; 4] {
-        let offset = ((y as usize) * (source.width as usize) + x as usize) * 4;
-        [
-            source.pixels[offset],
-            source.pixels[offset + 1],
-            source.pixels[offset + 2],
-            source.pixels[offset + 3],
-        ]
-    };
-    for y in 0..target_height {
-        let sy = ((f64::from(y) + 0.5) * scale_y - 0.5).clamp(0.0, max_y);
-        let y0 = sy.floor() as u32;
-        let y1 = (y0 + 1).min(source.height - 1);
-        let fy = sy - f64::from(y0);
-        for x in 0..target_width {
-            let sx = ((f64::from(x) + 0.5) * scale_x - 0.5).clamp(0.0, max_x);
-            let x0 = sx.floor() as u32;
-            let x1 = (x0 + 1).min(source.width - 1);
-            let fx = sx - f64::from(x0);
-            let neighbors = [
-                (sample(x0, y0), (1.0 - fx) * (1.0 - fy)),
-                (sample(x1, y0), fx * (1.0 - fy)),
-                (sample(x0, y1), (1.0 - fx) * fy),
-                (sample(x1, y1), fx * fy),
-            ];
-            let mut alpha = 0.0f64;
-            let mut red = 0.0f64;
-            let mut green = 0.0f64;
-            let mut blue = 0.0f64;
-            for (pixel, weight) in neighbors {
-                let weight_alpha = weight * f64::from(pixel[3]);
-                alpha += weight_alpha;
-                red += f64::from(pixel[0]) * weight_alpha;
-                green += f64::from(pixel[1]) * weight_alpha;
-                blue += f64::from(pixel[2]) * weight_alpha;
-            }
-            let offset = ((y as usize) * (target_width as usize) + x as usize) * 4;
-            if alpha <= 0.0 {
-                pixels[offset..offset + 4].fill(0);
-            } else {
-                pixels[offset] = (red / alpha).round().clamp(0.0, 255.0) as u8;
-                pixels[offset + 1] = (green / alpha).round().clamp(0.0, 255.0) as u8;
-                pixels[offset + 2] = (blue / alpha).round().clamp(0.0, 255.0) as u8;
-                pixels[offset + 3] = alpha.round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-    DecodedImage {
-        width: target_width,
-        height: target_height,
         pixels,
     }
 }

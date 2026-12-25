@@ -715,7 +715,7 @@ fn build_stream_params_includes_tool_history_and_payloads() {
 }
 
 #[test]
-fn stream_params_list_editable_images_for_run_prompt() {
+fn stream_params_list_images_for_tools_that_use_them() {
     use crate::utils::test_utils::test_png_attachment;
 
     let image = test_png_attachment(4, 4).with_alt("a quiet\ncanal (generated with m)");
@@ -744,7 +744,15 @@ fn stream_params_list_editable_images_for_run_prompt() {
     assert!(note
         .content
         .ends_with(&format!("- {id}: a quiet canal (generated with m)")));
+    assert!(note
+        .content
+        .contains("`input_images` of builtin_run_prompt."));
     assert_eq!(messages.last().unwrap().content, "make the sky red");
+
+    let messages = build(&["run_prompt", "view_image"]);
+    assert!(messages[messages.len() - 2]
+        .content
+        .contains("`input_images` of builtin_run_prompt or `images` of builtin_view_image."));
 
     assert!(build(&["read_file"])
         .iter()
@@ -787,7 +795,7 @@ fn tool_summaries_are_not_repeated_after_tool_rounds() {
 }
 
 #[test]
-fn editable_image_list_is_refreshed_after_tool_rounds() {
+fn image_list_is_refreshed_after_tool_rounds() {
     use crate::utils::test_utils::test_png_attachment;
 
     let mut app = create_test_app();

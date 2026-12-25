@@ -123,9 +123,10 @@ shares the MCP tool-call pipeline while avoiding MCP transport/protocol work:
   loading, and in-process dispatch. The reserved pseudo-origin is `builtin`.
 - `operations.rs` – file read/write (create, overwrite, append, replace), shell command execution, HTTP(S)
   fetching, web search (Brave when configured, otherwise anonymous Exa),
-  consolidated model/provider directory (`builtin_models`), and stateless nested
-  prompt requests for chat and image models (image results are returned as MCP-style content blocks
-  for inline transcript display). Interactive execute_command requests are
+  consolidated model/provider directory (`builtin_models`), stateless nested
+  prompt requests for chat and image models, and image viewing for the current
+  model. Generated images are returned as MCP-style content blocks for inline
+  transcript display. Interactive execute_command requests are
   handed off to the event loop instead of running in-process; the terminal is
   suspended and the command runs in a PTY with captured output, using the normal
   tool approval/YOLO policy.
@@ -402,7 +403,7 @@ bypassed in image mode; `chabeau say` rejects image models until image output
 handling is defined for headless mode. Image options beyond the description are
 intentionally deferred.
 
-## Image editing
+## Image editing and viewing
 `ImageGenerationParams.input_images` turns a generation request into an edit.
 Image mode always leaves it empty; `builtin_run_prompt` fills it from its
 `input_images` argument.
@@ -413,10 +414,10 @@ Image mode always leaves it empty; `builtin_run_prompt` fills it from its
 - **What the model sees.** `sanitize_tool_payload_images` puts the id in the
   placeholder that replaces base64 data, which covers built-in and MCP results
   within the current turn. Because raw results are dropped after that turn,
-  `App::inject_editable_images` also inserts a list of recent transcript images
-  (`builtin_tools::recent_images`) before the latest user message whenever
-  `builtin_run_prompt` is advertised. Image alt text carries a prompt excerpt and
-  the model name so entries can be told apart.
+  `App::inject_image_list` also inserts a list of recent transcript images
+  (`builtin_tools::recent_images`) before the latest user message whenever a
+  tool that takes image ids is advertised. Image alt text carries a prompt
+  excerpt and the model name so entries can be told apart.
 - **Resolution.** The built-in tool executor resolves ids against
   `UiState::transcript_images` while it holds the app, and copies only the
   requested images into `BuiltinToolContext`. Unknown ids produce a tool error
@@ -430,6 +431,23 @@ Image mode always leaves it empty; `builtin_run_prompt` fills it from its
   "inpaint"`) remain `ModelKind::Other`, so they stay out of the model picker;
   `requires_source_image` rejects them when no source image is given. Requests
   with source images skip model-kind detection.
+
+`builtin_view_image` lets the chat model look at images. It returns
+`ToolCallOutput::ModelImages`, whose images go to the model instead of the
+transcript, which already shows them.
+
+- **Lifetime.** `ChatMessage.images` travels with the tool result through the
+  rest of the turn. It is never serialized, and later turns are rebuilt from
+  history without it, so each view is paid for once.
+- **Encoding.** Anthropic accepts image blocks inside `tool_result`. OpenAI-style
+  tool messages only accept text, so `OpenAiAdapter` adds one user message with
+  the images after each run of tool results. Every image is preceded by its id.
+- **Size.** `fit_image_for_model` downscales and re-encodes images that exceed
+  common provider limits, on a blocking worker thread.
+- **Model support.** `ModelInfo::image_input_limit` reads OpenRouter input
+  modalities, Venice capabilities, and Anthropic capabilities. The limit applies
+  to all images viewed in the turn (`ToolPipelineState::model_image_count`).
+  Unknown models are allowed, leaving the provider to reject the request.
 
 ## Inline image pipeline
 Image attachments live on `Message.images` as

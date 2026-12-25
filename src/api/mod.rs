@@ -15,12 +15,17 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::core::image::ImageAttachment;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ChatMessage {
     #[serde(skip)]
     pub anthropic_replay: Option<Vec<Value>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tool_result_is_error: bool,
+    /// Images a tool returned for the model to view.
+    #[serde(skip)]
+    pub images: Vec<ImageAttachment>,
     pub role: String,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,6 +41,7 @@ impl ChatMessage {
         Self {
             anthropic_replay: None,
             tool_result_is_error: false,
+            images: Vec::new(),
             role: role.into(),
             content: content.into(),
             name: None,
@@ -66,6 +72,11 @@ impl ChatMessage {
             tool_call_id,
             ..Self::new("tool", content)
         }
+    }
+
+    pub fn with_images(mut self, images: Vec<ImageAttachment>) -> Self {
+        self.images = images;
+        self
     }
 
     pub fn with_tool_calls(mut self, tool_calls: Vec<ChatToolCall>) -> Self {
@@ -207,6 +218,8 @@ impl ModelKind {
 pub struct ModelSpecInfo {
     pub name: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
+    pub capabilities: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -242,6 +255,9 @@ pub struct ModelInfo {
     pub architecture: Option<ModelArchitecture>,
     #[serde(rename = "description", default)]
     pub model_description: Option<String>,
+    /// Provider-specific capability metadata.
+    #[serde(default)]
+    pub capabilities: Option<Value>,
 }
 
 impl ModelInfo {
@@ -252,6 +268,39 @@ impl ModelInfo {
             }
         }
         ModelKind::from_api_type(self.model_type.as_deref())
+    }
+
+    /// Most images the model accepts in one request: `Some(0)` when it cannot
+    /// view images, `None` when the provider does not report a limit.
+    pub fn image_input_limit(&self) -> Option<usize> {
+        if let Some(architecture) = &self.architecture {
+            if !architecture.input_modalities.is_empty() {
+                return (!architecture.accepts_images()).then_some(0);
+            }
+        }
+        let venice = self
+            .model_spec
+            .as_ref()
+            .and_then(|spec| spec.capabilities.as_ref());
+        if let Some(capabilities) = venice {
+            let flag = |name: &str| capabilities.get(name).and_then(Value::as_bool);
+            if flag("supportsVision") == Some(false) {
+                return Some(0);
+            }
+            if flag("supportsMultipleImages") == Some(false) {
+                return Some(1);
+            }
+            return capabilities
+                .get("maxImages")
+                .and_then(Value::as_u64)
+                .and_then(|limit| usize::try_from(limit).ok());
+        }
+        let supported = self
+            .capabilities
+            .as_ref()?
+            .pointer("/image_input/supported")?
+            .as_bool()?;
+        (!supported).then_some(0)
     }
 
     pub fn description(&self) -> Option<&str> {
@@ -285,3 +334,54 @@ pub struct ModelsResponse {
 pub mod adapters;
 pub mod models;
 pub mod neutral;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn image_input_limit_reads_each_providers_metadata() {
+        for (metadata, expected) in [
+            (json!({}), None),
+            (json!({"capabilities": ["completion"]}), None),
+            (
+                json!({"architecture": {"input_modalities": ["text", "image"]}}),
+                None,
+            ),
+            (
+                json!({"architecture": {"input_modalities": ["text"]}}),
+                Some(0),
+            ),
+            (
+                json!({"capabilities": {"image_input": {"supported": true}}}),
+                None,
+            ),
+            (
+                json!({"capabilities": {"image_input": {"supported": false}}}),
+                Some(0),
+            ),
+            (
+                json!({"model_spec": {"capabilities": {"supportsVision": false}}}),
+                Some(0),
+            ),
+            (
+                json!({"model_spec": {"capabilities": {
+                    "supportsVision": true, "supportsMultipleImages": false
+                }}}),
+                Some(1),
+            ),
+            (
+                json!({"model_spec": {"capabilities": {
+                    "supportsVision": true, "supportsMultipleImages": true, "maxImages": 10
+                }}}),
+                Some(10),
+            ),
+        ] {
+            let mut model = metadata.clone();
+            model["id"] = json!("model");
+            let model: ModelInfo = serde_json::from_value(model).expect("model");
+            assert_eq!(model.image_input_limit(), expected, "{metadata}");
+        }
+    }
+}

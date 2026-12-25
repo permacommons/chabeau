@@ -25,6 +25,7 @@ pub const FETCH_URL_TOOL: &str = "builtin_fetch_url";
 pub const WEB_SEARCH_TOOL: &str = "builtin_web_search";
 pub const MODELS_TOOL: &str = "builtin_models";
 pub const RUN_PROMPT_TOOL: &str = "builtin_run_prompt";
+pub const VIEW_IMAGE_TOOL: &str = "builtin_view_image";
 pub const MEMORY_READ_TOOL: &str = "builtin_memory_read";
 pub const MEMORY_WRITE_TOOL: &str = "builtin_memory_write";
 
@@ -35,6 +36,8 @@ pub(crate) const MAX_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
 
 /// Most source images accepted by one image edit.
 const MAX_INPUT_IMAGES: usize = 16;
+/// Most images one view_image call can show.
+const MAX_VIEWED_IMAGES: usize = 4;
 /// Most images listed when telling a model which ids it can edit.
 pub(crate) const MAX_LISTED_IMAGES: usize = 20;
 
@@ -316,6 +319,29 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             }),
         },
         BuiltinToolSpec {
+            id: "view_image",
+            name: VIEW_IMAGE_TOOL,
+            label: "View image",
+            group: "Models",
+            summary: "Let the current model look at images from this conversation. Images are sent to the active provider and use input tokens.",
+            warning: None,
+            description: "Look at images from this conversation. The images are shown to you along with the tool result, for the current turn only; call this again to look at them later. Requires a model that accepts image input.",
+            parameters: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["images"],
+                "properties": {
+                    "images": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_VIEWED_IMAGES,
+                        "items": {"type": "string"},
+                        "description": "Ids (`img_...`) of the images to look at."
+                    }
+                }
+            }),
+        },
+        BuiltinToolSpec {
             id: "memory_read",
             name: MEMORY_READ_TOOL,
             label: "Read memory",
@@ -479,6 +505,10 @@ pub fn description_for_config(spec: &BuiltinToolSpec, config: &Config) -> String
             "{} Any configured provider can be targeted by passing `provider`; it defaults to the current provider.",
             spec.description
         ),
+        "view_image" if is_id_enabled(&config.builtin_tools.enabled, "run_prompt") => format!(
+            "{} Use it to check images you generated or edited with {RUN_PROMPT_TOOL} when the result matters, and edit again if something is wrong.",
+            spec.description
+        ),
         _ => spec.description.to_string(),
     }
 }
@@ -601,22 +631,35 @@ pub struct BuiltinToolContext {
     pub model: String,
     pub model_kind: crate::api::ModelKind,
     pub active_provider: crate::core::providers::ProviderSession,
-    /// Images named by the request's `input_images` argument.
+    /// Images named by the request's image id argument.
     pub input_images: Vec<ImageAttachment>,
+    /// Images the next request to the current model already carries.
+    pub images_in_context: usize,
 }
 
-/// Look up the images named by a run_prompt request's `input_images` ids.
+/// Argument through which a tool accepts ids of images in the conversation.
+pub fn image_ids_argument(tool_name: &str) -> Option<&'static str> {
+    if tool_name.eq_ignore_ascii_case(RUN_PROMPT_TOOL) {
+        Some("input_images")
+    } else if tool_name.eq_ignore_ascii_case(VIEW_IMAGE_TOOL) {
+        Some("images")
+    } else {
+        None
+    }
+}
+
+/// Look up the images named by a request's image id argument.
 pub fn resolve_input_images<'a>(
     request: &ToolCallRequest,
     available: impl DoubleEndedIterator<Item = &'a ImageAttachment> + Clone,
 ) -> Result<Vec<ImageAttachment>, String> {
-    if !request.tool_name.eq_ignore_ascii_case(RUN_PROMPT_TOOL) {
+    let Some(argument) = image_ids_argument(&request.tool_name) else {
         return Ok(Vec::new());
-    }
+    };
     let ids = request
         .arguments
         .as_ref()
-        .and_then(|arguments| arguments.get("input_images"))
+        .and_then(|arguments| arguments.get(argument))
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -638,7 +681,7 @@ pub fn resolve_input_images<'a>(
                     .map(|(id, _)| id)
                     .collect();
                 if known.is_empty() {
-                    format!("Unknown image id '{id}': this conversation has no editable images.")
+                    format!("Unknown image id '{id}': this conversation has no usable images.")
                 } else {
                     format!(
                         "Unknown image id '{id}'. Available image ids: {}.",
@@ -650,7 +693,7 @@ pub fn resolve_input_images<'a>(
     .collect()
 }
 
-/// Most recent distinct images that can be edited, oldest first, with their ids.
+/// Most recent distinct images that tools can use, oldest first, with their ids.
 pub fn recent_images<'a>(
     images: impl DoubleEndedIterator<Item = &'a ImageAttachment>,
 ) -> Vec<(String, &'a ImageAttachment)> {
@@ -686,6 +729,11 @@ pub async fn execute_tool(
         "models" => operations::models(context, &arguments).await,
         "run_prompt" => {
             return operations::run_prompt(context, &arguments)
+                .await
+                .unwrap_or_else(|error| error_output(&error));
+        }
+        "view_image" => {
+            return operations::view_image(context)
                 .await
                 .unwrap_or_else(|error| error_output(&error));
         }

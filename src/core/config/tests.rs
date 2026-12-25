@@ -972,3 +972,15 @@ fn builtin_tools_default_to_disabled_and_round_trip() {
     assert!(loaded.builtin_tools.cross_provider_access);
     assert!(loaded.builtin_tools.allow_interactive_commands);
 }
+
+#[test]
+fn directories_default_to_test_locations() {
+    let mut env_guard = TestEnvVarGuard::new();
+    env_guard.remove_var("CHABEAU_CONFIG_DIR");
+    env_guard.remove_var("CHABEAU_DATA_DIR");
+
+    let data_dir = Config::get_data_dir().expect("data dir");
+    for dir in [Config::get_config_base_dir(), data_dir] {
+        assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
+    }
+}

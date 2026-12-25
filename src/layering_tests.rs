@@ -118,3 +118,23 @@ fn used_modules_finds_nested_and_plain_paths() {
     let code = "use crate::{\n    core::{a, b::{c}},\n    ui,\n};\nlet x = crate::app::App::new();";
     assert_eq!(used_modules(code), ["core", "ui", "", "app"]);
 }
+
+#[test]
+fn keyring_entries_are_only_opened_in_one_place() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    source_files(&root, &mut files);
+
+    for file in files {
+        let path = file.strip_prefix(&root).expect("source path");
+        if path == Path::new("core/keyring.rs") || path == Path::new("layering_tests.rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&file).expect("source");
+        assert!(
+            !source.contains("keyring::Entry") && !source.contains("keyring::{Entry"),
+            "{} must use core::keyring::open_entry",
+            path.display()
+        );
+    }
+}

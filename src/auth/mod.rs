@@ -11,12 +11,11 @@
 
 use crate::core::builtin_providers::load_builtin_providers;
 use crate::core::config::data::{Config, CustomProvider};
-use crate::core::keyring::{KeyringAccessError, SharedKeyringAccessError};
+use crate::core::keyring::{open_entry, KeyringAccessError, SharedKeyringAccessError};
 use crate::core::providers::{
     resolve_session, ProviderAuthSource, ProviderMetadata, ProviderProtocol, ProviderSession,
     ResolveSessionError,
 };
-use keyring::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
@@ -218,13 +217,15 @@ impl AuthManager {
         if !self.use_keyring {
             return Ok(());
         }
-        let entry = Entry::new(KEYRING_SERVICE, provider_name)?;
+        let entry = open_entry(KEYRING_SERVICE, provider_name)?;
         entry.set_password(token)?;
         self.cache_lookup(provider_name, KeyringCacheEntry::Present(token.to_string()));
         Ok(())
     }
 
     /// Removes a stored API token for a provider from the system keyring.
+    ///
+    /// If keyring is disabled, this is a no-op.
     pub fn remove_token(&self, provider_name: &str) -> Result<(), Box<dyn std::error::Error>> {
         self.remove_provider_auth(provider_name)
     }
@@ -256,7 +257,7 @@ impl AuthManager {
                 KeyringCacheEntry::Error(err) => Err(Box::new(err)),
             };
         }
-        let entry = match Entry::new(KEYRING_SERVICE, provider_name) {
+        let entry = match open_entry(KEYRING_SERVICE, provider_name) {
             Ok(entry) => entry,
             Err(err) => {
                 let keyring_err = KeyringAccessError::from(err);
@@ -337,7 +338,10 @@ impl AuthManager {
     }
 
     fn remove_provider_auth(&self, provider_name: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let entry = Entry::new("chabeau", provider_name)?;
+        if !self.use_keyring {
+            return Ok(());
+        }
+        let entry = open_entry(KEYRING_SERVICE, provider_name)?;
         match entry.delete_credential() {
             Ok(()) => {
                 self.cache_lookup(provider_name, KeyringCacheEntry::Missing);
@@ -489,6 +493,19 @@ impl ProviderAuthSource for AuthManager {
 mod tests {
     use super::*;
     use crate::utils::test_utils::{with_test_config_env, TestEnvVarGuard};
+
+    #[test]
+    fn tests_do_not_share_stored_credentials() {
+        let first = open_entry(KEYRING_SERVICE, "isolation-check").expect("entry");
+        first.set_password("secret").expect("store");
+        assert_eq!(first.get_password().expect("stored"), "secret");
+
+        let second = open_entry(KEYRING_SERVICE, "isolation-check").expect("entry");
+        assert!(matches!(
+            second.get_password(),
+            Err(keyring::Error::NoEntry)
+        ));
+    }
 
     #[test]
     fn env_fallback_sets_openai_provider_for_default_base() {

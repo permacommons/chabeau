@@ -764,21 +764,10 @@ mod tests {
     use crate::core::message::{Message, TranscriptRole};
     use crate::ui::theme::Theme;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::path::Path;
     use std::sync::Arc;
     use tokio::runtime::Runtime;
     use tokio::sync::{mpsc, Mutex};
-
-    static IMAGE_SAVE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct TestFileCleanup(Vec<std::path::PathBuf>);
-
-    impl Drop for TestFileCleanup {
-        fn drop(&mut self) {
-            for path in &self.0 {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
 
     fn setup_app() -> AppHandle {
         let app = crate::app::App::new_test_app(Theme::dark_default(), true, true);
@@ -804,15 +793,39 @@ mod tests {
         let handled =
             super::handle_edit_select_mode_event(app, &dispatcher, key, term_width, term_height)
                 .await;
+        apply(app, std::iter::from_fn(|| rx.try_recv().ok()).collect()).await;
+        handled
+    }
+
+    async fn apply(app: &AppHandle, envelopes: Vec<AppActionEnvelope>) {
         app.update(|app| {
-            for command in apply_actions(app, std::iter::from_fn(|| rx.try_recv().ok())) {
+            for command in apply_actions(app, envelopes) {
                 if let AppCommand::Blocking(job) = command {
                     app.run_job_inline(job, AppActionContext::default());
                 }
             }
         })
         .await;
-        handled
+    }
+
+    /// Presses the save key and points the resulting save at `dir`. Returns the
+    /// path to save to and the action, which is yet to be applied.
+    async fn press_save_key(app: &AppHandle, dir: &Path) -> (String, Vec<AppActionEnvelope>) {
+        let (dispatcher, mut rx) = dispatcher();
+        let key = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
+        assert!(super::handle_edit_select_mode_event(app, &dispatcher, &key, 80, 24).await);
+        let mut envelope = rx.try_recv().expect("save action");
+        assert!(rx.try_recv().is_err());
+        let AppAction::Prompt(PromptAction::File(FilePromptAction::SaveAttachments {
+            filename,
+            ..
+        })) = &mut envelope.action
+        else {
+            panic!("unexpected action");
+        };
+        assert!(filename.starts_with("chabeau-image-") && filename.ends_with(".png"));
+        *filename = dir.join(&*filename).to_str().expect("path").to_string();
+        (filename.clone(), vec![envelope])
     }
 
     #[test]
@@ -1467,9 +1480,8 @@ mod tests {
     fn edit_select_s_saves_single_and_multiple_images() {
         use crate::core::message::TranscriptRole;
         use crate::utils::test_utils::test_png_attachment;
-        use std::path::PathBuf;
 
-        let _guard = IMAGE_SAVE_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
         let runtime = Runtime::new().expect("runtime");
         runtime.block_on(async {
             let handle = setup_app();
@@ -1484,28 +1496,14 @@ mod tests {
                 })
                 .await;
 
-            let key = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
-            let filename = handle
-                .read(|app| {
-                    app.ui
-                        .messages
-                        .back()
-                        .map(|message| default_image_filename(&message.images))
-                })
-                .await
-                .expect("filename");
-            let path = PathBuf::from(&filename);
-            let _ = std::fs::remove_file(&path);
-            let cleanup = TestFileCleanup(vec![path.clone()]);
-            let handled = handle_edit_select_mode_event(&handle, &key, 80, 24).await;
-            assert!(handled);
-            assert!(path.exists());
+            let (filename, save) = press_save_key(&handle, dir.path()).await;
+            apply(&handle, save).await;
+            assert!(Path::new(&filename).exists());
             assert!(!handle.read(|app| app.ui.in_edit_select_mode()).await);
             assert_eq!(
                 handle.read(|app| app.ui.status.clone()).await.as_deref(),
                 Some(format!("Saved to {}", filename).as_str())
             );
-            drop(cleanup);
 
             let multiple = vec![test_png_attachment(16, 16), test_png_attachment(32, 16)];
             handle
@@ -1517,26 +1515,11 @@ mod tests {
                     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
                 })
                 .await;
-            let filename = handle
-                .read(|app| {
-                    app.ui
-                        .messages
-                        .back()
-                        .map(|message| default_image_filename(&message.images))
-                })
-                .await
-                .expect("filename");
-            let paths: Vec<PathBuf> = numbered_paths(&filename, 2)
-                .into_iter()
-                .map(PathBuf::from)
-                .collect();
-            for path in &paths {
-                let _ = std::fs::remove_file(path);
-            }
-            let _cleanup = TestFileCleanup(paths.clone());
-            let handled = handle_edit_select_mode_event(&handle, &key, 80, 24).await;
-            assert!(handled);
-            assert!(paths.iter().all(|path| path.exists()));
+            let (filename, save) = press_save_key(&handle, dir.path()).await;
+            apply(&handle, save).await;
+            assert!(numbered_paths(&filename, 2)
+                .iter()
+                .all(|path| Path::new(path).exists()));
             assert!(handle
                 .read(|app| app.ui.status.clone())
                 .await
@@ -1548,9 +1531,8 @@ mod tests {
     fn edit_select_s_opens_overwrite_prompt_on_conflict() {
         use crate::core::message::TranscriptRole;
         use crate::utils::test_utils::test_png_attachment;
-        use std::path::PathBuf;
 
-        let _guard = IMAGE_SAVE_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
         let runtime = Runtime::new().expect("runtime");
         runtime.block_on(async {
             let handle = setup_app();
@@ -1564,26 +1546,10 @@ mod tests {
                     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
                 })
                 .await;
-            let filename = handle
-                .read(|app| {
-                    app.ui
-                        .messages
-                        .back()
-                        .map(|message| default_image_filename(&message.images))
-                })
-                .await
-                .expect("filename");
-            let path = PathBuf::from(&filename);
-            std::fs::write(&path, b"existing").expect("write existing");
-            let _cleanup = TestFileCleanup(vec![path.clone()]);
-            let handled = handle_edit_select_mode_event(
-                &handle,
-                &KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
-                80,
-                24,
-            )
-            .await;
-            assert!(handled);
+            let (filename, save) = press_save_key(&handle, dir.path()).await;
+            std::fs::write(&filename, b"existing").expect("write existing");
+            apply(&handle, save).await;
+            assert_eq!(std::fs::read(&filename).expect("read"), b"existing");
             let (mode_is_prompt, status, prompt_images) = handle
                 .read(|app| {
                     (
@@ -1606,9 +1572,8 @@ mod tests {
     fn edit_select_s_saves_tool_result_images_in_assistant_turn() {
         use crate::core::message::{Message, TranscriptRole};
         use crate::utils::test_utils::test_png_attachment;
-        use std::path::PathBuf;
 
-        let _guard = IMAGE_SAVE_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
         let runtime = Runtime::new().expect("runtime");
         runtime.block_on(async {
             let handle = setup_app();
@@ -1638,33 +1603,11 @@ mod tests {
                     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
                 })
                 .await;
-            let filename = handle
-                .read(|app| {
-                    let images = app.ui.assistant_turn_images(
-                        app.ui
-                            .selected_assistant_message_index()
-                            .expect("selected assistant"),
-                    );
-                    default_image_filename(&images)
-                })
-                .await;
-            let paths: Vec<PathBuf> = numbered_paths(&filename, 3)
-                .into_iter()
-                .map(PathBuf::from)
-                .collect();
-            for path in &paths {
-                let _ = std::fs::remove_file(path);
-            }
-            let _cleanup = TestFileCleanup(paths.clone());
-            let handled = handle_edit_select_mode_event(
-                &handle,
-                &KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
-                80,
-                24,
-            )
-            .await;
-            assert!(handled);
-            assert!(paths.iter().all(|path| path.exists()));
+            let (filename, save) = press_save_key(&handle, dir.path()).await;
+            apply(&handle, save).await;
+            assert!(numbered_paths(&filename, 3)
+                .iter()
+                .all(|path| Path::new(path).exists()));
             assert!(handle
                 .read(|app| app.ui.status.clone())
                 .await
@@ -1676,7 +1619,6 @@ mod tests {
     fn edit_select_s_reports_when_selected_message_has_no_images() {
         use crate::core::message::TranscriptRole;
 
-        let _guard = IMAGE_SAVE_TEST_LOCK.lock().unwrap();
         let runtime = Runtime::new().expect("runtime");
         runtime.block_on(async {
             let handle = setup_app();

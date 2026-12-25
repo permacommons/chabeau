@@ -15,6 +15,7 @@ pub(crate) struct ConfigOrchestrator {
     state: Mutex<ConfigCacheState>,
 }
 
+#[cfg(not(test))]
 pub(crate) static CONFIG_ORCHESTRATOR: LazyLock<ConfigOrchestrator> =
     LazyLock::new(|| ConfigOrchestrator::new(Config::get_config_path()));
 
@@ -80,14 +81,18 @@ impl ConfigOrchestrator {
 }
 
 impl Config {
+    #[cfg(not(test))]
     pub fn load() -> Result<Config, Box<dyn std::error::Error>> {
-        #[cfg(test)]
-        {
-            if let Some(orchestrator) = TEST_ORCHESTRATOR.lock().unwrap().as_ref() {
-                return orchestrator.load_with_cache();
-            }
-        }
         CONFIG_ORCHESTRATOR.load_with_cache()
+    }
+
+    /// Loads the config set up by the test, or the default config.
+    #[cfg(test)]
+    pub fn load() -> Result<Config, Box<dyn std::error::Error>> {
+        match TEST_ORCHESTRATOR.lock().unwrap().as_ref() {
+            Some(orchestrator) => orchestrator.load_with_cache(),
+            None => Ok(Config::default()),
+        }
     }
 
     #[cfg(test)]
@@ -100,14 +105,18 @@ impl Config {
         Self::load()
     }
 
+    #[cfg(not(test))]
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
-        #[cfg(test)]
-        {
-            if let Some(orchestrator) = TEST_ORCHESTRATOR.lock().unwrap().as_ref() {
-                return orchestrator.persist(self.clone());
-            }
-        }
         CONFIG_ORCHESTRATOR.persist(self.clone())
+    }
+
+    /// Saves to the config file set up by the test, if there is one.
+    #[cfg(test)]
+    pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
+        match TEST_ORCHESTRATOR.lock().unwrap().as_ref() {
+            Some(orchestrator) => orchestrator.persist(self.clone()),
+            None => Ok(()),
+        }
     }
 
     #[cfg(not(test))]

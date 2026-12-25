@@ -1512,3 +1512,51 @@ async fn ctrl_c_quits_while_a_picker_action_waits_for_a_job() {
         .await;
     assert!(flow.exit_requested);
 }
+
+/// Sends keys that all arrived before the event loop looked at them, then runs
+/// the loop's steps until everything is handled.
+async fn press_at_once(flow: &mut KeyFlow, keys: &[KeyCode]) {
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    for code in keys {
+        let key = KeyEvent::new(*code, KeyModifiers::NONE);
+        event_tx
+            .send(UiEvent::Crossterm(Event::Key(key)))
+            .expect("event");
+    }
+    while !event_rx.is_empty() {
+        process_ui_events(
+            &flow.app,
+            &mut event_rx,
+            &flow.action_rx,
+            &flow.registry,
+            &flow.dispatcher,
+            Size::new(TERM_WIDTH, TERM_HEIGHT),
+        )
+        .await
+        .expect("events");
+        flow.settle().await;
+    }
+}
+
+#[tokio::test]
+async fn text_typed_right_after_enter_goes_into_the_next_message() {
+    let mut flow = KeyFlow::with_default_app();
+    let keys: Vec<KeyCode> = "one\ntwo\nthree"
+        .chars()
+        .map(|c| match c {
+            '\n' => KeyCode::Enter,
+            c => KeyCode::Char(c),
+        })
+        .collect();
+
+    press_at_once(&mut flow, &keys).await;
+
+    let sent = flow
+        .read(|app| {
+            let messages = app.ui.messages.iter().filter(|message| message.is_user());
+            messages.map(|m| m.content.clone()).collect::<Vec<_>>()
+        })
+        .await;
+    assert_eq!(sent, ["one", "two"]);
+    assert_eq!(flow.input().await, "three");
+}

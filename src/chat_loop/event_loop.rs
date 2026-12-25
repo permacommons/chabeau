@@ -118,9 +118,13 @@ struct EventProcessingOutcome {
     resized: bool,
 }
 
+/// Handles terminal events until one of them queues an action. The rest wait
+/// until it has been applied, so that every key acts on the state that the keys
+/// before it led to.
 async fn process_ui_events(
     app: &AppHandle,
     event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
+    action_rx: &mpsc::UnboundedReceiver<AppActionEnvelope>,
     mode_registry: &ModeAwareRegistry,
     dispatcher: &AppActionDispatcher,
     term_size: Size,
@@ -133,7 +137,10 @@ async fn process_ui_events(
         resized: false,
     };
 
-    while let Ok(ev) = event_rx.try_recv() {
+    while action_rx.is_empty() {
+        let Ok(ev) = event_rx.try_recv() else {
+            break;
+        };
         outcome.events_processed = true;
         match ev {
             UiEvent::Crossterm(Event::Key(key)) if key.kind == KeyEventKind::Press => {
@@ -936,6 +943,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
         let event_outcome = process_ui_events(
             &app,
             &mut event_rx,
+            &action_rx,
             &mode_registry,
             &action_dispatcher,
             term_size,

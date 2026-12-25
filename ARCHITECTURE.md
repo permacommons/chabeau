@@ -68,21 +68,33 @@ by one loop:
                                                          │ dispatch
  ChatStreamService ──► StreamMessage ──► event loop ─────┤
                                                          ▼
- executors (MCP, tools, images, model lists) ──► AppAction queue
+ executors (jobs, MCP, tools, model lists) ────► ActionQueue
         ▲                                                │ drained by the event loop
         │ spawn                                          ▼
-        └──────────── AppCommand ◄── apply_actions(&mut App) ──► next frame
+        └──────────── AppCommand ◄── ActionQueue::apply_ready ──► next frame
 ```
 
 - **State.** `AppHandle` (`src/ui/chat_loop/mod.rs`) wraps `App` in an async mutex.
   Its `read` and `update` methods take synchronous closures, so the lock is never
   held across an `.await` inside them.
 - **Changes.** Tasks and most key handlers send `AppAction`s through
-  `AppActionDispatcher`. The event loop drains the queue and applies the batch with
-  `apply_actions`. Some key handlers and startup code update `App` directly through
-  the handle.
-- **Side effects.** Reducers are synchronous. Work that has to wait is returned as an
-  `AppCommand`, which `drain_action_queue` in `event_loop.rs` starts.
+  `AppActionDispatcher`. The event loop moves them into an `ActionQueue`, which
+  applies them in order. Some key handlers and startup code update `App` directly
+  through the handle.
+- **Side effects.** Reducers and `update` closures run with the lock held, so a slow
+  call in one freezes the interface. They must not touch files, the keyring or other
+  programs. Such work is returned as an `AppCommand`, which `drain_action_queue` in
+  `event_loop.rs` starts.
+- **Blocking jobs.** `AppCommand::Blocking` carries a `BlockingJob`
+  (`src/core/app/blocking.rs`): a `work` closure that runs on a blocking thread, and
+  a `complete` closure that applies its result under the lock. Slash commands return
+  one as `CommandResult::Blocking`. One job runs at a time. Until it completes,
+  `ActionQueue` holds back submitted messages, slash commands, picker actions and
+  exports, so that, for example, a message sent after a provider switch goes to the
+  new provider. Streams, cancelling, and typing carry on. Quitting restores the
+  terminal right away, then completes the jobs that were asked for before it.
+- **Conversation log.** `LoggingState` (`src/utils/logging.rs`) queues text for a
+  writer thread. A failed write is reported with the next logged message, or on exit.
 - **Background work.** Executors copy what they need out of `App`, run without the
   lock, and report back by dispatching actions. Image preparation uses its own
   worker threads and signals a redraw when a payload is ready.
@@ -101,7 +113,8 @@ Each entry lists the places to touch, in order. Paths are relative to `src/`.
 | Text editing key | `ui/chat_loop/keybindings/input_keys.rs` | Add the command to `core/app/input_edit.rs` if it is new |
 | `chabeau set` key | Field in `core/config/data.rs` | Implement `SettingHandler` in `cli/settings/handlers/`, register it in `cli/settings/registry.rs` |
 | Built-in tool | `BuiltinToolSpec` in `core/builtin_tools/mod.rs` | Implement it in `operations.rs`, add its id to `execute_tool`, update the expected tool count in `tests.rs` |
-| Background operation | `AppCommand` variant in `core/app/actions/mod.rs` | Add an executor in `ui/chat_loop/executors/`, start it from `drain_action_queue`, handle the resulting action in a reducer |
+| File, config or keyring access | `BlockingJob::new` or `BlockingJob::save_config` | Return it from the reducer as `AppCommand::Blocking`, or from a slash command as `CommandResult::Blocking`. An action that can start a job must be listed in `waits_for_job` in `core/app/actions/queue.rs` |
+| Other background operation | `AppCommand` variant in `core/app/actions/mod.rs` | Add an executor in `ui/chat_loop/executors/`, start it from `drain_action_queue`, handle the resulting action in a reducer |
 | Picker | `PickerMode` and `PickerData` in `core/app/picker/mod.rs` | Add a sibling file for its methods, handle selection in `core/app/actions/picker.rs` |
 | Provider with a supported API | Entry in `builtins/models.toml` | Nothing else unless its model list or images need special handling |
 | Provider wire protocol | `ProviderAdapter` in `api/adapters.rs` | Add an `AdapterKind` variant and a recorded stream in `api/fixtures/` |
@@ -195,7 +208,11 @@ Key modules and responsibilities:
   (character/persona/preset pickers), and `tools.rs` (checkbox-based built-in
   tool enablement picker).
 - `src/core/app/actions/mod.rs` — root action and command contracts, plus
-  top-level reducer fan-out (`apply_action`, `apply_actions`).
+  top-level reducer fan-out (`apply_action`).
+- `src/core/app/actions/queue.rs` — `ActionQueue`, which decides which actions can
+  be applied while a blocking job runs.
+- `src/core/app/blocking.rs` — `BlockingJob`, for work that must not run while the
+  app lock is held.
 - `src/core/app/actions/streaming.rs` — stream-side reducer entrypoint for
   stream chunk handling, MCP callbacks, tool permission flow, client-side MCP
   tool argument validation against cached `input_schema` via precompiled
@@ -250,8 +267,8 @@ Supporting modules:
   terminal features. Raw mode is disabled for editors and kept for PTY-backed
   interactive commands, whose input is relayed byte for byte.
 - `src/ui/chat_loop/executors/` – background task spawners for model loading,
-  image generation, built-in tools, MCP init, MCP tool/prompt execution, and
-  sampling callbacks.
+  image generation, built-in tools, MCP init, MCP tool/prompt execution, sampling
+  callbacks, and blocking jobs.
 
 Editor (Ctrl+T) and interactive command handoffs share `TerminalHandoff::run` in
 `event_loop.rs`. When Ctrl+T requests an editor handoff, the loop drains queued input under an
@@ -823,6 +840,7 @@ Paths are relative to `src/`. Every source file is listed.
       - `mcp_prompt.rs` – MCP prompt handler for collecting and validating sequential prompt arguments
       - `mod.rs` – Action and command types, dispatcher, and top-level reducers
       - `picker.rs` – Picker action handlers (navigation, selection, escape)
+      - `queue.rs` – Action queue that keeps user actions in order around blocking jobs
       - `sampling.rs` – MCP sampling request queueing and permission flow
       - `stream_errors.rs` – Stream error handling and MCP unsupported fallback flow
       - `stream_lifecycle.rs` – Stream creation, chunk/app-message appends, and finalization
@@ -830,6 +848,7 @@ Paths are relative to `src/`. Every source file is listed.
       - `tool_calls.rs` – Tool permission and tool-result completion handling
       - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
     - `app.rs` – `App` methods that hand out focused controllers
+    - `blocking.rs` – Blocking jobs: file, config, keyring, and clipboard work done without the app lock
     - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
     - `conversation_tests.rs` – Conversation controller tests
     - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
@@ -844,7 +863,7 @@ Paths are relative to `src/`. Every source file is listed.
       - `tools.rs` – Checkbox picker for built-in tools and permission scopes
     - `pickers.rs` – `App` methods that open pickers and apply their selections
     - `session.rs` – Session bootstrap, provider/model state, and tool pipeline state
-    - `settings.rs` – Theme and provider controllers
+    - `settings.rs` – Theme and provider controllers, and the jobs that load and save their settings
     - `streaming.rs` – Stream request construction, tool-flow orchestration, and MCP integration helpers
     - `tests.rs` – App state and request construction tests
     - `ui_helpers.rs` – UI state transition helpers
@@ -868,6 +887,8 @@ Paths are relative to `src/`. Every source file is listed.
     - `io.rs` – Config path resolution and persistence routines
     - `mod.rs` – Public exports for configuration helpers
     - `orchestrator.rs` – Cached config loader, mutation orchestrator, and test isolation
+    - `tests.rs` – Configuration tests
+  - `export.rs` – Conversation text and file writing for `/dump` and saved code blocks
     - `tests.rs` – Configuration module tests
   - `keyring.rs` – Secure storage for API keys
   - `mcp_auth.rs` – Keyring-backed MCP token storage
@@ -906,6 +927,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `event_loop_tests.rs` – Paste, stream processing, and reducer-level loop tests
     - `event_reader.rs` – Pausable terminal input reader with acknowledged editor suspend/resume coordination
     - `executors/` – Background task executors for model loading, image generation, built-in tools, and MCP operations
+      - `blocking.rs` – Runs blocking jobs and reports when one is slow
       - `builtin_tools.rs` – Async in-process built-in tool executor with cancellation
       - `image_generation.rs` – Async cancellable image-generation request executor
       - `mcp_init.rs` – Async MCP server initialization spawner
@@ -965,7 +987,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `interactive_command.rs` – PTY-backed interactive command runner, output capture, and sanitization
   - `input.rs` – Text input sanitization
   - `line_editor.rs` – Shared single-line terminal editor for interactive CLI/auth prompts
-  - `logging.rs` – Chat logging functionality
+  - `logging.rs` – Conversation log with a background writer thread
   - `mod.rs` – Utility module declarations
   - `scroll.rs` – Text wrapping and scroll calculations
   - `syntax.rs` – Syntax highlighting support helpers

@@ -8,12 +8,7 @@ use crate::ui::builtin_themes::load_builtin_themes;
 use crate::ui::picker::{PickerItem, PickerState};
 
 impl PickerController {
-    pub fn open_theme_picker(
-        &mut self,
-        ui: &mut UiState,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let cfg = Config::load_test_safe()?;
-
+    pub fn open_theme_picker(&mut self, ui: &mut UiState, cfg: Config) {
         let mut items: Vec<PickerItem> = Vec::new();
         let default_theme_id = cfg.theme.clone();
 
@@ -81,11 +76,11 @@ impl PickerController {
                 all_items: items,
                 before_theme: Some(ui.theme.clone()),
                 before_theme_id: cfg.theme,
+                custom_themes: cfg.custom_themes,
             })),
         };
 
         self.start_active_picker(session, active_theme_id);
-        Ok(())
     }
 
     pub fn filter_themes(&mut self) {

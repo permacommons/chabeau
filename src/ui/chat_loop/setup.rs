@@ -116,7 +116,8 @@ pub async fn bootstrap_app(
             .expect("init app");
         app.picker.startup_requires_provider = true;
         app.picker.startup_multiple_providers_available = multiple_providers_available;
-        app.open_provider_picker();
+        let job = app.provider_picker_job();
+        app.run_job_inline(job, Default::default());
         app
     } else {
         let provider_override = selected_provider.clone();
@@ -188,7 +189,8 @@ pub async fn bootstrap_app(
 
     // Load session if specified via --session CLI flag
     if let Some(ref session_id) = session {
-        if let Err(e) = crate::commands::do_load_session(&mut app, session_id) {
+        let load = crate::commands::load_session_job(&app, session_id).run();
+        if let Err(e) = load(&mut app, Default::default()) {
             eprintln!("{}", startup_session_load_error(session_id, &e));
             std::process::exit(1);
         }

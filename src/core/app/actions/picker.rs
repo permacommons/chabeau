@@ -14,14 +14,17 @@
 //! confirm or cancel it and have no other effect.
 //!
 //! # Call flow entrypoints
-//! Called from [`super::apply_action`] for `AppAction::Picker`; may return
+//! Called from [`super::apply_action`] for `AppAction::Picker`; returns
+//! jobs for whatever touches files or the keyring, and
 //! [`super::AppCommand::LoadModelPicker`] when provider selection requires an
 //! async model-list fetch.
 
-use super::{input, App, AppActionContext, AppCommand, PickerAction};
+use super::{input, App, AppActionContext, AppCommand, BlockingJob, PickerAction};
 use crate::api::ModelKind;
+use crate::character::{CharacterCard, CharacterService};
 use crate::core::app::picker::PickerMode;
 use crate::core::config::data::Config;
+use crate::core::config::ConfigChange;
 use crate::core::message::AppMessageKind;
 use crate::core::session_store::delete_session;
 
@@ -30,14 +33,15 @@ pub(super) fn handle_picker_action(
     action: PickerAction,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
-    if resolve_pending_session_delete(app, &action, ctx) {
-        return None;
+    if app
+        .saved_session_picker_state()
+        .is_some_and(|state| state.pending_delete.is_some())
+        && !is_model_load_result(&action)
+    {
+        return resolve_pending_session_delete(app, &action, ctx);
     }
     match action {
-        PickerAction::PickerEscape => {
-            handle_picker_escape(app, ctx);
-            None
-        }
+        PickerAction::PickerEscape => handle_picker_escape(app, ctx),
         PickerAction::PickerMoveUp => {
             handle_picker_movement(app, PickerMovement::Up);
             None
@@ -140,43 +144,45 @@ pub(super) fn handle_picker_action(
     }
 }
 
-/// Confirms or cancels a pending session deletion. Returns true when the action
-/// was consumed. Repeated Delete presses are ignored so that holding the key
-/// down can neither confirm nor cancel.
-fn resolve_pending_session_delete(
-    app: &mut App,
-    action: &PickerAction,
-    ctx: AppActionContext,
-) -> bool {
-    if matches!(
+fn is_model_load_result(action: &PickerAction) -> bool {
+    matches!(
         action,
         PickerAction::ModelPickerLoaded { .. }
             | PickerAction::ModelPickerLoadFailed { .. }
             | PickerAction::ModelSelectionLoaded { .. }
             | PickerAction::ModelSelectionLoadFailed { .. }
-    ) {
-        return false;
-    }
-    let Some(state) = app.saved_session_picker_state_mut() else {
-        return false;
-    };
-    if state.pending_delete.is_none() {
-        return false;
-    }
+    )
+}
+
+/// Confirms or cancels a pending session deletion. Repeated Delete presses are
+/// ignored so that holding the key down can neither confirm nor cancel.
+fn resolve_pending_session_delete(
+    app: &mut App,
+    action: &PickerAction,
+    ctx: AppActionContext,
+) -> Option<AppCommand> {
     if matches!(action, PickerAction::PickerDelete) {
-        return true;
+        return None;
     }
-    let Some(item) = state.pending_delete.take() else {
-        return false;
-    };
+    let item = app
+        .saved_session_picker_state_mut()?
+        .pending_delete
+        .take()?;
 
     if !matches!(action, PickerAction::PickerTypeChar { ch: 'y' | 'Y' }) {
         input::set_status_message(app, "Deletion cancelled".to_string(), ctx);
-        return true;
+        return None;
     }
 
-    match delete_session(&item.id) {
-        Ok(()) => {
+    let id = item.id.clone();
+    let job = BlockingJob::new(
+        "Deleting session",
+        move || delete_session(&id).map_err(|err| err.to_string()),
+        move |app, deleted, ctx| {
+            if let Err(err) = deleted {
+                input::set_status_message(app, format!("Delete error: {err}"), ctx);
+                return None;
+            }
             app.picker.remove_saved_session(&item.id);
             if app
                 .saved_session_picker_state()
@@ -185,10 +191,10 @@ fn resolve_pending_session_delete(
                 app.close_picker();
             }
             input::set_status_message(app, format!("Deleted session: {}", item.label), ctx);
-        }
-        Err(err) => input::set_status_message(app, format!("Delete error: {err}"), ctx),
-    }
-    true
+            None
+        },
+    );
+    Some(job.into())
 }
 
 fn request_session_delete(app: &mut App) {
@@ -449,7 +455,7 @@ fn handle_picker_inspect(app: &mut App, ctx: AppActionContext) {
     }
 }
 
-fn handle_picker_escape(app: &mut App, ctx: AppActionContext) {
+fn handle_picker_escape(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
     if app.inspect_state().is_some() {
         app.close_inspect();
         if app.active_picker().is_some() {
@@ -461,7 +467,7 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) {
         } else {
             input::set_status_message(app, "Closed inspection".to_string(), ctx);
         }
-        return;
+        return None;
     }
     match app.current_picker_mode() {
         Some(PickerMode::Theme) => {
@@ -478,7 +484,7 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) {
                     app.session.provider_display_name = "(no provider selected)".to_string();
                     app.session.api_key.clear();
                     app.session.base_url.clear();
-                    app.open_provider_picker();
+                    return Some(app.provider_picker_job().into());
                 } else {
                     app.request_exit();
                 }
@@ -535,6 +541,7 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) {
         }
         None => {}
     }
+    None
 }
 
 fn handle_picker_apply_selection(
@@ -542,183 +549,132 @@ fn handle_picker_apply_selection(
     persistent: bool,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
-    match app.current_picker_mode() {
-        Some(PickerMode::Theme) => {
+    match app.current_picker_mode()? {
+        PickerMode::Theme => {
             let Some(id) = selected_picker_id(app) else {
                 app.close_picker();
                 return None;
             };
-            let mut controller = app.theme_controller();
-            if persistent {
-                match controller.apply_theme_by_id(&id) {
-                    Ok(_) => input::set_status_message(
-                        app,
-                        format!("Theme set: {} (saved to config)", id),
-                        ctx,
-                    ),
-                    Err(e) => input::set_status_message(app, format!("Theme error: {}", e), ctx),
-                }
-            } else {
-                match controller.apply_theme_by_id_session_only(&id) {
-                    Ok(_) => input::set_status_message(
-                        app,
-                        format!("Theme set: {} (session only)", id),
-                        ctx,
-                    ),
-                    Err(e) => input::set_status_message(app, format!("Theme error: {}", e), ctx),
-                }
-            }
-            app.close_picker();
-            None
+            let job = app
+                .theme_job(id.clone(), persistent)
+                .then(move |app, applied, ctx| {
+                    let status = match applied {
+                        Ok(()) => {
+                            format!("Theme set: {}{}", id, picker_status_suffix(persistent))
+                        }
+                        Err(e) => format!("Theme error: {}", e),
+                    };
+                    input::set_status_message(app, status, ctx);
+                    app.close_picker();
+                    None
+                });
+            Some(job.into())
         }
-        Some(PickerMode::Model) => {
+        PickerMode::Model => {
             let Some((id, model_kind)) = selected_model_selection(app) else {
                 app.close_picker();
                 return None;
             };
             app.cancel_image_generation_if_active(ctx);
-            let persist_to_config = persistent && !app.session.startup_env_only;
-            let result = {
-                let mut controller = app.provider_controller();
-                if persist_to_config {
-                    controller.apply_model_selection_persistent(&id, model_kind)
-                } else {
-                    controller.apply_model_selection(&id, model_kind);
-                    Ok(())
-                }
-            };
-            match result {
-                Ok(_) => {
-                    let mode_suffix = if model_kind.is_image() {
-                        " (image mode)"
-                    } else {
-                        ""
-                    };
-                    input::set_status_message(
-                        app,
-                        format!(
-                            "Model set: {}{}{}",
-                            id,
-                            mode_suffix,
-                            picker_status_suffix(persist_to_config)
-                        ),
-                        ctx,
-                    );
-                    if app.picker.in_provider_model_transition {
-                        app.complete_provider_model_transition();
-                    }
-                    if app.picker.startup_requires_model {
-                        app.picker.startup_requires_model = false;
-                    }
-                    if !model_kind.is_image() {
-                        load_default_character_if_configured(app, ctx);
-                        load_default_persona_if_configured(app, ctx);
-                        load_default_preset_if_configured(app, ctx);
-                    }
-                }
-                Err(e) => input::set_status_message(app, format!("Model error: {}", e), ctx),
-            }
+            app.provider_controller()
+                .apply_model_selection(&id, model_kind);
+            app.picker.startup_requires_model = false;
             app.close_picker();
-            None
+
+            if !persistent || app.session.startup_env_only {
+                return finish_model_selection(app, &id, model_kind, false, ctx);
+            }
+            let provider = app.session.provider_name.clone();
+            let model = id.clone();
+            let job = BlockingJob::save_config(
+                move |config| {
+                    config.set_default_model(provider.clone(), model);
+                    config.set_default_model_kind(provider, model_kind);
+                    Ok(())
+                },
+                move |app, saved, ctx| match saved {
+                    Ok(()) => finish_model_selection(app, &id, model_kind, true, ctx),
+                    Err(e) => {
+                        input::set_status_message(app, format!("Model error: {}", e), ctx);
+                        None
+                    }
+                },
+            );
+            Some(job.into())
         }
-        Some(PickerMode::Provider) => {
+        PickerMode::Provider => {
             let Some(id) = selected_picker_id(app) else {
                 app.close_picker();
                 return None;
             };
             app.cancel_image_generation_if_active(ctx);
-            let (result, should_open_model_picker) = {
-                let mut controller = app.provider_controller();
-                if persistent {
-                    controller.apply_provider_by_id_persistent(&id)
-                } else {
-                    controller.apply_provider_by_id(&id)
-                }
-            };
-
-            let mut followup = None;
-            match result {
-                Ok(_) => {
-                    input::set_status_message(
-                        app,
-                        format!("Provider set: {}{}", id, picker_status_suffix(persistent)),
-                        ctx,
-                    );
+            let job = app
+                .provider_job(id.clone(), persistent)
+                .then(move |app, applied, ctx| {
                     app.close_picker();
-                    if should_open_model_picker {
-                        if app.picker.startup_requires_provider {
-                            app.picker.startup_requires_provider = false;
-                            app.picker.startup_requires_model = true;
+                    let needs_model = match applied {
+                        Ok(needs_model) => needs_model,
+                        Err(e) => {
+                            let status = format!("Provider error: {}", e);
+                            input::set_status_message(app, status, ctx);
+                            return None;
                         }
-                        match app.prepare_model_picker_request() {
-                            Ok(request) => {
-                                followup = Some(AppCommand::LoadModelPicker(request));
-                            }
-                            Err(err) => {
-                                input::set_status_message(
-                                    app,
-                                    format!("Model picker error: {}", err),
-                                    ctx,
-                                );
-                            }
-                        }
-                    } else {
-                        load_default_character_if_configured(app, ctx);
-                        load_default_persona_if_configured(app, ctx);
-                        load_default_preset_if_configured(app, ctx);
+                    };
+                    let status =
+                        format!("Provider set: {}{}", id, picker_status_suffix(persistent));
+                    input::set_status_message(app, status, ctx);
+                    if !needs_model {
+                        return load_roleplay_defaults(app);
                     }
-                }
-                Err(e) => {
-                    input::set_status_message(app, format!("Provider error: {}", e), ctx);
-                    app.close_picker();
-                }
-            }
-
-            followup
+                    if app.picker.startup_requires_provider {
+                        app.picker.startup_requires_provider = false;
+                        app.picker.startup_requires_model = true;
+                    }
+                    open_model_picker(app)
+                });
+            Some(job.into())
         }
-        Some(PickerMode::Character) => {
-            app.apply_selected_character(persistent);
-            None
-        }
-        Some(PickerMode::Persona) => {
-            app.apply_selected_persona(persistent);
-            None
-        }
-        Some(PickerMode::Preset) => {
-            app.apply_selected_preset(persistent);
-            None
-        }
-        Some(PickerMode::SavedSession) => {
+        PickerMode::Character => app.apply_selected_character(persistent),
+        PickerMode::Persona => app.apply_selected_persona(persistent),
+        PickerMode::Preset => app.apply_selected_preset(persistent),
+        PickerMode::SavedSession => {
             let Some(id) = selected_picker_id(app) else {
                 app.close_picker();
                 return None;
             };
-            match crate::commands::do_load_session(app, &id) {
-                Ok(()) => input::set_status_message(app, format!("Loaded session: {}", id), ctx),
-                Err(e) => input::set_status_message(app, format!("Load error: {}", e), ctx),
-            }
-            app.close_picker();
-            None
+            let job = crate::commands::load_session_job(app, &id).then(move |app, loaded, ctx| {
+                let status = match loaded {
+                    Ok(()) => format!("Loaded session: {}", id),
+                    Err(e) => format!("Load error: {}", e),
+                };
+                input::set_status_message(app, status, ctx);
+                app.close_picker();
+                None
+            });
+            Some(job.into())
         }
-        Some(PickerMode::Tools) => {
-            let enabled = app.picker.selected_tool_ids();
-            let (cross_provider_access, allow_interactive_commands) =
-                app.picker.selected_permission_scopes();
-            let count = enabled.len();
-            let saved = Config::mutate({
-                let enabled = enabled.clone();
-                move |config| {
-                    config.builtin_tools.enabled = enabled;
-                    config.builtin_tools.cross_provider_access = cross_provider_access;
-                    config.builtin_tools.allow_interactive_commands = allow_interactive_commands;
-                    Ok(())
-                }
-            })
-            .is_ok();
-            app.config.builtin_tools.enabled = enabled;
-            app.config.builtin_tools.cross_provider_access = cross_provider_access;
-            app.config.builtin_tools.allow_interactive_commands = allow_interactive_commands;
-            let persist_note = if saved {
+        PickerMode::Tools => Some(save_tools_selection(app).into()),
+    }
+}
+
+fn save_tools_selection(app: &App) -> BlockingJob {
+    let enabled = app.picker.selected_tool_ids();
+    let (cross_provider_access, allow_interactive_commands) =
+        app.picker.selected_permission_scopes();
+    let apply = move |config: &mut Config| {
+        config.builtin_tools.enabled = enabled;
+        config.builtin_tools.cross_provider_access = cross_provider_access;
+        config.builtin_tools.allow_interactive_commands = allow_interactive_commands;
+    };
+    let save = apply.clone();
+    BlockingJob::save_config(
+        move |config| {
+            save(config);
+            Ok(())
+        },
+        move |app, saved, ctx| {
+            apply(&mut app.config);
+            let persist_note = if saved.is_ok() {
                 "saved to config.toml"
             } else {
                 "config.toml not saved"
@@ -726,7 +682,8 @@ fn handle_picker_apply_selection(
             input::set_status_message(
                 app,
                 format!(
-                    "Built-in tools: {count} enabled • cross-provider: {} • interactive commands: {} ({persist_note})",
+                    "Built-in tools: {} enabled • cross-provider: {} • interactive commands: {} ({persist_note})",
+                    app.config.builtin_tools.enabled.len(),
                     if cross_provider_access { "on" } else { "off" },
                     if allow_interactive_commands { "on" } else { "off" },
                 ),
@@ -734,14 +691,41 @@ fn handle_picker_apply_selection(
             );
             app.close_picker();
             None
-        }
-        None => None,
-    }
+        },
+    )
+}
+
+fn finish_model_selection(
+    app: &mut App,
+    id: &str,
+    model_kind: ModelKind,
+    saved: bool,
+    ctx: AppActionContext,
+) -> Option<AppCommand> {
+    let mode_suffix = if model_kind.is_image() {
+        " (image mode)"
+    } else {
+        ""
+    };
+    let status = format!(
+        "Model set: {}{}{}",
+        id,
+        mode_suffix,
+        picker_status_suffix(saved)
+    );
+    input::set_status_message(app, status, ctx);
+    load_roleplay_defaults(app)
+}
+
+fn open_model_picker(app: &mut App) -> Option<AppCommand> {
+    Some(AppCommand::LoadModelPicker(
+        app.prepare_model_picker_request(),
+    ))
 }
 
 fn handle_picker_delete(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
-    let mode = app.current_picker_mode();
-    if mode == Some(PickerMode::SavedSession) {
+    let mode = app.current_picker_mode()?;
+    if mode == PickerMode::SavedSession {
         request_session_delete(app);
         return None;
     }
@@ -760,141 +744,68 @@ fn handle_picker_delete(app: &mut App, ctx: AppActionContext) -> Option<AppComma
         return None;
     }
 
-    match mode {
-        Some(PickerMode::Model) => {
-            let provider_name = app.session.provider_name.clone();
-            let mut controller = app.provider_controller();
-            match controller.unset_default_model(&provider_name) {
-                Ok(_) => {
-                    input::set_status_message(
-                        app,
-                        format!("Removed default: {}", selected_id),
-                        ctx,
-                    );
-                    match app.prepare_model_picker_request() {
-                        Ok(request) => Some(AppCommand::LoadModelPicker(request)),
-                        Err(err) => {
-                            input::set_status_message(
-                                app,
-                                format!("Model picker error: {}", err),
-                                ctx,
-                            );
-                            None
-                        }
-                    }
-                }
-                Err(e) => {
-                    input::set_status_message(app, format!("Error removing default: {}", e), ctx);
-                    None
-                }
-            }
-        }
-        Some(PickerMode::Theme) => {
-            let mut controller = app.theme_controller();
-            match controller.unset_default_theme() {
-                Ok(_) => {
-                    input::set_status_message(
-                        app,
-                        format!("Removed default: {}", selected_id),
-                        ctx,
-                    );
-                    if let Err(err) = app.open_theme_picker() {
-                        input::set_status_message(app, format!("Theme picker error: {}", err), ctx);
-                    }
-                    None
-                }
-                Err(e) => {
-                    input::set_status_message(app, format!("Error removing default: {}", e), ctx);
-                    None
-                }
-            }
-        }
-        Some(PickerMode::Provider) => {
-            let mut controller = app.provider_controller();
-            match controller.unset_default_provider() {
-                Ok(_) => {
-                    input::set_status_message(
-                        app,
-                        format!("Removed default: {}", selected_id),
-                        ctx,
-                    );
-                    app.open_provider_picker();
-                    None
-                }
-                Err(e) => {
-                    input::set_status_message(app, format!("Error removing default: {}", e), ctx);
-                    None
-                }
-            }
-        }
-        Some(PickerMode::Character) => {
-            let provider_name = app.session.provider_name.clone();
-            let model = app.session.model.clone();
-            match Config::mutate(move |config| {
-                config.unset_default_character(&provider_name, &model);
+    let provider = app.session.provider_name.clone();
+    let model = app.session.model.clone();
+    type Reopen = fn(&mut App) -> Option<AppCommand>;
+    let (change, reopen): (ConfigChange, Reopen) = match mode {
+        PickerMode::Model => (
+            Box::new(move |config| {
+                config.unset_default_model(&provider);
                 Ok(())
-            }) {
-                Ok(_) => {
-                    input::set_status_message(
-                        app,
-                        format!("Removed default: {}", selected_id),
-                        ctx,
-                    );
-                    app.open_character_picker();
-                    None
-                }
-                Err(e) => {
-                    input::set_status_message(app, format!("Error removing default: {}", e), ctx);
-                    None
-                }
-            }
+            }),
+            open_model_picker,
+        ),
+        PickerMode::Theme => (
+            Box::new(|config| {
+                config.theme = None;
+                Ok(())
+            }),
+            |app| Some(app.theme_picker_job().into()),
+        ),
+        PickerMode::Provider => (
+            Box::new(|config| {
+                config.default_provider = None;
+                Ok(())
+            }),
+            |app| Some(app.provider_picker_job().into()),
+        ),
+        PickerMode::Character => (
+            Box::new(move |config| {
+                config.unset_default_character(&provider, &model);
+                Ok(())
+            }),
+            |app| Some(app.character_picker_job().into()),
+        ),
+        PickerMode::Persona => (
+            app.persona_manager
+                .unset_default_for_provider_model(&provider, &model),
+            |app| {
+                app.open_persona_picker();
+                None
+            },
+        ),
+        PickerMode::Preset => (
+            app.preset_manager
+                .unset_default_for_provider_model(&provider, &model),
+            |app| {
+                app.open_preset_picker();
+                None
+            },
+        ),
+        PickerMode::SavedSession | PickerMode::Tools => return None,
+    };
+
+    let job = BlockingJob::save_config(change, move |app, saved, ctx| match saved {
+        Ok(()) => {
+            input::set_status_message(app, format!("Removed default: {}", selected_id), ctx);
+            reopen(app)
         }
-        Some(PickerMode::Persona) => {
-            let provider_name = app.session.provider_name.clone();
-            let model = app.session.model.clone();
-            match app
-                .persona_manager
-                .unset_default_for_provider_model_persistent(&provider_name, &model)
-            {
-                Ok(()) => {
-                    input::set_status_message(
-                        app,
-                        format!("Removed default: {}", selected_id),
-                        ctx,
-                    );
-                    app.open_persona_picker();
-                    None
-                }
-                Err(e) => {
-                    input::set_status_message(app, format!("Error removing default: {}", e), ctx);
-                    None
-                }
-            }
+        Err(e) => {
+            input::set_status_message(app, format!("Error removing default: {}", e), ctx);
+            None
         }
-        Some(PickerMode::Preset) => {
-            let provider_name = app.session.provider_name.clone();
-            let model = app.session.model.clone();
-            match app
-                .preset_manager
-                .unset_default_for_provider_model_persistent(&provider_name, &model)
-            {
-                Ok(()) => {
-                    input::set_status_message(
-                        app,
-                        format!("Removed default: {}", selected_id),
-                        ctx,
-                    );
-                    app.open_preset_picker();
-                    None
-                }
-                Err(e) => {
-                    input::set_status_message(app, format!("Error removing default: {}", e), ctx);
-                    None
-                }
-            }
-        }
-        _ => None,
-    }
+    });
+    Some(job.into())
 }
 
 fn picker_status_suffix(is_persistent: bool) -> &'static str {
@@ -969,39 +880,53 @@ fn push_error_app_message(app: &mut App, message: String, ctx: AppActionContext)
     }
 }
 
-fn load_default_character_if_configured(app: &mut App, ctx: AppActionContext) {
+/// Activates the default character, persona and preset for the current provider
+/// and model.
+fn load_roleplay_defaults(app: &App) -> Option<AppCommand> {
     if app.session.is_image_mode() {
-        return;
+        return None;
     }
-    let cfg = match Config::load_test_safe() {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            push_error_app_message(app, format!("Failed to load configuration: {}", err), ctx);
-            return;
-        }
+    let mut service = app.character_service.clone();
+    let provider = app.session.provider_name.clone();
+    let model = app.session.model.clone();
+    let job = BlockingJob::new(
+        "Loading character",
+        move || {
+            let card = load_default_character(&mut service, &provider, &model);
+            (service, card)
+        },
+        |app, (service, card), ctx| {
+            app.character_service = service;
+            match card {
+                Ok(Some(card)) => {
+                    app.session.set_character(card);
+                    app.conversation().show_character_greeting_if_needed();
+                }
+                Ok(None) => {}
+                Err(err) => push_error_app_message(app, err, ctx),
+            }
+            load_default_persona_if_configured(app, ctx);
+            load_default_preset_if_configured(app, ctx);
+            None
+        },
+    );
+    Some(job.into())
+}
+
+fn load_default_character(
+    service: &mut CharacterService,
+    provider: &str,
+    model: &str,
+) -> Result<Option<CharacterCard>, String> {
+    let config =
+        Config::load_test_safe().map_err(|err| format!("Failed to load configuration: {}", err))?;
+    let Some(name) = config.get_default_character(provider, model) else {
+        return Ok(None);
     };
-    if let Some(default_name) =
-        cfg.get_default_character(&app.session.provider_name, &app.session.model)
-    {
-        match app.character_service.load_default_for_session(
-            &app.session.provider_name,
-            &app.session.model,
-            &cfg,
-        ) {
-            Ok(Some((_name, card))) => {
-                app.session.set_character(card);
-                app.conversation().show_character_greeting_if_needed();
-            }
-            Ok(None) => {}
-            Err(e) => {
-                push_error_app_message(
-                    app,
-                    format!("Could not load default character '{}': {}", default_name, e),
-                    ctx,
-                );
-            }
-        }
-    }
+    service
+        .resolve_by_name(name)
+        .map(Some)
+        .map_err(|err| format!("Could not load default character '{}': {}", name, err))
 }
 
 fn load_default_persona_if_configured(app: &mut App, ctx: AppActionContext) {
@@ -1064,6 +989,18 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    /// Applies a picker action along with the blocking jobs it leads to.
+    fn handle_picker_action(
+        app: &mut App,
+        action: PickerAction,
+        ctx: AppActionContext,
+    ) -> Option<AppCommand> {
+        match super::handle_picker_action(app, action, ctx) {
+            Some(AppCommand::Blocking(job)) => app.run_job_inline(job, ctx),
+            command => command,
+        }
+    }
+
     fn default_ctx() -> AppActionContext {
         AppActionContext {
             term_width: 80,
@@ -1077,7 +1014,7 @@ mod tests {
         let ctx = default_ctx();
         let original_color = app.ui.theme.background_color;
 
-        app.open_theme_picker().expect("theme picker opens");
+        app.open_theme_picker();
         handle_picker_action(&mut app, PickerAction::PickerMoveDown, ctx);
 
         assert_ne!(app.ui.theme.background_color, original_color);
@@ -1248,8 +1185,10 @@ mod tests {
 
         assert!(app.session.active_character.is_none());
 
-        load_default_character_if_configured(&mut app, AppActionContext::default());
-        load_default_persona_if_configured(&mut app, AppActionContext::default());
+        let Some(AppCommand::Blocking(job)) = load_roleplay_defaults(&app) else {
+            panic!("expected a job");
+        };
+        app.run_job_inline(job, AppActionContext::default());
 
         assert!(app.session.active_character.is_none());
         assert!(app.persona_manager.get_active_persona().is_none());
@@ -1520,6 +1459,56 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("image mode"));
+    }
+
+    #[test]
+    fn saving_a_model_selection_remembers_its_kind() {
+        use crate::utils::test_utils::with_test_config_env;
+
+        with_test_config_env(|root| {
+            let mut app = create_test_app();
+            let items = vec![PickerItem {
+                id: "venice-sd35".into(),
+                label: "venice-sd35 [image]".into(),
+                metadata: None,
+                inspect_metadata: None,
+                sort_key: None,
+            }];
+            app.picker.active_picker = Some(ActivePicker {
+                state: PickerState::new("Pick Model", items.clone(), 0),
+                data: PickerData::Model(Box::new(ModelPickerState {
+                    search_filter: String::new(),
+                    all_items: items,
+                    before_model: Some("test-model".into()),
+                    before_model_kind: Some(ModelKind::Chat),
+                    model_kinds: std::collections::HashMap::from([(
+                        "venice-sd35".to_string(),
+                        ModelKind::Image,
+                    )]),
+                    has_dates: false,
+                })),
+            });
+
+            handle_picker_action(
+                &mut app,
+                PickerAction::PickerApplySelection { persistent: true },
+                default_ctx(),
+            );
+
+            assert_eq!(app.session.model, "venice-sd35");
+            assert!(app
+                .ui
+                .status
+                .as_deref()
+                .is_some_and(|status| status.contains("saved to config")));
+            let config =
+                Config::load_from_path(&root.join("chabeau/config.toml")).expect("load config");
+            assert_eq!(
+                config.get_default_model("test").map(String::as_str),
+                Some("venice-sd35")
+            );
+            assert_eq!(config.get_default_model_kind("test"), ModelKind::Image);
+        });
     }
 
     #[test]

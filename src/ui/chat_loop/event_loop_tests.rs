@@ -1,7 +1,7 @@
 use super::*;
 use crate::core::app::actions::{
-    apply_action, AppAction, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
-    InputAction, StreamingAction,
+    apply_action, apply_actions, AppAction, AppActionContext, AppActionDispatcher,
+    AppActionEnvelope, AppCommand, InputAction, StreamingAction,
 };
 use crate::core::app::App;
 use crate::core::message::{self, Message, TranscriptRole};
@@ -305,4 +305,36 @@ fn retry_last_message_emits_command_with_history() {
         ctx,
     );
     assert!(matches!(result, Some(AppCommand::SpawnStream(_))));
+}
+
+#[tokio::test]
+async fn quitting_completes_the_actions_that_came_before() {
+    use crate::core::app::CommandAction;
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dump = dir.path().join("dump.txt");
+    let log = dir.path().join("chat.log");
+    let mut app = setup_app();
+    app.ui
+        .messages
+        .push_back(Message::new(TranscriptRole::User, "keep this"));
+    let app = AppHandle::new(Arc::new(tokio::sync::Mutex::new(app)));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let dispatcher = AppActionDispatcher::new(tx);
+    dispatcher.dispatch_input_many(
+        [
+            format!("/log {}", log.display()),
+            format!("/dump {}", dump.display()),
+        ]
+        .map(|input| CommandAction::ProcessCommand { input }),
+        default_context(),
+    );
+
+    finish_pending_work(&app, &dispatcher, &mut rx, &mut ActionQueue::default()).await;
+
+    let dumped = std::fs::read_to_string(&dump).expect("dump");
+    assert!(dumped.contains("keep this"));
+    let logged = std::fs::read_to_string(&log).expect("log");
+    assert!(logged.contains("Logging started at"));
 }

@@ -77,6 +77,7 @@ struct CachedCardEntry {
 /// resolution with normalization (case-insensitive, space-to-underscore conversion).
 ///
 /// See also: [`resolve`](Self::resolve), [`list_metadata`](Self::list_metadata)
+#[derive(Clone)]
 pub struct CharacterService {
     cache: CardCache,
     cards: HashMap<PathBuf, CachedCardEntry>,

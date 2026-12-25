@@ -265,7 +265,9 @@ impl PickerController {
         self.provider_model_transition_state = None;
     }
 
-    pub fn open_provider_picker(&mut self, session_context: &SessionContext) -> Result<(), String> {
+    /// Lists the providers that have a stored key. Reads the config file and the
+    /// keyring.
+    pub(crate) fn load_provider_items() -> Result<Vec<PickerItem>, String> {
         let auth_manager = AuthManager::new().map_err(|err| err.to_string())?;
         let cfg = Config::load_test_safe().map_err(|err| err.to_string())?;
         let default_provider = cfg.default_provider;
@@ -337,7 +339,14 @@ impl PickerController {
                     .to_string(),
             );
         }
+        Ok(items)
+    }
 
+    pub fn open_provider_picker(
+        &mut self,
+        items: Vec<PickerItem>,
+        session_context: &SessionContext,
+    ) {
         let mut selected = 0usize;
         if let Some((idx, _)) = items
             .iter()
@@ -361,7 +370,5 @@ impl PickerController {
         };
 
         self.start_active_picker(session, Some(session_context.provider_name.clone()));
-
-        Ok(())
     }
 }

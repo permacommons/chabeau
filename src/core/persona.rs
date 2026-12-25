@@ -1,3 +1,4 @@
+use super::config::ConfigChange;
 use super::shared_selection::{ManagedItem, SelectionState};
 use crate::core::config::data::{Config, Persona};
 
@@ -102,24 +103,25 @@ impl PersonaManager {
         self.shared.get_default_for_provider_model(provider, model)
     }
 
-    /// Set the default persona for a provider/model combination and persist to config
-    pub fn set_default_for_provider_model_persistent(
+    /// Set the default persona for a provider/model combination. Returns the change
+    /// to save to the config file.
+    pub fn set_default_for_provider_model(
         &mut self,
         provider: &str,
         model: &str,
         persona_id: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.shared
-            .set_default_persistent(provider, model, persona_id)
+    ) -> ConfigChange {
+        self.shared.set_default(provider, model, persona_id)
     }
 
-    /// Unset the default persona for a provider/model combination and persist to config
-    pub fn unset_default_for_provider_model_persistent(
+    /// Unset the default persona for a provider/model combination. Returns the
+    /// change to save to the config file.
+    pub fn unset_default_for_provider_model(
         &mut self,
         provider: &str,
         model: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.shared.unset_default_persistent(provider, model)
+    ) -> ConfigChange {
+        self.shared.unset_default(provider, model)
     }
 }
 

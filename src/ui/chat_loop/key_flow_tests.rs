@@ -6,7 +6,7 @@ use super::*;
 use crate::core::app::actions::{AppActionEnvelope, AppCommand};
 use crate::core::app::picker::PickerMode;
 use crate::core::app::ui_state::{EditSelectTarget, McpPromptArgument, McpPromptInput};
-use crate::core::app::App;
+use crate::core::app::{App, BlockingAction};
 use crate::core::message::{Message, TranscriptRole};
 use crate::core::session_store::{save_session, SessionSaveData};
 use crate::ui::picker::PickerItem;
@@ -24,12 +24,14 @@ const MAX_SETTLE_ROUNDS: usize = 32;
 /// Drives an app through the real key routing and action reducers.
 ///
 /// Commands that would spawn background work (streams, model loads, MCP
-/// calls) are recorded instead of executed so tests stay offline.
+/// calls) are recorded instead of executed so tests stay offline. Blocking
+/// jobs do run, before the next key.
 struct KeyFlow {
     app: AppHandle,
     registry: ModeAwareRegistry,
     dispatcher: AppActionDispatcher,
     action_rx: mpsc::UnboundedReceiver<AppActionEnvelope>,
+    queue: ActionQueue,
     commands: Vec<&'static str>,
     exit_requested: bool,
 }
@@ -43,6 +45,7 @@ impl KeyFlow {
             registry: build_mode_aware_registry(Arc::new(stream_service)),
             dispatcher: AppActionDispatcher::new(tx),
             action_rx,
+            queue: ActionQueue::default(),
             commands: Vec::new(),
             exit_requested: false,
         }
@@ -86,15 +89,29 @@ impl KeyFlow {
     /// reducers enqueue while handling earlier ones.
     async fn settle(&mut self) {
         for _ in 0..MAX_SETTLE_ROUNDS {
-            let mut pending = Vec::new();
             while let Ok(envelope) = self.action_rx.try_recv() {
-                pending.push(envelope);
+                self.queue.push(envelope);
             }
-            if pending.is_empty() {
+            if !self.queue.has_ready() {
                 return;
             }
-            let commands = self.app.update(|app| apply_actions(app, pending)).await;
-            self.commands.extend(commands.iter().map(command_name));
+            let queue = &mut self.queue;
+            let commands = self.app.update(|app| queue.apply_ready(app)).await;
+            for command in commands {
+                match command {
+                    AppCommand::Blocking(job) => self.dispatcher.dispatch_many(
+                        [BlockingAction::Finished {
+                            description: job.description(),
+                            completion: job.run(),
+                        }],
+                        AppActionContext {
+                            term_width: TERM_WIDTH,
+                            term_height: TERM_HEIGHT,
+                        },
+                    ),
+                    command => self.commands.push(command_name(&command)),
+                }
+            }
         }
         panic!("action queue did not settle after {MAX_SETTLE_ROUNDS} rounds");
     }
@@ -164,6 +181,7 @@ impl KeyFlow {
 
 fn command_name(cmd: &AppCommand) -> &'static str {
     match cmd {
+        AppCommand::Blocking(_) => "Blocking",
         AppCommand::SpawnStream(_) => "SpawnStream",
         AppCommand::GenerateImage(_) => "GenerateImage",
         AppCommand::LoadModelPicker(_) => "LoadModelPicker",
@@ -1475,4 +1493,26 @@ async fn undo_steps_survive_stashing_a_draft() {
     .await;
     flow.press(KeyCode::Esc).await;
     assert_eq!(undo_all(&mut flow).await, ["one", ""]);
+}
+
+#[tokio::test]
+async fn ctrl_c_quits_while_a_picker_action_waits_for_a_job() {
+    let mut flow = KeyFlow::with_default_app();
+    open_theme_picker(&mut flow).await;
+    let ctx = AppActionContext::default();
+    flow.dispatcher.dispatch_picker_many(
+        [crate::core::app::PickerAction::PickerApplySelection { persistent: false }],
+        ctx,
+    );
+    flow.queue
+        .push(flow.action_rx.try_recv().expect("queued action"));
+    let queue = &mut flow.queue;
+    let commands = flow.app.update(|app| queue.apply_ready(app)).await;
+    assert!(matches!(commands[..], [AppCommand::Blocking(_)]));
+
+    flow.press(KeyCode::Down).await;
+    assert!(!flow.queue.has_ready(), "picker keys wait for the job");
+    flow.press_with(KeyCode::Char('c'), KeyModifiers::CONTROL)
+        .await;
+    assert!(flow.exit_requested);
 }

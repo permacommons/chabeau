@@ -23,6 +23,7 @@
 //! through the action layer.
 
 use crate::api::ModelKind;
+use crate::core::config::data::CustomTheme;
 use crate::core::providers::ProviderSession;
 use crate::ui::picker::{PickerItem, PickerState, SortMode};
 use crate::ui::theme::Theme;
@@ -34,6 +35,7 @@ mod roleplay;
 mod theme;
 mod tools;
 pub(crate) use inspect::build_inspect_text;
+pub(crate) use tools::web_search_behavior_summary;
 
 /// Special ID for the "turn off character mode" picker entry
 pub(super) const TURN_OFF_CHARACTER_ID: &str = "__turn_off_character__";
@@ -97,6 +99,8 @@ pub struct ThemePickerState {
     pub all_items: Vec<PickerItem>,
     pub before_theme: Option<Theme>,
     pub before_theme_id: Option<String>,
+    /// Custom themes as configured when the picker opened, for previews.
+    pub custom_themes: Vec<CustomTheme>,
 }
 
 #[derive(Debug, Clone)]

@@ -32,7 +32,7 @@ fn theme_picker_highlights_active_theme_over_default() {
     app.ui.current_theme_id = Some("light".to_string());
 
     // Open the theme picker
-    app.open_theme_picker().expect("theme picker opens");
+    app.open_theme_picker();
 
     // After sorting and selection alignment, ensure selected item has id "light"
     if let Some(picker) = app.picker_state() {
@@ -314,6 +314,7 @@ fn default_sort_mode_helper_behaviour() {
             all_items: Vec::new(),
             before_theme: None,
             before_theme_id: None,
+            custom_themes: Vec::new(),
         })),
     });
     assert!(matches!(

@@ -767,12 +767,12 @@ impl KeyHandler for EditSelectHandler {
     async fn handle(
         &self,
         app: &AppHandle,
-        _dispatcher: &AppActionDispatcher,
+        dispatcher: &AppActionDispatcher,
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
     ) -> KeyResult {
-        if handle_edit_select_mode_event(app, key, term_width, term_height).await {
+        if handle_edit_select_mode_event(app, dispatcher, key, term_width, term_height).await {
             KeyResult::Continue
         } else {
             KeyResult::NotHandled
@@ -788,12 +788,12 @@ impl KeyHandler for BlockSelectHandler {
     async fn handle(
         &self,
         app: &AppHandle,
-        _dispatcher: &AppActionDispatcher,
+        dispatcher: &AppActionDispatcher,
         key: &KeyEvent,
         term_width: u16,
         term_height: u16,
     ) -> KeyResult {
-        if handle_block_select_mode_event(app, key, term_width, term_height).await {
+        if handle_block_select_mode_event(app, dispatcher, key, term_width, term_height).await {
             KeyResult::Continue
         } else {
             KeyResult::NotHandled

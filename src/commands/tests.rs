@@ -1,6 +1,8 @@
 use super::*;
 use crate::character::card::{CharacterCard, CharacterData};
+use crate::core::app::actions::dump_job;
 use crate::core::config::data::{Config, McpServerConfig, Persona};
+use crate::core::export::ExportError;
 use crate::core::message::TranscriptRole;
 use crate::core::persona::PersonaManager;
 use crate::utils::test_utils::{
@@ -29,6 +31,28 @@ mod test_helpers {
 }
 
 use test_helpers::read_config;
+
+/// Processes a command along with the blocking jobs it leads to.
+fn process_input(app: &mut App, input: &str) -> CommandResult {
+    let result = super::process_input(app, input);
+    run_jobs(app, result)
+}
+
+fn run_jobs(app: &mut App, mut result: CommandResult) -> CommandResult {
+    while let CommandResult::Blocking(job) = result {
+        result = job.run()(app, Default::default());
+    }
+    result
+}
+
+fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
+    load_session_job(app, id).run()(app, Default::default())
+}
+
+fn dump_conversation(app: &mut App, filename: &str, overwrite: bool) -> Result<(), ExportError> {
+    let job = dump_job(app, filename.to_string(), overwrite).expect("conversation to dump");
+    job.run()(app, Default::default())
+}
 
 #[test]
 fn clear_command_resets_transcript_state() {
@@ -203,14 +227,7 @@ fn test_dump_conversation() {
     let dump_file_path = temp_dir.path().join("test_dump.txt");
 
     // Test the dump_conversation function
-    assert!(
-        crate::commands::handlers::io::dump_conversation_with_overwrite(
-            &app,
-            dump_file_path.to_str().unwrap(),
-            false
-        )
-        .is_ok()
-    );
+    assert!(dump_conversation(&mut app, dump_file_path.to_str().unwrap(), false).is_ok());
 
     // Read the dumped file and verify its contents
     let mut file = File::open(&dump_file_path).unwrap();
@@ -252,7 +269,7 @@ fn dump_conversation_uses_persona_display_name() {
 
     let temp_dir = tempdir().unwrap();
     let dump_file_path = temp_dir.path().join("persona_dump.txt");
-    dump_conversation_with_overwrite(&app, dump_file_path.to_str().unwrap(), true)
+    dump_conversation(&mut app, dump_file_path.to_str().unwrap(), true)
         .expect("failed to dump conversation");
 
     let contents = fs::read_to_string(&dump_file_path).expect("failed to read dump file");
@@ -337,8 +354,7 @@ fn test_dump_conversation_file_exists() {
 
     // Test the dump_conversation function with existing file
     // This should fail because the file already exists
-    let result =
-        crate::commands::handlers::io::dump_conversation_with_overwrite(&app, dump_filename, false);
+    let result = dump_conversation(&mut app, dump_filename, false);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("already exists"));
 
@@ -491,7 +507,7 @@ fn provider_command_with_same_id_reuses_session() {
 #[test]
 fn theme_picker_supports_filtering() {
     let mut app = create_test_app();
-    app.open_theme_picker().expect("theme picker opens");
+    app.open_theme_picker();
 
     // Should store all themes for filtering
     assert!(app
@@ -526,7 +542,7 @@ fn theme_picker_supports_filtering() {
 #[test]
 fn picker_supports_home_end_navigation_and_metadata() {
     let mut app = create_test_app();
-    app.open_theme_picker().expect("theme picker opens");
+    app.open_theme_picker();
 
     if let Some(picker) = app.picker_state_mut() {
         // Test Home key (move to start)
@@ -557,7 +573,7 @@ fn theme_picker_shows_a_z_sort_indicators() {
     let mut app = create_test_app();
 
     // Open theme picker - should default to A-Z (Name mode)
-    app.open_theme_picker().expect("theme picker opens");
+    app.open_theme_picker();
 
     if let Some(picker) = app.picker_state() {
         // Should default to Name mode (A-Z)
@@ -1533,7 +1549,7 @@ mod session_tests {
             let mut app2 = create_test_app();
             app2.session.session_id = "new-session".to_string();
 
-            let result = super::handlers::session::do_load_session(&mut app2, "sess-load-msgs");
+            let result = do_load_session(&mut app2, "sess-load-msgs");
             assert!(result.is_ok());
             assert_eq!(app2.ui.messages.len(), 2);
             assert_eq!(app2.ui.messages[0].content, "Before save");
@@ -1547,7 +1563,7 @@ mod session_tests {
             save_test_session("sess-ctx", "Context Test");
 
             let mut app = create_test_app();
-            let result = super::handlers::session::do_load_session(&mut app, "sess-ctx");
+            let result = do_load_session(&mut app, "sess-ctx");
             assert!(result.is_ok());
             assert_eq!(app.session.session_id, "sess-ctx");
             assert_loaded_context(
@@ -1579,7 +1595,7 @@ mod session_tests {
                 app.session.api_key = "stale-provider-key".to_string();
                 app.session.provider_display_name = "Stale Provider".to_string();
 
-                let result = super::handlers::session::do_load_session(&mut app, "sess-auth");
+                let result = do_load_session(&mut app, "sess-auth");
 
                 assert!(result.is_ok());
                 assert_loaded_context(
@@ -1601,9 +1617,32 @@ mod session_tests {
                 save_openai_session("new-session", "New Session");
                 let mut app = create_test_app();
                 let token = app.begin_mcp_operation();
-                super::handlers::session::do_load_session(&mut app, "new-session").unwrap();
+                do_load_session(&mut app, "new-session").unwrap();
                 assert!(token.is_cancelled());
                 assert!(app.ui.activity_kind().is_none());
+            });
+        });
+    }
+
+    #[test]
+    fn loading_a_session_drops_an_edit_of_the_replaced_conversation() {
+        with_test_config_env(|_| {
+            with_session_dir(|_| {
+                save_openai_session("new-session", "New Session");
+                let mut app = create_test_app();
+                app.ui
+                    .messages
+                    .push_back(create_test_message("user", "old"));
+                app.ui.set_input_text("draft".into());
+                let load = load_session_job(&app, "new-session").run();
+
+                app.ui.stash_draft();
+                app.ui.set_input_text("edited".into());
+                app.ui.start_in_place_edit(0);
+                load(&mut app, Default::default()).unwrap();
+
+                assert!(!app.has_in_place_edit());
+                assert_eq!(app.ui.get_input_text(), "draft");
             });
         });
     }
@@ -1635,8 +1674,7 @@ mod session_tests {
                 .unwrap();
                 crate::auth::set_test_token("moved-gateway", "gateway-test-key");
 
-                super::handlers::session::do_load_session(&mut app, "sess-gateway-protocol")
-                    .unwrap();
+                do_load_session(&mut app, "sess-gateway-protocol").unwrap();
                 assert_eq!(app.session.base_url, "https://old-gateway.example/v1");
                 assert_eq!(
                     app.session.provider_protocol.adapter,
@@ -1656,8 +1694,7 @@ mod session_tests {
                 std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
 
                 let mut app = create_test_app();
-                super::handlers::session::do_load_session(&mut app, "sess-gateway-protocol")
-                    .unwrap();
+                do_load_session(&mut app, "sess-gateway-protocol").unwrap();
                 assert_eq!(app.session.base_url, "https://api.test.com");
                 assert_status_contains(&app, "session has no saved protocol");
             });
@@ -1684,8 +1721,7 @@ mod session_tests {
                 );
 
                 let mut app = create_test_app();
-                let result =
-                    super::handlers::session::do_load_session(&mut app, "sess-snapshot-base");
+                let result = do_load_session(&mut app, "sess-snapshot-base");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1721,8 +1757,7 @@ mod session_tests {
                 app.session.base_url = "https://stale.example/v1".to_string();
                 app.session.provider_display_name = "Stale Provider".to_string();
 
-                let result =
-                    super::handlers::session::do_load_session(&mut app, "sess-env-compatible");
+                let result = do_load_session(&mut app, "sess-env-compatible");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1759,7 +1794,7 @@ mod session_tests {
                 app.session.base_url = "https://stale.example/v1".to_string();
                 app.session.provider_display_name = "Stale Provider".to_string();
 
-                let result = super::handlers::session::do_load_session(&mut app, "sess-env-openai");
+                let result = do_load_session(&mut app, "sess-env-openai");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1792,8 +1827,7 @@ mod session_tests {
                 app.session.api_key = "runtime-key".to_string();
                 app.session.base_url = "https://current-runtime.example/v1".to_string();
 
-                let result =
-                    super::handlers::session::do_load_session(&mut app, "sess-current-fallback");
+                let result = do_load_session(&mut app, "sess-current-fallback");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1828,10 +1862,7 @@ mod session_tests {
                 app.session.base_url = "https://current.example/v1".to_string();
                 app.session.model = "current-model".to_string();
 
-                let result = super::handlers::session::do_load_session(
-                    &mut app,
-                    "sess-different-provider-fallback",
-                );
+                let result = do_load_session(&mut app, "sess-different-provider-fallback");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1874,8 +1905,7 @@ mod session_tests {
                 app.session.base_url = "https://current.example/v1".to_string();
                 app.session.model = "current-model".to_string();
 
-                let result =
-                    super::handlers::session::do_load_session(&mut app, "sess-wrong-env-fallback");
+                let result = do_load_session(&mut app, "sess-wrong-env-fallback");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1904,7 +1934,7 @@ mod session_tests {
             app.ui.syntax_enabled = true;
             crate::auth::set_test_token("openai", "test-openai-key");
 
-            let result = super::handlers::session::do_load_session(&mut app, "sess-settings");
+            let result = do_load_session(&mut app, "sess-settings");
             assert!(result.is_ok());
             assert!(app.ui.markdown_enabled);
             assert!(!app.ui.syntax_enabled);
@@ -2000,6 +2030,7 @@ mod session_tests {
 
         with_session_dir(|_| {
             let result = handle_save(&mut app, invocation);
+            let result = run_jobs(&mut app, result);
             assert!(matches!(result, CommandResult::ContinueWithTranscriptFocus));
             let status = app.ui.status.as_deref().unwrap_or("");
             // 47 'a's + "..." = 50 chars
@@ -2025,6 +2056,7 @@ mod session_tests {
 
         with_session_dir(|_| {
             let result = handle_save(&mut app, invocation);
+            let result = run_jobs(&mut app, result);
             assert!(matches!(result, CommandResult::ContinueWithTranscriptFocus));
             let status = app.ui.status.as_deref().unwrap_or("");
             assert!(status.contains("Untitled session"));
@@ -2059,7 +2091,7 @@ mod session_tests {
             app2.ui.markdown_enabled = false;
             app2.ui.syntax_enabled = true;
 
-            let result = super::handlers::session::do_load_session(&mut app2, "sess-integration");
+            let result = do_load_session(&mut app2, "sess-integration");
             assert!(result.is_ok());
 
             assert_eq!(app2.session.session_id, "sess-integration");
@@ -2092,7 +2124,7 @@ mod session_tests {
             })
             .expect("save session");
             let mut app = create_test_app();
-            crate::commands::do_load_session(&mut app, "image-kind-session").expect("load session");
+            do_load_session(&mut app, "image-kind-session").expect("load session");
             assert_eq!(app.session.model_kind, crate::api::ModelKind::Image);
             assert_eq!(app.session.model, "venice-sd35");
         });
@@ -2118,7 +2150,7 @@ mod session_tests {
             assert!(matches!(result, CommandResult::ContinueWithTranscriptFocus));
 
             let mut app2 = create_test_app();
-            super::handlers::session::do_load_session(&mut app2, "sess-image-save").expect("load");
+            do_load_session(&mut app2, "sess-image-save").expect("load");
             assert_eq!(app2.ui.messages.len(), 2);
             assert_eq!(app2.ui.messages[1].images.len(), 1);
             assert_eq!(app2.ui.messages[1].images[0].data, image.data);
@@ -2178,13 +2210,17 @@ fn tools_command_opens_picker_and_picker_saves_selection() {
         assert!(state.is_enabled("read_file"));
         assert!(state.is_checked(crate::core::builtin_tools::PERMISSION_CROSS_PROVIDER_ID));
         assert!(state.is_checked(crate::core::builtin_tools::PERMISSION_INTERACTIVE_COMMANDS_ID));
-        crate::core::app::actions::apply_action(
+        let command = crate::core::app::actions::apply_action(
             &mut app,
             crate::core::app::AppAction::Picker(
                 crate::core::app::PickerAction::PickerApplySelection { persistent: false },
             ),
             ctx,
         );
+        let Some(crate::core::app::AppCommand::Blocking(job)) = command else {
+            panic!("expected a job");
+        };
+        app.run_job_inline(job, ctx);
         assert_eq!(app.config.builtin_tools.enabled, vec!["read_file"]);
         assert!(app.config.builtin_tools.cross_provider_access);
         assert!(app.config.builtin_tools.allow_interactive_commands);

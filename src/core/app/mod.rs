@@ -18,6 +18,7 @@ use crate::mcp::client::McpClientManager;
 use crate::mcp::permissions::ToolPermissionStore;
 
 pub mod actions;
+pub mod blocking;
 pub mod conversation;
 pub mod input_edit;
 pub mod inspect;
@@ -34,11 +35,14 @@ mod streaming;
 mod tests;
 mod ui_helpers;
 
+#[cfg(test)]
+pub use actions::apply_actions;
 pub use actions::{
-    apply_actions, AppAction, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
-    CommandAction, ComposeAction, FilePromptAction, InputAction, InspectAction, McpPromptAction,
-    PickerAction, PromptAction, StatusAction, StreamingAction,
+    ActionQueue, AppAction, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
+    BlockingAction, CommandAction, ComposeAction, FilePromptAction, InputAction, InspectAction,
+    McpPromptAction, PickerAction, PromptAction, StatusAction, StreamingAction,
 };
+pub use blocking::BlockingJob;
 pub use input_edit::{CursorMotion, InputEdit};
 pub use inspect::{InspectController, InspectMode, InspectState, ToolInspectKind, ToolInspectView};
 #[cfg(test)]

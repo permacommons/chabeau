@@ -5,6 +5,7 @@ use crate::core::app::{AppActionContext, AppActionDispatcher};
 
 use super::AppHandle;
 
+pub mod blocking;
 pub mod builtin_tools;
 pub mod image_generation;
 pub mod mcp_init;

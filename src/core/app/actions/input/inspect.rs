@@ -13,8 +13,8 @@
 //!
 //! # Call flow entrypoints
 //! Called from input action reducers when inspect keybindings are triggered.
-//! State changes are applied directly on `App`; no asynchronous command is
-//! emitted from this module.
+//! State changes are applied directly on `App`; only copying to the clipboard
+//! returns a command.
 
 use super::{App, AppActionContext, AppCommand, InspectAction};
 use crate::core::app::actions::input::status::set_status_message;
@@ -40,10 +40,7 @@ pub(super) fn handle_inspect_action(
             step_tool_call_inspect(app, delta, ctx);
             None
         }
-        InspectAction::Copy => {
-            copy_tool_call_inspect_data(app, ctx);
-            None
-        }
+        InspectAction::Copy => copy_tool_call_inspect_data(app, ctx),
         InspectAction::ToggleDecode => {
             toggle_tool_call_inspect_decode(app, ctx);
             None
@@ -248,20 +245,17 @@ struct ToolInspectCopyData {
     content: String,
 }
 
-fn copy_tool_call_inspect_data(app: &mut App, ctx: AppActionContext) {
+fn copy_tool_call_inspect_data(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
     let Some(data) = tool_call_inspect_copy_data(app) else {
         set_status_message(app, "No tool data to copy.".to_string(), ctx);
-        return;
+        return None;
     };
 
-    match crate::utils::clipboard::copy_to_clipboard(&data.content) {
-        Ok(()) => set_status_message(
-            app,
-            format!("Copied {} to clipboard.", data.kind.label()),
-            ctx,
-        ),
-        Err(_) => set_status_message(app, "Clipboard error.".to_string(), ctx),
-    }
+    Some(super::copy_text(
+        data.content,
+        format!("Copied {} to clipboard.", data.kind.label()),
+        "Clipboard error.".to_string(),
+    ))
 }
 
 fn tool_call_inspect_copy_data(app: &App) -> Option<ToolInspectCopyData> {

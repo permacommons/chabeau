@@ -5,18 +5,19 @@
 //! fan-out (`apply_action` / `apply_actions`). It delegates feature-specific
 //! mutations to sibling reducers (`input`, `picker`, `streaming`, prompt
 //! handlers), which mutate `App` and optionally return [`AppCommand`] side
-//! effects.
+//! effects. Reducers hold the app lock, so they must not touch files, the
+//! keyring or other programs themselves; that goes in a [`BlockingJob`].
 //!
 //! # Main structures and invariants
 //! - [`AppAction`] is the root intent type consumed by the event loop.
 //! - [`AppActionEnvelope`] couples an action with terminal dimensions so reducers
 //!   can compute scroll/layout-aware transitions.
 //! - Reducers return at most one [`AppCommand`] per action, preserving ordering
-//!   when `apply_actions` processes a batch.
+//!   when [`ActionQueue`] processes a batch.
 //!
 //! # Call flow entrypoints
 //! The chat event loop dispatches actions through [`AppActionDispatcher`] and
-//! drains them into [`apply_actions`]. Returned commands are executed by async
+//! drains them into an [`ActionQueue`]. Returned commands are executed by async
 //! executors, which later dispatch new actions back into this reducer layer.
 
 mod file_prompt;
@@ -24,13 +25,19 @@ mod image_generation;
 mod input;
 mod mcp_prompt;
 mod picker;
+mod queue;
 mod streaming;
 
+pub use queue::ActionQueue;
+
+pub(crate) use file_prompt::dump_job;
+pub(crate) use input::set_status_message;
 pub use input::{CommandAction, ComposeAction, InputAction, InspectAction, StatusAction};
 pub(crate) use streaming::{parse_resource_list_kind, ResourceListKind};
 
 use tokio::sync::mpsc;
 
+use super::blocking::{BlockingJob, Completion};
 use super::App;
 use crate::api::ModelsResponse;
 use crate::core::app::session::{McpPromptRequest, ToolCallOutput, ToolCallRequest};
@@ -46,6 +53,7 @@ pub enum AppAction {
     Input(InputAction),
     Picker(PickerAction),
     Prompt(PromptAction),
+    Blocking(BlockingAction),
 }
 
 /// Actions that drive stream lifecycle, tool calls, and MCP callbacks.
@@ -169,14 +177,34 @@ pub enum PickerAction {
     },
 }
 
+/// Progress of a [`BlockingJob`], reported by the executor that runs it.
+pub enum BlockingAction {
+    /// The job is taking long enough that the user should know about it.
+    Slow { description: &'static str },
+    Finished {
+        description: &'static str,
+        completion: Completion,
+    },
+}
+
 /// Actions for modal prompt flows (file and MCP argument prompts).
 pub enum PromptAction {
     File(FilePromptAction),
     Mcp(McpPromptAction),
 }
 
-/// Completion actions for file-path prompt workflows.
+/// Actions that export to a file, from a file prompt or directly.
 pub enum FilePromptAction {
+    /// Saves under a generated name, and asks for another if it is taken.
+    SaveBlock {
+        filename: String,
+        content: String,
+    },
+    /// Saves under a generated name, and asks for another if it is taken.
+    SaveImages {
+        filename: String,
+        images: Vec<crate::core::image::ImageAttachment>,
+    },
     CompleteDump {
         filename: String,
         overwrite: bool,
@@ -207,6 +235,12 @@ impl From<StreamingAction> for AppAction {
 impl From<PickerAction> for AppAction {
     fn from(value: PickerAction) -> Self {
         Self::Picker(value)
+    }
+}
+
+impl From<BlockingAction> for AppAction {
+    fn from(value: BlockingAction) -> Self {
+        Self::Blocking(value)
     }
 }
 
@@ -306,6 +340,7 @@ impl AppActionDispatcher {
 
 /// Deferred side effects returned by reducers for async execution.
 pub enum AppCommand {
+    Blocking(BlockingJob),
     SpawnStream(StreamParams),
     GenerateImage(crate::core::image_generation::ImageGenerationParams),
     LoadModelPicker(ModelPickerRequest),
@@ -325,6 +360,7 @@ pub enum AppCommand {
 }
 
 /// Applies a batch of action envelopes and collects emitted commands.
+#[cfg(test)]
 pub fn apply_actions(
     app: &mut App,
     envelopes: impl IntoIterator<Item = AppActionEnvelope>,
@@ -344,6 +380,7 @@ pub fn apply_action(app: &mut App, action: AppAction, ctx: AppActionContext) -> 
         AppAction::Streaming(action) => streaming::handle_streaming_action(app, action, ctx),
         AppAction::Input(action) => input::handle_input_action(app, action, ctx),
         AppAction::Picker(action) => picker::handle_picker_action(app, action, ctx),
+        AppAction::Blocking(action) => handle_blocking_action(app, action, ctx),
         AppAction::Prompt(PromptAction::File(action)) => {
             file_prompt::handle_file_prompt_action(app, action, ctx)
         }
@@ -351,4 +388,30 @@ pub fn apply_action(app: &mut App, action: AppAction, ctx: AppActionContext) -> 
             mcp_prompt::handle_mcp_prompt_action(app, action, ctx)
         }
     }
+}
+
+fn handle_blocking_action(
+    app: &mut App,
+    action: BlockingAction,
+    ctx: AppActionContext,
+) -> Option<AppCommand> {
+    match action {
+        BlockingAction::Slow { description } => {
+            app.conversation().set_status(slow_job_status(description));
+            None
+        }
+        BlockingAction::Finished {
+            description,
+            completion,
+        } => {
+            if app.ui.status == Some(slow_job_status(description)) {
+                app.clear_status();
+            }
+            completion(app, ctx)
+        }
+    }
+}
+
+fn slow_job_status(description: &str) -> String {
+    format!("{description}…")
 }

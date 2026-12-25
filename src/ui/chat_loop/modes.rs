@@ -54,12 +54,26 @@ pub fn language_to_extension(lang: Option<&str>) -> &'static str {
     "txt"
 }
 
+fn copy_action(text: String, copied: &str) -> InputAction {
+    CommandAction::CopyText {
+        text,
+        copied: copied.to_string(),
+        failed: "Clipboard error".to_string(),
+    }
+    .into()
+}
+
 pub async fn handle_edit_select_mode_event(
     app: &AppHandle,
+    dispatcher: &AppActionDispatcher,
     key: &event::KeyEvent,
     term_width: u16,
     term_height: u16,
 ) -> bool {
+    let ctx = AppActionContext {
+        term_width,
+        term_height,
+    };
     app.update(|app| {
         if !app.ui.in_edit_select_mode() {
             return false;
@@ -193,10 +207,9 @@ pub async fn handle_edit_select_mode_event(
                             app.ui.messages.truncate(idx);
                             app.invalidate_prewrap_cache();
                             let user_display_name = app.persona_manager.get_display_name();
-                            let _ = app.session.logging.rewrite_log_without_last_response(
-                                &app.ui.messages,
-                                &user_display_name,
-                            );
+                            app.session
+                                .logging
+                                .rewrite_log(&app.ui.messages, &user_display_name);
                             app.ui.stash_draft();
                             match target {
                                 EditSelectTarget::User => {
@@ -269,10 +282,9 @@ pub async fn handle_edit_select_mode_event(
                             app.ui.messages.truncate(idx);
                             app.invalidate_prewrap_cache();
                             let user_display_name = app.persona_manager.get_display_name();
-                            let _ = app.session.logging.rewrite_log_without_last_response(
-                                &app.ui.messages,
-                                &user_display_name,
-                            );
+                            app.session
+                                .logging
+                                .rewrite_log(&app.ui.messages, &user_display_name);
                             app.ui.exit_edit_select_mode();
                             app.scroll_to_latest(term_width, term_height);
                         }
@@ -285,10 +297,10 @@ pub async fn handle_edit_select_mode_event(
                     if let Some(idx) = app.ui.selected_user_message_index() {
                         if let Some(message) = app.ui.messages.get(idx) {
                             if message.is_user() {
-                                match crate::utils::clipboard::copy_to_clipboard(&message.content) {
-                                    Ok(()) => app.conversation().set_status("Copied message"),
-                                    Err(_e) => app.conversation().set_status("Clipboard error"),
-                                }
+                                dispatcher.dispatch_input_many(
+                                    [copy_action(message.content.clone(), "Copied message")],
+                                    ctx,
+                                );
                             }
                         }
                     }
@@ -321,40 +333,7 @@ pub async fn handle_edit_select_mode_event(
                 }
 
                 let filename = default_image_filename(&images);
-                let output_paths = crate::core::image::image_output_paths(&filename, images.len());
-                if output_paths
-                    .iter()
-                    .any(|path| std::path::Path::new(path).exists())
-                {
-                    app.conversation().set_status("File already exists.");
-                    app.ui.start_file_prompt_save_image(filename, images);
-                } else {
-                    match crate::core::image::save_images_to_files(&filename, &images, false) {
-                        Ok(saved_paths) => {
-                            let status = if saved_paths.len() == 1 {
-                                format!("Saved to {}", saved_paths[0])
-                            } else {
-                                format!(
-                                    "Saved {} images: {}",
-                                    saved_paths.len(),
-                                    saved_paths.join(", ")
-                                )
-                            };
-                            app.conversation().set_status(status);
-                        }
-                        Err(crate::core::image::SaveImageError::AlreadyExists) => {
-                            app.conversation().set_status("File already exists.");
-                        }
-                        Err(crate::core::image::SaveImageError::InvalidImage(error)) => {
-                            app.conversation()
-                                .set_status(format!("Image error: {}", error));
-                        }
-                        Err(crate::core::image::SaveImageError::Io(error)) => {
-                            app.conversation()
-                                .set_status(format!("Error saving image: {}", error));
-                        }
-                    }
-                }
+                dispatcher.dispatch_many([FilePromptAction::SaveImages { filename, images }], ctx);
                 app.ui.exit_edit_select_mode();
                 app.ui.auto_scroll = true;
                 app.scroll_to_latest(term_width, term_height);
@@ -368,10 +347,15 @@ pub async fn handle_edit_select_mode_event(
 
 pub async fn handle_block_select_mode_event(
     app: &AppHandle,
+    dispatcher: &AppActionDispatcher,
     key: &event::KeyEvent,
     term_width: u16,
     term_height: u16,
 ) -> bool {
+    let ctx = AppActionContext {
+        term_width,
+        term_height,
+    };
     app.update(|app| {
         if !app.ui.in_block_select_mode() {
             return false;
@@ -433,10 +417,8 @@ pub async fn handle_block_select_mode_event(
                         )
                     });
                     if let Some(content) = content {
-                        match crate::utils::clipboard::copy_to_clipboard(&content) {
-                            Ok(()) => app.conversation().set_status("Copied code block"),
-                            Err(_e) => app.conversation().set_status("Clipboard error"),
-                        }
+                        dispatcher
+                            .dispatch_input_many([copy_action(content, "Copied code block")], ctx);
                         app.ui.exit_block_select_mode();
                         app.ui.auto_scroll = true;
                         app.scroll_to_latest(term_width, term_height);
@@ -462,21 +444,13 @@ pub async fn handle_block_select_mode_event(
                     });
                     if let Some((block, content)) = result {
                         use chrono::Utc;
-                        use std::fs;
                         let date = Utc::now().format("%Y-%m-%d");
                         let ext = language_to_extension(block.language.as_deref());
                         let filename = format!("chabeau-block-{}.{}", date, ext);
-                        if std::path::Path::new(&filename).exists() {
-                            app.conversation().set_status("File already exists.");
-                            app.ui.start_file_prompt_save_block(filename, content);
-                        } else {
-                            match fs::write(&filename, &content) {
-                                Ok(()) => app
-                                    .conversation()
-                                    .set_status(format!("Saved to {}", filename)),
-                                Err(_e) => app.conversation().set_status("Error saving code block"),
-                            }
-                        }
+                        dispatcher.dispatch_many(
+                            [FilePromptAction::SaveBlock { filename, content }],
+                            ctx,
+                        );
                         app.ui.exit_block_select_mode();
                         app.ui.auto_scroll = true;
                         app.scroll_to_latest(term_width, term_height);
@@ -881,6 +855,28 @@ mod tests {
         (AppActionDispatcher::new(tx), rx)
     }
 
+    /// Handles a key, then applies the actions it dispatched and their jobs.
+    async fn handle_edit_select_mode_event(
+        app: &AppHandle,
+        key: &KeyEvent,
+        term_width: u16,
+        term_height: u16,
+    ) -> bool {
+        let (dispatcher, mut rx) = dispatcher();
+        let handled =
+            super::handle_edit_select_mode_event(app, &dispatcher, key, term_width, term_height)
+                .await;
+        app.update(|app| {
+            for command in apply_actions(app, std::iter::from_fn(|| rx.try_recv().ok())) {
+                if let AppCommand::Blocking(job) = command {
+                    app.run_job_inline(job, AppActionContext::default());
+                }
+            }
+        })
+        .await;
+        handled
+    }
+
     #[test]
     fn language_extension_detection() {
         assert_eq!(language_to_extension(Some("rs")), "rs");
@@ -1226,26 +1222,26 @@ mod tests {
 
         // Press Down - should go to block 1
         let key = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
-        handle_block_select_mode_event(&app_handle, &key, 80, 24).await;
+        handle_block_select_mode_event(&app_handle, &dispatcher().0, &key, 80, 24).await;
 
         let selected = app_handle.read(|app| app.ui.selected_block_index()).await;
         assert_eq!(selected, Some(1), "Should move to block 1");
 
         // Press Down again - should go to block 2
-        handle_block_select_mode_event(&app_handle, &key, 80, 24).await;
+        handle_block_select_mode_event(&app_handle, &dispatcher().0, &key, 80, 24).await;
 
         let selected = app_handle.read(|app| app.ui.selected_block_index()).await;
         assert_eq!(selected, Some(2), "Should move to block 2");
 
         // Press Down again - should wrap to block 0
-        handle_block_select_mode_event(&app_handle, &key, 80, 24).await;
+        handle_block_select_mode_event(&app_handle, &dispatcher().0, &key, 80, 24).await;
 
         let selected = app_handle.read(|app| app.ui.selected_block_index()).await;
         assert_eq!(selected, Some(0), "Should wrap to block 0");
 
         // Press Up - should wrap to block 2
         let key_up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
-        handle_block_select_mode_event(&app_handle, &key_up, 80, 24).await;
+        handle_block_select_mode_event(&app_handle, &dispatcher().0, &key_up, 80, 24).await;
 
         let selected = app_handle.read(|app| app.ui.selected_block_index()).await;
         assert_eq!(selected, Some(2), "Should wrap backwards to block 2");

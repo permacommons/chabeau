@@ -1,6 +1,7 @@
 use super::*;
 use crate::api::ModelsResponse;
 use crate::core::app::session::SessionContext;
+use crate::core::config::data::Config;
 
 fn picker_item(id: &str, label: &str, metadata: Option<&str>) -> PickerItem {
     let metadata_string = metadata.map(|value| value.to_string());
@@ -309,7 +310,9 @@ fn test_turn_off_character_entry_added_when_character_active() {
         .into_iter()
         .map(|meta| service.resolve_by_name(&meta.name).expect("card"))
         .collect();
-    let result = app.picker.open_character_picker(cards, &app.session);
+    let result = app
+        .picker
+        .open_character_picker(cards, &app.session, &Config::default());
 
     assert!(result.is_ok());
 
@@ -359,7 +362,9 @@ fn test_turn_off_character_entry_not_added_when_no_character() {
         .into_iter()
         .map(|meta| service.resolve_by_name(&meta.name).expect("card"))
         .collect();
-    let result = app.picker.open_character_picker(cards, &app.session);
+    let result = app
+        .picker
+        .open_character_picker(cards, &app.session, &Config::default());
 
     assert!(result.is_ok());
 
@@ -433,7 +438,9 @@ fn test_turn_off_character_stays_at_top_after_sort() {
         .into_iter()
         .map(|meta| service.resolve_by_name(&meta.name).expect("card"))
         .collect();
-    let result = app.picker.open_character_picker(cards, &app.session);
+    let result = app
+        .picker
+        .open_character_picker(cards, &app.session, &Config::default());
 
     assert!(result.is_ok());
 
@@ -576,7 +583,7 @@ fn test_character_picker_highlights_active_character() {
     ];
 
     app.picker
-        .open_character_picker(cards, &app.session)
+        .open_character_picker(cards, &app.session, &Config::default())
         .unwrap();
 
     let session = app.picker.active().expect("character picker session");

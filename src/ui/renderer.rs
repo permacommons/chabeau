@@ -1161,6 +1161,7 @@ mod tests {
                 all_items: items,
                 before_theme: None,
                 before_theme_id: None,
+                custom_themes: Vec::new(),
             })),
         });
     }

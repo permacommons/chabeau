@@ -12,7 +12,8 @@ use crate::core::config::data::Config;
 use crate::core::services::ServiceKeySource;
 use crate::ui::picker::PickerItem;
 
-fn web_search_behavior_summary() -> String {
+/// Describes what the "auto" web search setting does. Reads the keyring.
+pub(crate) fn web_search_behavior_summary() -> String {
     match crate::core::services::service_key_source("brave") {
         Ok(Some(ServiceKeySource::Environment(var))) => {
             format!("Auto uses Brave Search (API key from {var}).")
@@ -47,7 +48,7 @@ fn interactive_commands_inspect(enabled: bool) -> String {
 }
 
 impl PickerController {
-    pub fn open_tools_picker(&mut self, config: &Config) {
+    pub fn open_tools_picker(&mut self, config: &Config, web_search_behavior: String) {
         let enabled: HashSet<String> =
             builtin_tools::canonical_enabled_ids(&config.builtin_tools.enabled)
                 .into_iter()
@@ -108,7 +109,7 @@ impl PickerController {
                     .builtin_tools
                     .allow_interactive_commands,
                 esc_discard_armed: false,
-                web_search_behavior: web_search_behavior_summary(),
+                web_search_behavior,
             })),
         };
         self.start_active_picker(active, None);

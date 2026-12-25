@@ -1,95 +1,124 @@
-use std::fs;
-use std::path::Path;
+//! Saving conversations, code blocks and images to files.
 
-use super::{input, App, AppActionContext, AppCommand, FilePromptAction};
+use super::{input, App, AppActionContext, AppCommand, BlockingJob, FilePromptAction};
+use crate::core::export::{conversation_text, write_file, ExportError};
+use crate::core::image::{save_images_to_files, ImageAttachment, SaveImageError};
 
 pub(super) fn handle_file_prompt_action(
     app: &mut App,
     action: FilePromptAction,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
-    match action {
+    let job = match action {
+        FilePromptAction::SaveBlock { filename, content } => {
+            save_block(filename, content, false, |app, filename, content| {
+                app.ui.start_file_prompt_save_block(filename, content);
+                "File already exists."
+            })
+        }
+        FilePromptAction::SaveImages { filename, images } => {
+            save_images(filename, images, false, |app, filename, images| {
+                app.ui.start_file_prompt_save_image(filename, images);
+                "File already exists."
+            })
+        }
+        FilePromptAction::CompleteDump { filename, .. }
+        | FilePromptAction::CompleteSaveBlock { filename, .. }
+        | FilePromptAction::CompleteSaveImage { filename, .. }
+            if filename.is_empty() =>
+        {
+            return None;
+        }
         FilePromptAction::CompleteDump {
             filename,
             overwrite,
-        } => {
-            handle_file_prompt_dump(app, filename, overwrite, ctx);
-            None
-        }
+        } => match dump_job(app, filename.clone(), overwrite) {
+            Ok(job) => job.then(move |app, dumped, ctx| {
+                let status = match dumped {
+                    Ok(()) => {
+                        close_file_prompt(app);
+                        format!("Dumped: {}", filename)
+                    }
+                    Err(ExportError::AlreadyExists) => {
+                        "File exists (Alt+Enter to overwrite)".to_string()
+                    }
+                    Err(e) => format!("Dump error: {}", e),
+                };
+                input::set_status_message(app, status, ctx);
+                None
+            }),
+            Err(e) => {
+                input::set_status_message(app, format!("Dump error: {}", e), ctx);
+                return None;
+            }
+        },
         FilePromptAction::CompleteSaveBlock {
             filename,
             content,
             overwrite,
-        } => {
-            handle_file_prompt_save_block(app, filename, content, overwrite, ctx);
-            None
-        }
+        } => save_block(filename, content, overwrite, |_, _, _| {
+            "File already exists."
+        }),
         FilePromptAction::CompleteSaveImage {
             filename,
             images,
             overwrite,
-        } => {
-            handle_file_prompt_save_image(app, filename, &images, overwrite, ctx);
-            None
-        }
-    }
+        } => save_images(filename, images, overwrite, |_, _, _| {
+            "File already exists (Alt+Enter to overwrite)"
+        }),
+    };
+    Some(job.into())
 }
 
-fn handle_file_prompt_dump(
-    app: &mut App,
+/// Writes the conversation to a file. Fails right away if there is nothing to
+/// write.
+pub(crate) fn dump_job(
+    app: &App,
     filename: String,
     overwrite: bool,
-    ctx: AppActionContext,
-) {
-    if filename.is_empty() {
-        return;
-    }
+) -> Result<BlockingJob<Result<(), ExportError>>, &'static str> {
+    let text = conversation_text(&app.ui.messages, &app.persona_manager.get_display_name())
+        .ok_or("No conversation to dump - the chat history is empty.")?;
+    Ok(BlockingJob::new(
+        "Saving file",
+        move || write_file(&filename, &text, overwrite),
+        |_, dumped, _| dumped,
+    ))
+}
 
-    match crate::commands::dump_conversation_with_overwrite(app, &filename, overwrite) {
-        Ok(()) => {
-            input::set_status_message(app, format!("Dumped: {}", filename), ctx);
-            app.cancel_file_prompt();
-        }
-        Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("exists") && !overwrite {
-                input::set_status_message(
-                    app,
-                    "File exists (Alt+Enter to overwrite)".to_string(),
-                    ctx,
-                );
-            } else {
-                input::set_status_message(app, format!("Dump error: {}", msg), ctx);
-            }
-        }
+/// Closes the file prompt, unless the user has already done so.
+fn close_file_prompt(app: &mut App) {
+    if app.ui.file_prompt().is_some() {
+        app.cancel_file_prompt();
     }
 }
 
-fn handle_file_prompt_save_block(
-    app: &mut App,
+/// `on_conflict` decides what to do about an existing file, and what to say.
+fn save_block(
     filename: String,
     content: String,
     overwrite: bool,
-    ctx: AppActionContext,
-) {
-    if filename.is_empty() {
-        return;
-    }
-
-    if Path::new(&filename).exists() && !overwrite {
-        input::set_status_message(app, "File already exists.".to_string(), ctx);
-        return;
-    }
-
-    match fs::write(&filename, content) {
-        Ok(()) => {
-            input::set_status_message(app, format!("Saved to {}", filename), ctx);
-            app.cancel_file_prompt();
-        }
-        Err(_e) => {
-            input::set_status_message(app, "Error saving code block".to_string(), ctx);
-        }
-    }
+    on_conflict: impl FnOnce(&mut App, String, String) -> &'static str + Send + 'static,
+) -> BlockingJob {
+    BlockingJob::new(
+        "Saving file",
+        move || {
+            let saved = write_file(&filename, &content, overwrite);
+            (saved, filename, content)
+        },
+        move |app, (saved, filename, content), ctx| {
+            let status = match saved {
+                Ok(()) => {
+                    close_file_prompt(app);
+                    format!("Saved to {}", filename)
+                }
+                Err(ExportError::AlreadyExists) => on_conflict(app, filename, content).to_string(),
+                Err(_) => "Error saving code block".to_string(),
+            };
+            input::set_status_message(app, status, ctx);
+            None
+        },
+    )
 }
 
 fn saved_images_status(paths: &[String]) -> String {
@@ -100,35 +129,34 @@ fn saved_images_status(paths: &[String]) -> String {
     }
 }
 
-fn handle_file_prompt_save_image(
-    app: &mut App,
+fn save_images(
     filename: String,
-    images: &[crate::core::image::ImageAttachment],
+    images: Vec<ImageAttachment>,
     overwrite: bool,
-    ctx: AppActionContext,
-) {
-    if filename.is_empty() {
-        return;
-    }
-    match crate::core::image::save_images_to_files(&filename, images, overwrite) {
-        Ok(paths) => {
-            input::set_status_message(app, saved_images_status(&paths), ctx);
-            app.cancel_file_prompt();
-        }
-        Err(crate::core::image::SaveImageError::AlreadyExists) => {
-            input::set_status_message(
-                app,
-                "File already exists (Alt+Enter to overwrite)".to_string(),
-                ctx,
-            );
-        }
-        Err(crate::core::image::SaveImageError::InvalidImage(error)) => {
-            input::set_status_message(app, format!("Image error: {}", error), ctx);
-        }
-        Err(crate::core::image::SaveImageError::Io(error)) => {
-            input::set_status_message(app, format!("Error saving image: {}", error), ctx);
-        }
-    }
+    on_conflict: impl FnOnce(&mut App, String, Vec<ImageAttachment>) -> &'static str + Send + 'static,
+) -> BlockingJob {
+    BlockingJob::new(
+        "Saving images",
+        move || {
+            let saved = save_images_to_files(&filename, &images, overwrite);
+            (saved, filename, images)
+        },
+        move |app, (saved, filename, images), ctx| {
+            let status = match saved {
+                Ok(paths) => {
+                    close_file_prompt(app);
+                    saved_images_status(&paths)
+                }
+                Err(SaveImageError::AlreadyExists) => {
+                    on_conflict(app, filename, images).to_string()
+                }
+                Err(SaveImageError::InvalidImage(error)) => format!("Image error: {}", error),
+                Err(SaveImageError::Io(error)) => format!("Error saving image: {}", error),
+            };
+            input::set_status_message(app, status, ctx);
+            None
+        },
+    )
 }
 
 #[cfg(test)]
@@ -136,6 +164,14 @@ mod tests {
     use super::*;
     use crate::utils::test_utils::{create_test_app, create_test_message};
     use tempfile::tempdir;
+
+    /// Applies an action along with the export it starts.
+    fn handle_file_prompt_action(app: &mut App, action: FilePromptAction, ctx: AppActionContext) {
+        if let Some(AppCommand::Blocking(job)) = super::handle_file_prompt_action(app, action, ctx)
+        {
+            app.run_job_inline(job, ctx);
+        }
+    }
 
     fn default_ctx() -> AppActionContext {
         AppActionContext {
@@ -154,7 +190,14 @@ mod tests {
 
         app.ui.start_file_prompt_dump(filename.clone());
 
-        handle_file_prompt_dump(&mut app, filename.clone(), false, default_ctx());
+        handle_file_prompt_action(
+            &mut app,
+            FilePromptAction::CompleteDump {
+                filename: filename.clone(),
+                overwrite: false,
+            },
+            default_ctx(),
+        );
 
         assert!(path.exists());
         assert_eq!(
@@ -175,7 +218,14 @@ mod tests {
 
         app.ui.start_file_prompt_dump(filename.clone());
 
-        handle_file_prompt_dump(&mut app, filename, false, default_ctx());
+        handle_file_prompt_action(
+            &mut app,
+            FilePromptAction::CompleteDump {
+                filename,
+                overwrite: false,
+            },
+            default_ctx(),
+        );
 
         assert_eq!(
             app.ui.status.as_deref(),
@@ -194,11 +244,13 @@ mod tests {
         app.ui
             .start_file_prompt_save_block(filename.clone(), "fn main() {}".into());
 
-        handle_file_prompt_save_block(
+        handle_file_prompt_action(
             &mut app,
-            filename.clone(),
-            "fn main() {}".into(),
-            true,
+            FilePromptAction::CompleteSaveBlock {
+                filename: filename.clone(),
+                content: "fn main() {}".into(),
+                overwrite: true,
+            },
             default_ctx(),
         );
 
@@ -219,7 +271,15 @@ mod tests {
 
         app.ui
             .start_file_prompt_save_image(filename.clone(), vec![image.clone()]);
-        handle_file_prompt_save_image(&mut app, filename.clone(), &[image], false, default_ctx());
+        handle_file_prompt_action(
+            &mut app,
+            FilePromptAction::CompleteSaveImage {
+                filename: filename.clone(),
+                images: vec![image],
+                overwrite: false,
+            },
+            default_ctx(),
+        );
 
         assert!(path.exists());
         assert_eq!(
@@ -237,11 +297,19 @@ mod tests {
         let filename = path.to_str().unwrap().to_string();
         let first = crate::utils::test_utils::test_png_attachment(16, 16);
         let second = crate::utils::test_utils::test_png_attachment(32, 16);
-        fs::write(&path, b"existing").unwrap();
+        std::fs::write(&path, b"existing").unwrap();
 
         app.ui
             .start_file_prompt_save_image(filename.clone(), vec![first.clone()]);
-        handle_file_prompt_save_image(&mut app, filename.clone(), &[first], false, default_ctx());
+        handle_file_prompt_action(
+            &mut app,
+            FilePromptAction::CompleteSaveImage {
+                filename: filename.clone(),
+                images: vec![first],
+                overwrite: false,
+            },
+            default_ctx(),
+        );
         assert_eq!(
             app.ui.status.as_deref(),
             Some("File already exists (Alt+Enter to overwrite)")
@@ -250,11 +318,13 @@ mod tests {
 
         let multi_base = dir.path().join("variants.png");
         let images = vec![second.clone(), second];
-        handle_file_prompt_save_image(
+        handle_file_prompt_action(
             &mut app,
-            multi_base.to_str().unwrap().to_string(),
-            &images,
-            false,
+            FilePromptAction::CompleteSaveImage {
+                filename: multi_base.to_str().unwrap().to_string(),
+                images,
+                overwrite: false,
+            },
             default_ctx(),
         );
         assert!(dir.path().join("variants-1.png").exists());
@@ -264,5 +334,50 @@ mod tests {
             .status
             .as_deref()
             .is_some_and(|status| status.starts_with("Saved 2 images:")));
+    }
+
+    #[test]
+    fn a_generated_name_that_is_taken_opens_a_prompt() {
+        let mut app = create_test_app();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("block.rs");
+        std::fs::write(&path, "existing").unwrap();
+
+        handle_file_prompt_action(
+            &mut app,
+            FilePromptAction::SaveBlock {
+                filename: path.to_str().unwrap().to_string(),
+                content: "new".into(),
+            },
+            default_ctx(),
+        );
+
+        assert!(app.ui.file_prompt().is_some());
+        assert_eq!(app.ui.status.as_deref(), Some("File already exists."));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "existing");
+    }
+
+    #[test]
+    fn cancelling_the_prompt_during_a_save_keeps_the_next_draft() {
+        let mut app = create_test_app();
+        app.ui.messages.push_back(create_test_message("user", "hi"));
+        let dir = tempdir().unwrap();
+        let filename = dir.path().join("dump.txt").to_str().unwrap().to_string();
+        app.ui.start_file_prompt_dump(filename.clone());
+        let action = FilePromptAction::CompleteDump {
+            filename,
+            overwrite: false,
+        };
+        let Some(AppCommand::Blocking(job)) =
+            super::handle_file_prompt_action(&mut app, action, default_ctx())
+        else {
+            panic!("expected a job");
+        };
+
+        app.cancel_file_prompt();
+        app.ui.set_input_text("next message".into());
+        app.run_job_inline(job, default_ctx());
+
+        assert_eq!(app.ui.get_input_text(), "next message");
     }
 }

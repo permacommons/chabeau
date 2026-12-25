@@ -508,16 +508,11 @@ impl<'a> ConversationController<'a> {
             // This happens lazily (only after successful API response) to avoid data loss
             if let Some(retry_index) = self.session.retrying_message_index {
                 let user_display_name = self.persona_manager.get_display_name();
-                if let Err(e) = self.session.logging.rewrite_log_skip_index(
+                self.session.logging.rewrite_log_skip_index(
                     &self.ui.messages,
                     &user_display_name,
                     Some(retry_index),
-                ) {
-                    self.add_app_message(
-                        AppMessageKind::Warning,
-                        format!("Logging error: {}. Log file may be incomplete.", e),
-                    );
-                }
+                );
             }
 
             // Then log the new response

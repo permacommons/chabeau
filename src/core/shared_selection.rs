@@ -1,4 +1,5 @@
 use crate::core::config::data::Config;
+use crate::core::config::ConfigChange;
 use std::collections::HashMap;
 
 pub(crate) trait ManagedItem: Clone {
@@ -82,12 +83,13 @@ impl<T: ManagedItem> SelectionState<T> {
         self.defaults.get(&key).map(|s| s.as_str())
     }
 
-    pub(crate) fn set_default_persistent(
+    /// Sets the default and returns the change to save to the config file.
+    pub(crate) fn set_default(
         &mut self,
         provider: &str,
         model: &str,
         item_id: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> ConfigChange {
         let key = (provider.to_lowercase(), model.to_string());
         self.defaults.insert(key, item_id.to_string());
 
@@ -95,32 +97,23 @@ impl<T: ManagedItem> SelectionState<T> {
         let model = model.to_string();
         let item_id = item_id.to_string();
         let setter = self.set_default_fn;
-
-        Config::mutate(move |config| {
-            setter(config, provider.clone(), model.clone(), item_id.clone());
+        Box::new(move |config| {
+            setter(config, provider, model, item_id);
             Ok(())
-        })?;
-
-        Ok(())
+        })
     }
 
-    pub(crate) fn unset_default_persistent(
-        &mut self,
-        provider: &str,
-        model: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    /// Removes the default and returns the change to save to the config file.
+    pub(crate) fn unset_default(&mut self, provider: &str, model: &str) -> ConfigChange {
         let key = (provider.to_lowercase(), model.to_string());
         self.defaults.remove(&key);
 
         let provider = provider.to_string();
         let model = model.to_string();
         let unsetter = self.unset_default_fn;
-
-        Config::mutate(move |config| {
+        Box::new(move |config| {
             unsetter(config, &provider, &model);
             Ok(())
-        })?;
-
-        Ok(())
+        })
     }
 }

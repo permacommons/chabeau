@@ -1,4 +1,3 @@
-use super::set_status_message;
 use super::{update_scroll_after_command, App, AppActionContext, AppCommand, CommandAction};
 use crate::commands::{process_input, CommandResult};
 use crate::core::app::actions::streaming;
@@ -20,6 +19,11 @@ pub(super) fn handle_command_action(
             update_scroll_after_command(app, ctx);
             None
         }
+        CommandAction::CopyText {
+            text,
+            copied,
+            failed,
+        } => Some(super::copy_text(text, copied, failed)),
     }
 }
 
@@ -32,7 +36,17 @@ fn handle_process_command(
         return None;
     }
 
-    match process_input(app, &input) {
+    let result = process_input(app, &input);
+    apply_command_result(app, result, ctx)
+}
+
+fn apply_command_result(
+    app: &mut App,
+    result: CommandResult,
+    ctx: AppActionContext,
+) -> Option<AppCommand> {
+    match result {
+        CommandResult::Blocking(job) => Some(job.then(apply_command_result).into()),
         CommandResult::Continue => {
             app.conversation().show_character_greeting_if_needed();
             update_scroll_after_command(app, ctx);
@@ -48,40 +62,16 @@ fn handle_process_command(
             let action = StreamingAction::SubmitMessage { message };
             streaming::handle_streaming_action(app, action, ctx)
         }
-        CommandResult::OpenModelPicker => match app.prepare_model_picker_request() {
-            Ok(request) => Some(AppCommand::LoadModelPicker(request)),
-            Err(err) => {
-                set_status_message(app, format!("Model picker error: {}", err), ctx);
-                None
-            }
-        },
-        CommandResult::ResolveModelSelection { model_id } => {
-            match app.prepare_model_picker_request() {
-                Ok(request) => Some(AppCommand::ResolveModelSelection(request, model_id)),
-                Err(err) => {
-                    set_status_message(app, format!("Model error: {}", err), ctx);
-                    None
-                }
-            }
-        }
-        CommandResult::OpenProviderPicker => {
-            app.open_provider_picker();
-            None
-        }
-        CommandResult::OpenThemePicker => {
-            if let Err(err) = app.open_theme_picker() {
-                set_status_message(app, format!("Theme picker error: {}", err), ctx);
-            }
-            None
-        }
-        CommandResult::OpenToolsPicker => {
-            app.open_tools_picker();
-            None
-        }
-        CommandResult::OpenCharacterPicker => {
-            app.open_character_picker();
-            None
-        }
+        CommandResult::OpenModelPicker => Some(AppCommand::LoadModelPicker(
+            app.prepare_model_picker_request(),
+        )),
+        CommandResult::ResolveModelSelection { model_id } => Some(
+            AppCommand::ResolveModelSelection(app.prepare_model_picker_request(), model_id),
+        ),
+        CommandResult::OpenProviderPicker => Some(app.provider_picker_job().into()),
+        CommandResult::OpenThemePicker => Some(app.theme_picker_job().into()),
+        CommandResult::OpenToolsPicker => Some(app.tools_picker_job().into()),
+        CommandResult::OpenCharacterPicker => Some(app.character_picker_job().into()),
         CommandResult::OpenPersonaPicker => {
             app.open_persona_picker();
             None
@@ -135,13 +125,16 @@ mod tests {
         let mut app = create_test_app();
         let ctx = default_ctx();
 
-        let _ = handle_command_action(
+        let Some(AppCommand::Blocking(job)) = handle_command_action(
             &mut app,
             CommandAction::ProcessCommand {
                 input: "/theme".into(),
             },
             ctx,
-        );
+        ) else {
+            panic!("expected a job");
+        };
+        app.run_job_inline(job, ctx);
 
         assert!(app.active_picker().is_some());
     }

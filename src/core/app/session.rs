@@ -934,10 +934,12 @@ mod tests {
         let log_path = temp_dir.path().join("startup.log");
         let log_file = log_path.to_string_lossy().to_string();
 
-        let logging = initialize_logging(Some(log_file.clone())).expect("logging initialized");
+        let mut logging = initialize_logging(Some(log_file.clone())).expect("logging initialized");
         logging
             .log_message("Hello from startup")
             .expect("log message");
+
+        logging.flush();
 
         let contents = std::fs::read_to_string(&log_path).expect("read log file");
         // "## Logging started" is an app message added by the command handler, not by initialize_logging

@@ -1,7 +1,10 @@
+use super::blocking::save_config;
 use super::{picker::PickerController, session::SessionContext, ui_state::UiState};
+use super::{App, BlockingJob};
 use crate::api::ModelKind;
 use crate::auth::AuthManager;
-use crate::core::config::data::Config;
+use crate::core::config::data::{Config, CustomTheme};
+use crate::core::providers::ProviderSession;
 use crate::ui::builtin_themes::{find_builtin_theme, theme_spec_from_custom};
 use crate::ui::theme::Theme;
 
@@ -20,8 +23,11 @@ impl<'a> ThemeController<'a> {
         self.ui.configure_textarea();
     }
 
-    fn resolve_theme(id: &str, config: &Config) -> Result<Theme, String> {
-        if let Some(custom) = config.get_custom_theme(id) {
+    fn resolve_theme(id: &str, custom_themes: &[CustomTheme]) -> Result<Theme, String> {
+        if let Some(custom) = custom_themes
+            .iter()
+            .find(|theme| theme.id.eq_ignore_ascii_case(id))
+        {
             Ok(Theme::from_spec(&theme_spec_from_custom(custom)))
         } else if let Some(spec) = find_builtin_theme(id) {
             Ok(Theme::from_spec(&spec))
@@ -30,18 +36,10 @@ impl<'a> ThemeController<'a> {
         }
     }
 
-    pub fn apply_theme_by_id(&mut self, id: &str) -> Result<(), String> {
-        let config = Config::load_test_safe().map_err(|err| err.to_string())?;
-        let theme = Self::resolve_theme(id, &config)?;
+    /// Makes `theme` current, so closing the theme picker no longer reverts it.
+    fn set_theme(&mut self, id: String, theme: Theme) {
         self.apply_theme(theme);
-        self.ui.current_theme_id = Some(id.to_string());
-
-        let theme_id = id.to_string();
-        Config::mutate(move |config| {
-            config.theme = Some(theme_id);
-            Ok(())
-        })
-        .map_err(|e| e.to_string())?;
+        self.ui.current_theme_id = Some(id);
 
         if let Some(session) = self.picker.active_mut() {
             if let Some(state) = session.theme_state_mut() {
@@ -49,31 +47,19 @@ impl<'a> ThemeController<'a> {
                 state.before_theme_id = None;
             }
         }
-
-        Ok(())
     }
 
-    pub fn apply_theme_by_id_session_only(&mut self, id: &str) -> Result<(), String> {
-        let config = Config::load_test_safe().map_err(|err| err.to_string())?;
-        let theme = Self::resolve_theme(id, &config)?;
-        self.apply_theme(theme);
-        self.ui.current_theme_id = Some(id.to_string());
-
-        if let Some(session) = self.picker.active_mut() {
-            if let Some(state) = session.theme_state_mut() {
-                state.before_theme = None;
-                state.before_theme_id = None;
-            }
-        }
-
-        Ok(())
-    }
-
+    /// Shows a theme without making it current. Custom themes are only known
+    /// while the theme picker is open.
     pub fn preview_theme_by_id(&mut self, id: &str) {
-        if let Ok(config) = Config::load_test_safe() {
-            if let Ok(theme) = Self::resolve_theme(id, &config) {
-                self.apply_theme(theme);
-            }
+        let custom_themes = self
+            .picker
+            .active()
+            .and_then(|session| session.theme_state())
+            .map(|state| state.custom_themes.as_slice())
+            .unwrap_or_default();
+        if let Ok(theme) = Self::resolve_theme(id, custom_themes) {
+            self.apply_theme(theme);
         }
     }
 
@@ -98,13 +84,91 @@ impl<'a> ThemeController<'a> {
             self.ui.configure_textarea();
         }
     }
+}
 
-    pub fn unset_default_theme(&mut self) -> Result<(), String> {
-        Config::mutate(|config| {
-            config.theme = None;
-            Ok(())
+/// A provider ready to use, as resolved from the config file and the keyring.
+struct ResolvedProvider {
+    session: ProviderSession,
+    default_model: Option<(String, ModelKind)>,
+}
+
+impl ResolvedProvider {
+    fn load(provider_id: &str) -> Result<Self, String> {
+        let config = Config::load().map_err(|err| err.to_string())?;
+        let auth_manager = AuthManager::from_config(config.clone(), true);
+        let session = auth_manager
+            .resolve_provider_session(Some(provider_id), &config)
+            .map_err(|err| err.to_string())?;
+        let default_model = config.get_default_model(&session.provider_id).map(|model| {
+            (
+                model.clone(),
+                config.get_default_model_kind(&session.provider_id),
+            )
+        });
+        Ok(Self {
+            session,
+            default_model,
         })
-        .map_err(|e| e.to_string())
+    }
+}
+
+impl App {
+    /// Switches to a theme, and makes it the default if `save` is set. If only
+    /// saving fails, the theme still applies.
+    pub fn theme_job(&self, id: String, save: bool) -> BlockingJob<Result<(), String>> {
+        let theme_id = id.clone();
+        BlockingJob::new(
+            "Loading theme",
+            move || {
+                let config = Config::load_test_safe().map_err(|err| err.to_string())?;
+                let theme = ThemeController::resolve_theme(&theme_id, &config.custom_themes)?;
+                let saved = if save {
+                    save_config(|config| {
+                        config.theme = Some(theme_id);
+                        Ok(())
+                    })
+                } else {
+                    Ok(())
+                };
+                Ok((theme, saved))
+            },
+            move |app, loaded: Result<_, String>, _| {
+                let (theme, saved) = loaded?;
+                app.theme_controller().set_theme(id, theme);
+                saved
+            },
+        )
+    }
+
+    /// Switches to a provider, and makes it the default if `save` is set. If
+    /// only saving fails, the switch still applies. Yields whether the user has
+    /// to pick a model next.
+    pub fn provider_job(&mut self, id: String, save: bool) -> BlockingJob<Result<bool, String>> {
+        let is_current = self.provider_controller().is_current(&id);
+        BlockingJob::new(
+            "Loading provider",
+            move || {
+                let resolved = if is_current {
+                    None
+                } else {
+                    Some(ResolvedProvider::load(&id)?)
+                };
+                let saved = if save {
+                    save_config(|config| {
+                        config.default_provider = Some(id);
+                        Ok(())
+                    })
+                } else {
+                    Ok(())
+                };
+                Ok((resolved, saved))
+            },
+            |app, loaded: Result<_, String>, _| {
+                let (resolved, saved) = loaded?;
+                let needs_model = app.provider_controller().apply_provider(resolved);
+                saved.map(|()| needs_model)
+            },
+        )
     }
 }
 
@@ -135,118 +199,58 @@ impl<'a> ProviderController<'a> {
         }
     }
 
-    pub fn apply_model_selection_persistent(
-        &mut self,
-        model_id: &str,
-        model_kind: ModelKind,
-    ) -> Result<(), String> {
-        self.apply_model_selection(model_id, model_kind);
-        let provider = self.session.provider_name.clone();
-        let model = model_id.to_string();
-        Config::mutate(move |config| {
-            config.set_default_model(provider.clone(), model);
-            config.set_default_model_kind(provider, model_kind);
-            Ok(())
-        })
-        .map_err(|e| e.to_string())
-    }
-
-    pub fn apply_provider_by_id(&mut self, provider_id: &str) -> (Result<(), String>, bool) {
-        if provider_id.eq_ignore_ascii_case(self.session.provider_name.as_str())
+    /// Whether switching to `provider_id` would change nothing.
+    fn is_current(&self, provider_id: &str) -> bool {
+        provider_id.eq_ignore_ascii_case(self.session.provider_name.as_str())
             && !self.picker.in_provider_model_transition
+    }
+
+    /// Applies a provider, or confirms the current one if `resolved` is `None`.
+    /// Returns whether the user has to pick a model next.
+    fn apply_provider(&mut self, resolved: Option<ResolvedProvider>) -> bool {
+        let mut needs_model = false;
+        self.picker.in_provider_model_transition = false;
+        if let Some(ResolvedProvider {
+            session,
+            default_model,
+        }) = resolved
         {
-            self.picker.in_provider_model_transition = false;
+            if let Some((model, kind)) = default_model {
+                self.picker.provider_model_transition_state = None;
+                self.session.model = model;
+                self.session.model_kind = kind;
+            } else {
+                needs_model = true;
+                self.picker.in_provider_model_transition = true;
+                self.picker.provider_model_transition_state = Some((
+                    self.session.active_provider(),
+                    self.session.model.clone(),
+                    self.session.model_kind,
+                ));
+            }
+            self.session.set_active_provider(session);
+        } else {
             self.picker.provider_model_transition_state = None;
+        }
 
-            if let Some(session) = self.picker.active_mut() {
-                if let Some(state) = session.provider_state_mut() {
-                    state.before_provider = None;
-                }
+        if let Some(session) = self.picker.active_mut() {
+            if let Some(state) = session.provider_state_mut() {
+                state.before_provider = None;
             }
-
-            return (Ok(()), false);
         }
-
-        let config = match Config::load() {
-            Ok(config) => config,
-            Err(err) => return (Err(err.to_string()), false),
-        };
-
-        let auth_manager = AuthManager::from_config(config.clone(), true);
-        match auth_manager.resolve_provider_session(Some(provider_id), &config) {
-            Ok(provider) => {
-                let open_model_picker = if let Some(default_model) =
-                    config.get_default_model(&provider.provider_id)
-                {
-                    self.picker.in_provider_model_transition = false;
-                    self.picker.provider_model_transition_state = None;
-                    self.session.model = default_model.clone();
-                    self.session.model_kind = config.get_default_model_kind(&provider.provider_id);
-                    false
-                } else {
-                    self.picker.in_provider_model_transition = true;
-                    self.picker.provider_model_transition_state = Some((
-                        self.session.active_provider(),
-                        self.session.model.clone(),
-                        self.session.model_kind,
-                    ));
-
-                    true
-                };
-                self.session.set_active_provider(provider);
-
-                if let Some(session) = self.picker.active_mut() {
-                    if let Some(state) = session.provider_state_mut() {
-                        state.before_provider = None;
-                    }
-                }
-
-                (Ok(()), open_model_picker)
-            }
-            Err(e) => (Err(e.to_string()), false),
-        }
-    }
-
-    pub fn apply_provider_by_id_persistent(
-        &mut self,
-        provider_id: &str,
-    ) -> (Result<(), String>, bool) {
-        let (result, should_open_model_picker) = self.apply_provider_by_id(provider_id);
-        if let Err(e) = result {
-            return (Err(e), false);
-        }
-
-        let provider_value = provider_id.to_string();
-        match Config::mutate(move |config| {
-            config.default_provider = Some(provider_value);
-            Ok(())
-        }) {
-            Ok(_) => (Ok(()), should_open_model_picker),
-            Err(e) => (Err(e.to_string()), false),
-        }
-    }
-
-    pub fn unset_default_model(&mut self, provider: &str) -> Result<(), String> {
-        let provider = provider.to_string();
-        Config::mutate(move |config| {
-            config.unset_default_model(&provider);
-            Ok(())
-        })
-        .map_err(|e| e.to_string())
-    }
-
-    pub fn unset_default_provider(&mut self) -> Result<(), String> {
-        Config::mutate(|config| {
-            config.default_provider = None;
-            Ok(())
-        })
-        .map_err(|e| e.to_string())
+        needs_model
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::app::AppActionContext;
+
+    fn switch_provider(app: &mut App, id: &str) -> Result<bool, String> {
+        app.provider_job(id.into(), false).run()(app, AppActionContext::default())
+    }
+
     use crate::core::app::picker::{ActivePicker, PickerData, ProviderPickerState};
     use crate::ui::picker::{PickerItem, PickerState};
     use crate::utils::test_utils::create_test_app;
@@ -273,10 +277,7 @@ mod tests {
             })
             .unwrap();
             crate::auth::set_test_token("new-native", "native-test-key");
-            let (result, opens_models) =
-                app.provider_controller().apply_provider_by_id("new-native");
-            result.unwrap();
-            assert!(opens_models);
+            assert_eq!(switch_provider(&mut app, "new-native"), Ok(true));
             assert!(app.config.get_custom_provider("new-native").is_none());
             let params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
             assert_eq!(params.base_url, "https://native.example/v1");
@@ -302,9 +303,7 @@ mod tests {
     fn apply_theme_session_only_updates_ui() {
         let mut app = create_test_app();
         let previous_background = app.ui.theme.background_color;
-        let mut controller = ThemeController::new(&mut app.ui, &mut app.picker);
-        controller
-            .apply_theme_by_id_session_only("light")
+        app.theme_job("light".into(), false).run()(&mut app, AppActionContext::default())
             .expect("theme should apply");
 
         assert_eq!(app.ui.current_theme_id.as_deref(), Some("light"));
@@ -379,13 +378,7 @@ mod tests {
             })),
         });
 
-        let (result, should_open_model_picker) = {
-            let mut controller = ProviderController::new(&mut app.session, &mut app.picker);
-            controller.apply_provider_by_id("TEST")
-        };
-
-        assert!(result.is_ok());
-        assert!(!should_open_model_picker);
+        assert_eq!(switch_provider(&mut app, "TEST"), Ok(false));
         assert_eq!(app.session.provider_name, "test");
         assert_eq!(app.session.api_key, "test-key");
         assert!(app.picker.provider_model_transition_state.is_none());
@@ -398,30 +391,6 @@ mod tests {
             .expect("provider picker state should exist");
         assert!(provider_state.before_provider.is_none());
     }
-    #[test]
-    fn apply_model_selection_persistent_remembers_image_kind() {
-        use crate::utils::test_utils::with_test_config_env;
-
-        with_test_config_env(|root| {
-            let mut app = create_test_app();
-            {
-                let mut controller = ProviderController::new(&mut app.session, &mut app.picker);
-                controller
-                    .apply_model_selection_persistent("venice-sd35", ModelKind::Image)
-                    .expect("persist model");
-            }
-            assert_eq!(app.session.model, "venice-sd35");
-            assert_eq!(app.session.model_kind, ModelKind::Image);
-            let cfg =
-                Config::load_from_path(&root.join("chabeau/config.toml")).expect("load config");
-            assert_eq!(
-                cfg.get_default_model("test").map(String::as_str),
-                Some("venice-sd35")
-            );
-            assert_eq!(cfg.get_default_model_kind("test"), ModelKind::Image);
-        });
-    }
-
     #[test]
     fn provider_switch_restores_default_image_model_kind() {
         use crate::utils::test_utils::with_test_config_env;
@@ -441,12 +410,7 @@ mod tests {
             .expect("config");
             crate::auth::set_test_token("venice-test", "test-key");
             let mut app = create_test_app();
-            let (result, should_open_model_picker) = {
-                let mut controller = ProviderController::new(&mut app.session, &mut app.picker);
-                controller.apply_provider_by_id("venice-test")
-            };
-            assert!(result.is_ok());
-            assert!(!should_open_model_picker);
+            assert_eq!(switch_provider(&mut app, "venice-test"), Ok(false));
             assert_eq!(app.session.model, "venice-sd35");
             assert_eq!(app.session.model_kind, ModelKind::Image);
             crate::auth::clear_test_tokens();

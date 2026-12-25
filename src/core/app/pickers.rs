@@ -1,11 +1,15 @@
+use super::actions::set_status_message;
+use super::blocking::save_config;
 use super::picker::{
-    self, ActivePicker, CharacterPickerState, ModelPickerState, PersonaPickerState, PickerMode,
-    PresetPickerState, ProviderPickerState, ThemePickerState, ToolsPickerState,
+    self, ActivePicker, CharacterPickerState, ModelPickerState, PersonaPickerState,
+    PickerController, PickerMode, PresetPickerState, ProviderPickerState, ThemePickerState,
+    ToolsPickerState,
 };
 use super::ui_state::ActivityKind;
-use super::App;
+use super::{App, AppCommand, BlockingJob};
 use crate::api::models::fetch_models_for_provider;
 use crate::api::ModelsResponse;
+use crate::character::{CharacterCard, CharacterService};
 use crate::core::config::data::Config;
 use crate::core::image_generation::ImageGenerationProtocol;
 use crate::ui::picker::PickerState;
@@ -14,11 +18,50 @@ use reqwest::Client;
 #[derive(Clone)]
 pub struct ModelPickerRequest {
     pub client: Client,
+    pub provider_name: String,
     pub base_url: String,
     pub api_key: String,
     pub auth_mode: String,
-    pub default_model_for_provider: Option<String>,
     pub image_protocol: Option<ImageGenerationProtocol>,
+}
+
+impl ModelPickerRequest {
+    /// Fetches the provider's models, along with its default model from the
+    /// config file.
+    pub async fn fetch(self) -> Result<(Option<String>, ModelsResponse), String> {
+        let provider_name = self.provider_name;
+        let default_model = tokio::task::spawn_blocking(move || {
+            Config::load_test_safe()
+                .map(|config| config.get_default_model(&provider_name).cloned())
+                .map_err(|err| err.to_string())
+        })
+        .await
+        .map_err(|err| err.to_string())??;
+        let models = fetch_models_for_provider(
+            &self.client,
+            &self.base_url,
+            &self.api_key,
+            &self.auth_mode,
+            self.image_protocol,
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+        Ok((default_model, models))
+    }
+}
+
+fn load_character_cards(service: &mut CharacterService) -> Result<Vec<CharacterCard>, String> {
+    let metadata = service
+        .list_metadata()
+        .map_err(|err| format!("Error loading characters: {err}"))?;
+    metadata
+        .into_iter()
+        .map(|entry| {
+            service
+                .resolve_by_name(&entry.name)
+                .map_err(|err| format!("Error loading character '{}': {}", entry.name, err))
+        })
+        .collect()
 }
 
 impl App {
@@ -83,9 +126,18 @@ impl App {
             .and_then(ActivePicker::tools_state_mut)
     }
 
-    pub fn open_tools_picker(&mut self) {
-        self.close_inspect();
-        self.picker.open_tools_picker(&self.config);
+    /// Opens the tools picker.
+    pub fn tools_picker_job(&self) -> BlockingJob {
+        BlockingJob::new(
+            "Loading tools",
+            picker::web_search_behavior_summary,
+            |app, web_search_behavior, _| {
+                app.close_inspect();
+                app.picker
+                    .open_tools_picker(&app.config, web_search_behavior);
+                None
+            },
+        )
     }
 
     pub fn filter_tools(&mut self) {
@@ -103,10 +155,22 @@ impl App {
         self.close_inspect();
     }
 
-    /// Open a theme picker modal with built-in and custom themes
-    pub fn open_theme_picker(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        self.close_inspect();
-        self.picker.open_theme_picker(&mut self.ui)
+    /// Opens a theme picker with built-in and custom themes.
+    pub fn theme_picker_job(&self) -> BlockingJob {
+        BlockingJob::new(
+            "Loading themes",
+            || Config::load_test_safe().map_err(|err| err.to_string()),
+            |app, config, ctx| {
+                app.close_inspect();
+                match config {
+                    Ok(config) => app.picker.open_theme_picker(&mut app.ui, config),
+                    Err(err) => {
+                        set_status_message(app, format!("Theme picker error: {}", err), ctx)
+                    }
+                }
+                None
+            },
+        )
     }
 
     /// Apply theme temporarily for preview (does not persist config)
@@ -124,39 +188,20 @@ impl App {
     /// Open a model picker modal with available models from current provider
     pub async fn open_model_picker(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         self.close_inspect();
-        let request = self.prepare_model_picker_request()?;
-        let ModelPickerRequest {
-            client,
-            base_url,
-            api_key,
-            auth_mode,
-            default_model_for_provider,
-            image_protocol,
-        } = request;
-
-        let models_response =
-            fetch_models_for_provider(&client, &base_url, &api_key, &auth_mode, image_protocol)
-                .await?;
-
-        self.complete_model_picker_request(default_model_for_provider, models_response)
+        let (default_model, models_response) = self.prepare_model_picker_request().fetch().await?;
+        self.complete_model_picker_request(default_model, models_response)
     }
 
-    pub fn prepare_model_picker_request(
-        &mut self,
-    ) -> Result<ModelPickerRequest, Box<dyn std::error::Error>> {
+    pub fn prepare_model_picker_request(&mut self) -> ModelPickerRequest {
         self.ui.begin_activity(ActivityKind::ModelRequest);
-        let cfg = Config::load_test_safe()?;
-        let default_model_for_provider =
-            cfg.get_default_model(&self.session.provider_name).cloned();
-
-        Ok(ModelPickerRequest {
+        ModelPickerRequest {
             client: self.session.client.clone(),
+            provider_name: self.session.provider_name.clone(),
             base_url: self.session.base_url.clone(),
             api_key: self.session.api_key.clone(),
             auth_mode: self.session.provider_protocol.auth_mode.clone(),
-            default_model_for_provider,
             image_protocol: self.session.provider_protocol.image_protocol,
-        })
+        }
     }
 
     pub fn complete_model_picker_request(
@@ -207,12 +252,20 @@ impl App {
         self.picker.revert_model_preview(&mut self.session);
     }
 
-    /// Open a provider picker modal with available providers
-    pub fn open_provider_picker(&mut self) {
-        self.close_inspect();
-        if let Err(message) = self.picker.open_provider_picker(&self.session) {
-            self.conversation().set_status(message);
-        }
+    /// Opens a provider picker with the providers that have a stored key.
+    pub fn provider_picker_job(&self) -> BlockingJob {
+        BlockingJob::new(
+            "Loading providers",
+            PickerController::load_provider_items,
+            |app, items, _| {
+                app.close_inspect();
+                match items {
+                    Ok(items) => app.picker.open_provider_picker(items, &app.session),
+                    Err(message) => app.conversation().set_status(message),
+                }
+                None
+            },
+        )
     }
 
     /// Revert provider to the one before opening picker (on cancel)
@@ -225,34 +278,29 @@ impl App {
         self.picker.complete_provider_model_transition();
     }
 
-    /// Open a character picker modal with available character cards
-    pub fn open_character_picker(&mut self) {
-        self.close_inspect();
-        match self.character_service.list_metadata() {
-            Ok(metadata) => {
-                let mut cards = Vec::with_capacity(metadata.len());
-                for entry in metadata {
-                    match self.character_service.resolve_by_name(&entry.name) {
-                        Ok(card) => cards.push(card),
-                        Err(err) => {
-                            self.conversation().set_status(format!(
-                                "Error loading character '{}': {}",
-                                entry.name, err
-                            ));
-                            return;
-                        }
-                    }
+    /// Opens a character picker with the available character cards.
+    pub fn character_picker_job(&self) -> BlockingJob {
+        let mut service = self.character_service.clone();
+        BlockingJob::new(
+            "Loading characters",
+            move || {
+                let cards = load_character_cards(&mut service);
+                let config = Config::load_test_safe().map_err(|err| err.to_string());
+                (service, cards.and_then(|cards| Ok((cards, config?))))
+            },
+            |app, (service, loaded), _| {
+                app.character_service = service;
+                app.close_inspect();
+                let opened = loaded.and_then(|(cards, config)| {
+                    app.picker
+                        .open_character_picker(cards, &app.session, &config)
+                });
+                if let Err(message) = opened {
+                    app.conversation().set_status(message);
                 }
-
-                if let Err(message) = self.picker.open_character_picker(cards, &self.session) {
-                    self.conversation().set_status(message);
-                }
-            }
-            Err(err) => {
-                self.conversation()
-                    .set_status(format!("Error loading characters: {}", err));
-            }
-        }
+                None
+            },
+        )
     }
 
     /// Open a persona picker modal with available personas
@@ -266,75 +314,74 @@ impl App {
         }
     }
 
-    /// Apply the selected character from the picker
-    pub fn apply_selected_character(&mut self, set_as_default: bool) {
+    /// Applies the character selected in the picker, which then closes.
+    pub fn apply_selected_character(&mut self, set_as_default: bool) -> Option<AppCommand> {
         let character_name = self
             .picker
             .active()
             .and_then(|picker| picker.state.selected_id())
             .map(|s| s.to_string());
 
-        if let Some(character_name) = character_name {
-            // Check if user selected "turn off character mode"
-            if character_name == picker::TURN_OFF_CHARACTER_ID {
-                self.session.clear_character();
-                self.conversation()
-                    .set_status("Character mode disabled".to_string());
-                self.close_picker();
-                return;
-            }
+        let Some(character_name) = character_name else {
+            self.close_picker();
+            return None;
+        };
+        if character_name == picker::TURN_OFF_CHARACTER_ID {
+            self.session.clear_character();
+            self.conversation()
+                .set_status("Character mode disabled".to_string());
+            self.close_picker();
+            return None;
+        }
 
-            match self.character_service.resolve_by_name(&character_name) {
-                Ok(card) => {
-                    let card_name = card.data.name.clone();
-                    self.session.set_character(card);
-
-                    // Show character greeting if present (won't show if already shown)
-                    self.conversation().show_character_greeting_if_needed();
-
-                    if set_as_default {
-                        // Set as default for current provider/model
-                        let provider = self.session.provider_name.clone();
-                        let model = self.session.model.clone();
-
-                        match Config::load() {
-                            Ok(mut config) => {
-                                config.set_default_character(
-                                    provider.clone(),
-                                    model.clone(),
-                                    character_name.to_string(),
-                                );
-                                if let Err(e) = config.save() {
-                                    self.conversation().set_status(format!(
-                                        "Character set: {} (failed to save as default: {})",
-                                        card_name, e
-                                    ));
-                                } else {
-                                    self.conversation().set_status(format!(
-                                        "Character set: {} (saved as default for {}:{})",
-                                        card_name, provider, model
-                                    ));
-                                }
+        let mut service = self.character_service.clone();
+        let provider = self.session.provider_name.clone();
+        let model = self.session.model.clone();
+        let job = BlockingJob::new(
+            "Loading character",
+            move || {
+                let loaded = service.resolve_by_name(&character_name).map(|card| {
+                    let saved = set_as_default.then(|| {
+                        save_config(|config| {
+                            config.set_default_character(
+                                provider.clone(),
+                                model.clone(),
+                                character_name,
+                            );
+                            Ok(())
+                        })
+                        .map(|()| format!("{provider}:{model}"))
+                    });
+                    (card, saved)
+                });
+                (service, loaded.map_err(|err| err.to_string()))
+            },
+            |app, (service, loaded), _| {
+                app.character_service = service;
+                let status = match loaded {
+                    Ok((card, saved)) => {
+                        let name = card.data.name.clone();
+                        app.session.set_character(card);
+                        // Won't show again if already shown.
+                        app.conversation().show_character_greeting_if_needed();
+                        match saved {
+                            None => format!("Character set: {name}"),
+                            Some(Ok(scope)) => {
+                                format!("Character set: {name} (saved as default for {scope})")
                             }
-                            Err(e) => {
-                                self.conversation().set_status(format!(
-                                    "Character set: {} (failed to load config: {})",
-                                    card_name, e
-                                ));
+                            Some(Err(err)) => {
+                                format!("Character set: {name} (failed to save as default: {err})")
                             }
                         }
-                    } else {
-                        self.conversation()
-                            .set_status(format!("Character set: {}", card_name));
                     }
-                }
-                Err(e) => {
-                    self.conversation()
-                        .set_status(format!("Error loading character: {}", e));
-                }
-            }
-        }
-        self.close_picker();
+                    Err(err) => format!("Error loading character: {err}"),
+                };
+                app.conversation().set_status(status);
+                app.close_picker();
+                None
+            },
+        );
+        Some(job.into())
     }
 
     /// Filter characters based on search term and update picker
@@ -343,7 +390,8 @@ impl App {
     }
 
     /// Apply the selected persona from the picker
-    pub fn apply_selected_persona(&mut self, set_as_default: bool) {
+    pub fn apply_selected_persona(&mut self, set_as_default: bool) -> Option<AppCommand> {
+        let mut command = None;
         let persona_id = self
             .picker
             .active()
@@ -358,7 +406,7 @@ impl App {
                 self.conversation()
                     .set_status("Persona deactivated".to_string());
                 self.close_picker();
-                return;
+                return None;
             }
 
             match self.persona_manager.set_active_persona(&persona_id) {
@@ -375,26 +423,26 @@ impl App {
                         let provider = self.session.provider_name.clone();
                         let model = self.session.model.clone();
 
-                        match self
-                            .persona_manager
-                            .set_default_for_provider_model_persistent(
-                                &provider,
-                                &model,
-                                &persona_id,
-                            ) {
-                            Ok(()) => {
-                                self.conversation().set_status(format!(
+                        let change = self.persona_manager.set_default_for_provider_model(
+                            &provider,
+                            &model,
+                            &persona_id,
+                        );
+                        let job = BlockingJob::save_config(change, move |app, saved, _| {
+                            let status = match saved {
+                                Ok(()) => format!(
                                     "Persona activated: {} (saved as default for {}:{})",
                                     persona_name, provider, model
-                                ));
-                            }
-                            Err(e) => {
-                                self.conversation().set_status(format!(
+                                ),
+                                Err(e) => format!(
                                     "Persona activated: {} (failed to save as default: {})",
                                     persona_name, e
-                                ));
-                            }
-                        }
+                                ),
+                            };
+                            app.conversation().set_status(status);
+                            None
+                        });
+                        command = Some(job.into());
                     } else {
                         self.conversation()
                             .set_status(format!("Persona activated: {}", persona_name));
@@ -407,6 +455,7 @@ impl App {
             }
         }
         self.close_picker();
+        command
     }
 
     /// Filter personas based on search term and update picker
@@ -426,7 +475,8 @@ impl App {
     }
 
     /// Apply the selected preset from the picker
-    pub fn apply_selected_preset(&mut self, set_as_default: bool) {
+    pub fn apply_selected_preset(&mut self, set_as_default: bool) -> Option<AppCommand> {
+        let mut command = None;
         let preset_id = self
             .picker
             .active()
@@ -439,7 +489,7 @@ impl App {
                 self.conversation()
                     .set_status("Preset deactivated".to_string());
                 self.close_picker();
-                return;
+                return None;
             }
 
             match self.preset_manager.set_active_preset(&preset_id) {
@@ -447,24 +497,24 @@ impl App {
                     if set_as_default {
                         let provider = self.session.provider_name.clone();
                         let model = self.session.model.clone();
-                        match self
+                        let change = self
                             .preset_manager
-                            .set_default_for_provider_model_persistent(
-                                &provider, &model, &preset_id,
-                            ) {
-                            Ok(()) => {
-                                self.conversation().set_status(format!(
+                            .set_default_for_provider_model(&provider, &model, &preset_id);
+                        let job = BlockingJob::save_config(change, move |app, saved, _| {
+                            let status = match saved {
+                                Ok(()) => format!(
                                     "Preset activated: {} (saved as default for {}:{})",
                                     preset_id, provider, model
-                                ));
-                            }
-                            Err(e) => {
-                                self.conversation().set_status(format!(
+                                ),
+                                Err(e) => format!(
                                     "Preset activated: {} (failed to save as default: {})",
                                     preset_id, e
-                                ));
-                            }
-                        }
+                                ),
+                            };
+                            app.conversation().set_status(status);
+                            None
+                        });
+                        command = Some(job.into());
                     } else {
                         self.conversation()
                             .set_status(format!("Preset activated: {}", preset_id));
@@ -478,6 +528,7 @@ impl App {
         }
 
         self.close_picker();
+        command
     }
 
     /// Filter presets based on search term and update picker
@@ -542,5 +593,19 @@ impl App {
     /// Filter saved sessions based on search term and update picker
     pub fn filter_saved_sessions(&mut self) {
         self.picker.filter_saved_sessions();
+    }
+}
+
+/// Opens pickers without an event loop.
+#[cfg(test)]
+impl App {
+    pub fn open_theme_picker(&mut self) {
+        let job = self.theme_picker_job();
+        self.run_job_inline(job, Default::default());
+    }
+
+    pub fn open_tools_picker(&mut self) {
+        let job = self.tools_picker_job();
+        self.run_job_inline(job, Default::default());
     }
 }

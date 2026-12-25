@@ -3,7 +3,7 @@ mod compose;
 mod inspect;
 mod status;
 
-use super::{App, AppAction, AppActionContext, AppCommand};
+use super::{App, AppAction, AppActionContext, AppCommand, BlockingJob};
 
 pub(crate) use status::set_status_message;
 
@@ -27,9 +27,22 @@ pub enum ComposeAction {
 }
 
 pub enum CommandAction {
-    ProcessCommand { input: String },
-    CompleteInPlaceEdit { index: usize, new_text: String },
-    CompleteAssistantEdit { content: String },
+    ProcessCommand {
+        input: String,
+    },
+    CompleteInPlaceEdit {
+        index: usize,
+        new_text: String,
+    },
+    CompleteAssistantEdit {
+        content: String,
+    },
+    /// Copies text to the system clipboard and shows how it went.
+    CopyText {
+        text: String,
+        copied: String,
+        failed: String,
+    },
 }
 
 pub enum InspectAction {
@@ -56,6 +69,19 @@ pub(super) fn handle_input_action(
         InputAction::Inspect(action) => inspect::handle_inspect_action(app, action, ctx),
         InputAction::Status(action) => status::handle_status_action(app, action, ctx),
     }
+}
+
+fn copy_text(text: String, copied: String, failed: String) -> AppCommand {
+    BlockingJob::new(
+        "Copying to clipboard",
+        move || crate::utils::clipboard::copy_to_clipboard(&text),
+        move |app, result, ctx| {
+            let status = if result.is_ok() { copied } else { failed };
+            set_status_message(app, status, ctx);
+            None
+        },
+    )
+    .into()
 }
 
 pub(super) fn update_scroll_after_command(app: &mut App, ctx: AppActionContext) {

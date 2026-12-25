@@ -380,6 +380,7 @@ fn add_user_message_logs_persona_display_name() {
         conversation.add_user_message("Hello there".to_string());
     }
 
+    app.session.logging.flush();
     let contents = fs::read_to_string(&log_path).expect("failed to read log file");
     assert!(
         contents.contains("Captain: Hello there"),
@@ -433,9 +434,9 @@ fn log_rewrite_excludes_app_messages() {
     let user_display_name = app.persona_manager.get_display_name();
     app.session
         .logging
-        .rewrite_log_without_last_response(&app.ui.messages, &user_display_name)
-        .expect("failed to rewrite log");
+        .rewrite_log(&app.ui.messages, &user_display_name);
 
+    app.session.logging.flush();
     let contents = fs::read_to_string(&log_path).expect("failed to read log file");
 
     // Verify conversation messages are in the log
@@ -1216,6 +1217,7 @@ fn image_only_response_is_retained_and_logged_as_image_placeholder() {
     }
     assert_eq!(app.ui.messages[assistant_index].images, vec![image]);
     assert!(app.ui.current_response.is_empty());
+    app.session.logging.flush();
     let log = fs::read_to_string(&log_path).expect("read log");
     assert!(log.contains("[Image]"));
 
@@ -1249,6 +1251,7 @@ fn text_and_image_response_logs_text_content() {
         conversation.append_to_response("Here is the chart.", 10, 80);
         conversation.finalize_response();
     }
+    app.session.logging.flush();
     let log = fs::read_to_string(&log_path).expect("read log");
     assert!(log.contains("Here is the chart."));
     assert!(!log.contains("[Image]"));

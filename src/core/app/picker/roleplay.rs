@@ -17,6 +17,7 @@ impl PickerController {
         &mut self,
         cards: Vec<CharacterCard>,
         session_context: &SessionContext,
+        cfg: &Config,
     ) -> Result<(), String> {
         if cards.is_empty() {
             return Err(
@@ -26,7 +27,6 @@ impl PickerController {
         }
 
         // Get the default character for the current provider/model
-        let cfg = Config::load_test_safe().map_err(|err| err.to_string())?;
         let default_character =
             cfg.get_default_character(&session_context.provider_name, &session_context.model);
 

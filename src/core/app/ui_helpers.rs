@@ -128,10 +128,9 @@ impl App {
         }
         self.invalidate_prewrap_cache();
         let user_display_name = self.persona_manager.get_display_name();
-        let _ = self
-            .session
+        self.session
             .logging
-            .rewrite_log_without_last_response(&self.ui.messages, &user_display_name);
+            .rewrite_log(&self.ui.messages, &user_display_name);
         self.ui.clear_assistant_editing();
     }
 
@@ -145,10 +144,9 @@ impl App {
             .push_back(Message::new(TranscriptRole::Assistant, new_text));
         self.invalidate_prewrap_cache();
         let user_display_name = self.persona_manager.get_display_name();
-        let _ = self
-            .session
+        self.session
             .logging
-            .rewrite_log_without_last_response(&self.ui.messages, &user_display_name);
+            .rewrite_log(&self.ui.messages, &user_display_name);
         self.ui.clear_assistant_editing();
     }
 

@@ -29,8 +29,8 @@ const INPUT_BURST_WINDOW_MS: u64 = 200;
 use crate::character::CharacterService;
 use crate::core::app::session::ToolCallOutput;
 use crate::core::app::{
-    apply_actions, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
-    ComposeAction, InspectAction, InspectMode, StreamingAction,
+    ActionQueue, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
+    CommandAction, ComposeAction, InspectAction, InspectMode, StreamingAction,
 };
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
 use crate::ui::image_prepare;
@@ -42,6 +42,7 @@ use ratatui::prelude::Size;
 use tokio::sync::mpsc;
 
 use super::event_reader::{spawn_event_reader, EventReaderController, UiEvent};
+use super::executors::blocking::{spawn_blocking_job, SLOW_JOB_NOTICE_DELAY};
 use super::executors::builtin_tools::{
     check_builtin_tool_gate, spawn_builtin_tool_call, BuiltinToolGate,
 };
@@ -219,6 +220,7 @@ async fn edit_input(app: &AppHandle, key: &event::KeyEvent, term_width: u16) -> 
 /// except Ctrl+C, which always quits.
 async fn handle_input_command_key(
     app: &AppHandle,
+    dispatcher: &AppActionDispatcher,
     key: &event::KeyEvent,
     accepts_text: bool,
 ) -> bool {
@@ -271,15 +273,19 @@ async fn handle_input_command_key(
             "Cut",
         ),
     };
-    let status = match taken {
-        None => "Nothing selected".to_string(),
-        Some(text) => match crate::utils::clipboard::copy_to_clipboard(&text) {
-            Ok(()) => format!("{action} selection"),
-            Err(_) => format!("{action} selection (Chabeau only: no system clipboard)"),
-        },
+    let Some(text) = taken else {
+        app.update(|app| app.conversation().set_status("Nothing selected"))
+            .await;
+        return true;
     };
-    app.update(|app| app.conversation().set_status(status))
-        .await;
+    dispatcher.dispatch_input_many(
+        [CommandAction::CopyText {
+            text,
+            copied: format!("{action} selection"),
+            failed: format!("{action} selection (Chabeau only: no system clipboard)"),
+        }],
+        AppActionContext::default(),
+    );
     true
 }
 
@@ -315,7 +321,8 @@ async fn route_keyboard_event(
         });
     }
 
-    if handle_input_command_key(app, &key, context.accepts_text() && inspect_mode.is_none()).await {
+    let accepts_text = context.accepts_text() && inspect_mode.is_none();
+    if handle_input_command_key(app, dispatcher, &key, accepts_text).await {
         return Ok(KeyboardEventOutcome {
             request_redraw: true,
             exit_requested: false,
@@ -355,8 +362,6 @@ async fn route_keyboard_event(
             launch_external_editor: false,
         });
     }
-
-    let accepts_text = context.accepts_text() && inspect_mode.is_none();
 
     let registry_result = mode_registry
         .handle_key_event(
@@ -523,20 +528,24 @@ async fn drain_action_queue(
     dispatcher: &AppActionDispatcher,
     stream_service: &ChatStreamService,
     action_rx: &mut mpsc::UnboundedReceiver<AppActionEnvelope>,
+    queue: &mut ActionQueue,
     handoff: &mut TerminalHandoff<'_>,
 ) -> bool {
-    let mut pending = Vec::new();
     while let Ok(envelope) = action_rx.try_recv() {
-        pending.push(envelope);
+        queue.push(envelope);
     }
 
-    if pending.is_empty() {
+    if !queue.has_ready() {
         return false;
     }
 
-    let commands = app.update(|app| apply_actions(app, pending)).await;
+    let commands = app.update(|app| queue.apply_ready(app)).await;
     for cmd in commands {
         match cmd {
+            AppCommand::Blocking(job) => {
+                let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
+                spawn_blocking_job(context, job);
+            }
             AppCommand::SpawnStream(params) => {
                 stream_service.spawn_stream(params);
             }
@@ -754,6 +763,61 @@ fn drain_pending_input(event_rx: &mut mpsc::UnboundedReceiver<UiEvent>) {
     while event_rx.try_recv().is_ok() {}
 }
 
+/// Completes what the user asked for before quitting, so that quitting right
+/// after `/save` still saves: applies queued actions, runs their blocking jobs
+/// and writes the rest of the log. Other commands, such as streams, are not
+/// started. The terminal has been restored by now, so results are printed.
+async fn finish_pending_work(
+    app: &AppHandle,
+    dispatcher: &AppActionDispatcher,
+    action_rx: &mut mpsc::UnboundedReceiver<AppActionEnvelope>,
+    queue: &mut ActionQueue,
+) {
+    if queue.running_job().is_some() {
+        app.update(|app| app.clear_status()).await;
+    }
+    let mut ran_job = queue.running_job().is_some();
+    let mut announced = None;
+    loop {
+        while let Ok(envelope) = action_rx.try_recv() {
+            queue.push(envelope);
+        }
+        for command in app.update(|app| queue.apply_ready(app)).await {
+            if let AppCommand::Blocking(job) = command {
+                ran_job = true;
+                let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
+                spawn_blocking_job(context, job);
+            }
+        }
+        let Some(description) = queue.running_job() else {
+            break;
+        };
+        match tokio::time::timeout(SLOW_JOB_NOTICE_DELAY, action_rx.recv()).await {
+            Ok(Some(envelope)) => queue.push(envelope),
+            Ok(None) => break,
+            Err(_) if announced != Some(description) => {
+                announced = Some(description);
+                eprintln!("{description}…");
+            }
+            Err(_) => {}
+        }
+    }
+    if ran_job {
+        if let Some(status) = app.read(|app| app.ui.status.clone()).await {
+            eprintln!("{status}");
+        }
+    }
+
+    let mut logging = app
+        .update(|app| std::mem::take(&mut app.session.logging))
+        .await;
+    match tokio::task::spawn_blocking(move || logging.finish()).await {
+        Ok(Err(error)) => eprintln!("Logging error: {error}. Log file may be incomplete."),
+        Ok(Ok(())) => {}
+        Err(error) => eprintln!("Logging error: {error}"),
+    }
+}
+
 pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let app = bootstrap_app(options).await?;
 
@@ -825,6 +889,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     );
 
     let mode_registry = build_mode_aware_registry(stream_service.clone());
+    let mut action_queue = ActionQueue::default();
 
     const MAX_FPS: u64 = 60;
     let frame_duration = Duration::from_millis(1000 / MAX_FPS);
@@ -929,6 +994,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             &action_dispatcher,
             &stream_service,
             &mut action_rx,
+            &mut action_queue,
             &mut TerminalHandoff {
                 app: &app,
                 terminal: &terminal,
@@ -1010,6 +1076,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
 
     restore_terminal(&terminal).await?;
     terminal_session_guard.disarm();
+    finish_pending_work(&app, &action_dispatcher, &mut action_rx, &mut action_queue).await;
 
     let (should_print, last_term_size) = app
         .read(|app| (app.ui.print_transcript_on_exit, app.ui.last_term_size))

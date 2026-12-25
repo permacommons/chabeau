@@ -179,7 +179,7 @@ fn handle_mcp_prompt_completed(
     let prompt_result = match result {
         Ok(result) => result,
         Err(err) => {
-            app.conversation().add_app_message(
+            app.conversation().add_command_output(
                 AppMessageKind::Error,
                 format!(
                     "MCP prompt {}:{} failed: {}",
@@ -191,7 +191,7 @@ fn handle_mcp_prompt_completed(
     };
 
     if prompt_result.messages.is_empty() {
-        app.conversation().add_app_message(
+        app.conversation().add_command_output(
             AppMessageKind::Warning,
             format!(
                 "MCP prompt {}:{} returned no messages.",

@@ -121,6 +121,10 @@ by one loop:
 - **Background work.** Executors copy what they need out of `App`, run without the
   lock, and report back by dispatching actions. Image preparation uses its own
   worker threads and signals a redraw when a payload is ready.
+- **Interrupting a response.** Anything the user types that writes to the chat area
+  interrupts a response in progress, so its text never has to continue past another
+  message. Write such output with `ConversationController::add_command_output`.
+  Commands that only open a picker or set the status line leave the stream running.
 - **Late results.** Each turn has a stream id (`SessionContext.current_stream_id`).
   Actions carrying results include the id they were started with, and reducers drop
   those that fail `App::is_current_stream`. Changing the provider or model during a

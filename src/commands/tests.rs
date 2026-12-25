@@ -2368,3 +2368,134 @@ fn tools_picker_escape_warns_only_when_changes_are_unsaved() {
     dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_none());
 }
+
+mod interrupting_a_response {
+    use super::*;
+    use crate::app::actions::{apply_action, AppActionContext};
+    use crate::app::StreamingAction;
+
+    fn apply(app: &mut App, action: StreamingAction) {
+        let ctx = AppActionContext {
+            term_width: 80,
+            term_height: 24,
+        };
+        apply_action(app, action.into(), ctx);
+    }
+
+    fn chunk(app: &mut App, stream_id: u64, content: &str) {
+        let content = content.to_string();
+        apply(
+            app,
+            StreamingAction::AppendResponseChunk { content, stream_id },
+        );
+    }
+
+    fn app_with_partial_response() -> (App, tokio_util::sync::CancellationToken, u64) {
+        let mut app = create_test_app();
+        let message = "question".to_string();
+        apply(&mut app, StreamingAction::SubmitMessage { message });
+        let stream_id = app.session.current_stream_id;
+        let token = app.session.stream_cancel_token.clone().expect("stream");
+        chunk(&mut app, stream_id, "partial");
+        (app, token, stream_id)
+    }
+
+    fn contents(app: &App) -> Vec<&str> {
+        let messages = app.ui.messages.iter();
+        messages.map(|message| message.content.as_str()).collect()
+    }
+
+    #[test]
+    fn commands_that_write_to_the_chat_interrupt() {
+        for command in ["/help", "/mcp", "/yolo tools"] {
+            let (mut app, token, stream_id) = app_with_partial_response();
+            process_input(&mut app, command);
+            chunk(&mut app, stream_id, " late");
+
+            assert!(token.is_cancelled(), "{command}");
+            assert!(!app.ui.is_streaming, "{command}");
+            assert_eq!(app.ui.messages.len(), 3, "{command}");
+            assert_eq!(contents(&app)[..2], ["question", "partial"], "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_that_do_not_write_to_the_chat_leave_the_stream_running() {
+        for command in ["/theme", "/theme light", "/tools", "/yolo"] {
+            let (mut app, token, stream_id) = app_with_partial_response();
+            process_input(&mut app, command);
+            chunk(&mut app, stream_id, " and the rest");
+
+            assert!(!token.is_cancelled(), "{command}");
+            assert_eq!(contents(&app), ["question", "partial and the rest"]);
+        }
+    }
+
+    #[test]
+    fn clearing_drops_the_rest_of_the_response() {
+        let (mut app, token, stream_id) = app_with_partial_response();
+        process_input(&mut app, "/clear");
+        chunk(&mut app, stream_id, " late");
+
+        assert!(token.is_cancelled());
+        assert!(app.ui.messages.is_empty());
+    }
+
+    #[test]
+    fn a_late_server_report_interrupts_when_it_is_written() {
+        let (mut app, token, _) = app_with_partial_response();
+        let report = "report".to_string();
+        let server = None;
+        apply(
+            &mut app,
+            StreamingAction::McpRefreshCompleted { server, report },
+        );
+
+        assert!(token.is_cancelled());
+        assert_eq!(contents(&app), ["question", "partial", "report"]);
+    }
+
+    #[test]
+    fn adding_an_edited_answer_interrupts() {
+        let (mut app, token, stream_id) = app_with_partial_response();
+        app.ui.set_input_text_for_assistant_edit("edited".into());
+        app.complete_assistant_edit("edited".into());
+        chunk(&mut app, stream_id, " late");
+
+        assert!(token.is_cancelled());
+        assert_eq!(contents(&app), ["question", "partial", "edited"]);
+    }
+
+    #[test]
+    fn an_empty_placeholder_is_removed() {
+        let mut app = create_test_app();
+        let message = "question".to_string();
+        apply(&mut app, StreamingAction::SubmitMessage { message });
+        process_input(&mut app, "/help");
+
+        assert_eq!(app.ui.messages.len(), 2);
+        assert!(!app.ui.messages[1].is_assistant());
+    }
+
+    #[test]
+    fn a_running_tool_is_cancelled() {
+        let mut app = create_test_app();
+        let token = app.begin_builtin_operation();
+        process_input(&mut app, "/help");
+
+        assert!(token.is_cancelled());
+        assert!(app.ui.activity_kind().is_none());
+    }
+
+    #[test]
+    fn a_message_waiting_for_mcp_servers_keeps_waiting() {
+        let mut app = create_test_app();
+        let token = app.begin_mcp_operation();
+        app.session.mcp_init.begin();
+        app.session.mcp_init.deferred_message = Some("queued".into());
+        process_input(&mut app, "/help");
+
+        assert!(!token.is_cancelled());
+        assert_eq!(app.session.mcp_init.complete().as_deref(), Some("queued"));
+    }
+}

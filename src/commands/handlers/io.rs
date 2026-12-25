@@ -27,7 +27,7 @@ pub(crate) fn handle_log(app: &mut App, invocation: CommandInvocation<'_>) -> Co
             match app.session.logging.toggle_logging(&log_message) {
                 Ok(message) => {
                     app.conversation()
-                        .add_app_message(AppMessageKind::Log, log_message);
+                        .add_command_output(AppMessageKind::Log, log_message);
                     app.conversation().set_status(message);
                     CommandResult::Continue
                 }
@@ -53,7 +53,7 @@ pub(crate) fn handle_log(app: &mut App, invocation: CommandInvocation<'_>) -> Co
                         Ok(path) => {
                             let status = app.session.logging.start(path);
                             let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S %Z");
-                            app.conversation().add_app_message(
+                            app.conversation().add_command_output(
                                 AppMessageKind::Log,
                                 format!("Logging started at {}", timestamp),
                             );

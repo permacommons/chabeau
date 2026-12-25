@@ -33,7 +33,7 @@ pub(super) fn handle_mcp_refresh_completed(
     }
     app.clear_status();
     app.conversation()
-        .add_app_message(AppMessageKind::Info, report);
+        .add_command_output(AppMessageKind::Info, report);
     app.ui.focus_transcript();
     if ctx.term_width > 0 && ctx.term_height > 0 {
         app.scroll_to_latest(ctx.term_width, ctx.term_height);

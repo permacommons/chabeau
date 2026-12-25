@@ -18,7 +18,9 @@
 //! mutates in-memory state and returns API message lists or stream tokens needed
 //! by reducers that later dispatch [`super::actions::AppCommand`] values.
 
-use super::{session::PendingToolCall, session::SessionContext, ui_state::UiState};
+use super::{
+    session::PendingToolCall, session::SessionContext, ui_state::ActivityKind, ui_state::UiState,
+};
 use crate::character::card::CharacterCard;
 use crate::core::config::data::McpToolPayloadRetention;
 use crate::core::image::ImageAttachment;
@@ -114,6 +116,7 @@ impl<'a> ConversationController<'a> {
         }
         if self.session.should_show_greeting() {
             if let Some(greeting) = self.character_greeting_text() {
+                self.interrupt_response();
                 let greeting_message = Message::new(TranscriptRole::Assistant, greeting);
                 self.ui.messages.push_back(greeting_message);
                 self.session.mark_greeting_shown();
@@ -122,6 +125,7 @@ impl<'a> ConversationController<'a> {
     }
 
     pub fn clear_transcript(&mut self) {
+        self.interrupt_response();
         self.ui.messages.clear();
         self.ui.current_response.clear();
         self.ui.invalidate_prewrap_cache();
@@ -305,6 +309,13 @@ impl<'a> ConversationController<'a> {
 
         let message = Message::app(kind, content);
         self.ui.messages.push_back(message);
+    }
+
+    /// Adds the output of something the user asked for. A response in progress is
+    /// interrupted first, because its text has to stay in one message.
+    pub fn add_command_output(&mut self, kind: AppMessageKind, content: String) {
+        self.interrupt_response();
+        self.add_app_message(kind, content);
     }
 
     pub fn take_pending_tool_calls(&mut self) -> Vec<(u32, PendingToolCall)> {
@@ -636,6 +647,23 @@ impl<'a> ConversationController<'a> {
         self.session
             .logging
             .rewrite_log(&self.ui.messages, &user_display_name);
+    }
+
+    /// Stops the response in progress, if any, and keeps what has arrived so far.
+    /// Results that are still on their way are dropped.
+    pub fn interrupt_response(&mut self) {
+        // While a message waits for MCP servers, there is no response yet.
+        let active = self.ui.is_streaming || self.session.stream_cancel_token.is_some();
+        if !active || self.session.mcp_init.deferred_message.is_some() {
+            return;
+        }
+        self.cancel_current_stream();
+        self.ui.end_activity(ActivityKind::McpOperation);
+        self.ui.end_activity(ActivityKind::BuiltinOperation);
+        self.session.current_stream_id += 1;
+        self.session.tool_pipeline.reset();
+        self.ui.current_response.clear();
+        self.remove_trailing_empty_assistant_messages();
     }
 
     pub fn cancel_current_stream(&mut self) {

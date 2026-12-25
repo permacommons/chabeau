@@ -134,6 +134,7 @@ impl App {
             return;
         }
 
+        self.conversation().interrupt_response();
         self.ui
             .messages
             .push_back(Message::new(TranscriptRole::Assistant, new_text));

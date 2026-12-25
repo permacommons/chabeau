@@ -16,7 +16,7 @@ pub(crate) fn handle_help(app: &mut App, _invocation: CommandInvocation<'_>) -> 
         }
     }
     app.conversation()
-        .add_app_message(AppMessageKind::Info, help_md);
+        .add_command_output(AppMessageKind::Info, help_md);
     CommandResult::ContinueWithTranscriptFocus
 }
 

@@ -88,7 +88,7 @@ impl App {
     ) -> StreamParams {
         let base_messages = api_messages.clone();
         let (tools, has_mcp_tools, has_builtin_tools) = if self.session.mcp_tools_unsupported {
-            (None, false, false)
+            (Vec::new(), false, false)
         } else {
             self.collect_tools()
         };
@@ -105,10 +105,10 @@ impl App {
         if let Some(note) = self.build_mcp_payload_note() {
             inject_mcp_payload_note(&mut api_messages, &note);
         }
-        if tools.is_none() {
+        if tools.is_empty() {
             describe_calls(&mut api_messages, false, |_| true);
         }
-        self.inject_image_list(&mut api_messages, tools.as_deref());
+        self.inject_image_list(&mut api_messages, &tools);
         self.build_stream_params_from_prefix(
             api_messages,
             base_messages,
@@ -122,11 +122,11 @@ impl App {
         &mut self,
         api_messages: Vec<ChatMessage>,
         base_messages: Vec<ChatMessage>,
-        tools: Option<Vec<Tool>>,
+        tools: Vec<Tool>,
         cancel_token: CancellationToken,
         stream_id: u64,
     ) -> StreamParams {
-        self.session.mcp_tools_enabled = tools.is_some();
+        self.session.mcp_tools_enabled = !tools.is_empty();
         let origin = self.session.stream_origin();
         self.session.tool_pipeline.set_continuation(
             api_messages.clone(),
@@ -157,39 +157,25 @@ impl App {
         self.session.last_retry_time = instant;
     }
 
-    fn collect_tools(&self) -> (Option<Vec<Tool>>, bool, bool) {
-        let mcp_tools = self.collect_mcp_tools();
-        let has_mcp_tools = mcp_tools.is_some();
-
+    /// The tools to offer, and whether they include any from MCP and any
+    /// built-in ones.
+    fn collect_tools(&self) -> (Vec<Tool>, bool, bool) {
+        let has_mcp_tools = self.mcp.servers().any(|server| server.config.is_enabled());
+        let mut tools = self.collect_mcp_tools();
         let builtin_tools = if self.session.tools_disabled {
             Vec::new()
         } else {
             crate::core::builtin_tools::definitions(&self.config)
         };
         let has_builtin_tools = !builtin_tools.is_empty();
-
-        let any_mcp_enabled = self.mcp.servers().any(|server| server.config.is_enabled());
-        let has_mcp_tools = has_mcp_tools || any_mcp_enabled;
-
-        let mut combined = match (mcp_tools, builtin_tools.is_empty()) {
-            (Some(mut tools), false) => {
-                tools.extend(builtin_tools);
-                Some(tools)
-            }
-            (Some(tools), true) => Some(tools),
-            (None, false) => Some(builtin_tools),
-            (None, true) => None,
-        };
-        if combined.is_none() && any_mcp_enabled {
-            combined = Some(Vec::new());
-        }
-        if let Some(tools) = combined.as_mut() {
+        tools.extend(builtin_tools);
+        if has_mcp_tools || has_builtin_tools {
             tools.push(instant_recall_tool_definition());
         }
-        (combined, has_mcp_tools, has_builtin_tools)
+        (tools, has_mcp_tools, has_builtin_tools)
     }
 
-    fn collect_mcp_tools(&self) -> Option<Vec<Tool>> {
+    fn collect_mcp_tools(&self) -> Vec<Tool> {
         let mut tools = Vec::new();
         let mut has_resources = false;
         let mut can_list_resources = false;
@@ -268,60 +254,56 @@ impl App {
         if has_resources {
             tools.push(Tool {
                 name: crate::mcp::MCP_READ_RESOURCE_TOOL.to_string(),
-                    description: Some(
-                        "Read an MCP resource by server_id and uri from the MCP resources list (including templates)."
-                            .to_string(),
-                    ),
-                    input_schema: json!({
-                        "type": "object",
-                        "required": ["server_id", "uri"],
-                        "properties": {
-                            "server_id": {
-                                "type": "string",
-                                "description": "MCP server id from the resources list."
-                            },
-                            "uri": {
-                                "type": "string",
-                                "description": "Resource URI to read."
-                            }
+                description: Some(
+                    "Read an MCP resource by server_id and uri from the MCP resources list (including templates)."
+                        .to_string(),
+                ),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["server_id", "uri"],
+                    "properties": {
+                        "server_id": {
+                            "type": "string",
+                            "description": "MCP server id from the resources list."
+                        },
+                        "uri": {
+                            "type": "string",
+                            "description": "Resource URI to read."
                         }
-                    }),
+                    }
+                }),
             });
         }
 
         if can_list_resources {
             tools.push(Tool {
                 name: crate::mcp::MCP_LIST_RESOURCES_TOOL.to_string(),
-                    description: Some(
-                        "List MCP resources or templates for a server. Use the cursor from the MCP resources list to page results. Set kind to \"resources\" (default) or \"templates\"."
-                            .to_string(),
-                    ),
-                    input_schema: json!({
-                        "type": "object",
-                        "required": ["server_id"],
-                        "properties": {
-                            "server_id": {
-                                "type": "string",
-                                "description": "MCP server id from the resources list."
-                            },
-                            "cursor": {
-                                "type": "string",
-                                "description": "Opaque pagination cursor from a previous response."
-                            },
-                            "kind": {
-                                "type": "string",
-                                "description": "List type: \"resources\" (default) or \"templates\"."
-                            }
+                description: Some(
+                    "List MCP resources or templates for a server. Use the cursor from the MCP resources list to page results. Set kind to \"resources\" (default) or \"templates\"."
+                        .to_string(),
+                ),
+                input_schema: json!({
+                    "type": "object",
+                    "required": ["server_id"],
+                    "properties": {
+                        "server_id": {
+                            "type": "string",
+                            "description": "MCP server id from the resources list."
+                        },
+                        "cursor": {
+                            "type": "string",
+                            "description": "Opaque pagination cursor from a previous response."
+                        },
+                        "kind": {
+                            "type": "string",
+                            "description": "List type: \"resources\" (default) or \"templates\"."
                         }
-                    }),
+                    }
+                }),
             });
         }
 
-        if tools.is_empty() {
-            None
-        } else {
-            Some(tools)
-        }
+        tools
     }
 
     fn collect_mcp_resource_list(&self) -> Option<String> {
@@ -425,10 +407,9 @@ impl App {
     /// List recent transcript images with their ids when a tool can use them.
     /// Older tool results may be left out of a request, so this is how later
     /// turns and reloaded sessions refer to earlier images.
-    fn inject_image_list(&self, api_messages: &mut Vec<ChatMessage>, tools: Option<&[Tool]>) {
+    fn inject_image_list(&self, api_messages: &mut Vec<ChatMessage>, tools: &[Tool]) {
         remove_injected_notes(api_messages, IMAGE_LIST_MARKER);
         let uses: Vec<String> = tools
-            .unwrap_or_default()
             .iter()
             .filter_map(|tool| {
                 let name = &tool.name;

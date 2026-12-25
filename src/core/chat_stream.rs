@@ -392,7 +392,7 @@ pub struct StreamParams {
     pub api_messages: Vec<ChatMessage>,
 
     /// Optional tool definitions to include with the request.
-    pub tools: Option<Vec<Tool>>,
+    pub tools: Vec<Tool>,
 
     /// Cancellation token to allow aborting the stream mid-flight.
     pub cancel_token: tokio_util::sync::CancellationToken,
@@ -477,7 +477,7 @@ impl ChatStreamService {
     ///     api_messages: vec![
     ///         ChatMessage::user("Hello!"),
     ///     ],
-    ///     tools: None,
+    ///     tools: Vec::new(),
     ///     cancel_token: cancel_token.clone(),
     ///     stream_id: 1,
     /// };
@@ -521,7 +521,7 @@ impl ChatStreamService {
                 model,
                 messages: api_messages,
                 stream: true,
-                tools: tools.unwrap_or_default(),
+                tools,
                 max_tokens: None,
                 temperature: None,
                 stop: None,
@@ -678,7 +678,7 @@ mod tests {
         );
         assert!(app.session.mcp_tools_unsupported);
         assert!(
-            matches!(commands.as_slice(), [AppCommand::SpawnStream(params)] if params.tools.is_none())
+            matches!(commands.as_slice(), [AppCommand::SpawnStream(params)] if params.tools.is_empty())
         );
     }
 

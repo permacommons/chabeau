@@ -224,7 +224,7 @@ fn start_new_stream_keeps_completed_tool_calls_and_clears_transient_state() {
     app.session.tool_pipeline.continuation_messages = Some(StreamContinuation {
         api_messages: vec![ChatMessage::assistant("partial")],
         api_messages_base: vec![],
-        tools: None,
+        tools: Vec::new(),
         origin: app.session.stream_origin(),
     });
 
@@ -379,7 +379,7 @@ fn build_stream_params_includes_mcp_tools() {
         1,
     );
 
-    let tools = params.tools.expect("expected MCP tools");
+    let tools = params.tools;
     assert_eq!(tools.len(), 3);
     assert!(tools.iter().any(|tool| tool.name == "search"));
     assert!(tools
@@ -463,7 +463,7 @@ fn build_stream_params_includes_mcp_resources() {
         1,
     );
 
-    let tools = params.tools.expect("expected MCP tools");
+    let tools = params.tools;
     assert!(tools
         .iter()
         .any(|tool| tool.name == crate::mcp::MCP_READ_RESOURCE_TOOL));
@@ -1865,7 +1865,7 @@ fn builtin_tools_are_advertised_only_when_enabled_and_not_disabled_for_session()
     let user_message = || vec![ChatMessage::user("Hello")];
 
     let params = app.build_stream_params(user_message(), CancellationToken::new(), 1);
-    assert!(params.tools.is_none());
+    assert!(params.tools.is_empty());
     assert!(!params
         .api_messages
         .iter()
@@ -1873,7 +1873,7 @@ fn builtin_tools_are_advertised_only_when_enabled_and_not_disabled_for_session()
 
     app.config.builtin_tools.enabled = vec!["memory_read".to_string(), "read_file".to_string()];
     let params = app.build_stream_params(user_message(), CancellationToken::new(), 2);
-    let tools = params.tools.expect("builtin tools");
+    let tools = params.tools;
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(
         names,
@@ -1890,7 +1890,7 @@ fn builtin_tools_are_advertised_only_when_enabled_and_not_disabled_for_session()
 
     app.session.tools_disabled = true;
     let params = app.build_stream_params(user_message(), CancellationToken::new(), 3);
-    assert!(params.tools.is_none());
+    assert!(params.tools.is_empty());
     assert!(!params
         .api_messages
         .iter()
@@ -1943,7 +1943,7 @@ fn builtin_tools_combine_with_mcp_tools() {
     app.config.builtin_tools.enabled = vec!["models".to_string()];
 
     let params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
-    let tools = params.tools.expect("tools");
+    let tools = params.tools;
     assert!(tools.iter().any(|tool| tool.name == "search"));
     assert!(tools
         .iter()

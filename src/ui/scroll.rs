@@ -298,23 +298,6 @@ impl ScrollCalculator {
         build_markdown_display_lines(messages, theme)
     }
 
-    /// Build display lines using theme and flags (test-only)
-    #[cfg(test)]
-    pub fn build_display_lines_with_theme_and_flags(
-        messages: &VecDeque<Message>,
-        theme: &Theme,
-        markdown_enabled: bool,
-        syntax_enabled: bool,
-    ) -> Vec<Line<'static>> {
-        Self::build_display_lines_with_theme_and_flags_and_width(
-            messages,
-            theme,
-            markdown_enabled,
-            syntax_enabled,
-            None,
-        )
-    }
-
     /// Build display lines using theme, flags, and terminal width for table balancing
     pub fn build_display_lines_with_theme_and_flags_and_width(
         messages: &VecDeque<Message>,

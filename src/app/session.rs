@@ -94,7 +94,7 @@ pub struct ToolPipelineState {
 pub struct StreamContinuation {
     pub api_messages: Vec<ChatMessage>,
     pub api_messages_base: Vec<ChatMessage>,
-    pub tools: Option<Vec<Tool>>,
+    pub tools: Vec<Tool>,
     pub(crate) origin: StreamOrigin,
 }
 
@@ -287,7 +287,7 @@ impl ToolPipelineState {
         &mut self,
         messages: Vec<ChatMessage>,
         base: Vec<ChatMessage>,
-        tools: Option<Vec<Tool>>,
+        tools: Vec<Tool>,
         origin: StreamOrigin,
     ) {
         self.continuation_messages = Some(StreamContinuation {
@@ -764,7 +764,7 @@ mod tests {
         pipeline.set_continuation(
             Vec::new(),
             Vec::new(),
-            None,
+            Vec::new(),
             SessionContext::for_test("test", "test").stream_origin(),
         );
 
@@ -783,7 +783,7 @@ mod tests {
         pipeline.set_continuation(
             Vec::new(),
             Vec::new(),
-            None,
+            Vec::new(),
             SessionContext::for_test("test", "test").stream_origin(),
         );
 

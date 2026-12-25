@@ -435,8 +435,8 @@ shares the MCP tool-call pipeline while avoiding MCP transport/protocol work:
   data directory) with key/value size limits.
 
 Configuration lives in `Config::builtin_tools` (`BuiltinToolsConfig` with
-`enabled` tool ids, global `yolo`, `cross_provider_access`, and
-`allow_interactive_commands`). Permission scopes gate and reshape tool schemas
+`enabled` tool ids, global `yolo`, `cross_provider_access`,
+`allow_interactive_commands`, and `fetch_user_agent`). Permission scopes gate and reshape tool schemas
 dynamically: cross-provider access exposes `resource`/`provider` on
 `builtin_models` and optional `provider` on `builtin_run_prompt`; interactive
 commands expose the `interactive` argument on `builtin_execute_command`. `/tools`

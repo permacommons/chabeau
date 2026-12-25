@@ -383,6 +383,43 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
 }
 
 #[tokio::test]
+async fn fetch_url_sends_the_configured_user_agent() {
+    for (configured, expected) in [
+        (r#"fetch_user_agent = "Example/1.0""#, Some("Example/1.0")),
+        (r#"fetch_user_agent = """#, None),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let url = format!("http://{}/", listener.local_addr().expect("addr"));
+        let reply = mock_http_ok("text/plain", "ok");
+        let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+        let config = toml::from_str(&format!("[builtin_tools]\n{configured}")).expect("config");
+        run_tool(
+            &test_context(config),
+            &tool_request(FETCH_URL_TOOL, json!({ "url": url })),
+        )
+        .await;
+        let headers = server.await.expect("server");
+        let sent = headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, value)| value.trim());
+        assert_eq!(sent, expected);
+    }
+
+    let mut config = Config::default();
+    config.builtin_tools.fetch_user_agent = Some("line\nbreak".to_string());
+    let output = run_tool(
+        &test_context(config),
+        &tool_request(FETCH_URL_TOOL, json!({"url": "http://127.0.0.1:9/"})),
+    )
+    .await;
+    assert!(output.contains("fetch_user_agent"), "{output}");
+}
+
+#[tokio::test]
 async fn fetch_url_passes_on_a_short_reason_for_failure() {
     async fn fetch_error(body: String, content_length: usize) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

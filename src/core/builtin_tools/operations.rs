@@ -23,7 +23,7 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_FETCH_READ_BYTES: usize = 128 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// Identifies Chabeau to the sites it fetches. Some refuse requests without this.
-pub(crate) const FETCH_USER_AGENT: &str = concat!(
+const FETCH_USER_AGENT: &str = concat!(
     env!("CARGO_PKG_NAME"),
     "/",
     env!("CARGO_PKG_VERSION"),
@@ -514,11 +514,15 @@ pub(crate) async fn fetch_url(
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Only http and https URLs are allowed.".to_string());
     }
-    let mut response = context
-        .client
-        .get(url.clone())
-        .header(reqwest::header::USER_AGENT, FETCH_USER_AGENT)
-        .timeout(FETCH_TIMEOUT)
+    let mut request = context.client.get(url.clone()).timeout(FETCH_TIMEOUT);
+    let configured_agent = context.config.builtin_tools.fetch_user_agent.as_deref();
+    let user_agent = configured_agent.unwrap_or(FETCH_USER_AGENT).trim();
+    if !user_agent.is_empty() {
+        let value = reqwest::header::HeaderValue::from_str(user_agent)
+            .map_err(|_| "fetch_user_agent in config.toml is not a valid header value.")?;
+        request = request.header(reqwest::header::USER_AGENT, value);
+    }
+    let mut response = request
         .send()
         .await
         .map_err(|err| format!("Failed to fetch {url}: {err}"))?;

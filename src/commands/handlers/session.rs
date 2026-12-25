@@ -118,7 +118,6 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
     let persona = app.persona_manager.get_active_persona().cloned();
     let preset = app.preset_manager.get_active_preset().cloned();
     let messages = app.ui.messages.iter().cloned().collect::<Vec<_>>();
-    let mcp_init_complete = app.session.mcp_init.complete;
     let refine_instructions = app.session.refine_instructions.clone();
     let refine_prefix = app.session.refine_prefix.clone();
     let markdown_enabled = app.ui.markdown_enabled;
@@ -139,7 +138,6 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
                 persona,
                 preset,
                 messages: &messages,
-                mcp_init_complete,
                 refine_instructions: &refine_instructions,
                 refine_prefix: &refine_prefix,
                 markdown_enabled,
@@ -316,11 +314,9 @@ fn restore_session(
 
     app.session.saved_attachments = snapshot.saved_attachments;
 
-    app.session.mcp_init = crate::app::session::McpInitState {
-        in_progress: false,
-        complete: snapshot.mcp_init_complete,
-        deferred_message: None,
-    };
+    // MCP servers may still be starting; only the waiting message belonged to
+    // the replaced conversation.
+    app.session.mcp_init.deferred_message = None;
 
     app.session.refine_instructions = snapshot.refine_instructions;
     app.session.refine_prefix = snapshot.refine_prefix;

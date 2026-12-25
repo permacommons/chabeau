@@ -188,7 +188,6 @@ pub struct SessionSaveData<'a> {
     pub persona: Option<Persona>,
     pub preset: Option<Preset>,
     pub messages: &'a [Message],
-    pub mcp_init_complete: bool,
     pub refine_instructions: &'a str,
     pub refine_prefix: &'a str,
     pub markdown_enabled: bool,
@@ -210,7 +209,6 @@ pub struct SessionSnapshot {
     pub persona: Option<Persona>,
     pub preset: Option<Preset>,
     pub messages: Vec<Message>,
-    pub mcp_init_complete: bool,
     pub refine_instructions: String,
     pub refine_prefix: String,
     pub markdown_enabled: bool,
@@ -237,7 +235,6 @@ struct StoredSession {
     pub persona: Option<Persona>,
     pub preset: Option<Preset>,
     pub messages: Vec<StoredMessage>,
-    pub mcp_init_complete: bool,
     pub refine_instructions: String,
     pub refine_prefix: String,
     pub markdown_enabled: bool,
@@ -354,7 +351,6 @@ impl StoredSession {
             persona: self.persona,
             preset: self.preset,
             messages,
-            mcp_init_complete: self.mcp_init_complete,
             refine_instructions: self.refine_instructions,
             refine_prefix: self.refine_prefix,
             markdown_enabled: self.markdown_enabled,
@@ -714,7 +710,6 @@ pub fn save_session(data: SessionSaveData<'_>) -> Result<SavedAttachments, Sessi
         persona: data.persona,
         preset: data.preset,
         messages,
-        mcp_init_complete: data.mcp_init_complete,
         refine_instructions: data.refine_instructions.to_string(),
         refine_prefix: data.refine_prefix.to_string(),
         markdown_enabled: data.markdown_enabled,
@@ -854,7 +849,6 @@ mod tests {
             persona,
             preset,
             messages: &make_test_messages(),
-            mcp_init_complete: true,
             refine_instructions: "refine instructions",
             refine_prefix: "refine prefix",
             markdown_enabled: true,
@@ -892,7 +886,6 @@ mod tests {
         assert_eq!(snapshot.messages.len(), 3);
         assert_eq!(snapshot.messages[0].role, TranscriptRole::User);
         assert_eq!(snapshot.messages[0].content, "Hello, world!");
-        assert!(snapshot.mcp_init_complete);
         assert_eq!(snapshot.refine_instructions, "refine instructions");
         assert_eq!(snapshot.refine_prefix, "refine prefix");
         assert!(snapshot.markdown_enabled);
@@ -993,7 +986,6 @@ mod tests {
         assert!(snapshot.persona.is_none());
         assert!(snapshot.preset.is_none());
         assert!(snapshot.messages.is_empty());
-        assert!(!snapshot.mcp_init_complete);
         assert!(!snapshot.markdown_enabled);
         assert!(!snapshot.syntax_enabled);
     }

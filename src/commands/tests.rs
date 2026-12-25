@@ -1608,6 +1608,25 @@ mod session_tests {
     }
 
     #[test]
+    fn loading_a_session_keeps_waiting_for_mcp_servers_to_start() {
+        with_test_config_env(|_| {
+            with_session_dir(|_| {
+                let mut app = create_test_app();
+                save_openai_session("loaded", "Loaded");
+                app.session.mcp_init.begin();
+                app.session.mcp_init.deferred_message = Some("for the old conversation".into());
+
+                do_load_session(&mut app, "loaded").unwrap();
+                assert!(app.session.mcp_init.should_defer());
+                assert!(app.session.mcp_init.complete().is_none());
+
+                do_load_session(&mut app, "loaded").unwrap();
+                assert!(app.session.mcp_init.complete);
+            });
+        });
+    }
+
+    #[test]
     fn loading_a_session_drops_an_edit_of_the_replaced_conversation() {
         with_test_config_env(|_| {
             with_session_dir(|_| {

@@ -71,7 +71,7 @@ pub fn sort_models(models: &mut [crate::api::ModelInfo]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::test_utils::reply_to_mock_http_get;
+    use crate::utils::test_utils::{mock_http_ok, reply_to_mock_http_get};
     use std::time::Duration;
     use tokio::net::TcpListener;
 
@@ -129,16 +129,11 @@ mod tests {
     #[tokio::test]
     async fn fetch_models_for_provider_requests_all_and_parses_image_metadata() {
         use crate::api::ModelKind;
-        use crate::utils::test_utils::reply_to_mock_http_get;
         use std::time::Duration;
         use tokio::net::TcpListener;
 
         let response_body = r#"{"data":[{"id":"venice-sd35","type":"image","model_spec":{"name":"Stable Diffusion 3.5","description":"Fast image model"}},{"id":"llama-3","type":"text"},{"id":"tts-model","type":"tts"}]}"#;
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            response_body.len(),
-            response_body
-        );
+        let reply = mock_http_ok("application/json", response_body);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
@@ -194,16 +189,11 @@ mod tests {
     #[tokio::test]
     async fn openai_model_discovery_classifies_image_models_by_id() {
         use crate::api::ModelKind;
-        use crate::utils::test_utils::reply_to_mock_http_get;
         use std::time::Duration;
         use tokio::net::TcpListener;
 
         let response_body = r#"{"data":[{"id":"gpt-image-2.6-flare","created":3},{"id":"gpt-5","created":2},{"id":"dall-e-3","created":1}]}"#;
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            response_body.len(),
-            response_body
-        );
+        let reply = mock_http_ok("application/json", response_body);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
@@ -240,7 +230,6 @@ mod tests {
     #[tokio::test]
     async fn openrouter_model_discovery_fetches_text_and_image_models() {
         use crate::api::ModelKind;
-        use crate::utils::test_utils::reply_to_mock_http_get;
         use std::time::Duration;
         use tokio::net::TcpListener;
 
@@ -249,11 +238,7 @@ mod tests {
             {"id":"openai/gpt-5","name":"GPT-5","description":"Chat model","created":1,"architecture":{"output_modalities":["text"]}},
             {"id":"openai/embed","architecture":{"output_modalities":["embeddings"]}}
         ]}"#;
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            response_body.len(),
-            response_body
-        );
+        let reply = mock_http_ok("application/json", response_body);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });

@@ -657,12 +657,10 @@ mod tests {
         use crate::ui::theme::Theme;
 
         // Create a message with code in a list
-        let msg = Message {
-            role: TranscriptRole::Assistant,
-            content: "1. Step one\n\n   ```python\n   def foo():\n       pass\n   ```\n"
-                .to_string(),
-            images: Vec::new(),
-        };
+        let msg = Message::new(
+            TranscriptRole::Assistant,
+            "1. Step one\n\n   ```python\n   def foo():\n       pass\n   ```\n",
+        );
 
         let theme = Theme::dark_default();
         let config = MessageRenderConfig::markdown(true, false)

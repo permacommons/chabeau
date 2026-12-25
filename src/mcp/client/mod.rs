@@ -429,6 +429,24 @@ impl McpClientManager {
         self.servers.get_mut(&id.to_ascii_lowercase())
     }
 
+    /// Takes over a server that was connected or refreshed on a copy of this
+    /// manager. Settings changed since the copy was made are kept, and a server
+    /// that has been turned off stays disconnected. Returns whether it was used.
+    pub fn adopt(&mut self, refreshed: McpServerState) -> bool {
+        let id = refreshed.config.id.to_ascii_lowercase();
+        let Some(current) = self.servers.get_mut(&id) else {
+            return false;
+        };
+        if !current.config.is_enabled() {
+            return false;
+        }
+        *current = McpServerState {
+            config: current.config.clone(),
+            ..refreshed
+        };
+        true
+    }
+
     pub async fn connect_all(&mut self, token_store: &McpTokenStore) {
         let request_tx = self.server_request_tx.clone();
         let enabled_server_configs: Vec<McpServerConfig> = self

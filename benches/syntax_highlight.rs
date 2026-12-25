@@ -1,5 +1,5 @@
+use chabeau::ui::syntax::highlight_code_block;
 use chabeau::ui::theme::Theme;
-use chabeau::utils::syntax::highlight_code_block;
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput};
 use std::hint::black_box;
 

@@ -7,11 +7,7 @@ use unicode_width::UnicodeWidthStr;
 #[test]
 fn wrapped_list_items_align_under_text() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: "- Parent item that wraps within the width budget and keeps alignment.\n  - Child item that wraps nicely under its parent alignment requirement.\n    - Grandchild entry that wraps and keeps deeper indentation consistent.".into(),
-        };
+    let message = Message::new(TranscriptRole::Assistant, "- Parent item that wraps within the width budget and keeps alignment.\n  - Child item that wraps nicely under its parent alignment requirement.\n    - Grandchild entry that wraps and keeps deeper indentation consistent.");
 
     let rendered = render_markdown_for_test(&message, &theme, true, Some(28));
     let lines = line_texts(&rendered.lines);
@@ -70,11 +66,10 @@ fn wrapped_list_items_align_under_text() {
 #[test]
 fn gfm_callout_blockquotes_render_content() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "> [!NOTE]\n> Always document parser upgrades.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "> [!NOTE]\n> Always document parser upgrades.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, true, None);
     let lines = line_texts(&rendered.lines);
@@ -94,11 +89,10 @@ fn gfm_callout_blockquotes_render_content() {
 #[test]
 fn ordered_list_item_code_block_is_indented_under_marker() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "1. Intro text\n\n   ```\n   fn greet() {}\n   ```\n\n   Follow up text".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "1. Intro text\n\n   ```\n   fn greet() {}\n   ```\n\n   Follow up text",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let bullet_line = rendered
@@ -130,12 +124,8 @@ fn ordered_list_item_code_block_is_indented_under_marker() {
 #[test]
 fn multi_item_ordered_list_keeps_code_block_with_correct_item() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: "1. **Open a new terminal** on your local machine (keeping your SSH session open) and run `scp` as above.\n2. **Use `scp` in reverse** from the remote side *to* your local machine (if remote can reach your local machine and SSH is accessible), e.g.:\n   ```bash\n   scp /path/to/file you@your_local_IP:/path/to/local/destination/\n   ```\n   But this only works if your local machine is running an SSH server and is network-reachable — rarely the case.\n3. **Use `rsync` over SSH** similarly to `scp`."
-                .into(),
-        };
+    let message = Message::new(TranscriptRole::Assistant, "1. **Open a new terminal** on your local machine (keeping your SSH session open) and run `scp` as above.\n2. **Use `scp` in reverse** from the remote side *to* your local machine (if remote can reach your local machine and SSH is accessible), e.g.:\n   ```bash\n   scp /path/to/file you@your_local_IP:/path/to/local/destination/\n   ```\n   But this only works if your local machine is running an SSH server and is network-reachable — rarely the case.\n3. **Use `rsync` over SSH** similarly to `scp`."
+                );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let bullet_two_index = rendered
@@ -181,12 +171,10 @@ fn multi_item_ordered_list_keeps_code_block_with_correct_item() {
 #[test]
 fn nested_bullet_lists_render_with_indentation() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "* Item 1\n    * Sub-item 1.1\n    * Sub-item 1.2\n        * Sub-sub-item 1.2.1"
-            .into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "* Item 1\n    * Sub-item 1.1\n    * Sub-item 1.2\n        * Sub-sub-item 1.2.1",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -227,13 +215,10 @@ fn nested_bullet_lists_render_with_indentation() {
 #[test]
 fn nested_lists_dont_add_blank_lines_between_same_level_items() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content:
-            "- Budget tree, branch one\n  - Emergency fund\n    - Sub-sticky note\n  - Groceries"
-                .into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "- Budget tree, branch one\n  - Emergency fund\n    - Sub-sticky note\n  - Groceries",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -268,11 +253,7 @@ fn list_with_source_blank_lines_preserves_spacing_between_top_level_items() {
     // When the markdown source has blank lines between top-level list items,
     // those should be preserved to provide visual breathing room
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: "- Strategic Foundations\n  - Long-Horizon Thinking\n    - Scenario Branches\n\n- Implementation Patterns\n  - Knowledge Architecture\n    - Modular repositories\n\n- Resilience\n  - Stressors".into(),
-        };
+    let message = Message::new(TranscriptRole::Assistant, "- Strategic Foundations\n  - Long-Horizon Thinking\n    - Scenario Branches\n\n- Implementation Patterns\n  - Knowledge Architecture\n    - Modular repositories\n\n- Resilience\n  - Stressors");
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -307,11 +288,10 @@ fn list_without_source_blank_lines_has_no_spacing_between_top_level_items() {
     // When the markdown source has NO blank lines between top-level list items,
     // they should render consecutively without extra spacing
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "- First section\n  - Nested item\n- Second section\n  - Another nested".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "- First section\n  - Nested item\n- Second section\n  - Another nested",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -339,11 +319,10 @@ fn list_without_source_blank_lines_has_no_spacing_between_top_level_items() {
 fn list_preceded_by_paragraph_has_blank_line_before() {
     // A list preceded by a paragraph should have a blank line separating them
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Here is some introductory text.\n\n- First item\n- Second item".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Here is some introductory text.\n\n- First item\n- Second item",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -371,11 +350,10 @@ fn list_preceded_by_paragraph_has_blank_line_before() {
 fn list_followed_by_paragraph_has_blank_line_after() {
     // A list followed by a paragraph should have a blank line separating them
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "- First item\n- Second item\n\nThis is concluding text.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "- First item\n- Second item\n\nThis is concluding text.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -403,11 +381,10 @@ fn list_followed_by_paragraph_has_blank_line_after() {
 fn list_preceded_by_heading_has_blank_line_before() {
     // A list preceded by a heading should have a blank line separating them
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "## My Section\n\n- First item\n- Second item".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "## My Section\n\n- First item\n- Second item",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -432,11 +409,10 @@ fn list_preceded_by_heading_has_blank_line_before() {
 fn list_followed_by_heading_has_blank_line_after() {
     // A list followed by a heading should have a blank line separating them
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "- First item\n- Second item\n\n## Next Section".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "- First item\n- Second item\n\n## Next Section",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -468,10 +444,9 @@ fn complex_nested_lists_with_long_text_preserve_blank_lines() {
     // Test complex nested markdown with multiple levels, long wrapping text,
     // and blank lines at various nesting depths
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: r#"### Architecture Overview
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"### Architecture Overview
 
 1. **Primary Concept: The Architecture of a Modern Knowledge System**
    In designing a contemporary knowledge system, several foundational components must be conceptualized, integrated, and optimized for scalability. The architecture should balance information retrieval efficiency, semantic accuracy, and human-centered accessibility.
@@ -497,8 +472,8 @@ fn complex_nested_lists_with_long_text_preserve_blank_lines() {
      - **Sub-layer A: Ontological Framework**
        - Define entities, attributes, and relations using logical formalisms.
        - Incorporate context-sensitive nodes for ambiguous linguistic references.
-"#.into(),
-        };
+"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(80));
     let lines = line_texts(&rendered.lines);
@@ -619,16 +594,14 @@ fn blank_line_before_paragraph_doesnt_cause_blank_before_later_list_item() {
     // Scenario: item, paragraph, blank, paragraph, item - the second item should NOT
     // get a blank line because there's no blank immediately before it.
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"- First item
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"- First item
 Paragraph text after first item.
 
 More paragraph text.
-- Second item (should have NO blank before it)"#
-            .into(),
-    };
+- Second item (should have NO blank before it)"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -675,17 +648,15 @@ fn lists_with_numeric_text_before_them_dont_shift_indices() {
     // counted as list items, which would shift indices and cause blank lines
     // to appear at wrong positions
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"2024 roadmap includes several initiatives.
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"2024 roadmap includes several initiatives.
 
 1. First initiative
 2. Second initiative
 
-3. Third initiative (after blank line)"#
-            .into(),
-    };
+3. Third initiative (after blank line)"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -728,16 +699,14 @@ fn lists_with_plus_markers_preserve_blank_lines() {
     // Regression test: + markers should be recognized as list items and preserve
     // blank lines from source, just like - and * markers
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"+ First item
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"+ First item
 + Second item
 
 + Third item (after blank line)
-+ Fourth item"#
-            .into(),
-    };
++ Fourth item"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -787,10 +756,9 @@ fn code_blocks_dont_shift_list_item_indices() {
     // should not increment item_index, which would shift indices and cause
     // blank lines to appear at wrong positions
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"Example code:
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"Example code:
 ```
 - not a real item
 - also not real
@@ -799,9 +767,8 @@ fn code_blocks_dont_shift_list_item_indices() {
 - First real item
 - Second real item
 
-- Third real item (should have blank before)"#
-            .into(),
-    };
+- Third real item (should have blank before)"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -844,16 +811,14 @@ fn list_items_with_multiple_paragraphs_preserve_blank_lines() {
     // Regression test: blank lines between paragraphs within a single list item
     // should be preserved, not suppressed by the "skip blank after paragraph in list" logic
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"- First paragraph in item
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"- First paragraph in item
 
   Second paragraph in same item
 
-- Next item"#
-            .into(),
-    };
+- Next item"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -904,10 +869,9 @@ fn list_items_preserve_blank_lines_before_all_block_elements() {
     // Regression test: blank lines before code blocks, nested lists, and blockquotes
     // within list items should be preserved, not just blank lines before paragraphs
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"- Introduction paragraph
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"- Introduction paragraph
 
   ```python
   code_example()
@@ -920,9 +884,8 @@ fn list_items_preserve_blank_lines_before_all_block_elements() {
 
 - Context paragraph
 
-  > Important quote here"#
-            .into(),
-    };
+  > Important quote here"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -979,16 +942,14 @@ fn list_items_preserve_blank_lines_before_all_block_elements() {
 #[test]
 fn list_paragraphs_keep_indent_after_blank_lines() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: r#"- **Primary Concept**
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"- **Primary Concept**
   In designing a contemporary knowledge system, several foundational components must be conceptualized.
 
   Once normalized, data should be molded into adaptive knowledge graphs or relational mappings.
-- Next item"#
-                .into(),
-        };
+- Next item"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -1017,15 +978,13 @@ fn list_paragraphs_keep_indent_after_blank_lines() {
 #[test]
 fn list_paragraphs_with_soft_breaks_keep_indent() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: r#"- **Primary Concept: The Architecture of a Modern Knowledge System**
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"- **Primary Concept: The Architecture of a Modern Knowledge System**
   In designing a contemporary knowledge system, several foundational components must be conceptualized, integrated, and optimized for scalability.
   The architecture should balance **information retrieval efficiency**, **semantic accuracy**, and **human-centered accessibility**.
-  Below is a structured decomposition of its design hierarchy:"#
-                .into(),
-        };
+  Below is a structured decomposition of its design hierarchy:"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -1066,15 +1025,13 @@ fn nested_lists_with_single_blank_line_dont_double_space() {
     // line before it, we should render ONE blank line, not two (one from TagEnd::Paragraph
     // peeking ahead and seeing Tag::List, and another from Tag::Item preprocessing)
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"- parent
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"- parent
 
   - child one
-  - child two"#
-            .into(),
-    };
+  - child two"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -1105,14 +1062,12 @@ fn blockquote_followed_by_list_has_single_blank_line() {
     // line between them, we should render ONE blank line, not two (one from TagEnd::Paragraph
     // inside the blockquote, and another from TagEnd::BlockQuote)
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"> "Relax," it squeals, "we're diversified in hope and overdue library fines."
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"> "Relax," it squeals, "we're diversified in hope and overdue library fines."
 
-- **Merit:** it funds the dream of four walls and a window box."#
-            .into(),
-    };
+- **Merit:** it funds the dream of four walls and a window box."#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -1142,14 +1097,12 @@ fn blockquote_followed_by_paragraph_has_single_blank_line() {
     // Similar issue: blockquote followed by a paragraph should preserve
     // the single blank line from the source, not double it
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"> Important quote here.
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"> Important quote here.
 
-This is a paragraph after the quote."#
-            .into(),
-    };
+This is a paragraph after the quote."#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -1184,14 +1137,12 @@ This is a paragraph after the quote."#
 fn blockquote_followed_by_heading_has_single_blank_line() {
     // Same issue with headings after blockquotes
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"> Important quote here.
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"> Important quote here.
 
-## Next Section"#
-            .into(),
-    };
+## Next Section"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);
@@ -1226,16 +1177,14 @@ fn blockquote_followed_by_heading_has_single_blank_line() {
 fn blockquote_with_code_block_followed_by_paragraph() {
     // Test what happens when a blockquote contains a code block
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"> ```python
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r#"> ```python
 > code_here()
 > ```
 
-Next paragraph"#
-            .into(),
-    };
+Next paragraph"#,
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, None);
     let lines = line_texts(&rendered.lines);

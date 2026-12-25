@@ -11,15 +11,13 @@ use unicode_width::UnicodeWidthStr;
 #[test]
 fn metadata_marks_table_links() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r"| Label | Value |
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        r"| Label | Value |
 |-------|-------|
 | Mixed | plain text and [Example](https://example.com) with trailing words |
-"
-        .into(),
-    };
+",
+    );
 
     let details = render_message_markdown_details_with_policy_and_user_name(
         &message,
@@ -113,19 +111,17 @@ fn table_parser_emits_expected_event_sequence() {
 #[test]
 fn table_rendering_works() {
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r###"Here's a table:
+    messages.push_back(Message::new(
+        TranscriptRole::Assistant,
+        r###"Here's a table:
 
 | Header 1 | Header 2 | Header 3 |
 |----------|----------|----------|
 | Cell 1   | Cell 2   | Cell 3   |
 | Cell 4   | Cell 5   | Cell 6   |
 
-End of table."###
-            .into(),
-    });
+End of table."###,
+    ));
     let theme = crate::ui::theme::Theme::dark_default();
     let rendered = render_markdown_for_test(&messages[0], &theme, true, None);
 
@@ -155,17 +151,15 @@ End of table."###
 #[test]
 fn table_renders_emoji_and_br_correctly() {
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r"| Header | Data |
+    messages.push_back(Message::new(
+        TranscriptRole::Assistant,
+        r"| Header | Data |
 |---|---|
 | Abc | 123 |
 | Def | 456 |
 | Emoji | 🚀<br/>Hi |
-"
-        .into(),
-    });
+",
+    ));
     let theme = crate::ui::theme::Theme::dark_default();
     let rendered = render_markdown_for_test(&messages[0], &theme, true, None);
     let lines_str: Vec<String> = rendered.lines.iter().map(|l| l.to_string()).collect();
@@ -473,16 +467,12 @@ fn test_table_balancing_performance() {
 fn test_table_no_content_truncation_wide_terminal() {
     // This test defines our goal: no content should ever be truncated with ellipsis
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: r"| Short | Medium Content Here | Very Long Column With Lots Of Text That Should Not Be Truncated |
+    messages.push_back(Message::new(TranscriptRole::Assistant, r"| Short | Medium Content Here | Very Long Column With Lots Of Text That Should Not Be Truncated |
 |-------|---------------------|------------------------------------------------------------------|
 | A     | Some content here   | This is a very long piece of text that contains important information that the user needs to see in full without any truncation or ellipsis |
 | B     | More content        | Another long piece of text with technical details and specifications that must remain fully visible to be useful |
 "
-                .into(),
-        });
+                ));
     let theme = crate::ui::theme::Theme::dark_default();
 
     // Wide terminal - should fit everything without wrapping or truncation
@@ -529,16 +519,12 @@ fn test_table_no_content_truncation_wide_terminal() {
 fn test_table_content_wrapping_medium_terminal() {
     // Test that content wraps within cells when terminal is narrower
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: r"| Name | Description |
+    messages.push_back(Message::new(TranscriptRole::Assistant, r"| Name | Description |
 |------|-------------|
 | API  | This is a detailed description of how the API works with multiple parameters and return values |
 | SDK  | Software Development Kit with comprehensive documentation and examples for developers |
 "
-                .into(),
-        });
+                ));
     let theme = crate::ui::theme::Theme::dark_default();
 
     // Medium terminal width - should wrap content within cells
@@ -585,22 +571,18 @@ fn test_table_content_wrapping_medium_terminal() {
 fn test_table_should_not_wrap_borders() {
     // This test reproduces the real-world issue where table borders get wrapped
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: r#"| System of Government | Definition | Key Features | Examples |
+    messages.push_back(Message::new(TranscriptRole::Assistant, r#"| System of Government | Definition | Key Features | Examples |
 |---------------------|------------|--------------|----------|
 | Democracy | Government by the people, either directly or through elected representatives. | Universal suffrage, free elections, protection of civil liberties. | United States, India, Germany |
 | Republic | A form of government in which power resides with the citizens, who elect representatives to govern on their behalf. | Elected officials, separation of powers, rule of law. | France, Brazil, South Africa |
-| Dictatorship | A form of government in which a single person or a small group holds absolute power. | Lack of free elections, suppression of opposition, centralized control. | North Korea, Cuba, Syria |"#.into(),
-        });
+| Dictatorship | A form of government in which a single person or a small group holds absolute power. | Lack of free elections, suppression of opposition, centralized control. | North Korea, Cuba, Syria |"#));
 
     let theme = crate::ui::theme::Theme::dark_default();
 
     // Test the CORRECT semantic approach: render with width constraints from the start
     let terminal_width = 120u16;
     let lines =
-        crate::utils::scroll::ScrollCalculator::build_display_lines_with_theme_and_flags_and_width(
+        crate::ui::scroll::ScrollCalculator::build_display_lines_with_theme_and_flags_and_width(
             &messages,
             &theme,
             true,
@@ -643,15 +625,13 @@ fn test_styled_words_wrap_at_boundaries_in_table() {
     // Focused regression: styled words in table cells should wrap at word
     // boundaries (including hyphen breaks), not inside the styled words.
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r#"| Feature | Benefits |
+    messages.push_back(Message::new(
+        TranscriptRole::Assistant,
+        r#"| Feature | Benefits |
 |---------|----------|
 | X | **Dramatically** _improved_ decision-making capabilities with ***real-time*** analytics |
-"#
-        .into(),
-    });
+"#,
+    ));
 
     let theme = crate::ui::theme::Theme::dark_default();
 
@@ -705,17 +685,15 @@ fn test_styled_words_wrap_at_boundaries_in_table() {
 fn test_table_wrapping_with_mixed_content() {
     // Test wrapping behavior with mixed short and long content
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r"| ID | Status | Details |
+    messages.push_back(Message::new(
+        TranscriptRole::Assistant,
+        r"| ID | Status | Details |
 |----|--------|----------|
 | 1  | OK     | Everything is working perfectly and all systems are operational |
 | 2  | ERROR  | A critical error occurred during processing and requires immediate attention |
 | 3  | WARN   | Warning: deprecated function usage detected |
-"
-        .into(),
-    });
+",
+    ));
     let theme = crate::ui::theme::Theme::dark_default();
 
     // Narrow terminal that requires wrapping
@@ -762,17 +740,13 @@ fn test_table_wrapping_with_mixed_content() {
 fn test_table_with_emoji_and_unicode_no_truncation() {
     // Test that emoji and Unicode characters are handled without truncation
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: r"| Status | Message | Details |
+    messages.push_back(Message::new(TranscriptRole::Assistant, r"| Status | Message | Details |
 |--------|---------|----------|
 | ✅     | Success | Operation completed successfully with all parameters validated |
 | ❌     | Error   | An error occurred while processing the request with Unicode chars: résumé, naïve, café |
 | 🚀     | Launch  | System is ready for deployment with full internationalization support |
 "
-                .into(),
-        });
+                ));
     let theme = crate::ui::theme::Theme::dark_default();
 
     // Medium width terminal
@@ -812,11 +786,10 @@ fn table_preserves_words_with_available_space() {
 "#;
 
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: markdown.to_string(),
-    });
+    messages.push_back(Message::new(
+        TranscriptRole::Assistant,
+        markdown.to_string(),
+    ));
 
     let theme = crate::ui::theme::Theme::dark_default();
     // Force a narrower width to trigger the column balancing that causes word splits
@@ -854,18 +827,14 @@ fn test_government_systems_table_from_testcase() {
     // 1. Styled words don't swallow whitespace
     // 2. Vertical borders remain aligned
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: r#"| Government Type | Description | Key Characteristics | Examples |
+    messages.push_back(Message::new(TranscriptRole::Assistant, r#"| Government Type | Description | Key Characteristics | Examples |
 |-----------------|-------------|--------------------|---------|
 | **Democracy** | A system where power is vested in the people, who rule either *directly* or through elected representatives. | - Free and fair elections<br/>- Protection of individual rights and freedoms<br/>- Rule of law and separation of powers | - *United States*, *India*, *Germany* |
 | **Republic** | A form of government where the country is considered a "public matter" (*res publica*), with power held by the people and their elected representatives. | - Elected officials represent the citizens<br/>- Written constitution and rule of law<br/>- Protection of minority rights | - *France*, *Italy*, *Brazil* |
 | **Monarchy** | A system where a single person, known as a monarch, rules until death or abdication. | - Hereditary succession of the ruler<br/>- Can be constitutional or absolute<br/>- Often combined with other forms of government | - *United Kingdom* (constitutional), *Saudi Arabia* (absolute) |
 | **Dictatorship** | A system where power is concentrated in the hands of a single person or a small group, often with no meaningful opposition. | - Single-party rule or military rule<br/>- Suppression of political opposition and civil liberties<br/>- Often characterized by censorship and propaganda | - *North Korea*, *Cuba*, *Syria* |
 | **Theocracy** | A system where government is *the rule of God* or a divine being, with religious leaders holding political power. | - Religious law (e.g., Sharia) as the basis for governance<br/>- Religious leaders hold political authority<br/>- Often limited civil liberties for non-believers or dissenters | - *Iran*, *Vatican City* |
-| **Communism** | A system where the means of production are owned and controlled by the state, aiming for a classless society. | - Central planning and state ownership of industry<br/>- Single-party rule and suppression of political opposition<br/>- Emphasis on collective ownership and equality | - *China*, *Cuba*, *North Korea* |"#.into(),
-        });
+| **Communism** | A system where the means of production are owned and controlled by the state, aiming for a classless society. | - Central planning and state ownership of industry<br/>- Single-party rule and suppression of political opposition<br/>- Emphasis on collective ownership and equality | - *China*, *Cuba*, *North Korea* |"#));
     let theme = crate::ui::theme::Theme::dark_default();
 
     // Test with a medium terminal width to force wrapping
@@ -951,17 +920,13 @@ fn test_government_systems_table_from_testcase() {
 fn test_table_cell_word_wrapping_regression() {
     // Reproduce the table wrapping issue - test that words wrap within table cells
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: r###"Here's a table with long content that should wrap:
+    messages.push_back(Message::new(TranscriptRole::Assistant, r###"Here's a table with long content that should wrap:
 
 | Column A | Column B | Column C |
 |----------|----------|----------|
 | This is a very long sentence that should definitely wrap within the cell when the terminal is narrow | Short | Another moderately long piece of content |
 | Short content | This is another extremely long sentence that contains many words and should wrap properly within the table cell boundaries | More content here |
-"###.to_string(),
-        });
+"###.to_string()));
 
     let theme = crate::ui::theme::Theme::dark_default();
 

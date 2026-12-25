@@ -205,11 +205,10 @@ mod tests {
     #[test]
     fn markdown_layout_populates_span_metadata() {
         let mut messages = VecDeque::new();
-        messages.push_back(Message {
-            images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: "Testing a [link](https://example.com) span.".into(),
-        });
+        messages.push_back(Message::new(
+            TranscriptRole::Assistant,
+            "Testing a [link](https://example.com) span.",
+        ));
         let theme = Theme::dark_default();
         let layout = LayoutEngine::layout_messages(&messages, &theme, &LayoutConfig::default());
 
@@ -227,11 +226,7 @@ mod tests {
     #[test]
     fn plain_text_layout_synthesizes_metadata() {
         let mut messages = VecDeque::new();
-        messages.push_back(Message {
-            role: TranscriptRole::User,
-            content: "Hello there".into(),
-            images: Vec::new(),
-        });
+        messages.push_back(Message::new(TranscriptRole::User, "Hello there"));
         let theme = Theme::dark_default();
         let layout = LayoutEngine::layout_messages(
             &messages,
@@ -259,11 +254,10 @@ mod tests {
     #[test]
     fn layout_lines_can_be_encoded_with_osc_links() {
         let mut messages = VecDeque::new();
-        messages.push_back(Message {
-            role: TranscriptRole::Assistant,
-            content: "[Rust](https://www.rust-lang.org) and [Go](https://go.dev)".into(),
-            images: Vec::new(),
-        });
+        messages.push_back(Message::new(
+            TranscriptRole::Assistant,
+            "[Rust](https://www.rust-lang.org) and [Go](https://go.dev)",
+        ));
         let theme = Theme::dark_default();
         let layout = LayoutEngine::layout_messages(&messages, &theme, &LayoutConfig::default());
         let encoded = crate::ui::osc::encode_lines_with_links_with_underline(
@@ -284,11 +278,10 @@ mod tests {
     #[test]
     fn link_metadata_spans_cover_spaces_within_link_text() {
         let mut messages = VecDeque::new();
-        messages.push_back(Message {
-            role: TranscriptRole::Assistant,
-            content: "[associative trails](https://example.com)".into(),
-            images: Vec::new(),
-        });
+        messages.push_back(Message::new(
+            TranscriptRole::Assistant,
+            "[associative trails](https://example.com)",
+        ));
         let theme = Theme::dark_default();
         let layout = LayoutEngine::layout_messages(&messages, &theme, &LayoutConfig::default());
 

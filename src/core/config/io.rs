@@ -1,5 +1,5 @@
 use crate::core::config::data::{path_display, Config};
-use directories::ProjectDirs;
+use directories::{BaseDirs, ProjectDirs};
 use std::env;
 use std::error::Error as StdError;
 use std::fmt;
@@ -121,5 +121,15 @@ impl Config {
         let proj_dirs = ProjectDirs::from("org", "permacommons", "chabeau")
             .expect("Failed to determine config directory");
         proj_dirs.config_dir().to_path_buf()
+    }
+
+    /// Directory for user data such as saved sessions and tool memory:
+    /// `CHABEAU_DATA_DIR` when set, otherwise the platform's local data
+    /// directory. Returns `None` when there is no home directory.
+    pub(crate) fn get_data_dir() -> Option<PathBuf> {
+        if let Some(override_dir) = env::var_os("CHABEAU_DATA_DIR") {
+            return Some(PathBuf::from(override_dir));
+        }
+        Some(BaseDirs::new()?.data_local_dir().join("chabeau"))
     }
 }

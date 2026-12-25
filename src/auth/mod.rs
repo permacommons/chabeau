@@ -251,9 +251,9 @@ impl AuthManager {
         }
         if let Some(cached) = get_cached_entry(provider_name) {
             return match cached {
-                KeyringCacheEntry::Present(token) => Ok(Some(token.clone())),
+                KeyringCacheEntry::Present(token) => Ok(Some(token)),
                 KeyringCacheEntry::Missing => Ok(None),
-                KeyringCacheEntry::Error(err) => Err(Box::new(err.clone())),
+                KeyringCacheEntry::Error(err) => Err(Box::new(err)),
             };
         }
         let entry = match Entry::new(KEYRING_SERVICE, provider_name) {

@@ -212,11 +212,19 @@ permanently delete the selected session; any other key cancels.
 
 Saved sessions are directories under Chabeau's data directory, such as
 `~/.local/share/chabeau/sessions/<session-id>/` on Linux. Each contains
-`session.json` and an `images/` directory for image attachments, keeping image
-bytes out of the session JSON. Sessions include transcript and session context,
-but not API keys. Start from a saved session with
-`chabeau --session <session-id>`. Older flat `<session-id>.json` sessions remain
-readable and move to the directory layout when saved again.
+`session.json` and an `attachments/` directory for images, other files returned
+by tools, and very long tool results. Set `CHABEAU_DATA_DIR` to use a different
+data directory; sessions are stored in its `sessions/` subdirectory. Start from a
+saved session with `chabeau --session <session-id>`.
+
+**Privacy:** a saved session contains the whole conversation and the full
+arguments and results of every tool call. That can include file contents, command
+output and any secrets in them. Chabeau's own API keys are not saved. Conversations
+that you don't save are not written to disk, unless you turn on logging or export
+them.
+
+Sessions saved in an older format can't be loaded. The session picker says how
+many there are.
 
 ## Configuration
 
@@ -327,6 +335,8 @@ Chabeau lets you connect MCP servers (HTTP or stdio) and use their tools/resourc
 - For OAuth-backed MCP HTTP servers, Chabeau automatically refreshes expiring access tokens when a refresh token is available; if refresh fails, re-run `chabeau mcp oauth add <server-id>`.
 - Stdio servers run a local command with optional `args` and `env`.
 - In the TUI, `/mcp` lists servers and `/mcp <server-id>` shows server info, including whether cached MCP tool schemas have client-side validation available. Toggle with `/mcp <server-id> on|off` (or `chabeau set mcp <server-id> on|off`). To also clear session runtime MCP state, use `/mcp <server-id> forget` instead.
+- By default, the model sees the full text of a tool result only during the turn that produced it. After that, longer results are replaced by a short note, and the model can call them up again when needed. Set `tool_payloads = "all"` in `[[mcp_servers]]` to always send a server's results in full, or `tool_payloads = "window"` with `tool_payload_window = <count>` for its most recent ones.
+- Images and other binary files in a tool result are kept as attachments, and the model sees a placeholder with an id. Press Ctrl+O to inspect tool calls and `s` to save the attachments of the one shown.
 - If a tool requires approval, Chabeau prompts you; use `/yolo <server-id> on|off` (or `chabeau set mcp <server-id> yolo on|off`) for per-server auto-approve.
 - `--disable-mcp` turns MCP off for a session. `--debug-mcp` writes verbose MCP logs to `mcp.log`.
 
@@ -354,7 +364,7 @@ Available tools:
 - **Read file** — read a local text file, optionally limited with `head` or `tail` lines.
 - **Write text** — create a file, overwrite an existing file (requires `overwrite: true`), append to a file, or replace exact text; replace mode rejects ambiguous matches unless `replace_all` is true. Writes are atomic and preserve permissions when replacing existing files.
 - **Execute command** — **DANGEROUS:** runs arbitrary shell commands with your user permissions. Runs in the working directory and returns exit code, stdout, and stderr. Set `interactive: true` for TTY commands such as sudo or ssh when the **Allow interactive commands** permission scope is enabled; Chabeau suspends the TUI, hands over the terminal through a PTY, and applies the normal tool approval/YOLO policy before running it. Starting Chabeau with this tool enabled displays a warning in the transcript; when YOLO mode is also on, the warning explicitly notes that shell commands will run without approval prompts.
-- **Fetch URL** — fetch an HTTP or HTTPS URL and return its response as text (HTML is reduced to readable text).
+- **Fetch URL** — fetch an HTTP or HTTPS URL and return its response as text (HTML is reduced to readable text). Requests identify themselves to the site with Chabeau's name, version, and project URL. To send something else, set `fetch_user_agent` under `[builtin_tools]` in `config.toml`; an empty value sends no `User-Agent`, which some sites (including Wikipedia) refuse. The inspector in `/tools` (`Ctrl+O`) shows what is sent.
 - **Web search** — search the web via Brave Search when configured, otherwise through Exa's free anonymous public MCP endpoint (`https://mcp.exa.ai/mcp`). Use the optional `service` argument (`auto`, `exa`, `brave`) to force a backend, and `num_results` to choose result count. Exa requires no API key and is subject to Exa's free rate limits and keyless-access requirements; Brave requires a configured API key. Use Fetch URL to read a page in full.
 - **Models** — browse providers or list models with `limit` (default 50, max 200) and `offset` pagination. Without cross-provider access it lists models for the current provider only. With cross-provider access, `resource: "providers"` lists available providers, `resource: "models"` (the default) lists models for `provider` (which defaults to the current provider), and results include default/current markers and next-page hints.
 - **Run prompt** — send a stateless one-shot prompt to a model with its provider credentials. Without cross-provider access the current provider is used; with cross-provider access an optional `provider` may target another configured provider. Image models are detected automatically (or with an optional `model_kind` override) and generated images are returned inline in the tool result. See [Editing images](#editing-images) for changing existing images. The nested request has no tools and may consume provider credits.
@@ -387,7 +397,7 @@ Built-in services are lightweight, built-in integrations listed with `chabeau se
 
 `builtin_web_search` defaults to `service: "auto"`, which uses Brave when an API key is configured and Exa otherwise. The `/tools` detail pane shows which backend auto currently selects under **Current behavior:**.
 
-Global memory is stored as JSON next to the saved-session directory, at `~/.local/share/chabeau/memory.json` on Linux (honoring `CHABEAU_DATA_DIR`). Memory values are strings; keys and values are bounded in size. Memories are only accessed through the memory tools, not injected automatically into prompts.
+Global memory is stored as JSON in Chabeau's data directory, at `~/.local/share/chabeau/memory.json` on Linux (or `memory.json` in `CHABEAU_DATA_DIR` when set). Memory values are strings; keys and values are bounded in size. Memories are only accessed through the memory tools, not injected automatically into prompts.
 
 Only enabled tools are advertised to models that support tool calling. If a provider rejects tool calling, Chabeau retries without tools and disables tool calling for that session until you switch models. Built-in tool calls use the same approval prompts, transcript results, Ctrl+O inspection, and save/load behavior as MCP tools. Whenever any tools are active, `chabeau_instant_recall` is available to recall full prior MCP or built-in tool payloads by call ID.
 
@@ -639,177 +649,7 @@ Once set, press Ctrl+T in the TUI to launch the external editor. Chabeau parses 
 
 ## Architecture Overview
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough aligned with the current repository state.
-
-Chabeau uses a modular design with focused components:
-
-- `main.rs` – Entry point
-- `api/` – API data structures and model-related helpers
-  - `mod.rs` – API data structures
-  - `neutral.rs` – provider-neutral requests, content parts, usage, errors, and events
-  - `adapters.rs` – OpenAI-compatible and native Anthropic wire adapters
-  - `models.rs` – Model fetching and sorting functionality
-- `auth/` – Authentication and provider management
-  - `mod.rs` – Authentication manager implementation
-  - `ui.rs` – Interactive prompts and input helpers for auth flows
-- `builtins/` – Build-time assets embedded into the binary
-  - `builtin-tools-preamble.md` – System prompt preamble explaining built-in tool usage to the model
-  - `help.md` – In-app keyboard shortcut and command reference
-  - `mcp-preamble.md` – System prompt preamble explaining MCP tool usage to the model
-  - `models.toml` – Supported provider definitions
-  - `oauth-callback.html` – OAuth callback landing page template
-  - `presets.toml` – Built-in system instruction presets
-  - `themes.toml` – Built-in UI themes
-- `character/` – Character card support (v2 format)
-  - `cache.rs` – In-memory caching with invalidation
-  - `card.rs` – Character card data structures and v2 spec parsing
-  - `import.rs` – Import command and validation logic
-  - `loader.rs` – Card file loading (JSON and PNG with metadata extraction)
-  - `mod.rs` – Module exports and public API
-  - `png_text.rs` – PNG tEXt chunk reader/writer
-  - `service.rs` – Shared character cache and resolution helpers for the TUI and CLI
-- `cli/` – Command-line interface parsing and handling
-  - `character_list.rs` – Character card listing functionality
-  - `mod.rs` – CLI argument parsing and command dispatching
-  - `model_list.rs` – Model listing functionality
-  - `provider_list.rs` – Provider listing functionality
-  - `say.rs` – TUI-less `say` command for streaming single-turn chat output
-  - `service.rs` – `chabeau service` list/add/remove commands for built-in services
-  - `settings/` – Trait-based `set`/`unset` handler registry
-  - `theme_list.rs` – Theme listing functionality
-- `commands/` – Chat command processing and registry-driven dispatch
-  - `handlers/` – Domain-specific command handlers (`core`, `config`, `io`, `mcp`, `session`)
-  - `mcp_prompt_parser.rs` – `/server-id:prompt-id` parser and helpers
-  - `mod.rs` – Command dispatcher and command result plumbing
-  - `refine.rs` – Message refinement logic
-  - `registry.rs` – Static command metadata registry
-- `core/` – Core application components
-  - `app/` – Application state and controllers
-    - `actions/` – Internal action definitions grouped by domain plus dispatcher routing
-      - `input/` – Input subdomains for compose, command, inspect, and status actions
-      - `file_prompt.rs` – File prompt handlers for conversation dump and code block save-to-file flows
-      - `mcp_gate.rs` – MCP initialization gating and deferred-send handling
-      - `mcp_prompt.rs` – MCP prompt handler for collecting and validating sequential prompt arguments
-      - `picker.rs` – Picker action handlers (navigation, selection, escape)
-      - `sampling.rs` – MCP sampling request queueing and permission flow
-      - `stream_errors.rs` – Stream error handling and MCP unsupported fallback flow
-      - `stream_lifecycle.rs` – Stream creation, chunk/app-message appends, and finalization
-      - `streaming.rs` – Streaming action dispatcher
-      - `tool_calls.rs` – Tool permission and tool-result completion handling
-      - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
-    - `app.rs` – Main `App` struct and event loop integration
-    - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
-    - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
-    - `mod.rs` – App struct and module exports
-    - `picker/` – Generic picker that powers all TUI selection dialogs
-    - `pickers.rs` – Picker constructors and helpers for each picker type
-    - `session.rs` – Session bootstrap and provider/model state
-    - `settings.rs` – Theme and provider controllers
-    - `streaming.rs` – Stream request construction, tool-flow orchestration, and MCP integration helpers
-    - `ui_helpers.rs` – UI state transition helpers
-    - `input_edit.rs` – Editing commands for the text input
-    - `ui_state.rs` – UI state management and text input helpers
-  - `builtin_mcp.rs` – Built-in MCP prompt/tool context injection helpers
-  - `builtin_oauth.rs` – Built-in OAuth callback assets and helpers
-  - `builtin_presets.rs` – Built-in preset loader
-  - `builtin_providers.rs` – Built-in provider configuration (loads from `builtins/models.toml`)
-  - `builtin_tools/` – In-process built-in toolbox specifications, operations, and global key/value memory
-    - `mod.rs` – Tool specs, dynamic permission-scoped schemas, validation, dispatch, and preamble helper
-    - `operations.rs` – File, shell, URL, search, model/provider, and nested-prompt tool implementations
-    - `memory.rs` – Atomic global key/value memory store
-  - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
-  - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, scaling, data-URI parsing, and MCP image extraction helpers
-  - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
-  - `config/` – Configuration data, defaults, caching, and persistence
-    - `data.rs` – Configuration data types and pure helpers
-    - `defaults.rs` – Default selection helpers and `Config` implementations
-    - `io.rs` – Config path resolution and persistence routines
-    - `mod.rs` – Public exports for configuration helpers
-    - `orchestrator.rs` – Cached config loader, mutation orchestrator, and test isolation
-    - `tests.rs` – Configuration module tests
-  - `keyring.rs` – Secure storage for API keys
-  - `mcp_auth.rs` – Keyring-backed MCP token storage
-  - `mcp_sampling.rs` – MCP sampling request conversion and summarization helpers
-  - `message.rs` – Message data structures
-  - `oauth.rs` – Shared MCP OAuth discovery, browser flow, callback handling, and token refresh helpers
-  - `persona.rs` – Persona management and variable substitution
-  - `preset.rs` – System instruction preset management
-  - `providers.rs` – Provider selection and shared provider utilities
-  - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
-  - `session_store.rs` – Saved chat session bundle persistence (`session.json` + image files)
-  - `shared_selection.rs` – Shared current-selection helpers
-  - `text_wrapping.rs` – Text wrapping utilities
-- `mcp/` – Model Context Protocol client integration
-  - `client/` – MCP client orchestration, transport plumbing, protocol parsing, and operations
-    - `mod.rs` – Public MCP client manager API, state, and shared context types
-    - `operations.rs` – MCP `execute_*` entry points and shared request flow helpers
-    - `protocol.rs` – MCP response parsing and protocol-version helpers
-    - `transport_http.rs` – Streamable HTTP session lifecycle, request exchange interface, and event listener helpers
-    - `transport_stdio.rs` – Stdio transport client lifecycle, request dispatch, and server I/O readers
-  - `events.rs` – MCP server request envelopes
-  - `transport/` – MCP transport implementations and shared interfaces
-    - `mod.rs` – Shared transport enums and list-fetch helpers
-    - `stdio.rs` – Stdio transport list adapters
-    - `streamable_http.rs` – Streamable HTTP list adapters plus shared SSE buffering/parsing utilities
-  - `mod.rs` – MCP module exports and tool name constants
-  - `permissions.rs` – Per-tool permission decision store
-- `ui/` – Terminal interface rendering
-  - `appearance.rs` – Theme and style definitions
-  - `builtin_themes.rs` – Built-in theme spec definitions and deserialization
-  - `chat_loop/` – Mode-aware chat loop orchestrating UI flows, keybindings, and command routing
-    - `event_loop.rs` – Async terminal loop orchestration, event polling, terminal handoffs, and stream dispatch
-    - `event_reader.rs` – Pausable terminal input reader with acknowledged editor suspend/resume coordination
-    - `executors/` – Background task executors for model loading, image generation, and MCP operations
-      - `builtin_tools.rs` – Async in-process built-in tool executor with cancellation
-      - `image_generation.rs` – Async cancellable image-generation request executor
-      - `mcp_init.rs` – Async MCP server initialization spawner
-      - `mcp_tools.rs` – Async MCP tool call executor with sampling support and timeout handling
-      - `model_loader.rs` – Async model list fetcher that dispatches picker loaded/failed actions
-    - `keybindings/` – Mode-aware keybinding registry and handlers
-      - `handlers.rs` – Keybinding handler implementations organized by mode and category
-      - `input_keys.rs` – Key map for text editing and Ctrl+G commands
-      - `registry.rs` – Keybinding registry system with handler trait and result types
-    - `lifecycle.rs` – Terminal setup/teardown helpers and resource guards
-    - `modes.rs` – Mode-aware key handlers and text interaction utilities
-    - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
-  - `detail_modal.rs` – Reusable responsive modal frame with wide list/detail split and narrow stacked fallback
-  - `help.rs` – Help text rendering
-  - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
-  - `image_graphics.rs` – Inline image placement state and Kitty/Sixel output
-  - `image_prepare.rs` – Background preparation and caching of Kitty and Sixel image payloads
-  - `sixel.rs` – Scaling, quantization, and Sixel encoding for inline terminal previews
-  - `layout.rs` – Shared width-aware layout engine for Markdown, plain text, and inline image placeholders
-  - `markdown/` – Modular markdown pipeline (parser, renderer, lists, code, metadata, table) plus wrapping helpers
-    - `code.rs` – Fenced code block parsing and syntax-highlighted rendering
-    - `lists.rs` – List parsing and rendering
-    - `metadata.rs` – Span metadata for inline styles and links
-    - `parser.rs` – Markdown token parser
-    - `render.rs` – Markdown-to-terminal renderer with theme and syntax support
-    - `table.rs` – Table parsing and rendering
-    - `tests/` – Markdown rendering test suites (wrapping, lists, tables, syntax spans)
-  - `markdown_wrap.rs` – Unicode-aware span wrapping shared between markdown rendering and range computation
-  - `mod.rs` – UI module declarations
-  - `osc.rs` / `osc_backend.rs` / `osc_state.rs` – OSC hyperlink support, terminal color sequences, and inline image placement/render state
-  - `picker.rs` – Picker controls and rendering
-  - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
-  - `tools_picker.rs` – Built-in `/tools` picker rendering: grouped rows, danger badges, detail pane, and footer
-  - `span.rs` – Span metadata for clickable links
-  - `theme.rs` – Theme loading and management
-  - `title.rs` – Header bar rendering
-- `utils/` – Utility functions and helpers
-  - `auth.rs` – Auth and provider utility helpers
-  - `clipboard.rs` – Cross-platform clipboard helper
-  - `color.rs` – Terminal color detection and palette quantization
-  - `editor.rs` – External editor command parsing and async process execution
-  - `interactive_command.rs` – PTY-backed interactive command runner, output capture, and sanitization
-  - `input.rs` – Keyboard/input utility helpers
-  - `line_editor.rs` – Shared single-line terminal editor for interactive CLI/auth prompts
-  - `logging.rs` – Chat logging functionality
-  - `mod.rs` – Utility module declarations
-  - `scroll.rs` – Text wrapping and scroll calculations
-  - `syntax.rs` – Syntax highlighting support helpers
-  - `terminal_handoff.rs` – Shared guard that suspends and restores the TUI around external programs
-  - `url.rs` – URL parsing and normalization helpers
+See [ARCHITECTURE.md](ARCHITECTURE.md) for a walkthrough of the design, a guide to [making common changes](ARCHITECTURE.md#making-common-changes), and an annotated [source file tree](ARCHITECTURE.md#source-file-tree).
 
 ## Development
 

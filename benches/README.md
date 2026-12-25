@@ -37,7 +37,7 @@ pub mod utils;
 use criterion::{criterion_group, criterion_main, Criterion};
 
 // Example: import internal items via the temporary lib target
-// use chabeau::utils::scroll::ScrollCalculator;
+// use chabeau::ui::scroll::ScrollCalculator;
 
 fn bench_example(c: &mut Criterion) {
     c.bench_function("example", |b| {

@@ -11,7 +11,7 @@
 //!
 //! Ownership boundary: MCP protocol concerns live here; higher-level flow
 //! control remains in [`crate::core::chat_stream`] and interaction stays in
-//! [`crate::ui::chat_loop`].
+//! [`crate::chat_loop`].
 
 pub mod client;
 pub mod events;

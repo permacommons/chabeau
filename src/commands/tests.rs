@@ -1,10 +1,13 @@
 use super::*;
+use crate::app::actions::dump_job;
 use crate::character::card::{CharacterCard, CharacterData};
 use crate::core::config::data::{Config, McpServerConfig, Persona};
+use crate::core::export::ExportError;
 use crate::core::message::TranscriptRole;
 use crate::core::persona::PersonaManager;
 use crate::utils::test_utils::{
-    create_test_app, create_test_message, create_test_message_with_role, with_test_config_env,
+    create_test_app, create_test_message, create_test_message_with_role, push_tool_call,
+    with_test_config_env,
 };
 use rust_mcp_schema::{
     Implementation, InitializeResult, ListPromptsResult, ListResourceTemplatesResult,
@@ -29,6 +32,28 @@ mod test_helpers {
 }
 
 use test_helpers::read_config;
+
+/// Processes a command along with the blocking jobs it leads to.
+fn process_input(app: &mut App, input: &str) -> CommandResult {
+    let result = super::process_input(app, input);
+    run_jobs(app, result)
+}
+
+fn run_jobs(app: &mut App, mut result: CommandResult) -> CommandResult {
+    while let CommandResult::Blocking(job) = result {
+        result = job.run()(app, Default::default());
+    }
+    result
+}
+
+fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
+    load_session_job(app, id).run()(app, Default::default())
+}
+
+fn dump_conversation(app: &mut App, filename: &str, overwrite: bool) -> Result<(), ExportError> {
+    let job = dump_job(app, filename.to_string(), overwrite).expect("conversation to dump");
+    job.run()(app, Default::default())
+}
 
 #[test]
 fn clear_command_resets_transcript_state() {
@@ -203,14 +228,7 @@ fn test_dump_conversation() {
     let dump_file_path = temp_dir.path().join("test_dump.txt");
 
     // Test the dump_conversation function
-    assert!(
-        crate::commands::handlers::io::dump_conversation_with_overwrite(
-            &app,
-            dump_file_path.to_str().unwrap(),
-            false
-        )
-        .is_ok()
-    );
+    assert!(dump_conversation(&mut app, dump_file_path.to_str().unwrap(), false).is_ok());
 
     // Read the dumped file and verify its contents
     let mut file = File::open(&dump_file_path).unwrap();
@@ -252,7 +270,7 @@ fn dump_conversation_uses_persona_display_name() {
 
     let temp_dir = tempdir().unwrap();
     let dump_file_path = temp_dir.path().join("persona_dump.txt");
-    dump_conversation_with_overwrite(&app, dump_file_path.to_str().unwrap(), true)
+    dump_conversation(&mut app, dump_file_path.to_str().unwrap(), true)
         .expect("failed to dump conversation");
 
     let contents = fs::read_to_string(&dump_file_path).expect("failed to read dump file");
@@ -337,8 +355,7 @@ fn test_dump_conversation_file_exists() {
 
     // Test the dump_conversation function with existing file
     // This should fail because the file already exists
-    let result =
-        crate::commands::handlers::io::dump_conversation_with_overwrite(&app, dump_filename, false);
+    let result = dump_conversation(&mut app, dump_filename, false);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("already exists"));
 
@@ -491,7 +508,7 @@ fn provider_command_with_same_id_reuses_session() {
 #[test]
 fn theme_picker_supports_filtering() {
     let mut app = create_test_app();
-    app.open_theme_picker().expect("theme picker opens");
+    app.open_theme_picker();
 
     // Should store all themes for filtering
     assert!(app
@@ -526,7 +543,7 @@ fn theme_picker_supports_filtering() {
 #[test]
 fn picker_supports_home_end_navigation_and_metadata() {
     let mut app = create_test_app();
-    app.open_theme_picker().expect("theme picker opens");
+    app.open_theme_picker();
 
     if let Some(picker) = app.picker_state_mut() {
         // Test Home key (move to start)
@@ -557,7 +574,7 @@ fn theme_picker_shows_a_z_sort_indicators() {
     let mut app = create_test_app();
 
     // Open theme picker - should default to A-Z (Name mode)
-    app.open_theme_picker().expect("theme picker opens");
+    app.open_theme_picker();
 
     if let Some(picker) = app.picker_state() {
         // Should default to Name mode (A-Z)
@@ -796,7 +813,7 @@ fn mcp_command_includes_allowed_tools() {
     assert_eq!(app.ui.status.as_deref(), Some("Refreshing MCP data..."));
     assert_eq!(
         app.ui.activity_indicator,
-        Some(crate::core::app::ActivityKind::McpRefresh)
+        Some(crate::app::ActivityKind::McpRefresh)
     );
 }
 
@@ -996,7 +1013,7 @@ fn mcp_command_toggle_on_triggers_refresh() {
             .contains("Refreshing MCP data for alpha"));
         assert_eq!(
             app.ui.activity_indicator,
-            Some(crate::core::app::ActivityKind::McpRefresh)
+            Some(crate::app::ActivityKind::McpRefresh)
         );
 
         let config = read_config(&config_path);
@@ -1148,60 +1165,8 @@ fn mcp_command_forget_clears_permissions_and_history() {
             crate::mcp::permissions::ToolPermissionDecision::Block,
         );
 
-        app.session.tool_pipeline.tool_result_history.push(
-            crate::core::app::session::ToolResultRecord {
-                tool_name: "tool-a".to_string(),
-                server_name: Some("Alpha".to_string()),
-                server_id: Some("alpha".to_string()),
-                status: crate::core::app::session::ToolResultStatus::Success,
-                failure_kind: None,
-                content: "ok".to_string(),
-                summary: "ok".to_string(),
-                tool_call_id: None,
-                raw_arguments: None,
-                assistant_message_index: None,
-            },
-        );
-        app.session.tool_pipeline.tool_result_history.push(
-            crate::core::app::session::ToolResultRecord {
-                tool_name: "tool-b".to_string(),
-                server_name: Some("Beta".to_string()),
-                server_id: Some("beta".to_string()),
-                status: crate::core::app::session::ToolResultStatus::Success,
-                failure_kind: None,
-                content: "ok".to_string(),
-                summary: "ok".to_string(),
-                tool_call_id: None,
-                raw_arguments: None,
-                assistant_message_index: None,
-            },
-        );
-        app.session.tool_pipeline.tool_payload_history.push(
-            crate::core::app::session::ToolPayloadHistoryEntry {
-                server_id: Some("alpha".to_string()),
-                tool_call_id: Some("1".to_string()),
-                assistant_message: crate::api::ChatMessage::assistant("call"),
-                tool_message: crate::api::ChatMessage::tool_result(
-                    Some("1".to_string()),
-                    "result",
-                    false,
-                ),
-                assistant_message_index: None,
-            },
-        );
-        app.session.tool_pipeline.tool_payload_history.push(
-            crate::core::app::session::ToolPayloadHistoryEntry {
-                server_id: Some("beta".to_string()),
-                tool_call_id: Some("2".to_string()),
-                assistant_message: crate::api::ChatMessage::assistant("call"),
-                tool_message: crate::api::ChatMessage::tool_result(
-                    Some("2".to_string()),
-                    "result",
-                    false,
-                ),
-                assistant_message_index: None,
-            },
-        );
+        push_tool_call(&mut app, "1", "alpha", r#"{"q":"secret"}"#, "alpha result");
+        push_tool_call(&mut app, "2", "beta", "{}", "beta result");
 
         let result = process_input(&mut app, "/mcp alpha forget");
         assert!(matches!(result, CommandResult::Continue));
@@ -1210,19 +1175,16 @@ fn mcp_command_forget_clears_permissions_and_history() {
             .decision_for("alpha", "tool-a")
             .is_none());
         assert!(app.mcp_permissions.decision_for("beta", "tool-b").is_some());
-        assert_eq!(app.session.tool_pipeline.tool_result_history.len(), 1);
-        assert_eq!(app.session.tool_pipeline.tool_payload_history.len(), 1);
+        let contents: Vec<_> = crate::core::tool_history::results(&app.ui.messages)
+            .iter()
+            .map(|(_, record, arguments)| (record.content.clone(), arguments.map(str::to_string)))
+            .collect();
         assert_eq!(
-            app.session.tool_pipeline.tool_result_history[0]
-                .server_id
-                .as_deref(),
-            Some("beta")
-        );
-        assert_eq!(
-            app.session.tool_pipeline.tool_payload_history[0]
-                .server_id
-                .as_deref(),
-            Some("beta")
+            contents,
+            [
+                ("[result removed by the user]".into(), Some("{}".into())),
+                ("beta result".into(), Some("{}".into())),
+            ]
         );
 
         let config = read_config(&config_path);
@@ -1394,7 +1356,7 @@ mod session_tests {
     }
 
     fn assert_loaded_context(
-        app: &crate::core::app::App,
+        app: &crate::app::App,
         api_key: &str,
         provider: &str,
         provider_display: &str,
@@ -1408,7 +1370,7 @@ mod session_tests {
         assert_eq!(app.session.model, model);
     }
 
-    fn assert_status_contains(app: &crate::core::app::App, expected: &str) {
+    fn assert_status_contains(app: &crate::app::App, expected: &str) {
         assert!(app.ui.status.as_deref().unwrap_or("").contains(expected));
     }
 
@@ -1533,7 +1495,7 @@ mod session_tests {
             let mut app2 = create_test_app();
             app2.session.session_id = "new-session".to_string();
 
-            let result = super::handlers::session::do_load_session(&mut app2, "sess-load-msgs");
+            let result = do_load_session(&mut app2, "sess-load-msgs");
             assert!(result.is_ok());
             assert_eq!(app2.ui.messages.len(), 2);
             assert_eq!(app2.ui.messages[0].content, "Before save");
@@ -1547,7 +1509,7 @@ mod session_tests {
             save_test_session("sess-ctx", "Context Test");
 
             let mut app = create_test_app();
-            let result = super::handlers::session::do_load_session(&mut app, "sess-ctx");
+            let result = do_load_session(&mut app, "sess-ctx");
             assert!(result.is_ok());
             assert_eq!(app.session.session_id, "sess-ctx");
             assert_loaded_context(
@@ -1579,7 +1541,7 @@ mod session_tests {
                 app.session.api_key = "stale-provider-key".to_string();
                 app.session.provider_display_name = "Stale Provider".to_string();
 
-                let result = super::handlers::session::do_load_session(&mut app, "sess-auth");
+                let result = do_load_session(&mut app, "sess-auth");
 
                 assert!(result.is_ok());
                 assert_loaded_context(
@@ -1601,9 +1563,88 @@ mod session_tests {
                 save_openai_session("new-session", "New Session");
                 let mut app = create_test_app();
                 let token = app.begin_mcp_operation();
-                super::handlers::session::do_load_session(&mut app, "new-session").unwrap();
+                do_load_session(&mut app, "new-session").unwrap();
                 assert!(token.is_cancelled());
                 assert!(app.ui.activity_kind().is_none());
+            });
+        });
+    }
+
+    fn next_request_mentions_old_tool_result(app: &mut App) -> bool {
+        let messages = app
+            .conversation()
+            .add_user_message("a new conversation".into());
+        let params =
+            app.build_stream_params(messages, tokio_util::sync::CancellationToken::new(), 1);
+        params
+            .api_messages
+            .iter()
+            .any(|message| message.content.contains("old server"))
+    }
+
+    #[test]
+    fn clearing_the_transcript_forgets_its_tool_results() {
+        let mut app = create_test_app();
+        push_tool_call(&mut app, "call-old", "old", "{}", "old server result");
+
+        process_input(&mut app, "/clear");
+
+        assert!(!next_request_mentions_old_tool_result(&mut app));
+    }
+
+    #[test]
+    fn loading_a_session_forgets_the_tool_results_of_the_replaced_conversation() {
+        with_test_config_env(|_| {
+            with_session_dir(|_| {
+                save_openai_session("new-session", "New Session");
+                let mut app = create_test_app();
+                push_tool_call(&mut app, "call-old", "old", "{}", "old server result");
+
+                do_load_session(&mut app, "new-session").unwrap();
+
+                assert!(!next_request_mentions_old_tool_result(&mut app));
+            });
+        });
+    }
+
+    #[test]
+    fn loading_a_session_keeps_waiting_for_mcp_servers_to_start() {
+        with_test_config_env(|_| {
+            with_session_dir(|_| {
+                let mut app = create_test_app();
+                save_openai_session("loaded", "Loaded");
+                app.session.mcp_init.begin();
+                app.session.mcp_init.deferred_message = Some("for the old conversation".into());
+
+                do_load_session(&mut app, "loaded").unwrap();
+                assert!(app.session.mcp_init.should_defer());
+                assert!(app.session.mcp_init.complete().is_none());
+
+                do_load_session(&mut app, "loaded").unwrap();
+                assert!(app.session.mcp_init.complete);
+            });
+        });
+    }
+
+    #[test]
+    fn loading_a_session_drops_an_edit_of_the_replaced_conversation() {
+        with_test_config_env(|_| {
+            with_session_dir(|_| {
+                save_openai_session("new-session", "New Session");
+                let mut app = create_test_app();
+                app.ui
+                    .messages
+                    .push_back(create_test_message("user", "old"));
+                app.ui.set_input_text("draft".into());
+                let load = load_session_job(&app, "new-session").run();
+
+                app.ui.stash_draft();
+                app.ui.set_input_text("edited".into());
+                app.ui.start_in_place_edit(0);
+                load(&mut app, Default::default()).unwrap();
+
+                assert!(!app.has_in_place_edit());
+                assert_eq!(app.ui.get_input_text(), "draft");
             });
         });
     }
@@ -1635,8 +1676,7 @@ mod session_tests {
                 .unwrap();
                 crate::auth::set_test_token("moved-gateway", "gateway-test-key");
 
-                super::handlers::session::do_load_session(&mut app, "sess-gateway-protocol")
-                    .unwrap();
+                do_load_session(&mut app, "sess-gateway-protocol").unwrap();
                 assert_eq!(app.session.base_url, "https://old-gateway.example/v1");
                 assert_eq!(
                     app.session.provider_protocol.adapter,
@@ -1644,7 +1684,10 @@ mod session_tests {
                 );
                 assert_eq!(app.session.provider_protocol.auth_mode, "openai");
 
-                let path = dir.join("sess-gateway-protocol").join("session.json");
+                let path = dir
+                    .join("sessions")
+                    .join("sess-gateway-protocol")
+                    .join("session.json");
                 let mut legacy: serde_json::Value =
                     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                 let saved = legacy.as_object_mut().unwrap();
@@ -1653,8 +1696,7 @@ mod session_tests {
                 std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
 
                 let mut app = create_test_app();
-                super::handlers::session::do_load_session(&mut app, "sess-gateway-protocol")
-                    .unwrap();
+                do_load_session(&mut app, "sess-gateway-protocol").unwrap();
                 assert_eq!(app.session.base_url, "https://api.test.com");
                 assert_status_contains(&app, "session has no saved protocol");
             });
@@ -1681,8 +1723,7 @@ mod session_tests {
                 );
 
                 let mut app = create_test_app();
-                let result =
-                    super::handlers::session::do_load_session(&mut app, "sess-snapshot-base");
+                let result = do_load_session(&mut app, "sess-snapshot-base");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1718,8 +1759,7 @@ mod session_tests {
                 app.session.base_url = "https://stale.example/v1".to_string();
                 app.session.provider_display_name = "Stale Provider".to_string();
 
-                let result =
-                    super::handlers::session::do_load_session(&mut app, "sess-env-compatible");
+                let result = do_load_session(&mut app, "sess-env-compatible");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1756,7 +1796,7 @@ mod session_tests {
                 app.session.base_url = "https://stale.example/v1".to_string();
                 app.session.provider_display_name = "Stale Provider".to_string();
 
-                let result = super::handlers::session::do_load_session(&mut app, "sess-env-openai");
+                let result = do_load_session(&mut app, "sess-env-openai");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1789,8 +1829,7 @@ mod session_tests {
                 app.session.api_key = "runtime-key".to_string();
                 app.session.base_url = "https://current-runtime.example/v1".to_string();
 
-                let result =
-                    super::handlers::session::do_load_session(&mut app, "sess-current-fallback");
+                let result = do_load_session(&mut app, "sess-current-fallback");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1825,10 +1864,7 @@ mod session_tests {
                 app.session.base_url = "https://current.example/v1".to_string();
                 app.session.model = "current-model".to_string();
 
-                let result = super::handlers::session::do_load_session(
-                    &mut app,
-                    "sess-different-provider-fallback",
-                );
+                let result = do_load_session(&mut app, "sess-different-provider-fallback");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1843,6 +1879,37 @@ mod session_tests {
                     &app,
                     "provider 'missing-provider' unavailable; using current provider 'current-provider'",
                 );
+            });
+        });
+    }
+
+    #[test]
+    fn loading_from_the_picker_shows_that_the_saved_provider_is_unavailable() {
+        use crate::app::actions::{apply_action, AppCommand, PickerAction};
+
+        with_test_config_env(|_| {
+            with_session_dir(|_| {
+                save_session_fixture(
+                    "sess-picker-warning",
+                    "Picker Warning",
+                    "missing-provider",
+                    "saved-model",
+                    "https://saved-missing.example/v1",
+                );
+                let mut app = create_test_app();
+                process_input(&mut app, "/sessions");
+
+                let action = PickerAction::PickerApplySelection { persistent: false };
+                let command = apply_action(&mut app, action.into(), Default::default());
+                let Some(AppCommand::Blocking(job)) = command else {
+                    panic!("expected a load job");
+                };
+                job.run()(&mut app, Default::default());
+
+                assert!(app.active_picker().is_none());
+                assert_eq!(app.session.session_id, "sess-picker-warning");
+                assert_status_contains(&app, "Loaded session: Picker Warning");
+                assert_status_contains(&app, "provider 'missing-provider' unavailable");
             });
         });
     }
@@ -1871,8 +1938,7 @@ mod session_tests {
                 app.session.base_url = "https://current.example/v1".to_string();
                 app.session.model = "current-model".to_string();
 
-                let result =
-                    super::handlers::session::do_load_session(&mut app, "sess-wrong-env-fallback");
+                let result = do_load_session(&mut app, "sess-wrong-env-fallback");
 
                 assert!(result.is_ok(), "load failed: {result:?}");
                 assert_loaded_context(
@@ -1901,7 +1967,7 @@ mod session_tests {
             app.ui.syntax_enabled = true;
             crate::auth::set_test_token("openai", "test-openai-key");
 
-            let result = super::handlers::session::do_load_session(&mut app, "sess-settings");
+            let result = do_load_session(&mut app, "sess-settings");
             assert!(result.is_ok());
             assert!(app.ui.markdown_enabled);
             assert!(!app.ui.syntax_enabled);
@@ -1997,6 +2063,7 @@ mod session_tests {
 
         with_session_dir(|_| {
             let result = handle_save(&mut app, invocation);
+            let result = run_jobs(&mut app, result);
             assert!(matches!(result, CommandResult::ContinueWithTranscriptFocus));
             let status = app.ui.status.as_deref().unwrap_or("");
             // 47 'a's + "..." = 50 chars
@@ -2022,6 +2089,7 @@ mod session_tests {
 
         with_session_dir(|_| {
             let result = handle_save(&mut app, invocation);
+            let result = run_jobs(&mut app, result);
             assert!(matches!(result, CommandResult::ContinueWithTranscriptFocus));
             let status = app.ui.status.as_deref().unwrap_or("");
             assert!(status.contains("Untitled session"));
@@ -2056,7 +2124,7 @@ mod session_tests {
             app2.ui.markdown_enabled = false;
             app2.ui.syntax_enabled = true;
 
-            let result = super::handlers::session::do_load_session(&mut app2, "sess-integration");
+            let result = do_load_session(&mut app2, "sess-integration");
             assert!(result.is_ok());
 
             assert_eq!(app2.session.session_id, "sess-integration");
@@ -2089,7 +2157,7 @@ mod session_tests {
             })
             .expect("save session");
             let mut app = create_test_app();
-            crate::commands::do_load_session(&mut app, "image-kind-session").expect("load session");
+            do_load_session(&mut app, "image-kind-session").expect("load session");
             assert_eq!(app.session.model_kind, crate::api::ModelKind::Image);
             assert_eq!(app.session.model, "venice-sd35");
         });
@@ -2115,7 +2183,7 @@ mod session_tests {
             assert!(matches!(result, CommandResult::ContinueWithTranscriptFocus));
 
             let mut app2 = create_test_app();
-            super::handlers::session::do_load_session(&mut app2, "sess-image-save").expect("load");
+            do_load_session(&mut app2, "sess-image-save").expect("load");
             assert_eq!(app2.ui.messages.len(), 2);
             assert_eq!(app2.ui.messages[1].images.len(), 1);
             assert_eq!(app2.ui.messages[1].images[0].data, image.data);
@@ -2146,7 +2214,7 @@ fn tools_command_opens_picker_and_picker_saves_selection() {
         );
         assert!(items.iter().any(|item| item.id == "models"));
         assert!(!items.iter().any(|item| item.id == "list_models"));
-        let ctx = crate::core::app::AppActionContext {
+        let ctx = crate::app::AppActionContext {
             term_width: 80,
             term_height: 24,
         };
@@ -2163,11 +2231,9 @@ fn tools_command_opens_picker_and_picker_saves_selection() {
                 .position(|item| item.id == id)
                 .expect("picker item");
             app.picker_state_mut().expect("picker state").selected = index;
-            crate::core::app::actions::apply_action(
+            crate::app::actions::apply_action(
                 &mut app,
-                crate::core::app::AppAction::Picker(
-                    crate::core::app::PickerAction::PickerToggleSelection,
-                ),
+                crate::app::AppAction::Picker(crate::app::PickerAction::PickerToggleSelection),
                 ctx,
             );
         }
@@ -2175,13 +2241,17 @@ fn tools_command_opens_picker_and_picker_saves_selection() {
         assert!(state.is_enabled("read_file"));
         assert!(state.is_checked(crate::core::builtin_tools::PERMISSION_CROSS_PROVIDER_ID));
         assert!(state.is_checked(crate::core::builtin_tools::PERMISSION_INTERACTIVE_COMMANDS_ID));
-        crate::core::app::actions::apply_action(
+        let command = crate::app::actions::apply_action(
             &mut app,
-            crate::core::app::AppAction::Picker(
-                crate::core::app::PickerAction::PickerApplySelection { persistent: false },
-            ),
+            crate::app::AppAction::Picker(crate::app::PickerAction::PickerApplySelection {
+                persistent: false,
+            }),
             ctx,
         );
+        let Some(crate::app::AppCommand::Blocking(job)) = command else {
+            panic!("expected a job");
+        };
+        app.run_job_inline(job, ctx);
         assert_eq!(app.config.builtin_tools.enabled, vec!["read_file"]);
         assert!(app.config.builtin_tools.cross_provider_access);
         assert!(app.config.builtin_tools.allow_interactive_commands);
@@ -2231,18 +2301,14 @@ fn yolo_tools_command_shows_and_persists() {
 
 #[test]
 fn tools_picker_escape_warns_only_when_changes_are_unsaved() {
-    let ctx = crate::core::app::AppActionContext {
+    let ctx = crate::app::AppActionContext {
         term_width: 80,
         term_height: 24,
     };
-    let dispatch = |app: &mut crate::core::app::App, action: crate::core::app::PickerAction| {
-        crate::core::app::actions::apply_action(
-            app,
-            crate::core::app::AppAction::Picker(action),
-            ctx,
-        );
+    let dispatch = |app: &mut crate::app::App, action: crate::app::PickerAction| {
+        crate::app::actions::apply_action(app, crate::app::AppAction::Picker(action), ctx);
     };
-    let select_item = |app: &mut crate::core::app::App, id: &str| {
+    let select_item = |app: &mut crate::app::App, id: &str| {
         let index = app
             .picker_state()
             .expect("picker state")
@@ -2255,16 +2321,13 @@ fn tools_picker_escape_warns_only_when_changes_are_unsaved() {
 
     let mut app = create_test_app();
     app.open_tools_picker();
-    dispatch(&mut app, crate::core::app::PickerAction::PickerEscape);
+    dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_none());
 
     app.open_tools_picker();
     select_item(&mut app, "read_file");
-    dispatch(
-        &mut app,
-        crate::core::app::PickerAction::PickerToggleSelection,
-    );
-    dispatch(&mut app, crate::core::app::PickerAction::PickerEscape);
+    dispatch(&mut app, crate::app::PickerAction::PickerToggleSelection);
+    dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_some());
     assert!(
         app.tools_picker_state()
@@ -2274,14 +2337,14 @@ fn tools_picker_escape_warns_only_when_changes_are_unsaved() {
     assert!(app.config.builtin_tools.enabled.is_empty());
 
     // Any other picker action clears the discard warning.
-    dispatch(&mut app, crate::core::app::PickerAction::PickerMoveDown);
+    dispatch(&mut app, crate::app::PickerAction::PickerMoveDown);
     assert!(
         !app.tools_picker_state()
             .expect("tools state")
             .esc_discard_armed
     );
 
-    dispatch(&mut app, crate::core::app::PickerAction::PickerEscape);
+    dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_some());
     assert!(
         app.tools_picker_state()
@@ -2289,25 +2352,19 @@ fn tools_picker_escape_warns_only_when_changes_are_unsaved() {
             .esc_discard_armed
     );
 
-    dispatch(&mut app, crate::core::app::PickerAction::PickerEscape);
+    dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_none());
     assert!(app.config.builtin_tools.enabled.is_empty());
 
     // Toggling back to the original state means Esc closes immediately.
     app.open_tools_picker();
     select_item(&mut app, "read_file");
-    dispatch(
-        &mut app,
-        crate::core::app::PickerAction::PickerToggleSelection,
-    );
-    dispatch(
-        &mut app,
-        crate::core::app::PickerAction::PickerToggleSelection,
-    );
+    dispatch(&mut app, crate::app::PickerAction::PickerToggleSelection);
+    dispatch(&mut app, crate::app::PickerAction::PickerToggleSelection);
     assert!(!app
         .tools_picker_state()
         .expect("tools state")
         .has_unsaved_changes());
-    dispatch(&mut app, crate::core::app::PickerAction::PickerEscape);
+    dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_none());
 }

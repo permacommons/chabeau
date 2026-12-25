@@ -1,8 +1,9 @@
 use super::{required_arg, usage_status};
 use crate::api::ModelKind;
+use crate::app::{App, AppActionContext, BlockingJob};
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
-use crate::core::app::{App, AppActionContext};
+use crate::core::config::data::Config;
 
 const USAGE_MARKDOWN: &str = "Usage: /markdown [on|off|toggle]";
 const USAGE_TOOLS: &str = "Usage: /tools";
@@ -24,17 +25,15 @@ pub(crate) fn handle_theme(app: &mut App, invocation: CommandInvocation<'_>) -> 
         return CommandResult::Continue;
     };
 
-    let res = {
-        let mut controller = app.theme_controller();
-        controller.apply_theme_by_id(id)
-    };
-    match res {
-        Ok(_) => {
+    let id = id.to_string();
+    let job = app.theme_job(id.clone(), true);
+    CommandResult::Blocking(job.then(move |app, applied, _| match applied {
+        Ok(()) => {
             app.conversation().set_status(format!("Theme set: {}", id));
             CommandResult::Continue
         }
         Err(_) => usage_status(app, "Theme error"),
-    }
+    }))
 }
 
 pub(crate) fn handle_model(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
@@ -98,16 +97,13 @@ pub(crate) fn handle_provider(app: &mut App, invocation: CommandInvocation<'_>) 
         term_width: term_size.width,
         term_height: term_size.height,
     });
-    let (result, should_open_model_picker) = {
-        let mut controller = app.provider_controller();
-        controller.apply_provider_by_id(provider_id)
-    };
-
-    match result {
-        Ok(_) => {
+    let id = provider_id.to_string();
+    let job = app.provider_job(id.clone(), false);
+    CommandResult::Blocking(job.then(move |app, applied, _| match applied {
+        Ok(needs_model) => {
             app.conversation()
-                .set_status(format!("Provider set: {}", provider_id));
-            if should_open_model_picker {
+                .set_status(format!("Provider set: {}", id));
+            if needs_model {
                 CommandResult::OpenModelPicker
             } else {
                 CommandResult::Continue
@@ -118,7 +114,7 @@ pub(crate) fn handle_provider(app: &mut App, invocation: CommandInvocation<'_>) 
                 .set_status(format!("Provider error: {}", e));
             CommandResult::Continue
         }
-    }
+    }))
 }
 
 pub(crate) fn handle_markdown(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
@@ -157,21 +153,28 @@ pub(crate) fn handle_character(app: &mut App, invocation: CommandInvocation<'_>)
     if invocation.args_text().is_empty() {
         CommandResult::OpenCharacterPicker
     } else {
-        let character_name = invocation.args_text();
-        match app.character_service.resolve(character_name) {
-            Ok(card) => {
-                let name = card.data.name.clone();
-                app.session.set_character(card);
-                app.conversation()
-                    .set_status(format!("Character set: {}", name));
+        let character_name = invocation.args_text().to_string();
+        let mut service = app.character_service.clone();
+        CommandResult::Blocking(BlockingJob::new(
+            "Loading character",
+            move || {
+                let card = service.resolve(&character_name).map_err(|e| e.to_string());
+                (service, card)
+            },
+            |app, (service, card), _| {
+                app.character_service = service;
+                let status = match card {
+                    Ok(card) => {
+                        let name = card.data.name.clone();
+                        app.session.set_character(card);
+                        format!("Character set: {}", name)
+                    }
+                    Err(e) => format!("Character error: {}", e),
+                };
+                app.conversation().set_status(status);
                 CommandResult::Continue
-            }
-            Err(e) => {
-                app.conversation()
-                    .set_status(format!("Character error: {}", e));
-                CommandResult::Continue
-            }
-        }
+            },
+        ))
     }
 }
 
@@ -249,18 +252,14 @@ struct ToggleText {
     off_word: &'static str,
 }
 
-fn handle_toggle_command<F, G>(
+fn handle_toggle_command(
     app: &mut App,
     invocation: CommandInvocation<'_>,
     current_state: bool,
     text: ToggleText,
-    mut apply_ui: F,
-    mut persist_config: G,
-) -> CommandResult
-where
-    F: FnMut(&mut App, bool),
-    G: FnMut(&mut crate::core::config::data::Config, bool),
-{
+    apply_ui: fn(&mut App, bool),
+    persist_config: fn(&mut Config, bool),
+) -> CommandResult {
     let action = match invocation.toggle_action() {
         Ok(action) => action,
         Err(_) => return usage_status(app, text.usage),
@@ -274,21 +273,16 @@ where
         text.off_word
     };
 
-    match crate::core::config::data::Config::load() {
-        Ok(mut cfg) => {
-            persist_config(&mut cfg, new_state);
-            let status = if cfg.save().is_ok() {
-                format!("{} {}", text.feature, state_word)
-            } else {
-                format!("{} {} (unsaved)", text.feature, state_word)
-            };
-            app.conversation().set_status(status);
-        }
-        Err(_) => {
+    CommandResult::Blocking(BlockingJob::save_config(
+        move |cfg| {
+            persist_config(cfg, new_state);
+            Ok(())
+        },
+        move |app, saved, _| {
+            let unsaved = if saved.is_ok() { "" } else { " (unsaved)" };
             app.conversation()
-                .set_status(format!("{} {}", text.feature, state_word));
-        }
-    }
-
-    CommandResult::Continue
+                .set_status(format!("{} {}{}", text.feature, state_word, unsaved));
+            CommandResult::Continue
+        },
+    ))
 }

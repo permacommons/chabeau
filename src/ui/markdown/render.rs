@@ -54,8 +54,8 @@ impl RoleKind {
             RoleKind::ToolCall
         } else if msg.role == message::TranscriptRole::ToolResult {
             RoleKind::ToolResult
-        } else if message::is_app_message_role(msg.role) {
-            RoleKind::App(message::app_message_kind_from_role(msg.role))
+        } else if let Some(kind) = msg.role.app_kind() {
+            RoleKind::App(kind)
         } else {
             RoleKind::Assistant
         }
@@ -203,7 +203,7 @@ pub fn render_message_with_config(
         if let Some(width) = config.terminal_width {
             let width = width.min(u16::MAX as usize) as u16;
             let (wrapped_lines, wrapped_metadata) =
-                crate::utils::scroll::ScrollCalculator::prewrap_lines_with_metadata(
+                crate::ui::scroll::ScrollCalculator::prewrap_lines_with_metadata(
                     &lines,
                     if config.collect_span_metadata {
                         Some(&metadata)

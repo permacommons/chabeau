@@ -1,6 +1,6 @@
+use crate::app::App;
 use crate::commands::registry::CommandInvocation;
 use crate::commands::{all_commands, CommandResult};
-use crate::core::app::App;
 use crate::core::message::AppMessageKind;
 
 pub(crate) fn handle_help(app: &mut App, _invocation: CommandInvocation<'_>) -> CommandResult {

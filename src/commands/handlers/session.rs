@@ -1,11 +1,13 @@
 use super::usage_status;
+use crate::app::{App, BlockingJob};
 use crate::auth::AuthManager;
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
-use crate::core::app::App;
 use crate::core::config::data::Config;
 use crate::core::providers::{resolve_env_session_with_config, ProviderProtocol, ProviderSession};
-use crate::core::session_store::{list_sessions, save_session, SessionSaveData, SessionSummary};
+use crate::core::session_store::{
+    list_sessions, load_session, save_session, SessionSaveData, SessionSnapshot, SessionSummary,
+};
 use crate::ui::picker::PickerItem;
 
 const USAGE_SAVE: &str = "Usage: /save [name]";
@@ -106,91 +108,108 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
         _ => return usage_status(app, USAGE_SAVE),
     };
 
+    let session_id = app.session.session_id.clone();
+    let provider = app.session.provider_name.clone();
+    let model = app.session.model.clone();
+    let model_kind = app.session.model_kind;
+    let base_url = app.session.base_url.clone();
+    let provider_protocol = app.session.provider_protocol.clone();
+    let character = app.session.get_character().cloned();
+    let persona = app.persona_manager.get_active_persona().cloned();
+    let preset = app.preset_manager.get_active_preset().cloned();
     let messages = app.ui.messages.iter().cloned().collect::<Vec<_>>();
-    let result = save_session(SessionSaveData {
-        session_id: &app.session.session_id,
-        name: &name,
-        provider: &app.session.provider_name,
-        model: &app.session.model,
-        model_kind: app.session.model_kind,
-        base_url: &app.session.base_url,
-        provider_protocol: Some(&app.session.provider_protocol),
-        character: app.session.get_character().cloned(),
-        persona: app.persona_manager.get_active_persona().cloned(),
-        preset: app.preset_manager.get_active_preset().cloned(),
-        messages: &messages,
-        tool_results: &app.session.tool_pipeline.tool_results,
-        tool_payloads: &app.session.tool_pipeline.tool_payload_history,
-        mcp_init_complete: app.session.mcp_init.complete,
-        refine_instructions: &app.session.refine_instructions,
-        refine_prefix: &app.session.refine_prefix,
-        markdown_enabled: app.ui.markdown_enabled,
-        syntax_enabled: app.ui.syntax_enabled,
-    });
+    let refine_instructions = app.session.refine_instructions.clone();
+    let refine_prefix = app.session.refine_prefix.clone();
+    let markdown_enabled = app.ui.markdown_enabled;
+    let syntax_enabled = app.ui.syntax_enabled;
 
-    match result {
-        Ok(()) => {
-            let session_id = app.session.session_id.clone();
-            app.conversation()
-                .set_status(format!("Session saved: {} ({})", name, session_id));
+    CommandResult::Blocking(BlockingJob::new(
+        "Saving session",
+        move || {
+            save_session(SessionSaveData {
+                session_id: &session_id,
+                name: &name,
+                provider: &provider,
+                model: &model,
+                model_kind,
+                base_url: &base_url,
+                provider_protocol: Some(&provider_protocol),
+                character,
+                persona,
+                preset,
+                messages: &messages,
+                refine_instructions: &refine_instructions,
+                refine_prefix: &refine_prefix,
+                markdown_enabled,
+                syntax_enabled,
+            })
+            .map(|saved| (saved, format!("Session saved: {} ({})", name, session_id)))
+        },
+        |app, saved, _| {
+            let status = match saved {
+                Ok((attachments, status)) => {
+                    app.session.saved_attachments = attachments;
+                    status
+                }
+                Err(e) => format!("Save error: {}", e),
+            };
+            app.conversation().set_status(status);
             CommandResult::ContinueWithTranscriptFocus
-        }
-        Err(e) => {
-            app.conversation().set_status(format!("Save error: {}", e));
-            CommandResult::ContinueWithTranscriptFocus
-        }
-    }
+        },
+    ))
 }
 
 pub(crate) fn handle_load(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
     match invocation.args_len() {
-        0 => match list_sessions() {
-            Ok(sessions) => {
-                if sessions.is_empty() {
-                    app.conversation().set_status("No saved sessions found.");
-                    return CommandResult::ContinueWithTranscriptFocus;
-                }
-                show_session_picker(app, &sessions);
-                CommandResult::Continue
-            }
-            Err(e) => {
-                app.conversation()
-                    .set_status(format!("Session list error: {}", e));
-                CommandResult::ContinueWithTranscriptFocus
-            }
-        },
+        0 => session_picker_result(),
         1 => {
             let Some(id) = invocation.arg(0) else {
                 return usage_status(app, USAGE_LOAD);
             };
-            match do_load_session(app, id) {
-                Ok(()) => CommandResult::ContinueWithTranscriptFocus,
-                Err(e) => {
+            CommandResult::Blocking(load_session_job(app, id).then(|app, loaded, _| {
+                if let Err(e) = loaded {
                     app.conversation().set_status(format!("Load error: {}", e));
-                    CommandResult::ContinueWithTranscriptFocus
                 }
-            }
+                CommandResult::ContinueWithTranscriptFocus
+            }))
         }
         _ => usage_status(app, USAGE_LOAD),
     }
 }
 
-pub(crate) fn handle_sessions(app: &mut App, _invocation: CommandInvocation<'_>) -> CommandResult {
-    match list_sessions() {
-        Ok(sessions) => {
-            if sessions.is_empty() {
-                app.conversation().set_status("No saved sessions found.");
-                return CommandResult::ContinueWithTranscriptFocus;
-            }
-            show_session_picker(app, &sessions);
-            CommandResult::Continue
-        }
-        Err(e) => {
-            app.conversation()
-                .set_status(format!("Session list error: {}", e));
+pub(crate) fn handle_sessions(_app: &mut App, _invocation: CommandInvocation<'_>) -> CommandResult {
+    session_picker_result()
+}
+
+fn session_picker_result() -> CommandResult {
+    CommandResult::Blocking(BlockingJob::new(
+        "Loading sessions",
+        || list_sessions().map_err(|e| e.to_string()),
+        |app, sessions, _| {
+            let status = match sessions {
+                Ok(list) => {
+                    let hidden = match list.unsupported {
+                        0 => None,
+                        1 => Some("1 session from another version of Chabeau is not shown.".into()),
+                        count => Some(format!(
+                            "{count} sessions from another version of Chabeau are not shown."
+                        )),
+                    };
+                    if !list.sessions.is_empty() {
+                        show_session_picker(app, &list.sessions);
+                        if let Some(hidden) = hidden {
+                            app.conversation().set_status(hidden);
+                        }
+                        return CommandResult::Continue;
+                    }
+                    hidden.unwrap_or_else(|| "No saved sessions found.".to_string())
+                }
+                Err(e) => format!("Session list error: {}", e),
+            };
+            app.conversation().set_status(status);
             CommandResult::ContinueWithTranscriptFocus
-        }
-    }
+        },
+    ))
 }
 
 fn generate_session_name(
@@ -250,11 +269,38 @@ fn resolve_session_provider_for_load(
     }
 }
 
-pub fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
-    let snapshot = crate::core::session_store::load_session(id).map_err(|e| e.to_string())?;
+/// Replaces the conversation with a saved session.
+pub(crate) fn load_session_job(app: &App, id: &str) -> BlockingJob<Result<(), String>> {
+    let id = id.to_string();
     let current_provider = app.session.active_provider();
-    let provider = resolve_session_provider_for_load(&snapshot.provider, &current_provider);
+    BlockingJob::new(
+        "Loading session",
+        move || {
+            let snapshot = load_session(&id).map_err(|e| e.to_string())?;
+            let provider = resolve_session_provider_for_load(&snapshot.provider, &current_provider);
+            Ok((snapshot, provider, current_provider))
+        },
+        |app, loaded: Result<_, String>, _| {
+            let (snapshot, provider, current_provider) = loaded?;
+            restore_session(app, snapshot, provider, current_provider);
+            Ok(())
+        },
+    )
+}
 
+fn restore_session(
+    app: &mut App,
+    snapshot: SessionSnapshot,
+    provider: LoadedSessionProvider,
+    current_provider: ProviderSession,
+) {
+    // Selections and edits refer to messages that are about to be replaced.
+    app.ui.exit_edit_select_mode();
+    app.ui.exit_block_select_mode();
+    if app.has_in_place_edit() {
+        app.cancel_in_place_edit();
+        app.ui.finish_input();
+    }
     if app.has_interruptible_activity() {
         app.cancel_current_stream();
     }
@@ -266,24 +312,11 @@ pub fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
     app.ui.messages = snapshot.messages.into_iter().collect();
     app.ui.invalidate_prewrap_cache();
 
-    app.session.tool_pipeline.tool_results = snapshot.tool_results;
-    app.session.tool_pipeline.tool_payload_history = snapshot
-        .tool_payloads
-        .into_iter()
-        .map(|tp| crate::core::app::session::ToolPayloadHistoryEntry {
-            server_id: tp.server_id,
-            tool_call_id: tp.tool_call_id,
-            assistant_message: tp.assistant_message,
-            tool_message: tp.tool_message,
-            assistant_message_index: tp.assistant_message_index,
-        })
-        .collect();
+    app.session.saved_attachments = snapshot.saved_attachments;
 
-    app.session.mcp_init = crate::core::app::session::McpInitState {
-        in_progress: false,
-        complete: snapshot.mcp_init_complete,
-        deferred_message: None,
-    };
+    // MCP servers may still be starting; only the waiting message belonged to
+    // the replaced conversation.
+    app.session.mcp_init.deferred_message = None;
 
     app.session.refine_instructions = snapshot.refine_instructions;
     app.session.refine_prefix = snapshot.refine_prefix;
@@ -337,8 +370,6 @@ pub fn do_load_session(app: &mut App, id: &str) -> Result<(), String> {
         format!("Loaded session: {}", snapshot.name)
     };
     app.conversation().set_status(status);
-
-    Ok(())
 }
 
 fn show_session_picker(app: &mut App, sessions: &[SessionSummary]) {

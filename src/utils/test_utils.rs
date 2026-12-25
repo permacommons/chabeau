@@ -1,5 +1,5 @@
 #[cfg(test)]
-use crate::core::app::App;
+use crate::app::App;
 #[cfg(test)]
 use crate::core::config::data::Config;
 #[cfg(test)]
@@ -39,6 +39,15 @@ async fn read_mock_http_headers(
         }
         headers.push_str(&line);
     }
+}
+
+/// Complete `200 OK` response that closes the connection after `body`.
+#[cfg(test)]
+pub fn mock_http_ok(content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 #[cfg(test)]
@@ -263,12 +272,11 @@ pub fn create_test_app() -> App {
 
 #[cfg(test)]
 pub fn create_test_message(role: &str, content: &str) -> Message {
-    Message {
-        images: Vec::new(),
-        role: crate::core::message::TranscriptRole::try_from(role.to_string())
+    Message::new(
+        crate::core::message::TranscriptRole::try_from(role.to_string())
             .expect("invalid test role"),
-        content: content.to_string(),
-    }
+        content.to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -276,11 +284,46 @@ pub fn create_test_message_with_role(
     role: crate::core::message::TranscriptRole,
     content: &str,
 ) -> Message {
-    Message {
-        images: Vec::new(),
-        role,
+    Message::new(role, content.to_string())
+}
+
+/// Adds a completed tool call to the transcript, as made with the app's current
+/// provider.
+#[cfg(test)]
+pub fn push_tool_call(app: &mut App, id: &str, server_id: &str, arguments: &str, content: &str) {
+    use crate::core::tool_history::{
+        ToolCallRecord, ToolEntry, ToolResultRecord, ToolResultStatus,
+    };
+
+    let call = ToolCallRecord {
+        id: id.to_string(),
+        name: "lookup".to_string(),
+        arguments: arguments.to_string(),
+        provider: app.session.provider_name.clone(),
+    };
+    app.ui
+        .messages
+        .push_back(Message::tool_call("lookup").with_tool(ToolEntry::Call(call)));
+    let result = ToolResultRecord {
+        tool_name: "lookup".to_string(),
+        server_name: Some(format!("{server_id} server")),
+        server_id: Some(server_id.to_string()),
+        status: ToolResultStatus::Success,
+        failure_kind: None,
         content: content.to_string(),
-    }
+        tool_call_id: Some(id.to_string()),
+        files: Vec::new(),
+    };
+    app.conversation().add_tool_result(result, Vec::new());
+}
+
+/// The results in the transcript, oldest first.
+#[cfg(test)]
+pub fn tool_results(app: &App) -> Vec<&crate::core::tool_history::ToolResultRecord> {
+    crate::core::tool_history::results(&app.ui.messages)
+        .into_iter()
+        .map(|(_, record, _)| record)
+        .collect()
 }
 
 #[cfg(test)]

@@ -11,10 +11,10 @@ use std::sync::LazyLock;
 
 use serde_json::{json, Value};
 
-use crate::api::{ChatToolDefinition, ChatToolFunction};
-use crate::core::app::session::{ToolCallOutput, ToolCallRequest};
+use crate::api::Tool;
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
+use crate::core::tool_call::{ToolCallOutput, ToolCallRequest};
 
 pub const BUILTIN_TOOLS_SERVER_ID: &str = "builtin";
 
@@ -59,9 +59,17 @@ impl BuiltinToolSpec {
             .warning
             .map(|warning| format!("⚠ {warning}\n\n"))
             .unwrap_or_default();
+        let user_agent = if self.name == FETCH_URL_TOOL {
+            format!(
+                "\nUser-Agent: {}\n(set fetch_user_agent in config.toml to change it)",
+                operations::fetch_user_agent(config).unwrap_or("none sent")
+            )
+        } else {
+            String::new()
+        };
         let parameters = parameters_for_config(self, config);
         format!(
-            "{warning}Tool: {} ({})\nModel name: {}\nGroup: {}\n\n{}\n\nArguments schema:\n{}",
+            "{warning}Tool: {} ({})\nModel name: {}\nGroup: {}{user_agent}\n\n{}\n\nArguments schema:\n{}",
             self.label,
             self.id,
             self.name,
@@ -513,21 +521,18 @@ pub fn description_for_config(spec: &BuiltinToolSpec, config: &Config) -> String
     }
 }
 
-pub fn definitions(config: &Config) -> Vec<ChatToolDefinition> {
+pub fn definitions(config: &Config) -> Vec<Tool> {
     enabled_specs(&config.builtin_tools.enabled)
         .into_iter()
         .map(|spec| {
             let description = description_for_config(spec, config);
-            ChatToolDefinition {
-                kind: "function".to_string(),
-                function: ChatToolFunction {
-                    name: spec.name.to_string(),
-                    description: Some(match spec.warning {
-                        Some(warning) => format!("[Built-in] {warning} {description}"),
-                        None => format!("[Built-in] {description}"),
-                    }),
-                    parameters: parameters_for_config(spec, config),
-                },
+            Tool {
+                name: spec.name.to_string(),
+                description: Some(match spec.warning {
+                    Some(warning) => format!("[Built-in] {warning} {description}"),
+                    None => format!("[Built-in] {description}"),
+                }),
+                input_schema: parameters_for_config(spec, config),
             }
         })
         .collect()

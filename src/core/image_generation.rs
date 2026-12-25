@@ -12,6 +12,7 @@ use crate::core::image::{
     decode_image_bytes, inspect_image_bytes, parse_data_uri_image, ImageAttachment,
 };
 use crate::utils::auth::provider_request;
+use crate::utils::text::{collapse_whitespace, truncate_chars};
 use crate::utils::url::construct_api_url;
 
 /// Provider protocol used for image-generation requests.
@@ -109,15 +110,7 @@ const MAX_ALT_PROMPT_CHARS: usize = 80;
 
 /// Describe a generated image by its prompt and model.
 fn image_alt(params: &ImageGenerationParams) -> String {
-    let prompt = params
-        .prompt
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut excerpt: String = prompt.chars().take(MAX_ALT_PROMPT_CHARS).collect();
-    if excerpt.len() < prompt.len() {
-        excerpt.push('…');
-    }
+    let excerpt = truncate_chars(&collapse_whitespace(&params.prompt), MAX_ALT_PROMPT_CHARS);
     let verb = if params.input_images.is_empty() {
         "generated"
     } else {

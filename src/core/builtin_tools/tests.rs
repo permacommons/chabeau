@@ -1,17 +1,17 @@
 use super::*;
-use crate::api::ChatToolDefinition;
-use crate::core::app::session::ToolCallRequest;
+use crate::api::Tool;
 use crate::core::config::data::CustomProvider;
 use crate::core::image::extract_mcp_images_from_payload;
 use crate::core::image_generation::ImageGenerationProtocol;
+use crate::core::tool_call::ToolCallRequest;
 use crate::utils::test_utils::{
-    mock_json_http, reply_to_mock_http_get, test_png_attachment, TestEnvVarGuard,
+    mock_http_ok, mock_json_http, reply_to_mock_http_get, test_png_attachment, TestEnvVarGuard,
 };
 use serde_json::json;
 use std::time::Duration;
 use tempfile::TempDir;
 
-fn definitions_for_single(name: &str, config: &Config) -> ChatToolDefinition {
+fn definitions_for_single(name: &str, config: &Config) -> Tool {
     let spec = find_spec_by_model_name(name).expect("spec");
     let mut config = config.clone();
     config.builtin_tools.enabled = vec![spec.id.to_string()];
@@ -28,7 +28,7 @@ fn tool_request(name: &str, args: Value) -> ToolCallRequest {
     }
 }
 
-fn test_context(config: Config) -> BuiltinToolContext {
+pub(super) fn test_context(config: Config) -> BuiltinToolContext {
     BuiltinToolContext {
         config,
         client: reqwest::Client::builder()
@@ -90,21 +90,19 @@ fn definitions_include_only_enabled_tools_in_canonical_order() {
         "unknown".to_string(),
         "read_file".to_string(),
     ];
-    let definitions: Vec<ChatToolDefinition> = definitions(&config);
+    let definitions: Vec<Tool> = definitions(&config);
     let names: Vec<&str> = definitions
         .iter()
-        .map(|definition| definition.function.name.as_str())
+        .map(|definition| definition.name.as_str())
         .collect();
     assert_eq!(names, vec![READ_FILE_TOOL, MEMORY_READ_TOOL]);
     assert!(definitions[0]
-        .function
         .description
         .as_deref()
         .expect("description")
         .starts_with("[Built-in]"));
     let execute_definition = definitions_for_single(EXECUTE_COMMAND_TOOL, &Config::default());
     assert!(execute_definition
-        .function
         .description
         .as_deref()
         .expect("execute description")
@@ -156,14 +154,9 @@ fn schemas_adapt_to_permission_scopes() {
         .is_some());
 
     let models_definition = definitions_for_single(MODELS_TOOL, &cross);
-    assert!(models_definition
-        .function
-        .description
-        .unwrap()
-        .contains("resource"));
+    assert!(models_definition.description.unwrap().contains("resource"));
     let interactive_definition = definitions_for_single(EXECUTE_COMMAND_TOOL, &interactive);
     assert!(interactive_definition
-        .function
         .description
         .unwrap()
         .contains("interactive=true"));
@@ -364,11 +357,7 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
         .expect("listener");
     let address = listener.local_addr().expect("addr");
     let body = "<html><body><h1>Hello</h1><p>World &amp; more</p></body></html>";
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
+    let reply = mock_http_ok("text/html", body);
     let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
 
     let context = test_context(Config::default());
@@ -377,7 +366,8 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
         &tool_request(FETCH_URL_TOOL, json!({"url": format!("http://{address}/")})),
     )
     .await;
-    server.await.expect("server");
+    let headers = server.await.expect("server").to_ascii_lowercase();
+    assert!(headers.contains("user-agent: chabeau/"), "{headers}");
     assert!(output.contains("Status: 200"));
     assert!(output.contains("Hello"));
     assert!(output.contains("World & more"));
@@ -392,6 +382,100 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
     assert!(payload["error"].as_str().unwrap_or("").contains("http"));
 }
 
+#[test]
+fn inspector_shows_the_user_agent_of_fetch_url_only() {
+    let mut config = Config::default();
+    for (configured, shown) in [
+        (None, "\nUser-Agent: chabeau/"),
+        (Some("Example/1.0"), "\nUser-Agent: Example/1.0\n"),
+        (Some(" "), "\nUser-Agent: none sent\n"),
+    ] {
+        config.builtin_tools.fetch_user_agent = configured.map(str::to_string);
+        for spec in tool_specs() {
+            let text = spec.inspect_text(&config);
+            if spec.name == FETCH_URL_TOOL {
+                assert!(text.contains(shown), "{text}");
+            } else {
+                assert!(!text.contains("User-Agent"), "{text}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn fetch_url_sends_the_configured_user_agent() {
+    for (configured, expected) in [
+        (r#"fetch_user_agent = "Example/1.0""#, Some("Example/1.0")),
+        (r#"fetch_user_agent = """#, None),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let url = format!("http://{}/", listener.local_addr().expect("addr"));
+        let reply = mock_http_ok("text/plain", "ok");
+        let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+        let config = toml::from_str(&format!("[builtin_tools]\n{configured}")).expect("config");
+        run_tool(
+            &test_context(config),
+            &tool_request(FETCH_URL_TOOL, json!({ "url": url })),
+        )
+        .await;
+        let headers = server.await.expect("server");
+        let sent = headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, value)| value.trim());
+        assert_eq!(sent, expected);
+    }
+
+    let mut config = Config::default();
+    config.builtin_tools.fetch_user_agent = Some("line\nbreak".to_string());
+    let output = run_tool(
+        &test_context(config),
+        &tool_request(FETCH_URL_TOOL, json!({"url": "http://127.0.0.1:9/"})),
+    )
+    .await;
+    assert!(output.contains("fetch_user_agent"), "{output}");
+}
+
+#[tokio::test]
+async fn fetch_url_passes_on_a_short_reason_for_failure() {
+    async fn fetch_error(body: String, content_length: usize) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let url = format!("http://{}/", listener.local_addr().expect("addr"));
+        let reply = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n{body}"
+        );
+        let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+        let output = run_tool(
+            &test_context(Config::default()),
+            &tool_request(FETCH_URL_TOOL, json!({ "url": url })),
+        )
+        .await;
+        server.await.expect("server");
+        let payload: Value = serde_json::from_str(&output).expect("error payload");
+        payload["error"].as_str().expect("error").to_string()
+    }
+
+    let body = "<h1>Error</h1>\n<p>Please  slow down.</p>";
+    assert_eq!(
+        fetch_error(body.into(), body.len()).await,
+        "Request failed: HTTP 403 Forbidden. The site responded: Error Please slow down."
+    );
+
+    let long = "é".repeat(5000);
+    let error = fetch_error(long.clone(), long.len()).await;
+    assert!(error.ends_with("é…"));
+    assert!(error.chars().count() < 600);
+
+    let plain = "Request failed: HTTP 403 Forbidden";
+    assert_eq!(fetch_error(String::new(), 0).await, plain);
+    assert_eq!(fetch_error(String::new(), 100).await, plain);
+}
+
 #[tokio::test]
 async fn list_models_and_run_prompt_use_configured_provider_credentials() {
     let _token_cache_guard = TestEnvVarGuard::new();
@@ -400,11 +484,7 @@ async fn list_models_and_run_prompt_use_configured_provider_credentials() {
         .expect("listener");
     let base_url = format!("http://{}/v1", listener.local_addr().expect("addr"));
     let body = r#"{"data":[{"id":"model-b"},{"id":"model-a"}]}"#;
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
+    let reply = mock_http_ok("application/json", body);
     let models_server =
         tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
     let provider_id = "builtin-models-test";
@@ -625,11 +705,7 @@ async fn list_models_defaults_to_current_provider_and_paginates() {
     let address = listener.local_addr().expect("addr");
     let base_url = format!("http://{address}/v1");
     let body = r#"{"data":[{"id":"m1"},{"id":"m2"},{"id":"m3"}]}"#;
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
+    let reply = mock_http_ok("application/json", body);
     let server = tokio::spawn(async move {
         let first = reply_to_mock_http_get(&listener, &reply).await;
         let second = reply_to_mock_http_get(&listener, &reply).await;
@@ -939,10 +1015,7 @@ async fn run_prompt_edits_input_images_without_model_lookup() {
 #[tokio::test]
 async fn venice_edit_models_are_labelled_and_need_source_images() {
     let body = r#"{"data":[{"id":"flux-edit","type":"inpaint"},{"id":"flux","type":"image"}]}"#;
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
+    let reply = mock_http_ok("application/json", body);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("listener");
@@ -992,10 +1065,7 @@ async fn view_image_shows_images_within_the_models_limit() {
                 {"id": "test-model", "model_spec": {"capabilities": capabilities}}
             ]})
             .to_string();
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{models}",
-                models.len()
-            );
+            let reply = mock_http_ok("application/json", &models);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("listener");

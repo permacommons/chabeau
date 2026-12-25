@@ -1,5 +1,6 @@
+use super::config::ConfigChange;
 use super::shared_selection::{ManagedItem, SelectionState};
-use crate::api::ChatMessage;
+use crate::api::{ChatMessage, Role};
 use crate::core::builtin_presets;
 use crate::core::config::data::{Config, Preset};
 use crate::core::persona::PersonaManager;
@@ -117,7 +118,7 @@ impl PresetManager {
         if substituted_pre.is_some()
             && messages
                 .first()
-                .map(|msg| msg.role != "system")
+                .map(|msg| msg.role != Role::System)
                 .unwrap_or(true)
         {
             messages.insert(0, ChatMessage::system(""));
@@ -126,7 +127,7 @@ impl PresetManager {
         if substituted_post.is_some()
             && messages
                 .last()
-                .map(|msg| msg.role != "system")
+                .map(|msg| msg.role != Role::System)
                 .unwrap_or(true)
         {
             messages.push(ChatMessage::system(""));
@@ -158,24 +159,25 @@ impl PresetManager {
         self.shared.get_default_for_provider_model(provider, model)
     }
 
-    /// Set the default preset for a provider/model combination and persist to config
-    pub fn set_default_for_provider_model_persistent(
+    /// Set the default preset for a provider/model combination. Returns the change
+    /// to save to the config file.
+    pub fn set_default_for_provider_model(
         &mut self,
         provider: &str,
         model: &str,
         preset_id: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.shared
-            .set_default_persistent(provider, model, preset_id)
+    ) -> ConfigChange {
+        self.shared.set_default(provider, model, preset_id)
     }
 
-    /// Unset the default preset for a provider/model combination and persist to config
-    pub fn unset_default_for_provider_model_persistent(
+    /// Unset the default preset for a provider/model combination. Returns the
+    /// change to save to the config file.
+    pub fn unset_default_for_provider_model(
         &mut self,
         provider: &str,
         model: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.shared.unset_default_persistent(provider, model)
+    ) -> ConfigChange {
+        self.shared.unset_default(provider, model)
     }
 }
 
@@ -293,8 +295,8 @@ mod tests {
         let mut messages = create_messages();
         manager.apply_to_messages(&mut messages, &persona_manager, Some("HelperBot"));
 
-        assert!(messages.first().unwrap().role == "system");
-        assert!(messages.last().unwrap().role == "system");
+        assert!(messages.first().unwrap().role == Role::System);
+        assert!(messages.last().unwrap().role == Role::System);
         assert!(messages[0]
             .content
             .contains("Focus on Tester\'s requirements."));
@@ -320,7 +322,7 @@ mod tests {
         manager.apply_to_messages(&mut messages, &persona_manager, None);
 
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].role, Role::User);
     }
 
     #[test]

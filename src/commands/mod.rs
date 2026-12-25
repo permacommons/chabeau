@@ -5,30 +5,35 @@ mod mcp_prompt_parser;
 mod refine;
 mod registry;
 
-pub use handlers::io::dump_conversation_with_overwrite;
 pub(crate) use handlers::mcp::build_mcp_server_output;
-pub use handlers::session::do_load_session;
+pub(crate) use handlers::session::load_session_job;
 pub use registry::{all_commands, matching_commands, CommandInvocation};
 
-use crate::core::app::App;
+use crate::app::{App, BlockingJob};
 use registry::DispatchOutcome;
 
 /// Result of processing a command or user input.
 pub enum CommandResult {
     Continue,
+    /// Work that has to happen without the app lock before the result is known.
+    Blocking(BlockingJob<CommandResult>),
     ContinueWithTranscriptFocus,
     ProcessAsMessage(String),
     OpenModelPicker,
     OpenToolsPicker,
-    ResolveModelSelection { model_id: String },
+    ResolveModelSelection {
+        model_id: String,
+    },
     OpenProviderPicker,
     OpenThemePicker,
     OpenCharacterPicker,
     OpenPersonaPicker,
     OpenPresetPicker,
     Refine(String),
-    RunMcpPrompt(crate::core::app::session::McpPromptRequest),
-    RefreshMcp { server_id: String },
+    RunMcpPrompt(crate::core::tool_call::McpPromptRequest),
+    RefreshMcp {
+        server_id: String,
+    },
 }
 
 /// Processes user input and dispatches commands.

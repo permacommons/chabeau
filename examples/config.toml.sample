@@ -166,3 +166,6 @@ Be concise and to the point. Avoid unnecessary elaboration.
 # yolo = false
 # cross_provider_access = false
 # allow_interactive_commands = false
+# User-Agent sent when fetching URLs. The default names Chabeau and its version;
+# an empty value sends none, which some sites refuse.
+# fetch_user_agent = "Mozilla/5.0 (compatible)"

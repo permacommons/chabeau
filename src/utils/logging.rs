@@ -1,92 +1,230 @@
+//! Conversation logging.
+//!
+//! [`LoggingState`] is used while the app lock is held, so it only queues text;
+//! a background thread writes it, in order. A failed write is therefore
+//! reported by the next [`LoggingState::log_message`], or by
+//! [`LoggingState::finish`] at exit.
+
 use crate::core::message::{Message, TranscriptRole};
+use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::fs::OpenOptions;
-use std::io::{BufWriter, Write};
+use std::io::Write as _;
 use std::path::Path;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use tempfile::NamedTempFile;
 
+#[derive(Default)]
 pub struct LoggingState {
     file_path: Option<String>,
     is_active: bool,
+    writer: Option<LogWriter>,
+}
+
+enum LogWrite {
+    Append {
+        path: String,
+        text: String,
+    },
+    /// Atomically replaces the whole file.
+    Replace {
+        path: String,
+        text: String,
+    },
+    #[cfg(test)]
+    Flush(mpsc::Sender<()>),
+}
+
+impl LogWrite {
+    fn run(self) -> std::io::Result<()> {
+        match self {
+            LogWrite::Append { path, text } => OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?
+                .write_all(text.as_bytes()),
+            LogWrite::Replace { path, text } => {
+                let parent = Path::new(&path)
+                    .parent()
+                    .filter(|dir| !dir.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                // In the same directory, so that the rename is atomic.
+                let mut temp_file = NamedTempFile::new_in(parent)?;
+                temp_file.write_all(text.as_bytes())?;
+                temp_file.as_file().sync_all()?;
+                temp_file.persist(&path)?;
+                Ok(())
+            }
+            #[cfg(test)]
+            LogWrite::Flush(done) => {
+                let _ = done.send(());
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The thread that writes the log. Dropping it waits for queued writes.
+struct LogWriter {
+    queue: Option<mpsc::Sender<LogWrite>>,
+    thread: Option<JoinHandle<()>>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl LogWriter {
+    fn spawn() -> std::io::Result<Self> {
+        let (queue, writes) = mpsc::channel::<LogWrite>();
+        let error = Arc::new(Mutex::new(None));
+        let thread_error = error.clone();
+        let thread = std::thread::Builder::new()
+            .name("log-writer".into())
+            .spawn(move || {
+                for write in writes {
+                    if let Err(err) = write.run() {
+                        *thread_error.lock().unwrap_or_else(PoisonError::into_inner) =
+                            Some(err.to_string());
+                    }
+                }
+            })?;
+        Ok(Self {
+            queue: Some(queue),
+            thread: Some(thread),
+            error,
+        })
+    }
+
+    fn send(&self, write: LogWrite) {
+        if let Some(queue) = &self.queue {
+            let _ = queue.send(write);
+        }
+    }
+
+    fn take_error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn wait(&mut self) {
+        self.queue = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for LogWriter {
+    fn drop(&mut self) {
+        self.wait();
+    }
 }
 
 impl LoggingState {
     pub fn new(log_file: Option<String>) -> Result<Self, Box<dyn std::error::Error>> {
-        let logging = LoggingState {
+        Ok(LoggingState {
             file_path: log_file,
             is_active: false,
-        };
-
-        Ok(logging)
+            writer: None,
+        })
     }
 
+    /// Checks that `path` can be written to and starts logging there.
     pub fn set_log_file(&mut self, path: String) -> Result<String, Box<dyn std::error::Error>> {
-        // Test if we can create/write to the file
-        self.test_file_access(&path)?;
+        Self::check_writable(&path)?;
+        Ok(self.start(path))
+    }
 
-        self.file_path = Some(path.clone());
+    /// Creates the file if needed, to find out whether it can be written to.
+    pub fn check_writable(path: &str) -> std::io::Result<()> {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map(|_| ())
+    }
+
+    /// Starts logging to a path that passed [`check_writable`](Self::check_writable).
+    pub fn start(&mut self, path: String) -> String {
+        let status = format!("Logging enabled to: {path}");
+        self.file_path = Some(path);
         self.is_active = true;
-
-        Ok(format!("Logging enabled to: {path}"))
+        status
     }
 
     pub fn toggle_logging(
         &mut self,
         pause_message: &str,
     ) -> Result<String, Box<dyn std::error::Error>> {
-        match &self.file_path {
-            Some(path) => {
-                if self.is_active {
-                    // Write pause message to log BEFORE pausing
-                    self.log_message(&format!("## {}", pause_message))?;
-                    self.is_active = false;
-                    Ok(format!("Logging paused (file: {path})"))
-                } else {
-                    self.is_active = true;
-                    Ok(format!("Logging resumed to: {path}"))
-                }
-            }
-            None => {
-                Err("No log file specified. Use /log <filename> to enable logging first.".into())
-            }
+        let Some(path) = self.file_path.clone() else {
+            return Err(
+                "No log file specified. Use /log <filename> to enable logging first.".into(),
+            );
+        };
+        if self.is_active {
+            // Write pause message to log BEFORE pausing
+            self.log_message(&format!("## {}", pause_message))?;
+            self.is_active = false;
+            Ok(format!("Logging paused (file: {path})"))
+        } else {
+            self.is_active = true;
+            Ok(format!("Logging resumed to: {path}"))
         }
     }
 
-    pub fn log_message(&self, content: &str) -> Result<(), Box<dyn std::error::Error>> {
-        if !self.is_active || self.file_path.is_none() {
+    /// Queues a message for the log. An error means that an earlier write
+    /// failed; this message is queued either way.
+    pub fn log_message(&mut self, content: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(path) = self.active_path() else {
             return Ok(());
+        };
+        let mut text = String::with_capacity(content.len() + 2);
+        push_entry(&mut text, content);
+        let writer = self.writer()?;
+        // Taken first, so that this message's own failure is always left for the
+        // next call.
+        let earlier_error = writer.take_error();
+        writer.send(LogWrite::Append { path, text });
+        match earlier_error {
+            Some(err) => Err(err.into()),
+            None => Ok(()),
         }
-
-        self.write_to_log(content)
     }
 
-    fn write_to_log(&self, content: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let file_path = self.file_path.as_ref().unwrap();
+    fn active_path(&self) -> Option<String> {
+        self.file_path.clone().filter(|_| self.is_active)
+    }
 
-        // Open file in append mode
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(file_path)?;
-
-        // Use BufWriter with 64KB buffer for better I/O performance
-        // This reduces syscalls and handles partial writes more efficiently
-        let mut writer = BufWriter::with_capacity(64 * 1024, file);
-
-        // Write each line of content, preserving the exact formatting
-        for line in content.lines() {
-            writeln!(writer, "{line}")?;
+    fn writer(&mut self) -> std::io::Result<&LogWriter> {
+        if self.writer.is_none() {
+            self.writer = Some(LogWriter::spawn()?);
         }
-
-        // Add an empty line after each message for spacing (matching screen display)
-        writeln!(writer)?;
-
-        // Ensure all buffered data is written to disk
-        writer.flush()?;
-        Ok(())
+        Ok(self.writer.as_ref().expect("writer was just started"))
     }
 
     pub fn is_active(&self) -> bool {
         self.is_active
+    }
+
+    /// Waits for queued writes. Returns the last error that hasn't been
+    /// reported yet.
+    pub fn finish(&mut self) -> Result<(), String> {
+        let Some(mut writer) = self.writer.take() else {
+            return Ok(());
+        };
+        writer.wait();
+        writer.take_error().map_or(Ok(()), Err)
+    }
+
+    /// Waits until everything queued so far is in the file.
+    #[cfg(test)]
+    pub fn flush(&self) {
+        if let Some(writer) = &self.writer {
+            let (done, wait) = mpsc::channel();
+            writer.send(LogWrite::Flush(done));
+            let _ = wait.recv();
+        }
     }
 
     pub fn get_status_string(&self) -> String {
@@ -109,80 +247,95 @@ impl LoggingState {
         }
     }
 
-    pub fn rewrite_log_without_last_response(
-        &self,
-        messages: &std::collections::VecDeque<Message>,
-        user_display_name: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.rewrite_log_skip_index(messages, user_display_name, None)
+    /// Queues a rewrite of the whole log from the transcript.
+    pub fn rewrite_log(&mut self, messages: &VecDeque<Message>, user_display_name: &str) {
+        self.rewrite_log_skip_index(messages, user_display_name, None);
     }
 
+    /// Like [`rewrite_log`](Self::rewrite_log), without the message at
+    /// `skip_index`.
     pub fn rewrite_log_skip_index(
-        &self,
-        messages: &std::collections::VecDeque<Message>,
+        &mut self,
+        messages: &VecDeque<Message>,
         user_display_name: &str,
         skip_index: Option<usize>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        if !self.is_active || self.file_path.is_none() {
-            return Ok(());
-        }
-
-        let file_path = self.file_path.as_ref().unwrap();
-        let target_path = Path::new(file_path);
-        let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
-
-        // Create temp file in same directory (ensures atomic rename)
-        let mut temp_file = NamedTempFile::new_in(parent)?;
-
-        // Write all messages in the same format as log_message
+    ) {
+        let Some(path) = self.active_path() else {
+            return;
+        };
+        let mut text = String::new();
         for (i, msg) in messages.iter().enumerate() {
-            // Skip message at specified index (for retry/refine)
             if Some(i) == skip_index {
                 continue;
             }
-            if msg.role == TranscriptRole::User {
-                // Write user messages with the current user display name prefix
-                for line in format!("{}: {}", user_display_name, msg.content).lines() {
-                    writeln!(temp_file, "{line}")?;
+            // Other app messages are left out, as in conversation dumps.
+            match msg.role {
+                TranscriptRole::User => {
+                    push_entry(&mut text, &format!("{user_display_name}: {}", msg.content))
                 }
-                writeln!(temp_file)?; // Empty line for spacing
-            } else if msg.role == TranscriptRole::Assistant && !msg.is_empty_for_history() {
-                // Write assistant messages as-is (no prefix)
-                let content = if msg.content.is_empty() {
-                    "[Image]"
-                } else {
-                    msg.content.as_str()
-                };
-                for line in content.lines() {
-                    writeln!(temp_file, "{line}")?;
+                TranscriptRole::Assistant if !msg.is_empty_for_history() => {
+                    let content = if msg.content.is_empty() {
+                        "[Image]"
+                    } else {
+                        msg.content.as_str()
+                    };
+                    push_entry(&mut text, content);
                 }
-                writeln!(temp_file)?; // Empty line for spacing
-            } else if msg.role == TranscriptRole::AppLog {
-                // Write log-type app messages with ## prefix
-                for line in format!("## {}", msg.content).lines() {
-                    writeln!(temp_file, "{line}")?;
-                }
-                writeln!(temp_file)?; // Empty line for spacing
+                TranscriptRole::AppLog => push_entry(&mut text, &format!("## {}", msg.content)),
+                _ => {}
             }
-            // Other app messages (info, warning, error) are intentionally skipped to maintain consistency with dumps
         }
+        // If the thread can't be started, the next `log_message` says so.
+        if let Ok(writer) = self.writer() {
+            writer.send(LogWrite::Replace { path, text });
+        }
+    }
+}
 
-        // Ensure data is written to disk
-        temp_file.flush()?;
-        temp_file.as_file().sync_all()?;
+/// Appends an entry followed by an empty line, matching the screen display.
+fn push_entry(text: &mut String, content: &str) {
+    for line in content.lines() {
+        let _ = writeln!(text, "{line}");
+    }
+    text.push('\n');
+}
 
-        // Atomic rename - original file only replaced after complete write
-        temp_file.persist(file_path)?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        Ok(())
+    #[test]
+    fn appends_and_rewrites_reach_the_file_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.log");
+        let mut logging = LoggingState::new(None).unwrap();
+        logging
+            .set_log_file(path.to_str().unwrap().to_string())
+            .unwrap();
+
+        logging.log_message("You: old").unwrap();
+        let messages = VecDeque::from([Message::new(TranscriptRole::User, "new".to_string())]);
+        logging.rewrite_log(&messages, "You");
+        logging.log_message("reply\nline two").unwrap();
+
+        assert_eq!(logging.finish(), Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "You: new\n\nreply\nline two\n\n"
+        );
     }
 
-    fn test_file_access(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-        // Try to create/open the file to ensure we have write permissions
-        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    #[test]
+    fn a_failed_write_is_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing").join("chat.log");
+        let mut logging = LoggingState::new(None).unwrap();
+        logging.start(path.to_str().unwrap().to_string());
 
-        // Test write access
-        file.flush()?;
-        Ok(())
+        logging.log_message("one").unwrap();
+        logging.flush();
+        assert!(logging.log_message("two").is_err());
+        assert!(logging.finish().is_err(), "the second write failed too");
+        assert_eq!(logging.finish(), Ok(()));
     }
 }

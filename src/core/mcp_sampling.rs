@@ -1,5 +1,6 @@
 use crate::api::ChatMessage;
 use crate::core::image::ImageAttachment;
+use crate::utils::text::truncate_chars;
 use rust_mcp_schema::{
     CreateMessageContent, CreateMessageRequest, CreateMessageRequestParams, ImageContent,
     MessageMeta, Role, SamplingMessageContent, SamplingMessageContentBlock, TextContent,
@@ -33,8 +34,8 @@ pub fn build_sampling_messages(request: &CreateMessageRequest) -> Result<Vec<Cha
     for message in &request.params.messages {
         let content = sampling_content_to_text(&message.content)?;
         let role = match message.role {
-            Role::User => "user",
-            Role::Assistant => "assistant",
+            Role::User => crate::api::Role::User,
+            Role::Assistant => crate::api::Role::Assistant,
         };
         messages.push(ChatMessage::new(role, content));
     }
@@ -156,14 +157,7 @@ fn sampling_block_to_text(block: &SamplingMessageContentBlock) -> Result<String,
 }
 
 fn summarize_prompt(prompt: &str) -> String {
-    let trimmed = prompt.trim();
-    if trimmed.len() <= 48 {
-        trimmed.to_string()
-    } else {
-        let mut truncated = trimmed.chars().take(48).collect::<String>();
-        truncated.push('…');
-        truncated
-    }
+    truncate_chars(prompt.trim(), 48)
 }
 
 #[cfg(test)]
@@ -208,9 +202,9 @@ mod tests {
         let messages = build_sampling_messages(&request).expect("messages");
 
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].role, "system");
+        assert_eq!(messages[0].role, crate::api::Role::System);
         assert_eq!(messages[0].content, "System prompt");
-        assert_eq!(messages[1].role, "user");
+        assert_eq!(messages[1].role, crate::api::Role::User);
         assert_eq!(messages[1].content, "Hello");
     }
 

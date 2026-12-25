@@ -3,11 +3,12 @@
 
 #[cfg(test)]
 mod integration_tests {
+    use crate::api::Role;
+    use crate::app::conversation::ConversationController;
+    use crate::app::session::load_character_for_session;
     use crate::character::card::{CharacterCard, CharacterData};
     use crate::character::import::{import_card, ImportError};
     use crate::character::test_helpers::helpers::{create_temp_cards_dir, create_test_character};
-    use crate::core::app::conversation::ConversationController;
-    use crate::core::app::session::load_character_for_session;
     use crate::core::config::data::Config;
     use crate::utils::test_utils::{create_test_app, TestEnvVarGuard};
     use std::fs;
@@ -170,15 +171,15 @@ mod integration_tests {
 
         // Verify API messages include character system prompt, greeting, and user message
         assert!(api_messages.len() >= 3);
-        assert_eq!(api_messages[0].role, "system");
+        assert_eq!(api_messages[0].role, Role::System);
         assert!(api_messages[0].content.contains("You are ConvoBot"));
-        assert_eq!(api_messages[1].role, "assistant");
+        assert_eq!(api_messages[1].role, Role::Assistant);
         assert_eq!(api_messages[1].content, "Hello! How can I help?");
-        assert_eq!(api_messages[2].role, "user");
+        assert_eq!(api_messages[2].role, Role::User);
         assert_eq!(api_messages[2].content, "What's the weather?");
 
         // Last message should be post-history instructions
-        assert_eq!(api_messages.last().unwrap().role, "system");
+        assert_eq!(api_messages.last().unwrap().role, Role::System);
         assert_eq!(api_messages.last().unwrap().content, "Always be polite.");
     }
 
@@ -268,8 +269,8 @@ mod integration_tests {
 
         // Should have system prompt and user message (no post-history)
         assert_eq!(api_messages.len(), 2);
-        assert_eq!(api_messages[0].role, "system");
-        assert_eq!(api_messages[1].role, "user");
+        assert_eq!(api_messages[0].role, Role::System);
+        assert_eq!(api_messages[1].role, Role::User);
     }
 
     #[test]

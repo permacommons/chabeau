@@ -1,31 +1,22 @@
 //! Provider-neutral chat requests and normalized streaming events.
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::image::ImageAttachment;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Request {
+/// A request to a chat model. Each adapter writes it in its provider's format.
+#[derive(Clone, Debug)]
+pub struct ChatRequest {
     pub model: String,
-    pub messages: Vec<Message>,
+    pub messages: Vec<ChatMessage>,
     pub stream: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<Tool>,
     pub max_tokens: Option<i64>,
     pub temperature: Option<f64>,
     pub stop: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Message {
-    pub role: Role,
-    pub content: Vec<ContentPart>,
-    pub name: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     System,
     User,
@@ -33,27 +24,89 @@ pub enum Role {
     Tool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ContentPart {
-    Text {
-        text: String,
-    },
-    ToolCall {
-        id: String,
-        name: String,
-        arguments: String,
-    },
-    ToolResult {
-        tool_call_id: String,
-        content: String,
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::System => "system",
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::Tool => "tool",
+        }
+    }
+}
+
+/// A message as sent to a model. The transcript has its own type,
+/// [`crate::core::message::Message`].
+#[derive(Clone, Debug)]
+pub struct ChatMessage {
+    pub role: Role,
+    pub content: String,
+    /// Calls made by an assistant message.
+    pub tool_calls: Vec<ToolCall>,
+    /// The call that a tool message answers.
+    pub tool_call_id: Option<String>,
+    pub tool_result_is_error: bool,
+    /// Images a tool returned for the model to view.
+    pub images: Vec<ImageAttachment>,
+    /// Original content of an assistant message, which Anthropic needs back
+    /// unchanged while a tool round is in progress. Replaces the other fields.
+    pub anthropic_replay: Option<Vec<Value>>,
+}
+
+impl ChatMessage {
+    pub fn new(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_result_is_error: false,
+            images: Vec::new(),
+            anthropic_replay: None,
+        }
+    }
+
+    pub fn system(content: impl Into<String>) -> Self {
+        Self::new(Role::System, content)
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self::new(Role::User, content)
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self::new(Role::Assistant, content)
+    }
+
+    pub fn tool_result(
+        tool_call_id: Option<String>,
+        content: impl Into<String>,
         is_error: bool,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        images: Vec<ImageAttachment>,
-    },
-    AnthropicReplay {
-        blocks: Vec<Value>,
-    },
+    ) -> Self {
+        Self {
+            tool_result_is_error: is_error,
+            tool_call_id,
+            ..Self::new(Role::Tool, content)
+        }
+    }
+
+    pub fn with_images(mut self, images: Vec<ImageAttachment>) -> Self {
+        self.images = images;
+        self
+    }
+
+    pub fn with_tool_calls(mut self, tool_calls: Vec<ToolCall>) -> Self {
+        self.tool_calls = tool_calls;
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    /// JSON, exactly as the model wrote it.
+    pub arguments: String,
 }
 
 #[derive(Clone, Debug)]
@@ -63,7 +116,8 @@ pub struct ChatCompletionResult {
     pub finish_reason: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A tool that the model may call.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tool {
     pub name: String,
     pub description: Option<String>,

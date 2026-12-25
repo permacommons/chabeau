@@ -1,6 +1,8 @@
+use crate::api::Role;
 use serde::{Deserialize, Serialize};
 
 use crate::core::image::ImageAttachment;
+use crate::core::tool_history::ToolEntry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -15,12 +17,13 @@ pub enum TranscriptRole {
     ToolResult,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Message {
     pub role: TranscriptRole,
     pub content: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageAttachment>,
+    /// What a tool message stands for. `content` is only its display text.
+    pub tool: Option<Box<ToolEntry>>,
 }
 
 impl TranscriptRole {
@@ -37,16 +40,13 @@ impl TranscriptRole {
         }
     }
 
-    pub fn to_api_role(self) -> Option<&'static str> {
+    /// The role this entry has in a request, if its text is sent as such.
+    pub fn to_api_role(self) -> Option<Role> {
         match self {
-            TranscriptRole::User => Some("user"),
-            TranscriptRole::Assistant => Some("assistant"),
+            TranscriptRole::User => Some(Role::User),
+            TranscriptRole::Assistant => Some(Role::Assistant),
             _ => None,
         }
-    }
-
-    pub fn from_api_role(role: &str) -> Result<Self, String> {
-        Self::try_from(role)
     }
 
     pub fn is_user(self) -> bool {
@@ -55,6 +55,10 @@ impl TranscriptRole {
 
     pub fn is_assistant(self) -> bool {
         self == TranscriptRole::Assistant
+    }
+
+    pub fn is_tool(self) -> bool {
+        matches!(self, TranscriptRole::ToolCall | TranscriptRole::ToolResult)
     }
 
     pub fn is_app(self) -> bool {
@@ -156,7 +160,13 @@ impl Message {
             role,
             content: content.into(),
             images: Vec::new(),
+            tool: None,
         }
+    }
+
+    pub fn with_tool(mut self, entry: ToolEntry) -> Self {
+        self.tool = Some(Box::new(entry));
+        self
     }
 
     pub fn with_images(mut self, images: Vec<ImageAttachment>) -> Self {
@@ -193,30 +203,14 @@ impl Message {
     }
 }
 
-pub fn is_app_message_role(role: impl AsRef<str>) -> bool {
-    matches!(
-        role.as_ref(),
-        "app/info" | "app/warning" | "app/error" | "app/log"
-    )
-}
-
-pub fn app_message_kind_from_role(role: impl AsRef<str>) -> AppMessageKind {
-    match role.as_ref() {
-        "app/warning" => AppMessageKind::Warning,
-        "app/error" => AppMessageKind::Error,
-        "app/log" => AppMessageKind::Log,
-        _ => AppMessageKind::Info,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn tool_roles_are_not_app_roles() {
-        assert!(!is_app_message_role(TranscriptRole::ToolCall));
-        assert!(!is_app_message_role(TranscriptRole::ToolResult));
+        assert!(!TranscriptRole::ToolCall.is_app());
+        assert!(!TranscriptRole::ToolResult.is_app());
     }
 
     #[test]
@@ -230,15 +224,6 @@ mod tests {
     #[test]
     fn invalid_role_strings_are_rejected() {
         assert!(TranscriptRole::try_from("app/unknown").is_err());
-    }
-
-    #[test]
-    fn message_images_default_when_deserializing_legacy_data() {
-        let message: Message =
-            serde_json::from_str(r#"{"role":"assistant","content":"hello"}"#).expect("decode");
-        assert!(message.images.is_empty());
-        let encoded = serde_json::to_string(&message).expect("encode");
-        assert!(!encoded.contains("\"images\""));
     }
 
     #[test]

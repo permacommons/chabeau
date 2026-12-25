@@ -10,17 +10,29 @@ use super::{truncate_output, BuiltinToolContext, MAX_TOOL_OUTPUT_BYTES};
 use crate::api::models::{fetch_models_for_provider, sort_models};
 use crate::api::{ChatMessage, ChatRequest, ModelInfo, ModelKind};
 use crate::auth::AuthManager;
-use crate::core::app::session::ToolCallOutput;
 use crate::core::builtin_providers::load_builtin_providers;
 use crate::core::chat_stream::request_chat_completion;
+use crate::core::config::data::Config;
 use crate::core::image::{fit_image_for_model, inspect_image, ImageAttachment};
 use crate::core::image_generation::{request_image_generation, ImageGenerationParams};
+use crate::core::tool_call::ToolCallOutput;
+use crate::utils::text::{collapse_whitespace, truncate_chars};
 use tokio_util::sync::CancellationToken;
 
 const READ_DEFAULT_LINES: usize = 200;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_FETCH_READ_BYTES: usize = 128 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// Identifies Chabeau to the sites it fetches. Some refuse requests without this.
+const FETCH_USER_AGENT: &str = concat!(
+    env!("CARGO_PKG_NAME"),
+    "/",
+    env!("CARGO_PKG_VERSION"),
+    " (+",
+    env!("CARGO_PKG_REPOSITORY"),
+    ")"
+);
+const MAX_FETCH_ERROR_CHARS: usize = 500;
 const EXA_MCP_ENDPOINT: &str = "https://mcp.exa.ai/mcp";
 const BRAVE_SEARCH_ENDPOINT: &str = "https://api.search.brave.com/res/v1/web/search";
 const WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -65,15 +77,6 @@ fn optional_u64(arguments: &Map<String, Value>, name: &str) -> Result<Option<u64
             .map(Some)
             .ok_or_else(|| format!("Argument '{name}' must be a non-negative integer.")),
     }
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    let mut truncated: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    truncated.push('…');
-    truncated
 }
 
 fn resolve_path(raw: &str) -> Result<PathBuf, String> {
@@ -486,7 +489,7 @@ fn html_to_text(html: &str) -> String {
     let mut cleaned = String::with_capacity(decoded.len());
     let mut blank_lines = 0;
     for line in decoded.lines() {
-        let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let collapsed = collapse_whitespace(line);
         if collapsed.is_empty() {
             blank_lines += 1;
             if blank_lines > 1 {
@@ -503,6 +506,12 @@ fn html_to_text(html: &str) -> String {
     cleaned.trim().to_string()
 }
 
+/// The User-Agent sent when fetching URLs, or `None` if the user wants none sent.
+pub(super) fn fetch_user_agent(config: &Config) -> Option<&str> {
+    let configured = config.builtin_tools.fetch_user_agent.as_deref();
+    Some(configured.unwrap_or(FETCH_USER_AGENT).trim()).filter(|agent| !agent.is_empty())
+}
+
 pub(crate) async fn fetch_url(
     context: &BuiltinToolContext,
     arguments: &Map<String, Value>,
@@ -512,10 +521,13 @@ pub(crate) async fn fetch_url(
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Only http and https URLs are allowed.".to_string());
     }
-    let mut response = context
-        .client
-        .get(url.clone())
-        .timeout(FETCH_TIMEOUT)
+    let mut request = context.client.get(url.clone()).timeout(FETCH_TIMEOUT);
+    if let Some(user_agent) = fetch_user_agent(&context.config) {
+        let value = reqwest::header::HeaderValue::from_str(user_agent)
+            .map_err(|_| "fetch_user_agent in config.toml is not a valid header value.")?;
+        request = request.header(reqwest::header::USER_AGENT, value);
+    }
+    let mut response = request
         .send()
         .await
         .map_err(|err| format!("Failed to fetch {url}: {err}"))?;
@@ -526,16 +538,16 @@ pub(crate) async fn fetch_url(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
-    if !status.is_success() {
-        return Err(format!("Request failed: HTTP {status}"));
-    }
     let mut body = Vec::new();
     let mut truncated = false;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|err| format!("Failed to read response body: {err}"))?
-    {
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            // The status alone still explains a failed request.
+            Err(_) if !status.is_success() => break,
+            Err(err) => return Err(format!("Failed to read response body: {err}")),
+        };
         let remaining = MAX_FETCH_READ_BYTES.saturating_sub(body.len());
         if chunk.len() > remaining {
             body.extend_from_slice(&chunk[..remaining]);
@@ -550,6 +562,14 @@ pub(crate) async fn fetch_url(
     } else {
         text
     };
+    if !status.is_success() {
+        let mut error = format!("Request failed: HTTP {status}");
+        let reason = truncate_chars(&collapse_whitespace(&body_text), MAX_FETCH_ERROR_CHARS);
+        if !reason.is_empty() {
+            error.push_str(&format!(". The site responded: {reason}"));
+        }
+        return Err(error);
+    }
     let mut output = format!(
         "URL: {url}\nStatus: {}\nContent-Type: {}\n\n{}",
         status.as_u16(),
@@ -993,8 +1013,6 @@ fn list_providers_page(
     let end = start.saturating_add(limit).min(total);
     let selected = &providers[start..end];
     let returned = selected.len();
-    let next_offset = start.saturating_add(returned);
-    let has_more = next_offset < total;
 
     let mut output = format!(
         "Available providers: {} total\nDefault provider: {}\nPage: offset {} • limit {} (default {}) • returning {}\n",
@@ -1036,25 +1054,31 @@ fn list_providers_page(
             output.push('\n');
         }
     }
-    if has_more {
-        output.push_str(&format!(
-            "Next page: offset={} ({} remaining).\n",
-            next_offset,
-            total.saturating_sub(next_offset)
-        ));
-    } else if start < total || total == 0 {
-        output.push_str("No more providers.\n");
-    }
+    output.push_str(&page_footer("providers", start, returned, total));
     Ok(truncate_output(&output, MAX_TOOL_OUTPUT_BYTES))
 }
 
-async fn list_models_for_provider(
+/// Closing line of a paginated listing of `noun`.
+fn page_footer(noun: &str, start: usize, returned: usize, total: usize) -> String {
+    let next_offset = start.saturating_add(returned);
+    if next_offset < total {
+        format!(
+            "Next page: offset={next_offset} ({} remaining).\n",
+            total - next_offset
+        )
+    } else if start < total || total == 0 {
+        format!("No more {noun}.\n")
+    } else {
+        String::new()
+    }
+}
+
+/// Fetch a provider's model list, bounded by [`MODELS_TIMEOUT`].
+async fn fetch_models(
     context: &BuiltinToolContext,
-    provider: &str,
-    arguments: &Map<String, Value>,
-) -> Result<String, String> {
-    let (limit, offset) = parse_pagination(arguments)?;
-    let session = resolve_provider(context, provider)?;
+    session: &crate::core::providers::ProviderSession,
+) -> Result<Vec<ModelInfo>, String> {
+    let provider = &session.provider_id;
     let response = tokio::time::timeout(
         MODELS_TIMEOUT,
         fetch_models_for_provider(
@@ -1068,7 +1092,17 @@ async fn list_models_for_provider(
     .await
     .map_err(|_| format!("Timed out listing models for provider '{provider}'."))?
     .map_err(|err| format!("Failed to list models for provider '{provider}': {err}"))?;
-    let mut models = response.data;
+    Ok(response.data)
+}
+
+async fn list_models_for_provider(
+    context: &BuiltinToolContext,
+    provider: &str,
+    arguments: &Map<String, Value>,
+) -> Result<String, String> {
+    let (limit, offset) = parse_pagination(arguments)?;
+    let session = resolve_provider(context, provider)?;
+    let mut models = fetch_models(context, &session).await?;
     sort_models(&mut models);
     let total = models.len();
     let default_model = context.config.get_default_model(&session.provider_id);
@@ -1133,8 +1167,6 @@ async fn list_models_for_provider(
         selected.push(line);
     }
     let returned = selected.len();
-    let next_offset = start.saturating_add(returned);
-    let has_more = next_offset < total;
 
     let mut output = format!(
         "Models for {} ({}): {} total\nDefault model: {}\nPage: offset {} • limit {} (default {}) • returning {}\n",
@@ -1163,15 +1195,7 @@ async fn list_models_for_provider(
         output.push_str(&selected.join("\n"));
         output.push('\n');
     }
-    if has_more {
-        output.push_str(&format!(
-            "Next page: offset={} ({} remaining).\n",
-            next_offset,
-            total.saturating_sub(next_offset)
-        ));
-    } else if start < total || total == 0 {
-        output.push_str("No more models.\n");
-    }
+    output.push_str(&page_footer("models", start, returned, total));
     Ok(truncate_output(&output, MAX_TOOL_OUTPUT_BYTES))
 }
 
@@ -1193,7 +1217,6 @@ fn looks_like_image_model(model: &str) -> bool {
         || model.contains("flux")
         || model.contains("stable-diffusion")
         || model.contains("sd3")
-        || model.contains("sd35")
 }
 
 /// Find a model in its provider's model list. Returns `None` when it is not
@@ -1203,21 +1226,9 @@ async fn fetch_model_info(
     session: &crate::core::providers::ProviderSession,
     model: &str,
 ) -> Option<ModelInfo> {
-    let response = tokio::time::timeout(
-        MODELS_TIMEOUT,
-        fetch_models_for_provider(
-            &context.client,
-            &session.base_url,
-            &session.api_key,
-            &session.protocol.auth_mode,
-            session.protocol.image_protocol,
-        ),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    response
-        .data
+    fetch_models(context, session)
+        .await
+        .ok()?
         .into_iter()
         .find(|info| info.id.eq_ignore_ascii_case(model))
 }
@@ -1431,7 +1442,7 @@ pub(crate) async fn run_prompt(
         model: model.to_string(),
         messages: vec![ChatMessage::user(prompt)],
         stream: false,
-        tools: None,
+        tools: Vec::new(),
         max_tokens: Some(PROMPT_MAX_TOKENS),
         temperature: None,
         stop: None,
@@ -1465,8 +1476,9 @@ pub(crate) async fn run_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::builtin_tools::tests::test_context;
     use crate::core::config::data::Config;
-    use crate::utils::test_utils::{reply_to_mock_http_get, TestEnvVarGuard};
+    use crate::utils::test_utils::{mock_http_ok, reply_to_mock_http_get, TestEnvVarGuard};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -1609,34 +1621,10 @@ mod tests {
             .expect("listener");
         let base_url = format!("http://{}/v1", listener.local_addr().expect("addr"));
         let body = r#"{"data":[{"id":"custom-image-model","type":"image"},{"id":"custom-chat-model","type":"text"}]}"#;
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
+        let reply = mock_http_ok("application/json", body);
         let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
 
-        let config = Config::default();
-        let context = BuiltinToolContext {
-            config,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(5))
-                .build()
-                .expect("client"),
-            provider_name: "test-provider".to_string(),
-            model: "test-model".to_string(),
-            model_kind: crate::api::ModelKind::Chat,
-            active_provider: crate::core::providers::ProviderSession {
-                api_key: "test-key".to_string(),
-                base_url: "https://example.invalid/v1".to_string(),
-                provider_id: "test-provider".to_string(),
-                provider_display_name: "Test Provider".to_string(),
-                protocol: crate::core::providers::ProviderProtocol::default(),
-            },
-            input_images: Vec::new(),
-            images_in_context: 0,
-        };
+        let context = test_context(Config::default());
         let session = crate::core::providers::ProviderSession {
             api_key: "test-key".to_string(),
             base_url,
@@ -1726,32 +1714,9 @@ mod tests {
             {"title":"Result A","url":"https://a.example","description":"Desc A","page_age":"2026-01-01"},
             {"title":"Result B","url":"https://b.example","description":"Desc B"}
         ]}}"#;
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
+        let reply = mock_http_ok("application/json", body);
         let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
-        let context = BuiltinToolContext {
-            config: Config::default(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(5))
-                .build()
-                .expect("client"),
-            provider_name: "test-provider".to_string(),
-            model: "test-model".to_string(),
-            model_kind: crate::api::ModelKind::Chat,
-            active_provider: crate::core::providers::ProviderSession {
-                api_key: "test-key".to_string(),
-                base_url: "https://example.invalid/v1".to_string(),
-                provider_id: "test-provider".to_string(),
-                provider_display_name: "Test Provider".to_string(),
-                protocol: crate::core::providers::ProviderProtocol::default(),
-            },
-            input_images: Vec::new(),
-            images_in_context: 0,
-        };
+        let context = test_context(Config::default());
         let arguments = json!({"query": "rust search", "num_results": 2});
         let endpoint = format!("http://{address}/res/v1/web/search");
         let output = brave_search_at_endpoint(

@@ -10,6 +10,7 @@ pub struct CachedCardMetadata {
 }
 
 /// Cache for character card metadata
+#[derive(Clone)]
 pub struct CardCache {
     metadata: HashMap<String, CachedCardMetadata>,
     cache_key: Option<String>,

@@ -1,6 +1,8 @@
 use crate::core::message::AppMessageKind;
 use crate::ui::builtin_themes::ThemeSpec;
-use crate::utils::color::color_to_rgb;
+use crate::utils::color::{
+    color_to_rgb, detect_color_depth, quantize_color, quantize_style, ColorDepth,
+};
 use ratatui::style::{Color, Modifier, Style};
 
 #[derive(Debug, Clone)]
@@ -702,6 +704,65 @@ impl Theme {
     pub fn md_codeblock_bg_color(&self) -> Option<Color> {
         self.md_codeblock_bg
     }
+}
+
+pub fn quantize_theme_if_needed(mut theme: Theme, depth: ColorDepth) -> Theme {
+    if depth == ColorDepth::Truecolor {
+        return theme;
+    }
+    theme.background_color = quantize_color(theme.background_color, depth);
+    theme.user_prefix_style = quantize_style(theme.user_prefix_style, depth);
+    theme.user_text_style = quantize_style(theme.user_text_style, depth);
+    theme.assistant_text_style = quantize_style(theme.assistant_text_style, depth);
+    theme.system_text_style = quantize_style(theme.system_text_style, depth);
+    theme.error_text_style = quantize_style(theme.error_text_style, depth);
+    theme.app_messages.info.prefix_style =
+        quantize_style(theme.app_messages.info.prefix_style, depth);
+    theme.app_messages.info.text_style = quantize_style(theme.app_messages.info.text_style, depth);
+    theme.app_messages.warning.prefix_style =
+        quantize_style(theme.app_messages.warning.prefix_style, depth);
+    theme.app_messages.warning.text_style =
+        quantize_style(theme.app_messages.warning.text_style, depth);
+    theme.app_messages.error.prefix_style =
+        quantize_style(theme.app_messages.error.prefix_style, depth);
+    theme.app_messages.error.text_style =
+        quantize_style(theme.app_messages.error.text_style, depth);
+
+    theme.title_style = quantize_style(theme.title_style, depth);
+    theme.streaming_indicator_style = quantize_style(theme.streaming_indicator_style, depth);
+    theme.selection_highlight_style = quantize_style(theme.selection_highlight_style, depth);
+    theme.input_border_style = quantize_style(theme.input_border_style, depth);
+    theme.input_title_style = quantize_style(theme.input_title_style, depth);
+
+    theme.input_text_style = quantize_style(theme.input_text_style, depth);
+    theme.input_cursor_style = quantize_style(theme.input_cursor_style, depth);
+    theme.input_cursor_line_style = quantize_style(theme.input_cursor_line_style, depth);
+    theme.input_cursor_color = theme
+        .input_cursor_color
+        .map(|color| quantize_color(color, depth));
+
+    theme.md_h1 = theme.md_h1.map(|s| quantize_style(s, depth));
+    theme.md_h2 = theme.md_h2.map(|s| quantize_style(s, depth));
+    theme.md_h3 = theme.md_h3.map(|s| quantize_style(s, depth));
+    theme.md_h4 = theme.md_h4.map(|s| quantize_style(s, depth));
+    theme.md_h5 = theme.md_h5.map(|s| quantize_style(s, depth));
+    theme.md_h6 = theme.md_h6.map(|s| quantize_style(s, depth));
+    theme.md_paragraph = theme.md_paragraph.map(|s| quantize_style(s, depth));
+    theme.md_inline_code = theme.md_inline_code.map(|s| quantize_style(s, depth));
+    theme.md_link = theme.md_link.map(|s| quantize_style(s, depth));
+    theme.md_rule = theme.md_rule.map(|s| quantize_style(s, depth));
+    theme.md_blockquote_text = theme.md_blockquote_text.map(|s| quantize_style(s, depth));
+    theme.md_list_marker = theme.md_list_marker.map(|s| quantize_style(s, depth));
+    theme.md_codeblock_text = theme.md_codeblock_text.map(|s| quantize_style(s, depth));
+    theme.md_codeblock_bg = theme.md_codeblock_bg.map(|c| quantize_color(c, depth));
+
+    theme
+}
+
+/// Convenience: quantize a theme for the current terminal's color depth.
+pub fn quantize_theme_for_current_terminal(theme: Theme) -> Theme {
+    let depth = detect_color_depth();
+    quantize_theme_if_needed(theme, depth)
 }
 
 #[cfg(test)]

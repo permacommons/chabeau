@@ -1,11 +1,13 @@
 use super::{add_info_and_focus, required_arg, usage_status};
+use crate::app::{App, BlockingJob};
 use crate::commands::mcp_prompt_parser::{parse_prompt_args, validate_prompt_args};
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
-use crate::core::app::session::McpPromptRequest;
-use crate::core::app::App;
+use crate::core::config::data::McpServerConfig;
+use crate::core::config::ConfigChange;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::message::AppMessageKind;
+use crate::core::tool_call::McpPromptRequest;
 
 const USAGE_MCP: &str = "Usage: /mcp <server-id> [on|off|forget]";
 const USAGE_YOLO: &str = "Usage: /yolo <server-id|tools> [on|off]";
@@ -87,8 +89,8 @@ pub(crate) fn handle_prompt_invocation(app: &mut App, input: &str) -> Option<Com
 
     if !missing.is_empty() {
         app.ui
-            .start_mcp_prompt_input(crate::core::app::ui_state::McpPromptInput {
-                server_id: server_id_label.clone(),
+            .start_mcp_prompt_input(crate::app::ui_state::McpPromptInput {
+                server_id: server_id_label,
                 server_name,
                 prompt_name: prompt.name.clone(),
                 pending_args: missing,
@@ -187,33 +189,18 @@ pub(crate) fn handle_yolo(app: &mut App, invocation: CommandInvocation<'_>) -> C
         server.yolo = Some(new_state);
     }
 
-    let saved = match crate::core::config::data::Config::load() {
-        Ok(mut cfg) => {
-            if let Some(server) = cfg
-                .mcp_servers
-                .iter_mut()
-                .find(|server| server.id.eq_ignore_ascii_case(server_id))
-            {
-                server.yolo = Some(new_state);
-                cfg.save().is_ok()
-            } else {
-                false
-            }
-        }
-        Err(_) => false,
-    };
+    let change = change_server_config(server_id, move |server| server.yolo = Some(new_state));
 
     let state_word = if new_state { "enabled" } else { "disabled" };
-    let persist_note = if saved {
-        "saved to config.toml"
-    } else {
-        "config.toml not saved"
-    };
-    app.conversation().set_status(format!(
-        "YOLO {} for {} ({})",
-        state_word, server_label, persist_note
-    ));
-    CommandResult::Continue
+    CommandResult::Blocking(BlockingJob::save_config(change, move |app, saved, _| {
+        app.conversation().set_status(format!(
+            "YOLO {} for {} ({})",
+            state_word,
+            server_label,
+            persist_note(&saved)
+        ));
+        CommandResult::Continue
+    }))
 }
 
 fn handle_tools_yolo(
@@ -238,22 +225,20 @@ fn handle_tools_yolo(
         _ => return usage_status(app, usage),
     };
     app.config.builtin_tools.yolo = new_state;
-    let saved = crate::core::config::data::Config::mutate(|cfg| {
-        cfg.builtin_tools.yolo = new_state;
-        Ok(())
-    })
-    .is_ok();
-    let persist_note = if saved {
-        "saved to config.toml"
-    } else {
-        "config.toml not saved"
-    };
-    app.conversation().set_status(format!(
-        "YOLO {} for built-in tools ({})",
-        if new_state { "enabled" } else { "disabled" },
-        persist_note
-    ));
-    CommandResult::Continue
+    CommandResult::Blocking(BlockingJob::save_config(
+        move |cfg| {
+            cfg.builtin_tools.yolo = new_state;
+            Ok(())
+        },
+        move |app, saved, _| {
+            app.conversation().set_status(format!(
+                "YOLO {} for built-in tools ({})",
+                if new_state { "enabled" } else { "disabled" },
+                persist_note(&saved)
+            ));
+            CommandResult::Continue
+        },
+    ))
 }
 
 fn handle_mcp_list(app: &mut App) -> CommandResult {
@@ -342,8 +327,7 @@ fn handle_mcp_server(app: &mut App, server_id: &str) -> CommandResult {
 
     app.conversation()
         .set_status("Refreshing MCP data...".to_string());
-    app.ui
-        .begin_activity(crate::core::app::ActivityKind::McpRefresh);
+    app.ui.begin_activity(crate::app::ActivityKind::McpRefresh);
     CommandResult::RefreshMcp {
         server_id: server_id.to_string(),
     }
@@ -373,45 +357,27 @@ fn handle_mcp_toggle(app: &mut App, server_id: &str, new_state: bool) -> Command
         server.enabled = Some(new_state);
     }
 
-    let saved = match crate::core::config::data::Config::load() {
-        Ok(mut cfg) => {
-            if let Some(server) = cfg
-                .mcp_servers
-                .iter_mut()
-                .find(|server| server.id.eq_ignore_ascii_case(server_id))
-            {
-                server.enabled = Some(new_state);
-                cfg.save().is_ok()
-            } else {
-                false
-            }
-        }
-        Err(_) => false,
-    };
+    let change = change_server_config(server_id, move |server| server.enabled = Some(new_state));
 
     let state_word = if new_state { "enabled" } else { "disabled" };
-    let persist_note = if saved {
-        "saved to config.toml"
-    } else {
-        "config.toml not saved"
-    };
-    if new_state && !was_enabled && !app.session.mcp_disabled {
-        app.conversation().set_status(format!(
-            "Refreshing MCP data for {} ({})",
-            server_label, persist_note
-        ));
-        app.ui
-            .begin_activity(crate::core::app::ActivityKind::McpRefresh);
-        return CommandResult::RefreshMcp {
-            server_id: server_id.to_string(),
-        };
-    }
+    let server_id = server_id.to_string();
+    CommandResult::Blocking(BlockingJob::save_config(change, move |app, saved, _| {
+        let persist_note = persist_note(&saved);
+        if new_state && !was_enabled && !app.session.mcp_disabled {
+            app.conversation().set_status(format!(
+                "Refreshing MCP data for {} ({})",
+                server_label, persist_note
+            ));
+            app.ui.begin_activity(crate::app::ActivityKind::McpRefresh);
+            return CommandResult::RefreshMcp { server_id };
+        }
 
-    app.conversation().set_status(format!(
-        "MCP {} for {} ({})",
-        state_word, server_label, persist_note
-    ));
-    CommandResult::Continue
+        app.conversation().set_status(format!(
+            "MCP {} for {} ({})",
+            state_word, server_label, persist_note
+        ));
+        CommandResult::Continue
+    }))
 }
 
 fn handle_mcp_forget(app: &mut App, server_id: &str) -> CommandResult {
@@ -435,35 +401,44 @@ fn handle_mcp_forget(app: &mut App, server_id: &str) -> CommandResult {
         server.enabled = Some(false);
     }
 
-    let saved = match crate::core::config::data::Config::load() {
-        Ok(mut cfg) => {
-            if let Some(server) = cfg
-                .mcp_servers
-                .iter_mut()
-                .find(|server| server.id.eq_ignore_ascii_case(server_id))
-            {
-                server.enabled = Some(false);
-                cfg.save().is_ok()
-            } else {
-                false
-            }
-        }
-        Err(_) => false,
-    };
+    let change = change_server_config(server_id, |server| server.enabled = Some(false));
 
     app.mcp_permissions.clear_server(server_id);
-    app.session.tool_pipeline.clear_server_records(server_id);
+    crate::core::tool_history::forget_server(&mut app.ui.messages, server_id);
 
-    let persist_note = if saved {
+    CommandResult::Blocking(BlockingJob::save_config(change, move |app, saved, _| {
+        app.conversation().set_status(format!(
+            "Forgot MCP data for {} ({})",
+            server_label,
+            persist_note(&saved)
+        ));
+        CommandResult::Continue
+    }))
+}
+
+/// Edits one server's entry in the config file, which must already exist.
+fn change_server_config(
+    server_id: &str,
+    change: impl FnOnce(&mut McpServerConfig) + Send + 'static,
+) -> ConfigChange {
+    let server_id = server_id.to_string();
+    Box::new(move |config| {
+        let server = config
+            .mcp_servers
+            .iter_mut()
+            .find(|server| server.id.eq_ignore_ascii_case(&server_id))
+            .ok_or("MCP server is not in the config file")?;
+        change(server);
+        Ok(())
+    })
+}
+
+fn persist_note(saved: &Result<(), String>) -> &'static str {
+    if saved.is_ok() {
         "saved to config.toml"
     } else {
         "config.toml not saved"
-    };
-    app.conversation().set_status(format!(
-        "Forgot MCP data for {} ({})",
-        server_label, persist_note
-    ));
-    CommandResult::Continue
+    }
 }
 
 fn clear_mcp_runtime_state(server: &mut crate::mcp::client::McpServerState) {
@@ -648,8 +623,8 @@ pub(crate) fn build_mcp_server_output(
 
 fn prompt_argument_from_schema(
     arg: &rust_mcp_schema::PromptArgument,
-) -> crate::core::app::ui_state::McpPromptArgument {
-    crate::core::app::ui_state::McpPromptArgument {
+) -> crate::app::ui_state::McpPromptArgument {
+    crate::app::ui_state::McpPromptArgument {
         name: arg.name.clone(),
         title: arg.title.clone(),
         description: arg.description.clone(),

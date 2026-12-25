@@ -224,16 +224,6 @@ pub(crate) fn wait_until(ready: impl Fn() -> bool) {
     }
 }
 
-fn normalized_base64_payload(data: &str) -> String {
-    if data.bytes().any(|byte| byte.is_ascii_whitespace()) {
-        data.chars()
-            .filter(|ch| !ch.is_ascii_whitespace())
-            .collect()
-    } else {
-        data.to_string()
-    }
-}
-
 fn prepare_kitty_upload(image: &OscImage) -> Option<(Arc<str>, (u32, u32))> {
     let info = inspect_image(&image.attachment).ok()?;
     let (cell_width, cell_height) = cell_pixel_size();
@@ -246,7 +236,7 @@ fn prepare_kitty_upload(image: &OscImage) -> Option<(Arc<str>, (u32, u32))> {
     let fits_target = info.width <= target_width && info.height <= target_height;
     if info.format == ImageFormat::Png && fits_target {
         return Some((
-            Arc::from(normalized_base64_payload(&image.attachment.data)),
+            Arc::from(image.attachment.compact_data()),
             (info.width, info.height),
         ));
     }

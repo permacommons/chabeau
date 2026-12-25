@@ -4,8 +4,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::core::image::{inspect_image, ImageAttachment, ImageError, ImageInfo};
+use crate::ui::scroll::ScrollCalculator;
 use crate::ui::span::{ImageMeta, SpanKind};
-use crate::utils::scroll::ScrollCalculator;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Maximum terminal rows reserved for a single inline image.

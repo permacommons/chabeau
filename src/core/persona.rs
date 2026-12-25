@@ -1,3 +1,4 @@
+use super::config::ConfigChange;
 use super::shared_selection::{ManagedItem, SelectionState};
 use crate::core::config::data::{Config, Persona};
 
@@ -102,24 +103,25 @@ impl PersonaManager {
         self.shared.get_default_for_provider_model(provider, model)
     }
 
-    /// Set the default persona for a provider/model combination and persist to config
-    pub fn set_default_for_provider_model_persistent(
+    /// Set the default persona for a provider/model combination. Returns the change
+    /// to save to the config file.
+    pub fn set_default_for_provider_model(
         &mut self,
         provider: &str,
         model: &str,
         persona_id: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.shared
-            .set_default_persistent(provider, model, persona_id)
+    ) -> ConfigChange {
+        self.shared.set_default(provider, model, persona_id)
     }
 
-    /// Unset the default persona for a provider/model combination and persist to config
-    pub fn unset_default_for_provider_model_persistent(
+    /// Unset the default persona for a provider/model combination. Returns the
+    /// change to save to the config file.
+    pub fn unset_default_for_provider_model(
         &mut self,
         provider: &str,
         model: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.shared.unset_default_persistent(provider, model)
+    ) -> ConfigChange {
+        self.shared.unset_default(provider, model)
     }
 }
 
@@ -349,37 +351,6 @@ mod tests {
     }
 
     #[test]
-    fn test_ui_display_name_integration() {
-        use crate::core::app::ui_state::UiState;
-        use crate::ui::theme::Theme;
-
-        let config = create_test_config();
-        let mut manager = PersonaManager::load_personas(&config).expect("Failed to load personas");
-        let mut ui = UiState::new_basic(Theme::dark_default(), true, true, None);
-
-        // Initially should show "You"
-        assert_eq!(ui.user_display_name, "You");
-
-        // Activate a persona and update UI
-        manager
-            .set_active_persona("alice-dev")
-            .expect("Failed to activate persona");
-        let display_name = manager.get_display_name();
-        ui.update_user_display_name(display_name);
-
-        // Should now show persona name
-        assert_eq!(ui.user_display_name, "Alice");
-
-        // Deactivate persona and update UI
-        manager.clear_active_persona();
-        let display_name = manager.get_display_name();
-        ui.update_user_display_name(display_name);
-
-        // Should be back to "You"
-        assert_eq!(ui.user_display_name, "You");
-    }
-
-    #[test]
     fn test_default_persona_loading_from_config() {
         let mut config = create_test_config();
 
@@ -455,30 +426,4 @@ mod tests {
             Some("alice-dev")
         );
     }
-}
-#[test]
-fn test_message_rendering_with_persona_display_name() {
-    use crate::core::message::{Message, TranscriptRole};
-    use crate::ui::markdown::{render_message_with_config, MessageRenderConfig};
-    use crate::ui::theme::Theme;
-
-    let theme = Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::User,
-        content: "Hello world".to_string(),
-    };
-
-    // Test with default "You:"
-    let config_default = MessageRenderConfig::markdown(false, false);
-    let rendered_default = render_message_with_config(&message, &theme, config_default);
-    let first_line_default = rendered_default.lines.first().unwrap().to_string();
-    assert!(first_line_default.starts_with("You: "));
-
-    // Test with persona display name
-    let config_persona = MessageRenderConfig::markdown(false, false)
-        .with_user_display_name(Some("Alice".to_string()));
-    let rendered_persona = render_message_with_config(&message, &theme, config_persona);
-    let first_line_persona = rendered_persona.lines.first().unwrap().to_string();
-    assert!(first_line_persona.starts_with("Alice: "));
 }

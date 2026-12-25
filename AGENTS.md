@@ -6,8 +6,8 @@ This repository contains Chabeau, an open source (CC-0) chatbot TUI for remote A
 - Ensure new functionality does not introduce usability, security or accessibility regressions.
 - Add unit tests opportunistically.
 - Update docs as needed after you've completed the main objective:
-  - Put user-facing behavior, usage guidance, and repository file-tree updates in `README.md`.
-  - Put architecture notes, internal module responsibilities, and design rationale in `ARCHITECTURE.md`.
+  - Put user-facing behavior and usage guidance in `README.md`.
+  - Put architecture notes, internal module responsibilities, design rationale, and source file-tree updates in `ARCHITECTURE.md`.
 - Always run `cargo test`, `cargo check`, `cargo fmt` and `cargo clippy` after you've completed the main objective.
 - Feel free to suggest changes to WISHLIST.md after all these steps have been completed. Thanks for making Chabeau better!
 - Do not add bugfix notes to the README. Keep README focused on user-facing features and behavior; document fixes in commit messages.

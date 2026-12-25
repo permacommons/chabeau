@@ -26,12 +26,10 @@ fn tool_call_arguments_do_not_render_markdown() {
 #[test]
 fn markdown_images_emit_clickable_links() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Look at this sketch: ![diagram](https://example.com/diagram.png) neat, right?"
-            .into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Look at this sketch: ![diagram](https://example.com/diagram.png) neat, right?",
+    );
 
     let cfg = MessageRenderConfig::markdown(true, false).with_span_metadata();
     let details = render_message_with_config(&message, &theme, cfg);
@@ -64,11 +62,7 @@ fn markdown_images_emit_clickable_links() {
 #[test]
 fn horizontal_rules_render_as_centered_lines() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Above\n\n---\n\nBelow".into(),
-    };
+    let message = Message::new(TranscriptRole::Assistant, "Above\n\n---\n\nBelow");
 
     let rendered = render_markdown_for_test(&message, &theme, true, Some(50));
     let hr_line = rendered
@@ -106,11 +100,10 @@ fn horizontal_rules_render_as_centered_lines() {
 #[test]
 fn superscript_and_subscript_render_without_markers() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Subscripts: ~abc~ alongside superscripts: ^def^.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Subscripts: ~abc~ alongside superscripts: ^def^.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, true, None);
     let lines = line_texts(&rendered.lines);
@@ -196,15 +189,13 @@ fn test_logical_row_continuation() {
 fn test_extremely_narrow_terminal_no_truncation() {
     // Test that even extremely narrow terminals never truncate content
     let mut messages = VecDeque::new();
-    messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: r"| A | B |
+    messages.push_back(Message::new(
+        TranscriptRole::Assistant,
+        r"| A | B |
 |---|---|
 | VeryLongUnbreakableWord | AnotherLongWord |
-"
-        .into(),
-    });
+",
+    ));
     let theme = crate::ui::theme::Theme::dark_default();
 
     // Extremely narrow terminal (20 chars)
@@ -252,11 +243,10 @@ fn emphasis_with_standalone_paren() {
     // If we add " )" that would be 36 chars (at width limit)
     // But let's test when the ) is 1 past by using fundamentally_x
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Space exploration is *fundamentally_x* )".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Space exploration is *fundamentally_x* )",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
     let lines = line_texts(&rendered.lines);

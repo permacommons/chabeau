@@ -22,6 +22,16 @@ const READ_DEFAULT_LINES: usize = 200;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_FETCH_READ_BYTES: usize = 128 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// Identifies Chabeau to the sites it fetches. Some refuse requests without this.
+pub(crate) const FETCH_USER_AGENT: &str = concat!(
+    env!("CARGO_PKG_NAME"),
+    "/",
+    env!("CARGO_PKG_VERSION"),
+    " (+",
+    env!("CARGO_PKG_REPOSITORY"),
+    ")"
+);
+const MAX_FETCH_ERROR_CHARS: usize = 500;
 const EXA_MCP_ENDPOINT: &str = "https://mcp.exa.ai/mcp";
 const BRAVE_SEARCH_ENDPOINT: &str = "https://api.search.brave.com/res/v1/web/search";
 const WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -507,6 +517,7 @@ pub(crate) async fn fetch_url(
     let mut response = context
         .client
         .get(url.clone())
+        .header(reqwest::header::USER_AGENT, FETCH_USER_AGENT)
         .timeout(FETCH_TIMEOUT)
         .send()
         .await
@@ -518,16 +529,16 @@ pub(crate) async fn fetch_url(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
-    if !status.is_success() {
-        return Err(format!("Request failed: HTTP {status}"));
-    }
     let mut body = Vec::new();
     let mut truncated = false;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|err| format!("Failed to read response body: {err}"))?
-    {
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            // The status alone still explains a failed request.
+            Err(_) if !status.is_success() => break,
+            Err(err) => return Err(format!("Failed to read response body: {err}")),
+        };
         let remaining = MAX_FETCH_READ_BYTES.saturating_sub(body.len());
         if chunk.len() > remaining {
             body.extend_from_slice(&chunk[..remaining]);
@@ -542,6 +553,14 @@ pub(crate) async fn fetch_url(
     } else {
         text
     };
+    if !status.is_success() {
+        let mut error = format!("Request failed: HTTP {status}");
+        let reason = truncate_chars(&collapse_whitespace(&body_text), MAX_FETCH_ERROR_CHARS);
+        if !reason.is_empty() {
+            error.push_str(&format!(". The site responded: {reason}"));
+        }
+        return Err(error);
+    }
     let mut output = format!(
         "URL: {url}\nStatus: {}\nContent-Type: {}\n\n{}",
         status.as_u16(),

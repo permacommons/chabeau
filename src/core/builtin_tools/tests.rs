@@ -366,7 +366,8 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
         &tool_request(FETCH_URL_TOOL, json!({"url": format!("http://{address}/")})),
     )
     .await;
-    server.await.expect("server");
+    let headers = server.await.expect("server").to_ascii_lowercase();
+    assert!(headers.contains("user-agent: chabeau/"), "{headers}");
     assert!(output.contains("Status: 200"));
     assert!(output.contains("Hello"));
     assert!(output.contains("World & more"));
@@ -379,6 +380,43 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
     let payload: Value = serde_json::from_str(&rejected).expect("error payload");
     assert_eq!(payload["isError"], Value::Bool(true));
     assert!(payload["error"].as_str().unwrap_or("").contains("http"));
+}
+
+#[tokio::test]
+async fn fetch_url_passes_on_a_short_reason_for_failure() {
+    async fn fetch_error(body: String, content_length: usize) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let url = format!("http://{}/", listener.local_addr().expect("addr"));
+        let reply = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n{body}"
+        );
+        let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+        let output = run_tool(
+            &test_context(Config::default()),
+            &tool_request(FETCH_URL_TOOL, json!({ "url": url })),
+        )
+        .await;
+        server.await.expect("server");
+        let payload: Value = serde_json::from_str(&output).expect("error payload");
+        payload["error"].as_str().expect("error").to_string()
+    }
+
+    let body = "<h1>Error</h1>\n<p>Please  slow down.</p>";
+    assert_eq!(
+        fetch_error(body.into(), body.len()).await,
+        "Request failed: HTTP 403 Forbidden. The site responded: Error Please slow down."
+    );
+
+    let long = "é".repeat(5000);
+    let error = fetch_error(long.clone(), long.len()).await;
+    assert!(error.ends_with("é…"));
+    assert!(error.chars().count() < 600);
+
+    let plain = "Request failed: HTTP 403 Forbidden";
+    assert_eq!(fetch_error(String::new(), 0).await, plain);
+    assert_eq!(fetch_error(String::new(), 100).await, plain);
 }
 
 #[tokio::test]

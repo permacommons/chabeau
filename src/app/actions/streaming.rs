@@ -59,7 +59,13 @@ pub(super) fn handle_streaming_action(
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
     match action {
-        StreamingAction::McpInitCompleted => mcp_gate::handle_mcp_init_completed(app, ctx),
+        StreamingAction::McpInitCompleted { servers } => {
+            mcp_gate::handle_mcp_init_completed(app, servers, ctx)
+        }
+        StreamingAction::McpRefreshCompleted { server, report } => {
+            mcp_gate::handle_mcp_refresh_completed(app, server, report, ctx);
+            None
+        }
         StreamingAction::McpSendPendingWithoutTools => {
             mcp_gate::handle_mcp_send_without_tools(app, ctx)
         }

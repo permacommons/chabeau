@@ -14,7 +14,9 @@ pub fn spawn_mcp_initializer(
         let mcp_disabled = app.read(|app| app.session.mcp_disabled).await;
         if mcp_disabled {
             dispatcher.dispatch_many(
-                [StreamingAction::McpInitCompleted],
+                [StreamingAction::McpInitCompleted {
+                    servers: Vec::new(),
+                }],
                 AppActionContext::default(),
             );
             return;
@@ -26,7 +28,9 @@ pub fn spawn_mcp_initializer(
 
         if !has_enabled_servers {
             dispatcher.dispatch_many(
-                [StreamingAction::McpInitCompleted],
+                [StreamingAction::McpInitCompleted {
+                    servers: Vec::new(),
+                }],
                 AppActionContext::default(),
             );
             return;
@@ -46,19 +50,16 @@ pub fn spawn_mcp_initializer(
             .map(|server| server.config.id.clone())
             .collect();
 
-        for server_id in server_ids {
-            mcp.refresh_server_metadata_concurrently(&server_id).await;
+        for server_id in &server_ids {
+            mcp.refresh_server_metadata_concurrently(server_id).await;
         }
 
-        app.update(|app| {
-            app.mcp = mcp;
-            app.session.mcp_init.in_progress = false;
-            app.session.mcp_init.complete = true;
-        })
-        .await;
-
+        let servers = server_ids
+            .iter()
+            .filter_map(|id| mcp.server(id).cloned())
+            .collect();
         dispatcher.dispatch_many(
-            [StreamingAction::McpInitCompleted],
+            [StreamingAction::McpInitCompleted { servers }],
             AppActionContext::default(),
         );
     });
@@ -135,21 +136,21 @@ mod tests {
             .await
             .expect("initializer should dispatch completion")
             .expect("action should be present");
-        assert!(matches!(
-            action.action,
-            AppAction::Streaming(crate::app::StreamingAction::McpInitCompleted)
-        ));
+        let AppAction::Streaming(StreamingAction::McpInitCompleted { servers }) = &action.action
+        else {
+            panic!("expected init completion");
+        };
+        assert_eq!(servers.len(), 2);
 
-        let (init_complete, init_in_progress) = app
-            .read(|app| {
-                (
-                    app.session.mcp_init.complete,
-                    app.session.mcp_init.in_progress,
-                )
-            })
-            .await;
-
-        assert!(init_complete);
-        assert!(!init_in_progress);
+        app.update(|app| {
+            crate::app::apply_actions(app, [action]);
+            assert!(app.session.mcp_init.complete);
+            assert!(!app.session.mcp_init.in_progress);
+            for id in ["alpha", "beta"] {
+                let server = app.mcp.server(id).expect("server");
+                assert!(server.last_error.is_some());
+            }
+        })
+        .await;
     }
 }

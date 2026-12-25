@@ -6,10 +6,11 @@ use tracing::debug;
 
 use crate::api::ChatRequest;
 use crate::app::StreamingAction;
+use crate::chat_loop::AppHandle;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::mcp_sampling::{build_sampling_result_content, map_finish_reason};
-use crate::core::message::AppMessageKind;
 use crate::core::tool_call::{ToolCallOutput, ToolCallRequest};
+use crate::mcp::client::McpServerState;
 use rust_mcp_schema::schema_utils::ResultFromClient;
 use rust_mcp_schema::{CreateMessageResult, Role};
 
@@ -428,68 +429,43 @@ pub fn spawn_mcp_server_error(
 
 pub fn spawn_mcp_refresh(context: ExecutorContext, server_id: String) {
     tokio::spawn(async move {
+        let ctx = context.action_context();
         let mcp_disabled = context.app.read(|app| app.session.mcp_disabled).await;
-        if mcp_disabled {
-            context
-                .app
-                .update(|app| {
-                    app.conversation().add_app_message(
-                        AppMessageKind::Info,
-                        "MCP: **disabled for this session**\nMCP refresh skipped.".to_string(),
-                    );
-                    app.ui.focus_transcript();
-                    app.clear_status();
-                    app.ui.end_activity(crate::app::ActivityKind::McpRefresh);
-                })
-                .await;
-            context
-                .dispatcher
-                .dispatch_input_many([crate::app::StatusAction::ClearStatus], Default::default());
-            return;
-        }
-
-        let keyring_enabled = context
-            .app
-            .read(|app| !cfg!(test) && !app.session.startup_env_only)
-            .await;
-        let token_store = McpTokenStore::new_with_keyring(keyring_enabled);
-
-        let mut mcp = context.app.read(|app| app.mcp.clone()).await;
-        mcp.connect_server(&server_id, &token_store).await;
-        mcp.refresh_tools(&server_id).await;
-        mcp.refresh_resources(&server_id).await;
-        mcp.refresh_resource_templates(&server_id).await;
-        mcp.refresh_prompts(&server_id).await;
-
-        let output = mcp.server(&server_id).map(|server| {
-            crate::commands::build_mcp_server_output(server, keyring_enabled, &token_store)
-        });
-
-        context
-            .app
-            .update(|app| {
-                app.mcp = mcp;
-                if let Some(message) = output {
-                    app.conversation()
-                        .add_app_message(AppMessageKind::Info, message);
-                    app.ui.focus_transcript();
-                    let term_size = app.ui.last_term_size;
-                    if term_size.width > 0 && term_size.height > 0 {
-                        app.scroll_to_latest(term_size.width, term_size.height);
-                    }
-                } else {
-                    app.conversation()
-                        .set_status(format!("Unknown MCP server: {}", server_id));
-                }
-                app.clear_status();
-                app.ui.end_activity(crate::app::ActivityKind::McpRefresh);
-            })
-            .await;
-
-        context
-            .dispatcher
-            .dispatch_input_many([crate::app::StatusAction::ClearStatus], Default::default());
+        let (server, report) = if mcp_disabled {
+            let report = "MCP: **disabled for this session**\nMCP refresh skipped.".to_string();
+            (None, report)
+        } else {
+            refresh_server(&context.app, &server_id).await
+        };
+        context.dispatcher.dispatch_many(
+            [StreamingAction::McpRefreshCompleted { server, report }],
+            ctx,
+        );
     });
+}
+
+/// Reconnects a server on a copy of the MCP state and describes the result.
+async fn refresh_server(app: &AppHandle, server_id: &str) -> (Option<Box<McpServerState>>, String) {
+    let (mut mcp, env_only) = app
+        .read(|app| (app.mcp.clone(), app.session.startup_env_only))
+        .await;
+    let keyring_enabled = !cfg!(test) && !env_only;
+    let token_store = McpTokenStore::new_with_keyring(keyring_enabled);
+
+    mcp.connect_server(server_id, &token_store).await;
+    mcp.refresh_tools(server_id).await;
+    mcp.refresh_resources(server_id).await;
+    mcp.refresh_resource_templates(server_id).await;
+    mcp.refresh_prompts(server_id).await;
+
+    match mcp.server(server_id) {
+        Some(server) => {
+            let report =
+                crate::commands::build_mcp_server_output(server, keyring_enabled, &token_store);
+            (Some(Box::new(server.clone())), report)
+        }
+        None => (None, format!("Unknown MCP server: {server_id}")),
+    }
 }
 
 fn serialize_mcp_result<T: Serialize>(result: &T) -> String {

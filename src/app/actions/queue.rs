@@ -89,7 +89,7 @@ fn waits_for_job(action: &AppAction) -> bool {
                 | StreamingAction::RetryLastMessage
                 | StreamingAction::McpSendPendingWithoutTools
                 // Sends the message that was waiting for MCP.
-                | StreamingAction::McpInitCompleted
+                | StreamingAction::McpInitCompleted { .. }
         ),
     }
 }

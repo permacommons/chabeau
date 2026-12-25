@@ -46,6 +46,7 @@ use crate::core::chat_stream::StreamParams;
 use crate::core::chat_stream::ToolCallDelta;
 use crate::core::message::AppMessageKind;
 use crate::core::tool_call::{McpPromptRequest, ToolCallOutput, ToolCallRequest};
+use crate::mcp::client::McpServerState;
 use crate::mcp::events::McpServerRequest;
 
 /// Root action union consumed by the app reducer loop.
@@ -90,7 +91,16 @@ pub enum StreamingAction {
         blocks: Vec<serde_json::Value>,
         stream_id: u64,
     },
-    McpInitCompleted,
+    /// MCP startup is over. Carries the servers it tried to connect.
+    McpInitCompleted {
+        servers: Vec<McpServerState>,
+    },
+    /// Carries the server as it is after refreshing, unless that was skipped,
+    /// and a report for the transcript.
+    McpRefreshCompleted {
+        server: Option<Box<McpServerState>>,
+        report: String,
+    },
     McpSendPendingWithoutTools,
     ToolPermissionDecision {
         decision: crate::mcp::permissions::ToolPermissionDecision,

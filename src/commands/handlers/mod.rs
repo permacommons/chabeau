@@ -4,8 +4,8 @@ pub(super) mod io;
 pub(super) mod mcp;
 pub(crate) mod session;
 
+use crate::app::App;
 use crate::commands::CommandResult;
-use crate::core::app::App;
 use crate::core::message::AppMessageKind;
 
 pub(super) fn usage_status(app: &mut App, usage: &'static str) -> CommandResult {

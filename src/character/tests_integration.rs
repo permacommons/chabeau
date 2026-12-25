@@ -3,11 +3,11 @@
 
 #[cfg(test)]
 mod integration_tests {
+    use crate::app::conversation::ConversationController;
+    use crate::app::session::load_character_for_session;
     use crate::character::card::{CharacterCard, CharacterData};
     use crate::character::import::{import_card, ImportError};
     use crate::character::test_helpers::helpers::{create_temp_cards_dir, create_test_character};
-    use crate::core::app::conversation::ConversationController;
-    use crate::core::app::session::load_character_for_session;
     use crate::core::config::data::Config;
     use crate::utils::test_utils::{create_test_app, TestEnvVarGuard};
     use std::fs;

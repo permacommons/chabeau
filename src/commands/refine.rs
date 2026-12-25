@@ -1,6 +1,6 @@
+use crate::app::App;
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
-use crate::core::app::App;
 
 pub(super) fn handle_refine(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
     let prompt = invocation.args_text();

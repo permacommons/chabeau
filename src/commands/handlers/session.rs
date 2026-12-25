@@ -1,8 +1,8 @@
 use super::usage_status;
+use crate::app::{App, BlockingJob};
 use crate::auth::AuthManager;
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
-use crate::core::app::{App, BlockingJob};
 use crate::core::config::data::Config;
 use crate::core::providers::{resolve_env_session_with_config, ProviderProtocol, ProviderSession};
 use crate::core::session_store::{
@@ -316,7 +316,7 @@ fn restore_session(
 
     app.session.saved_attachments = snapshot.saved_attachments;
 
-    app.session.mcp_init = crate::core::app::session::McpInitState {
+    app.session.mcp_init = crate::app::session::McpInitState {
         in_progress: false,
         complete: snapshot.mcp_init_complete,
         deferred_message: None,

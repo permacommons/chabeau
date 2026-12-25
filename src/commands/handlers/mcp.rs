@@ -1,8 +1,8 @@
 use super::{add_info_and_focus, required_arg, usage_status};
+use crate::app::{App, BlockingJob};
 use crate::commands::mcp_prompt_parser::{parse_prompt_args, validate_prompt_args};
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
-use crate::core::app::{App, BlockingJob};
 use crate::core::config::data::McpServerConfig;
 use crate::core::config::ConfigChange;
 use crate::core::mcp_auth::McpTokenStore;
@@ -89,7 +89,7 @@ pub(crate) fn handle_prompt_invocation(app: &mut App, input: &str) -> Option<Com
 
     if !missing.is_empty() {
         app.ui
-            .start_mcp_prompt_input(crate::core::app::ui_state::McpPromptInput {
+            .start_mcp_prompt_input(crate::app::ui_state::McpPromptInput {
                 server_id: server_id_label,
                 server_name,
                 prompt_name: prompt.name.clone(),
@@ -327,8 +327,7 @@ fn handle_mcp_server(app: &mut App, server_id: &str) -> CommandResult {
 
     app.conversation()
         .set_status("Refreshing MCP data...".to_string());
-    app.ui
-        .begin_activity(crate::core::app::ActivityKind::McpRefresh);
+    app.ui.begin_activity(crate::app::ActivityKind::McpRefresh);
     CommandResult::RefreshMcp {
         server_id: server_id.to_string(),
     }
@@ -369,8 +368,7 @@ fn handle_mcp_toggle(app: &mut App, server_id: &str, new_state: bool) -> Command
                 "Refreshing MCP data for {} ({})",
                 server_label, persist_note
             ));
-            app.ui
-                .begin_activity(crate::core::app::ActivityKind::McpRefresh);
+            app.ui.begin_activity(crate::app::ActivityKind::McpRefresh);
             return CommandResult::RefreshMcp { server_id };
         }
 
@@ -625,8 +623,8 @@ pub(crate) fn build_mcp_server_output(
 
 fn prompt_argument_from_schema(
     arg: &rust_mcp_schema::PromptArgument,
-) -> crate::core::app::ui_state::McpPromptArgument {
-    crate::core::app::ui_state::McpPromptArgument {
+) -> crate::app::ui_state::McpPromptArgument {
+    crate::app::ui_state::McpPromptArgument {
         name: arg.name.clone(),
         title: arg.title.clone(),
         description: arg.description.clone(),

@@ -727,7 +727,7 @@ mod tests {
 
     #[test]
     fn streamed_error_keeps_tool_parameter_for_no_tools_retry() {
-        use crate::core::app::{
+        use crate::app::{
             apply_actions, AppActionContext, AppActionEnvelope, AppCommand, StreamingAction,
         };
         let (service, mut rx) = ChatStreamService::new();

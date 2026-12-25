@@ -22,6 +22,7 @@ use clap::{Parser, Subcommand};
 
 // Import specific items we need
 use crate::character::CharacterService;
+use crate::chat_loop::run_chat;
 use crate::cli::character_list::list_characters;
 use crate::cli::mcp::handle_mcp_command;
 use crate::cli::model_list::list_models;
@@ -33,7 +34,6 @@ use crate::cli::theme_list::list_themes;
 use crate::core::builtin_providers::find_builtin_provider;
 use crate::core::config::data::Config;
 use crate::core::persona::PersonaManager;
-use crate::ui::chat_loop::run_chat;
 use tracing_subscriber::EnvFilter;
 
 #[cfg(test)]
@@ -485,7 +485,7 @@ fn init_mcp_debugging(enabled: bool) {
     if std::env::var("RUST_LOG").is_err() {
         std::env::set_var(
             "RUST_LOG",
-            "chabeau::mcp=trace,chabeau::core::app::actions::streaming=debug,chabeau::ui::chat_loop::event_loop=debug,chabeau::ui::chat_loop::keybindings::handlers=debug,rust_mcp_schema=trace,reqwest=debug",
+            "chabeau::mcp=trace,chabeau::app::actions::streaming=debug,chabeau::chat_loop::event_loop=debug,chabeau::chat_loop::keybindings::handlers=debug,rust_mcp_schema=trace,reqwest=debug",
         );
     }
     std::env::set_var("CHABEAU_MCP_DEBUG", "1");
@@ -641,7 +641,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                         }
                         Some(model) => {
                             // -m was provided with a value, use it for chat
-                            run_chat(crate::ui::chat_loop::RunChatOptions {
+                            run_chat(crate::chat_loop::RunChatOptions {
                                 model: model.to_string(),
                                 log: args.log,
                                 provider: provider_for_operations,
@@ -660,7 +660,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                         }
                         None => {
                             // -m was not provided, use default model for chat
-                            run_chat(crate::ui::chat_loop::RunChatOptions {
+                            run_chat(crate::chat_loop::RunChatOptions {
                                 model: "default".to_string(),
                                 log: args.log,
                                 provider: provider_for_operations,

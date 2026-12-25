@@ -9,7 +9,7 @@ pub(crate) use handlers::mcp::build_mcp_server_output;
 pub(crate) use handlers::session::load_session_job;
 pub use registry::{all_commands, matching_commands, CommandInvocation};
 
-use crate::core::app::{App, BlockingJob};
+use crate::app::{App, BlockingJob};
 use registry::DispatchOutcome;
 
 /// Result of processing a command or user input.

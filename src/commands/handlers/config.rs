@@ -1,8 +1,8 @@
 use super::{required_arg, usage_status};
 use crate::api::ModelKind;
+use crate::app::{App, AppActionContext, BlockingJob};
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
-use crate::core::app::{App, AppActionContext, BlockingJob};
 use crate::core::config::data::Config;
 
 const USAGE_MARKDOWN: &str = "Usage: /markdown [on|off|toggle]";

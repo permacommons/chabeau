@@ -1,5 +1,5 @@
 #[cfg(test)]
-use crate::core::app::App;
+use crate::app::App;
 #[cfg(test)]
 use crate::core::config::data::Config;
 #[cfg(test)]

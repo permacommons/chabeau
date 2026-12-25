@@ -1,5 +1,5 @@
 use super::CommandResult;
-use crate::core::app::App;
+use crate::app::App;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::LazyLock;

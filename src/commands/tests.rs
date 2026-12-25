@@ -1,6 +1,6 @@
 use super::*;
+use crate::app::actions::dump_job;
 use crate::character::card::{CharacterCard, CharacterData};
-use crate::core::app::actions::dump_job;
 use crate::core::config::data::{Config, McpServerConfig, Persona};
 use crate::core::export::ExportError;
 use crate::core::message::TranscriptRole;
@@ -813,7 +813,7 @@ fn mcp_command_includes_allowed_tools() {
     assert_eq!(app.ui.status.as_deref(), Some("Refreshing MCP data..."));
     assert_eq!(
         app.ui.activity_indicator,
-        Some(crate::core::app::ActivityKind::McpRefresh)
+        Some(crate::app::ActivityKind::McpRefresh)
     );
 }
 
@@ -1013,7 +1013,7 @@ fn mcp_command_toggle_on_triggers_refresh() {
             .contains("Refreshing MCP data for alpha"));
         assert_eq!(
             app.ui.activity_indicator,
-            Some(crate::core::app::ActivityKind::McpRefresh)
+            Some(crate::app::ActivityKind::McpRefresh)
         );
 
         let config = read_config(&config_path);
@@ -1356,7 +1356,7 @@ mod session_tests {
     }
 
     fn assert_loaded_context(
-        app: &crate::core::app::App,
+        app: &crate::app::App,
         api_key: &str,
         provider: &str,
         provider_display: &str,
@@ -1370,7 +1370,7 @@ mod session_tests {
         assert_eq!(app.session.model, model);
     }
 
-    fn assert_status_contains(app: &crate::core::app::App, expected: &str) {
+    fn assert_status_contains(app: &crate::app::App, expected: &str) {
         assert!(app.ui.status.as_deref().unwrap_or("").contains(expected));
     }
 
@@ -1866,7 +1866,7 @@ mod session_tests {
 
     #[test]
     fn loading_from_the_picker_shows_that_the_saved_provider_is_unavailable() {
-        use crate::core::app::actions::{apply_action, AppCommand, PickerAction};
+        use crate::app::actions::{apply_action, AppCommand, PickerAction};
 
         with_test_config_env(|_| {
             with_session_dir(|_| {
@@ -2195,7 +2195,7 @@ fn tools_command_opens_picker_and_picker_saves_selection() {
         );
         assert!(items.iter().any(|item| item.id == "models"));
         assert!(!items.iter().any(|item| item.id == "list_models"));
-        let ctx = crate::core::app::AppActionContext {
+        let ctx = crate::app::AppActionContext {
             term_width: 80,
             term_height: 24,
         };
@@ -2212,11 +2212,9 @@ fn tools_command_opens_picker_and_picker_saves_selection() {
                 .position(|item| item.id == id)
                 .expect("picker item");
             app.picker_state_mut().expect("picker state").selected = index;
-            crate::core::app::actions::apply_action(
+            crate::app::actions::apply_action(
                 &mut app,
-                crate::core::app::AppAction::Picker(
-                    crate::core::app::PickerAction::PickerToggleSelection,
-                ),
+                crate::app::AppAction::Picker(crate::app::PickerAction::PickerToggleSelection),
                 ctx,
             );
         }
@@ -2224,14 +2222,14 @@ fn tools_command_opens_picker_and_picker_saves_selection() {
         assert!(state.is_enabled("read_file"));
         assert!(state.is_checked(crate::core::builtin_tools::PERMISSION_CROSS_PROVIDER_ID));
         assert!(state.is_checked(crate::core::builtin_tools::PERMISSION_INTERACTIVE_COMMANDS_ID));
-        let command = crate::core::app::actions::apply_action(
+        let command = crate::app::actions::apply_action(
             &mut app,
-            crate::core::app::AppAction::Picker(
-                crate::core::app::PickerAction::PickerApplySelection { persistent: false },
-            ),
+            crate::app::AppAction::Picker(crate::app::PickerAction::PickerApplySelection {
+                persistent: false,
+            }),
             ctx,
         );
-        let Some(crate::core::app::AppCommand::Blocking(job)) = command else {
+        let Some(crate::app::AppCommand::Blocking(job)) = command else {
             panic!("expected a job");
         };
         app.run_job_inline(job, ctx);
@@ -2284,18 +2282,14 @@ fn yolo_tools_command_shows_and_persists() {
 
 #[test]
 fn tools_picker_escape_warns_only_when_changes_are_unsaved() {
-    let ctx = crate::core::app::AppActionContext {
+    let ctx = crate::app::AppActionContext {
         term_width: 80,
         term_height: 24,
     };
-    let dispatch = |app: &mut crate::core::app::App, action: crate::core::app::PickerAction| {
-        crate::core::app::actions::apply_action(
-            app,
-            crate::core::app::AppAction::Picker(action),
-            ctx,
-        );
+    let dispatch = |app: &mut crate::app::App, action: crate::app::PickerAction| {
+        crate::app::actions::apply_action(app, crate::app::AppAction::Picker(action), ctx);
     };
-    let select_item = |app: &mut crate::core::app::App, id: &str| {
+    let select_item = |app: &mut crate::app::App, id: &str| {
         let index = app
             .picker_state()
             .expect("picker state")
@@ -2308,16 +2302,13 @@ fn tools_picker_escape_warns_only_when_changes_are_unsaved() {
 
     let mut app = create_test_app();
     app.open_tools_picker();
-    dispatch(&mut app, crate::core::app::PickerAction::PickerEscape);
+    dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_none());
 
     app.open_tools_picker();
     select_item(&mut app, "read_file");
-    dispatch(
-        &mut app,
-        crate::core::app::PickerAction::PickerToggleSelection,
-    );
-    dispatch(&mut app, crate::core::app::PickerAction::PickerEscape);
+    dispatch(&mut app, crate::app::PickerAction::PickerToggleSelection);
+    dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_some());
     assert!(
         app.tools_picker_state()
@@ -2327,14 +2318,14 @@ fn tools_picker_escape_warns_only_when_changes_are_unsaved() {
     assert!(app.config.builtin_tools.enabled.is_empty());
 
     // Any other picker action clears the discard warning.
-    dispatch(&mut app, crate::core::app::PickerAction::PickerMoveDown);
+    dispatch(&mut app, crate::app::PickerAction::PickerMoveDown);
     assert!(
         !app.tools_picker_state()
             .expect("tools state")
             .esc_discard_armed
     );
 
-    dispatch(&mut app, crate::core::app::PickerAction::PickerEscape);
+    dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_some());
     assert!(
         app.tools_picker_state()
@@ -2342,25 +2333,19 @@ fn tools_picker_escape_warns_only_when_changes_are_unsaved() {
             .esc_discard_armed
     );
 
-    dispatch(&mut app, crate::core::app::PickerAction::PickerEscape);
+    dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_none());
     assert!(app.config.builtin_tools.enabled.is_empty());
 
     // Toggling back to the original state means Esc closes immediately.
     app.open_tools_picker();
     select_item(&mut app, "read_file");
-    dispatch(
-        &mut app,
-        crate::core::app::PickerAction::PickerToggleSelection,
-    );
-    dispatch(
-        &mut app,
-        crate::core::app::PickerAction::PickerToggleSelection,
-    );
+    dispatch(&mut app, crate::app::PickerAction::PickerToggleSelection);
+    dispatch(&mut app, crate::app::PickerAction::PickerToggleSelection);
     assert!(!app
         .tools_picker_state()
         .expect("tools state")
         .has_unsaved_changes());
-    dispatch(&mut app, crate::core::app::PickerAction::PickerEscape);
+    dispatch(&mut app, crate::app::PickerAction::PickerEscape);
     assert!(app.active_picker().is_none());
 }

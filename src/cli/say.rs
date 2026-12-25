@@ -3,12 +3,10 @@
 use std::error::Error;
 use std::io::{self, IsTerminal, Read, Write};
 
+use crate::app::session::{exit_if_env_only_missing_env, exit_with_provider_resolution_error};
+use crate::app::{self};
 use crate::auth::{AuthManager, ProviderAuthStatus};
 use crate::character::CharacterService;
-use crate::core::app::session::{
-    exit_if_env_only_missing_env, exit_with_provider_resolution_error,
-};
-use crate::core::app::{self};
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
 use crate::core::config::data::Config;
 use crate::core::message::AppMessageKind;

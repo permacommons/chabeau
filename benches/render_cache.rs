@@ -1,5 +1,5 @@
 use base64::Engine as _;
-use chabeau::core::app::App;
+use chabeau::app::App;
 use chabeau::core::image::ImageAttachment;
 use chabeau::core::message::{Message, TranscriptRole};
 use chabeau::ui::layout::{LayoutConfig, LayoutEngine, TableOverflowPolicy};

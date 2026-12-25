@@ -49,13 +49,31 @@ Primary crate roots:
 
 - `src/main.rs` – process entrypoint.
 - `src/cli/mod.rs` – argument parsing and command dispatch.
-- `src/ui/` – interactive chat loop and rendering.
+- `src/chat_loop/` – event loop, key bindings, executors, and drawing of the whole screen.
+- `src/app/` – app state, controllers, actions, and reducers.
+- `src/commands/` – slash-command registry and handlers.
+- `src/ui/` – drawing primitives: themes, Markdown, layout, pickers, images.
+- `src/core/` – config, providers, messages, saved sessions, streaming, built-in tools.
 - `src/api/` – provider-neutral requests and events, and provider wire adapters.
 - `src/auth/` – provider credentials and authentication prompts.
-- `src/commands/` – slash-command registry and handlers.
 - `src/character/` – character card loading, caching, and import.
-- `src/core/` – app state, streaming orchestration, config, built-in tools.
 - `src/mcp/` – MCP client manager, transport adapters, permissions.
+- `src/utils/` – small helpers.
+
+### Layers
+A module may use its own layer and the ones below it:
+
+| Layer | Modules |
+| --- | --- |
+| Command line | `cli` |
+| Interactive loop | `chat_loop` |
+| Application state | `app`, `commands` |
+| Drawing primitives | `ui` |
+| Foundation | `core`, `api`, `auth`, `character`, `mcp`, `utils` |
+
+`src/layering_tests.rs` enforces this for everything except test code. Code that needs
+`App` belongs in `app` or above. When a lower layer needs a type from a higher one,
+move the type down, as with `ToolCallRequest` in `src/core/tool_call.rs`.
 
 See [Source file tree](#source-file-tree) for a file-by-file listing.
 
@@ -74,7 +92,7 @@ by one loop:
         └──────────── AppCommand ◄── ActionQueue::apply_ready ──► next frame
 ```
 
-- **State.** `AppHandle` (`src/ui/chat_loop/mod.rs`) wraps `App` in an async mutex.
+- **State.** `AppHandle` (`src/chat_loop/mod.rs`) wraps `App` in an async mutex.
   Its `read` and `update` methods take synchronous closures, so the lock is never
   held across an `.await` inside them.
 - **Changes.** Tasks and most key handlers send `AppAction`s through
@@ -86,7 +104,7 @@ by one loop:
   programs. Such work is returned as an `AppCommand`, which `drain_action_queue` in
   `event_loop.rs` starts.
 - **Blocking jobs.** `AppCommand::Blocking` carries a `BlockingJob`
-  (`src/core/app/blocking.rs`): a `work` closure that runs on a blocking thread, and
+  (`src/app/blocking.rs`): a `work` closure that runs on a blocking thread, and
   a `complete` closure that applies its result under the lock. Slash commands return
   one as `CommandResult::Blocking`. One job runs at a time. Until it completes,
   `ActionQueue` holds back submitted messages, slash commands, picker actions and
@@ -109,13 +127,13 @@ Each entry lists the places to touch, in order. Paths are relative to `src/`.
 | To add | Start here | Then |
 | --- | --- | --- |
 | Slash command | Handler in `commands/handlers/` | Add a `Command` entry in `commands/registry.rs`; `/help` lists it from there |
-| Key binding | Handler in `ui/chat_loop/keybindings/handlers.rs` | Register it per `KeyContext` in `keybindings/mod.rs`, list it in `builtins/help.md`, cover it in `key_flow_tests.rs` |
-| Text editing key | `ui/chat_loop/keybindings/input_keys.rs` | Add the command to `core/app/input_edit.rs` if it is new |
+| Key binding | Handler in `chat_loop/keybindings/handlers.rs` | Register it per `KeyContext` in `keybindings/mod.rs`, list it in `builtins/help.md`, cover it in `key_flow_tests.rs` |
+| Text editing key | `chat_loop/keybindings/input_keys.rs` | Add the command to `app/input_edit.rs` if it is new |
 | `chabeau set` key | Field in `core/config/data.rs` | Implement `SettingHandler` in `cli/settings/handlers/`, register it in `cli/settings/registry.rs` |
 | Built-in tool | `BuiltinToolSpec` in `core/builtin_tools/mod.rs` | Implement it in `operations.rs`, add its id to `execute_tool`, update the expected tool count in `tests.rs` |
-| File, config or keyring access | `BlockingJob::new` or `BlockingJob::save_config` | Return it from the reducer as `AppCommand::Blocking`, or from a slash command as `CommandResult::Blocking`. An action that can start a job must be listed in `waits_for_job` in `core/app/actions/queue.rs` |
-| Other background operation | `AppCommand` variant in `core/app/actions/mod.rs` | Add an executor in `ui/chat_loop/executors/`, start it from `drain_action_queue`, handle the resulting action in a reducer |
-| Picker | `PickerMode` and `PickerData` in `core/app/picker/mod.rs` | Add a sibling file for its methods, handle selection in `core/app/actions/picker.rs` |
+| File, config or keyring access | `BlockingJob::new` or `BlockingJob::save_config` | Return it from the reducer as `AppCommand::Blocking`, or from a slash command as `CommandResult::Blocking`. An action that can start a job must be listed in `waits_for_job` in `app/actions/queue.rs` |
+| Other background operation | `AppCommand` variant in `app/actions/mod.rs` | Add an executor in `chat_loop/executors/`, start it from `drain_action_queue`, handle the resulting action in a reducer |
+| Picker | `PickerMode` and `PickerData` in `app/picker/mod.rs` | Add a sibling file for its methods, handle selection in `app/actions/picker.rs` |
 | Provider with a supported API | Entry in `builtins/models.toml` | Nothing else unless its model list or images need special handling |
 | Provider wire protocol | `ProviderAdapter` in `api/adapters.rs` | Add an `AdapterKind` variant and a recorded stream in `api/fixtures/` |
 | Image protocol | `ImageGenerationProtocol` in `core/image_generation.rs` | Set `image_protocol` in `builtins/models.toml` |
@@ -154,7 +172,7 @@ prompt helpers in `src/cli/prompts.rs`. `set` and `unset` look up a
 `SettingHandler` by key in the `SettingRegistry` under `src/cli/settings/`.
 
 ## Chat session bootstrap
-Interactive chat setup is handled by `src/ui/chat_loop/setup.rs`.
+Interactive chat setup is handled by `src/chat_loop/setup.rs`.
 `bootstrap_app(...)` loads configuration, resolves auth through `AuthManager`,
 builds `App`, and chooses whether to launch provider/model pickers based on the
 current config state. If `--session <id>` is provided, setup restores the saved
@@ -167,8 +185,8 @@ the session still loads and continues with the current startup provider while
 showing a status warning.
 
 ## Core application state
-The central runtime object is `App` (`src/core/app/mod.rs`), with session details
-kept in `SessionContext` (`src/core/app/session.rs`).
+The central runtime object is `App` (`src/app/mod.rs`), with session details
+kept in `SessionContext` (`src/app/session.rs`).
 
 Notable state domains:
 
@@ -177,7 +195,7 @@ Notable state domains:
 - Streaming lifecycle and pending tool calls.
 - MCP manager, server enablement, built-in toolbox enablement, and per-tool
   approval memory.
-- Tool inspection overlay state (`src/core/app/inspect.rs`).
+- Tool inspection overlay state (`src/app/inspect.rs`).
 - Saved chat session snapshots in `src/core/session_store.rs`.
 
 ## Core app state machine
@@ -187,51 +205,51 @@ optionally emitted as deferred `AppCommand`s.
 
 Key modules and responsibilities:
 
-- `src/core/app/ui_state.rs` — owns render-facing UI state (`UiState`), mode and
+- `src/app/ui_state.rs` — owns render-facing UI state (`UiState`), mode and
   focus transitions (`UiMode`, `UiFocus`), stream activity flags, and wrapped
   input cursor/layout coherence.
-- `src/core/app/input_edit.rs` — editing commands (`InputEdit`, `CursorMotion`) for
+- `src/app/input_edit.rs` — editing commands (`InputEdit`, `CursorMotion`) for
   the text input. Each mode that accepts text maps keys through the shared table in
-  `src/ui/chat_loop/keybindings/input_keys.rs` after the mode-specific registry
+  `src/chat_loop/keybindings/input_keys.rs` after the mode-specific registry
   declines them. `ratatui_textarea` stores the text, selection, and undo history;
   `UndoSteps` groups its single-character edits so that undo moves by word.
   `src/core/text_wrapping.rs` decides line breaks and grapheme positions for both
   cursor movement and rendering.
-- `src/core/app/conversation.rs` — owns transcript/session mutation logic through
+- `src/app/conversation.rs` — owns transcript/session mutation logic through
   `ConversationController` (message append/finalize, retry/refine lifecycle,
   status updates, stream token setup).
-- `src/core/app/picker/mod.rs` — owns `ActivePicker` data for model/provider/
+- `src/app/picker/mod.rs` — owns `ActivePicker` data for model/provider/
   theme/character/persona/preset/saved-session/tools flows and inspect metadata
   backing, plus the shared open/filter/sort/title helpers. Mode-specific
   `PickerController` methods live in sibling files: `model_provider.rs`
   (model/provider pickers and preview revert), `theme.rs`, `roleplay.rs`
   (character/persona/preset pickers), and `tools.rs` (checkbox-based built-in
   tool enablement picker).
-- `src/core/app/actions/mod.rs` — root action and command contracts, plus
+- `src/app/actions/mod.rs` — root action and command contracts, plus
   top-level reducer fan-out (`apply_action`).
-- `src/core/app/actions/queue.rs` — `ActionQueue`, which decides which actions can
+- `src/app/actions/queue.rs` — `ActionQueue`, which decides which actions can
   be applied while a blocking job runs.
-- `src/core/app/blocking.rs` — `BlockingJob`, for work that must not run while the
+- `src/app/blocking.rs` — `BlockingJob`, for work that must not run while the
   app lock is held.
-- `src/core/app/actions/streaming.rs` — stream-side reducer entrypoint for
+- `src/app/actions/streaming.rs` — stream-side reducer entrypoint for
   stream chunk handling, MCP callbacks, tool permission flow, client-side MCP
   tool argument validation against cached `input_schema` via precompiled
   validators, and command emission for async MCP/tool/sampling work.
-- `src/core/app/actions/picker.rs` — reducer for picker navigation/filter/apply
+- `src/app/actions/picker.rs` — reducer for picker navigation/filter/apply
   flows and provider→model transition command dispatch.
-- `src/core/app/actions/input/inspect.rs` — reducer for tool inspect overlay
+- `src/app/actions/input/inspect.rs` — reducer for tool inspect overlay
   open/toggle/step/copy/decode transitions.
 
 ### One streaming turn: input to rendered mutation
-1. In the event loop (`src/ui/chat_loop/event_loop.rs`), an Enter key submit is
+1. In the event loop (`src/chat_loop/event_loop.rs`), an Enter key submit is
    mapped by keybinding/input handlers to
    `InputAction::Command(ProcessCommand)` through `AppActionDispatcher`.
-2. `apply_action` in `src/core/app/actions/mod.rs` routes the action to
+2. `apply_action` in `src/app/actions/mod.rs` routes the action to
    `actions::input::handle_input_action`, which calls into the command reducer.
 3. The command reducer parses commands/messages. For message input, it converts
    to `StreamingAction::SubmitMessage`, and `actions::streaming` delegates submit
    handling to `stream_lifecycle`, which uses `ConversationController`
-   (`src/core/app/conversation.rs`) to:
+   (`src/app/conversation.rs`) to:
    - start stream state (`UiState::begin_streaming`),
    - push the user message,
    - append an assistant placeholder,
@@ -248,17 +266,17 @@ Key modules and responsibilities:
    render pass reads updated `UiState`/messages to paint the terminal.
 
 ## UI loop and action system
-The interactive event loop is centered in `src/ui/chat_loop/event_loop.rs` and
-re-exported through `src/ui/chat_loop/mod.rs` as `run_chat(...)`.
+The interactive event loop is centered in `src/chat_loop/event_loop.rs` and
+re-exported through `src/chat_loop/mod.rs` as `run_chat(...)`.
 
 Supporting modules:
 
-- `src/ui/chat_loop/keybindings/` – mode-aware key routing.
-- `src/ui/chat_loop/modes.rs` – key handling for block, message, and picker
+- `src/chat_loop/keybindings/` – mode-aware key routing.
+- `src/chat_loop/modes.rs` – key handling for block, message, and picker
   selection modes, plus input submission.
-- `src/ui/chat_loop/lifecycle.rs` – transactional terminal setup, RAII cleanup,
+- `src/chat_loop/lifecycle.rs` – transactional terminal setup, RAII cleanup,
   best-effort restoration, and cursor styling.
-- `src/ui/chat_loop/event_reader.rs` – pausable input reader with generation-tagged
+- `src/chat_loop/event_reader.rs` – pausable input reader with generation-tagged
   acknowledgment handshakes so terminal input stays exclusively with the external
   editor.
 - `src/utils/editor.rs` – external editor command parsing and async editor
@@ -266,7 +284,7 @@ Supporting modules:
 - `src/utils/terminal_handoff.rs` – RAII guard that suspends and restores TUI
   terminal features. Raw mode is disabled for editors and kept for PTY-backed
   interactive commands, whose input is relayed byte for byte.
-- `src/ui/chat_loop/executors/` – background task spawners for model loading,
+- `src/chat_loop/executors/` – background task spawners for model loading,
   image generation, built-in tools, MCP init, MCP tool/prompt execution, sampling
   callbacks, and blocking jobs.
 
@@ -279,15 +297,15 @@ dispatches the editor outcome. The event reader runs as a dedicated task,
 so pauses wait for an in-progress native poll/read to finish before the editor takes
 terminal ownership.
 
-`AppActionDispatcher` and reducers live in `src/core/app/actions/` and translate
+`AppActionDispatcher` and reducers live in `src/app/actions/` and translate
 UI intents into state mutation plus deferred `AppCommand`s.
 
 ## UI rendering and performance safeguards
-The primary renderer is `src/ui/renderer.rs`. It also updates the
+The primary renderer is `src/chat_loop/renderer.rs`. It also updates the
 input scroll offset on every frame from the drawn input height, so edits, text
 replacement, and terminal resizes need no separate scroll bookkeeping.
 
-`src/ui/chat_loop/event_loop.rs` dynamically adjusts polling/sleep behavior based
+`src/chat_loop/event_loop.rs` dynamically adjusts polling/sleep behavior based
 on activity (typing, animation, idle) to reduce idle CPU usage while preserving
 interactive responsiveness.
 
@@ -335,18 +353,18 @@ consumer decides how to expose them.
 
 ## Tool-calling and MCP execution pipeline
 MCP tool/resource context is injected when building requests in
-`src/core/app/streaming.rs`.
+`src/app/streaming.rs`.
 
 Runtime tool execution and follow-up flow are dispatched from
-`src/core/app/actions/streaming.rs`, with focused logic split across:
+`src/app/actions/streaming.rs`, with focused logic split across:
 
-- `src/core/app/actions/mcp_gate.rs`
-- `src/core/app/actions/mcp_prompt.rs`
-- `src/core/app/actions/tool_calls.rs`
-- `src/core/app/actions/tool_validation.rs`
-- `src/core/app/actions/sampling.rs`
-- `src/core/app/actions/stream_lifecycle.rs`
-- `src/core/app/actions/stream_errors.rs`
+- `src/app/actions/mcp_gate.rs`
+- `src/app/actions/mcp_prompt.rs`
+- `src/app/actions/tool_calls.rs`
+- `src/app/actions/tool_validation.rs`
+- `src/app/actions/sampling.rs`
+- `src/app/actions/stream_lifecycle.rs`
+- `src/app/actions/stream_errors.rs`
 
 These reducers coordinate permission prompts, MCP calls, and sampling handshakes.
 
@@ -402,24 +420,24 @@ dynamically: cross-provider access exposes `resource`/`provider` on
 `builtin_models` and optional `provider` on `builtin_run_prompt`; interactive
 commands expose the `interactive` argument on `builtin_execute_command`. `/tools`
 opens a grouped checkbox-style `PickerMode::Tools` picker backed by
-`src/core/app/picker/tools.rs`, with rendering extracted to
-`src/ui/tools_picker.rs` on top of the reusable `src/ui/detail_modal.rs`
+`src/app/picker/tools.rs`, with rendering extracted to
+`src/chat_loop/tools_picker.rs` on top of the reusable `src/ui/detail_modal.rs`
 responsive split-modal layout. A separate Permission scopes section sits above
 the tool groups. Selections and `/yolo tools on|off` persist to `config.toml`;
 built-in yolo is independent of MCP per-server settings. `--disable-tools` sets
 `SessionContext::tools_disabled` so enabled tools are hidden and rejected for
 that session only.
 
-Tool advertisement happens in `src/core/app/streaming.rs`: enabled built-ins
+Tool advertisement happens in `src/app/streaming.rs`: enabled built-ins
 are merged with MCP definitions only when tools are not marked unsupported and
 the session is not tools-disabled. Once any MCP or built-in tools are present,
 the shared `chabeau_instant_recall` definition is added once; its dispatch
 shortcut looks up earlier results of both origins in the transcript. A compact built-in preamble
 (`src/builtins/builtin-tools-preamble.md`) is injected when built-ins are
 present. Calls are parsed/validated alongside MCP calls in
-`src/core/app/actions/streaming.rs`, permission-gated through the shared prompt
+`src/app/actions/streaming.rs`, permission-gated through the shared prompt
 and `ToolPermissionStore`, and dispatched via `AppCommand::RunBuiltinTool` to
-`src/ui/chat_loop/executors/builtin_tools.rs`, which executes in-process and
+`src/chat_loop/executors/builtin_tools.rs`, which executes in-process and
 returns through `StreamingAction::ToolCallCompleted`. Results are typed as
 `ToolCallOutput` (`src/core/tool_call.rs`): only `Structured` MCP-style payloads
 are inspected for `isError`, images and other files, while `Text` output from built-in tools is
@@ -477,18 +495,18 @@ under `src/commands/handlers/mcp.rs` and prompt parsing in
 Session commands live in `src/commands/handlers/session.rs`: `/save` writes the
 current `App` state through `session_store`, while `/load` and `/sessions` open
 the saved-session picker or restore by ID. Deletion is a picker action: the
-reducer in `src/core/app/actions/picker.rs` holds the target in
+reducer in `src/app/actions/picker.rs` holds the target in
 `SavedSessionPickerState` and swallows key-driven actions until it is confirmed
 or cancelled.
 
 The chat loop schedules MCP refresh/call work via executor helpers in
-`src/ui/chat_loop/executors/` (`mcp_init.rs`, `mcp_tools.rs`).
+`src/chat_loop/executors/` (`mcp_init.rs`, `mcp_tools.rs`).
 
 ## Tool inspection and decode workflow
 Tool inspection UI is managed by `InspectController`
-(`src/core/app/inspect.rs`) and input handlers in
-`src/core/app/actions/input/inspect.rs`. Rendering for inspection overlays lives
-in `src/ui/renderer.rs`. A result's attachments are listed with their path once the
+(`src/app/inspect.rs`) and input handlers in
+`src/app/actions/input/inspect.rs`. Rendering for inspection overlays lives
+in `src/chat_loop/renderer.rs`. A result's attachments are listed with their path once the
 session is saved (`SessionContext.saved_attachments`), and `s` exports them.
 
 ## Characters, personas, and presets
@@ -758,12 +776,12 @@ Examples:
 
 - `src/commands/tests.rs`
 - `src/cli/tests.rs`
-- `src/core/app/picker/tests.rs`
-- `src/core/app/conversation_tests.rs`
-- `src/ui/chat_loop/event_loop_tests.rs`
+- `src/app/picker/tests.rs`
+- `src/app/conversation_tests.rs`
+- `src/chat_loop/event_loop_tests.rs`
 - `src/mcp/client/tests.rs`
 
-Key-flow tests in `src/ui/chat_loop/key_flow_tests.rs` drive the app the way
+Key-flow tests in `src/chat_loop/key_flow_tests.rs` drive the app the way
 the event loop does: keys go through `route_keyboard_event` with the full
 registry from `build_mode_aware_registry`, queued actions are applied until the
 queue is empty, and frames render to a ratatui `TestBackend`. Commands that
@@ -777,12 +795,57 @@ Paths are relative to `src/`. Every source file is listed.
 
 - `main.rs` – Entry point
 - `lib.rs` – Library crate root and module declarations
+- `layering_tests.rs` – Test that modules only depend on lower layers
 - `api/` – API data structures and model-related helpers
   - `mod.rs` – API data structures
   - `fixtures/` – Recorded provider streams and errors for adapter tests
   - `neutral.rs` – provider-neutral requests, content parts, usage, errors, and events
   - `adapters.rs` – OpenAI-compatible and native Anthropic wire adapters
   - `models.rs` – Model fetching and sorting functionality
+- `app/` – Application state and controllers
+  - `actions/` – Internal action definitions grouped by domain plus dispatcher routing
+    - `image_generation.rs` – Image-mode submission, retry, completion, and cancellation
+    - `input/` – Input actions by subdomain
+      - `command.rs` – Input submission, slash-command results, and completed edits
+      - `compose.rs` – Compose mode, paste, and cancelling or finishing input prompts
+      - `inspect.rs` – Tool inspection overlay actions
+      - `mod.rs` – Input action types and routing
+      - `status.rs` – Status line actions
+    - `file_prompt.rs` – File prompt handlers for conversation dump and code block save-to-file flows
+    - `mcp_gate.rs` – MCP initialization gating and deferred-send handling
+    - `mcp_prompt.rs` – MCP prompt handler for collecting and validating sequential prompt arguments
+    - `mod.rs` – Action and command types, dispatcher, and top-level reducers
+    - `picker.rs` – Picker action handlers (navigation, selection, escape)
+    - `queue.rs` – Action queue that keeps user actions in order around blocking jobs
+    - `sampling.rs` – MCP sampling request queueing and permission flow
+    - `stream_errors.rs` – Stream error handling and MCP unsupported fallback flow
+    - `stream_lifecycle.rs` – Stream creation, chunk/app-message appends, and finalization
+    - `streaming.rs` – Streaming action dispatcher
+    - `tool_calls.rs` – Tool permission and tool-result completion handling
+    - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
+  - `app.rs` – `App` methods that hand out focused controllers
+  - `blocking.rs` – Blocking jobs: file, config, keyring, and clipboard work done without the app lock
+  - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
+  - `conversation_tests.rs` – Conversation controller tests
+  - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
+  - `mod.rs` – `App` struct, initialization, and module exports
+  - `persona_tests.rs` – Persona command, picker, and persistence tests
+  - `picker/` – Picker state and controller behind all TUI selection dialogs
+    - `inspect.rs` – Metadata and detail text for picker items
+    - `mod.rs` – Picker state types and shared open/filter/sort/title helpers
+    - `model_provider.rs` – Model and provider pickers with preview revert
+    - `roleplay.rs` – Character, persona, and preset pickers
+    - `tests.rs` – Picker tests
+    - `theme.rs` – Theme picker
+    - `tools.rs` – Checkbox picker for built-in tools and permission scopes
+  - `pickers.rs` – `App` methods that open pickers and apply their selections
+  - `session.rs` – Session bootstrap, provider/model state, and tool pipeline state
+  - `settings.rs` – Theme and provider controllers, and the jobs that load and save their settings
+  - `streaming.rs` – Stream request construction, tool-flow orchestration, and MCP integration helpers
+  - `tests.rs` – App state and request construction tests
+  - `ui_helpers.rs` – UI state transition helpers
+  - `input_edit.rs` – Editing commands for the text input
+  - `ui_state.rs` – UI state management and text input helpers
 - `auth/` – Authentication and provider management
   - `mod.rs` – Authentication manager implementation
   - `ui.rs` – Interactive prompts and input helpers for auth flows
@@ -804,6 +867,31 @@ Paths are relative to `src/`. Every source file is listed.
   - `service.rs` – Shared character cache and resolution helpers for the TUI and CLI
   - `test_helpers.rs` – Character card builders for tests
   - `tests_integration.rs` – Character import, selection, and conversation tests
+- `chat_loop/` – Mode-aware chat loop orchestrating UI flows, keybindings, and command routing
+  - `event_loop.rs` – Async terminal loop orchestration, event polling, terminal handoffs, and stream dispatch
+  - `event_loop_tests.rs` – Paste, stream processing, and reducer-level loop tests
+  - `event_reader.rs` – Pausable terminal input reader with acknowledged editor suspend/resume coordination
+  - `executors/` – Background task executors for model loading, image generation, built-in tools, and MCP operations
+    - `blocking.rs` – Runs blocking jobs and reports when one is slow
+    - `builtin_tools.rs` – Async in-process built-in tool executor with cancellation
+    - `image_generation.rs` – Async cancellable image-generation request executor
+    - `mcp_init.rs` – Async MCP server initialization spawner
+    - `mcp_tools.rs` – Async MCP tool call executor with sampling support and timeout handling
+    - `mod.rs` – Context shared by the executors
+    - `model_loader.rs` – Async model list fetcher that dispatches picker loaded/failed actions
+  - `keybindings/` – Mode-aware keybinding registry and handlers
+    - `handlers.rs` – Keybinding handler implementations organized by mode and category
+    - `input_keys.rs` – Key map for text editing and Ctrl+G commands
+    - `mod.rs` – Loop actions and construction of the default registry
+    - `registry.rs` – Keybinding registry system with handler trait and result types
+  - `key_flow_tests.rs` – End-to-end key routing tests
+  - `lifecycle.rs` – Terminal setup/teardown helpers and resource guards
+  - `mod.rs` – Module exports and the shared `AppHandle`
+  - `modes.rs` – Mode-aware key handlers and text interaction utilities
+  - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
+  - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
+  - `title.rs` – Header bar rendering
+  - `tools_picker.rs` – Built-in `/tools` picker rendering: grouped rows, danger badges, detail pane, and footer
 - `cli/` – Command-line interface parsing and handling
   - `character_list.rs` – Character card listing functionality
   - `mcp.rs` – `chabeau mcp` commands for servers, tokens, and OAuth grants
@@ -842,51 +930,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `refine.rs` – `/refine` command handler
   - `registry.rs` – Static command metadata registry
   - `tests.rs` – Slash-command tests
-- `core/` – Core application components
-  - `app/` – Application state and controllers
-    - `actions/` – Internal action definitions grouped by domain plus dispatcher routing
-      - `image_generation.rs` – Image-mode submission, retry, completion, and cancellation
-      - `input/` – Input actions by subdomain
-        - `command.rs` – Input submission, slash-command results, and completed edits
-        - `compose.rs` – Compose mode, paste, and cancelling or finishing input prompts
-        - `inspect.rs` – Tool inspection overlay actions
-        - `mod.rs` – Input action types and routing
-        - `status.rs` – Status line actions
-      - `file_prompt.rs` – File prompt handlers for conversation dump and code block save-to-file flows
-      - `mcp_gate.rs` – MCP initialization gating and deferred-send handling
-      - `mcp_prompt.rs` – MCP prompt handler for collecting and validating sequential prompt arguments
-      - `mod.rs` – Action and command types, dispatcher, and top-level reducers
-      - `picker.rs` – Picker action handlers (navigation, selection, escape)
-      - `queue.rs` – Action queue that keeps user actions in order around blocking jobs
-      - `sampling.rs` – MCP sampling request queueing and permission flow
-      - `stream_errors.rs` – Stream error handling and MCP unsupported fallback flow
-      - `stream_lifecycle.rs` – Stream creation, chunk/app-message appends, and finalization
-      - `streaming.rs` – Streaming action dispatcher
-      - `tool_calls.rs` – Tool permission and tool-result completion handling
-      - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
-    - `app.rs` – `App` methods that hand out focused controllers
-    - `blocking.rs` – Blocking jobs: file, config, keyring, and clipboard work done without the app lock
-    - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
-    - `conversation_tests.rs` – Conversation controller tests
-    - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
-    - `mod.rs` – `App` struct, initialization, and module exports
-    - `persona_tests.rs` – Persona command, picker, and persistence tests
-    - `picker/` – Picker state and controller behind all TUI selection dialogs
-      - `inspect.rs` – Metadata and detail text for picker items
-      - `mod.rs` – Picker state types and shared open/filter/sort/title helpers
-      - `model_provider.rs` – Model and provider pickers with preview revert
-      - `roleplay.rs` – Character, persona, and preset pickers
-      - `tests.rs` – Picker tests
-      - `theme.rs` – Theme picker
-      - `tools.rs` – Checkbox picker for built-in tools and permission scopes
-    - `pickers.rs` – `App` methods that open pickers and apply their selections
-    - `session.rs` – Session bootstrap, provider/model state, and tool pipeline state
-    - `settings.rs` – Theme and provider controllers, and the jobs that load and save their settings
-    - `streaming.rs` – Stream request construction, tool-flow orchestration, and MCP integration helpers
-    - `tests.rs` – App state and request construction tests
-    - `ui_helpers.rs` – UI state transition helpers
-    - `input_edit.rs` – Editing commands for the text input
-    - `ui_state.rs` – UI state management and text input helpers
+- `core/` – Domain logic and stored data, independent of the terminal interface
   - `attachments.rs` – Files from tool results: extraction, placeholders, and saving
   - `builtin_mcp.rs` – Embedded MCP preamble loader
   - `builtin_oauth.rs` – Built-in OAuth callback assets and helpers
@@ -908,7 +952,6 @@ Paths are relative to `src/`. Every source file is listed.
     - `orchestrator.rs` – Cached config loader, mutation orchestrator, and test isolation
     - `tests.rs` – Configuration tests
   - `export.rs` – Conversation text and file writing for `/dump` and saved code blocks
-    - `tests.rs` – Configuration module tests
   - `keyring.rs` – Secure storage for API keys
   - `mcp_auth.rs` – Keyring-backed MCP token storage
   - `mcp_sampling.rs` – MCP sampling request conversion and summarization helpers
@@ -939,31 +982,9 @@ Paths are relative to `src/`. Every source file is listed.
     - `streamable_http.rs` – Streamable HTTP list adapters plus shared SSE buffering/parsing utilities
   - `mod.rs` – MCP module exports and tool name constants
   - `permissions.rs` – Per-tool permission decision store
-- `ui/` – Terminal interface rendering
+- `ui/` – Drawing primitives: themes, Markdown, layout, images, and terminal output
   - `appearance.rs` – Light/dark preference detection from the operating system
   - `builtin_themes.rs` – Built-in theme spec definitions and deserialization
-  - `chat_loop/` – Mode-aware chat loop orchestrating UI flows, keybindings, and command routing
-    - `event_loop.rs` – Async terminal loop orchestration, event polling, terminal handoffs, and stream dispatch
-    - `event_loop_tests.rs` – Paste, stream processing, and reducer-level loop tests
-    - `event_reader.rs` – Pausable terminal input reader with acknowledged editor suspend/resume coordination
-    - `executors/` – Background task executors for model loading, image generation, built-in tools, and MCP operations
-      - `blocking.rs` – Runs blocking jobs and reports when one is slow
-      - `builtin_tools.rs` – Async in-process built-in tool executor with cancellation
-      - `image_generation.rs` – Async cancellable image-generation request executor
-      - `mcp_init.rs` – Async MCP server initialization spawner
-      - `mcp_tools.rs` – Async MCP tool call executor with sampling support and timeout handling
-      - `mod.rs` – Context shared by the executors
-      - `model_loader.rs` – Async model list fetcher that dispatches picker loaded/failed actions
-    - `keybindings/` – Mode-aware keybinding registry and handlers
-      - `handlers.rs` – Keybinding handler implementations organized by mode and category
-      - `input_keys.rs` – Key map for text editing and Ctrl+G commands
-      - `mod.rs` – Loop actions and construction of the default registry
-      - `registry.rs` – Keybinding registry system with handler trait and result types
-    - `key_flow_tests.rs` – End-to-end key routing tests
-    - `lifecycle.rs` – Terminal setup/teardown helpers and resource guards
-    - `mod.rs` – Module exports and the shared `AppHandle`
-    - `modes.rs` – Mode-aware key handlers and text interaction utilities
-    - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
   - `detail_modal.rs` – Reusable responsive modal frame with wide list/detail split and narrow stacked fallback
   - `help.rs` – Help text rendering
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
@@ -995,12 +1016,9 @@ Paths are relative to `src/`. Every source file is listed.
   - `osc_backend.rs` – Ratatui backend that emits hyperlinks, wide glyphs, and inline images
   - `osc_state.rs` – Visible hyperlink and image placements for each frame
   - `picker.rs` – Picker controls and rendering
-  - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
-  - `tools_picker.rs` – Built-in `/tools` picker rendering: grouped rows, danger badges, detail pane, and footer
   - `span.rs` – Semantic span metadata for links, prefixes, code, and images
   - `syntax.rs` – Syntax highlighting support helpers
   - `theme.rs` – Theme loading and management
-  - `title.rs` – Header bar rendering
 - `utils/` – Utility functions and helpers
   - `auth.rs` – Provider authentication headers and same-origin redirect client
   - `clipboard.rs` – Cross-platform clipboard helper

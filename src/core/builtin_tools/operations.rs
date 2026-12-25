@@ -12,6 +12,7 @@ use crate::api::{ChatMessage, ChatRequest, ModelInfo, ModelKind};
 use crate::auth::AuthManager;
 use crate::core::builtin_providers::load_builtin_providers;
 use crate::core::chat_stream::request_chat_completion;
+use crate::core::config::data::Config;
 use crate::core::image::{fit_image_for_model, inspect_image, ImageAttachment};
 use crate::core::image_generation::{request_image_generation, ImageGenerationParams};
 use crate::core::tool_call::ToolCallOutput;
@@ -505,6 +506,12 @@ fn html_to_text(html: &str) -> String {
     cleaned.trim().to_string()
 }
 
+/// The User-Agent sent when fetching URLs, or `None` if the user wants none sent.
+pub(super) fn fetch_user_agent(config: &Config) -> Option<&str> {
+    let configured = config.builtin_tools.fetch_user_agent.as_deref();
+    Some(configured.unwrap_or(FETCH_USER_AGENT).trim()).filter(|agent| !agent.is_empty())
+}
+
 pub(crate) async fn fetch_url(
     context: &BuiltinToolContext,
     arguments: &Map<String, Value>,
@@ -515,9 +522,7 @@ pub(crate) async fn fetch_url(
         return Err("Only http and https URLs are allowed.".to_string());
     }
     let mut request = context.client.get(url.clone()).timeout(FETCH_TIMEOUT);
-    let configured_agent = context.config.builtin_tools.fetch_user_agent.as_deref();
-    let user_agent = configured_agent.unwrap_or(FETCH_USER_AGENT).trim();
-    if !user_agent.is_empty() {
+    if let Some(user_agent) = fetch_user_agent(&context.config) {
         let value = reqwest::header::HeaderValue::from_str(user_agent)
             .map_err(|_| "fetch_user_agent in config.toml is not a valid header value.")?;
         request = request.header(reqwest::header::USER_AGENT, value);

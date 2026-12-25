@@ -382,6 +382,26 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
     assert!(payload["error"].as_str().unwrap_or("").contains("http"));
 }
 
+#[test]
+fn inspector_shows_the_user_agent_of_fetch_url_only() {
+    let mut config = Config::default();
+    for (configured, shown) in [
+        (None, "\nUser-Agent: chabeau/"),
+        (Some("Example/1.0"), "\nUser-Agent: Example/1.0\n"),
+        (Some(" "), "\nUser-Agent: none sent\n"),
+    ] {
+        config.builtin_tools.fetch_user_agent = configured.map(str::to_string);
+        for spec in tool_specs() {
+            let text = spec.inspect_text(&config);
+            if spec.name == FETCH_URL_TOOL {
+                assert!(text.contains(shown), "{text}");
+            } else {
+                assert!(!text.contains("User-Agent"), "{text}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn fetch_url_sends_the_configured_user_agent() {
     for (configured, expected) in [

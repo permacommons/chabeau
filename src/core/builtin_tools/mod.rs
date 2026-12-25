@@ -59,9 +59,17 @@ impl BuiltinToolSpec {
             .warning
             .map(|warning| format!("⚠ {warning}\n\n"))
             .unwrap_or_default();
+        let user_agent = if self.name == FETCH_URL_TOOL {
+            format!(
+                "\nUser-Agent: {}\n(set fetch_user_agent in config.toml to change it)",
+                operations::fetch_user_agent(config).unwrap_or("none sent")
+            )
+        } else {
+            String::new()
+        };
         let parameters = parameters_for_config(self, config);
         format!(
-            "{warning}Tool: {} ({})\nModel name: {}\nGroup: {}\n\n{}\n\nArguments schema:\n{}",
+            "{warning}Tool: {} ({})\nModel name: {}\nGroup: {}{user_agent}\n\n{}\n\nArguments schema:\n{}",
             self.label,
             self.id,
             self.name,

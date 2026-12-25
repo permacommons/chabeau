@@ -1,12 +1,11 @@
-# Chabeau Architecture (reference: d3ebd0c)
+# Chabeau Architecture
 
-> This document is aligned to commit `d3ebd0c` on the main codebase. If you're
-> reading a newer checkout, prefer this file as a map and then verify details in
-> the referenced modules.
+> This document describes the code in the same checkout. Update it in the change
+> that alters the behavior or files it describes.
 
 ## System overview
-Chabeau is a terminal-first chat client that wraps OpenAI-compatible APIs behind a
-Ratatui interface. The runtime combines:
+Chabeau is a terminal-first chat client that wraps OpenAI-compatible and native
+Anthropic APIs behind a Ratatui interface. The runtime combines:
 
 - Tokio for async orchestration.
 - Reqwest for provider and MCP HTTP traffic.
@@ -18,16 +17,21 @@ Primary crate roots:
 - `src/main.rs` – process entrypoint.
 - `src/cli/mod.rs` – argument parsing and command dispatch.
 - `src/ui/` – interactive chat loop and rendering.
-- `src/core/` – app state, streaming orchestration, config, auth.
+- `src/api/` – provider-neutral requests and events, and provider wire adapters.
+- `src/auth/` – provider credentials and authentication prompts.
+- `src/commands/` – slash-command registry and handlers.
+- `src/character/` – character card loading, caching, and import.
+- `src/core/` – app state, streaming orchestration, config, built-in tools.
 - `src/mcp/` – MCP client manager, transport adapters, permissions.
 
 See [Source file tree](#source-file-tree) for a file-by-file listing.
 
 ## Runtime entry points and CLI flow
-Execution starts in `src/main.rs`, then calls into `cli::run()`.
+Execution starts in `src/main.rs`, then calls into `cli::main()`.
 
 In `src/cli/mod.rs`, clap-parsed subcommands route to non-UI flows (`provider`,
-`set`, `say`, MCP token ops) or into the interactive chat path. Global
+`mcp`, `service`, `set`, `unset`, `themes`, `import`, `say`) or into the
+interactive chat path. Global
 flags such as `--debug-mcp`, `--disable-mcp`, and `--disable-tools` are resolved
 here and threaded forward so behavior is consistent in both one-shot and
 interactive execution.
@@ -37,7 +41,8 @@ The `provider` and `mcp` subcommand trees are implemented in
 `mod.rs` dispatches to their `handle_provider_command` and
 `handle_mcp_command` entry points. Shared prompt/input behavior for CLI setup
 flows lives in `src/utils/line_editor.rs`, with small required/optional/yes-no
-prompt helpers in `src/cli/prompts.rs`.
+prompt helpers in `src/cli/prompts.rs`. `set` and `unset` look up a
+`SettingHandler` by key in the `SettingRegistry` under `src/cli/settings/`.
 
 ## Chat session bootstrap
 Interactive chat setup is handled by `src/ui/chat_loop/setup.rs`.
@@ -59,7 +64,7 @@ kept in `SessionContext` (`src/core/app/session.rs`).
 Notable state domains:
 
 - Conversation/history and UI mode/input focus.
-- Picker state (model/theme/provider/character/persona/preset/saved session).
+- Picker state (model/theme/provider/character/persona/preset/saved session/tools).
 - Streaming lifecycle and pending tool calls.
 - MCP manager, server enablement, built-in toolbox enablement, and per-tool
   approval memory.
@@ -69,12 +74,15 @@ Notable state domains:
 ## MCP configuration and authentication
 MCP server configuration is defined in `src/core/config/data.rs`
 (`McpServerConfig`). It includes transport mode, URLs/commands, env/args,
-optional headers, tool allow-lists, and payload retention policy.
+optional headers, tool allow-lists, protocol version, payload retention policy,
+and the per-server `yolo` flag.
 
-HTTP auth tokens are stored via `McpTokenStore` in `src/core/mcp_auth.rs`.
+HTTP auth tokens and OAuth grants are stored via `McpTokenStore` in
+`src/core/mcp_auth.rs`. OAuth discovery, the browser flow, and token refresh live
+in `src/core/oauth.rs`.
 
 ## MCP client subsystem
-The MCP client implementation is now organized under `src/mcp/client/`:
+The MCP client implementation is organized under `src/mcp/client/`:
 
 - `src/mcp/client/mod.rs` – `McpClientManager`, per-server runtime state,
   connect/refresh orchestration, and cached compiled JSON Schema validators for
@@ -107,6 +115,7 @@ Runtime tool execution and follow-up flow are dispatched from
 `src/core/app/actions/streaming.rs`, with focused logic split across:
 
 - `src/core/app/actions/mcp_gate.rs`
+- `src/core/app/actions/mcp_prompt.rs`
 - `src/core/app/actions/tool_calls.rs`
 - `src/core/app/actions/tool_validation.rs`
 - `src/core/app/actions/sampling.rs`
@@ -197,7 +206,8 @@ re-exported through `src/ui/chat_loop/mod.rs` as `run_chat(...)`.
 Supporting modules:
 
 - `src/ui/chat_loop/keybindings/` – mode-aware key routing.
-- `src/ui/chat_loop/modes.rs` – mode definitions.
+- `src/ui/chat_loop/modes.rs` – key handling for block, message, and picker
+  selection modes, plus input submission.
 - `src/ui/chat_loop/lifecycle.rs` – transactional terminal setup, RAII cleanup,
   best-effort restoration, and cursor styling.
 - `src/ui/chat_loop/event_reader.rs` – pausable input reader with generation-tagged
@@ -209,7 +219,8 @@ Supporting modules:
   terminal features. Raw mode is disabled for editors and kept for PTY-backed
   interactive commands, whose input is relayed byte for byte.
 - `src/ui/chat_loop/executors/` – background task spawners for model loading,
-  MCP init, tool/prompt execution, and sampling callbacks.
+  image generation, built-in tools, MCP init, MCP tool/prompt execution, and
+  sampling callbacks.
 
 Editor (Ctrl+T) and interactive command handoffs share `TerminalHandoff::run` in
 `event_loop.rs`. When Ctrl+T requests an editor handoff, the loop drains queued input under an
@@ -222,7 +233,6 @@ terminal ownership.
 
 `AppActionDispatcher` and reducers live in `src/core/app/actions/` and translate
 UI intents into state mutation plus deferred `AppCommand`s.
-
 
 ## Core app state machine
 The `App` runtime coordinates a reducer-style state machine where UI/input
@@ -245,7 +255,7 @@ Key modules and responsibilities:
   `ConversationController` (message append/finalize, retry/refine lifecycle,
   status updates, stream token setup).
 - `src/core/app/picker/mod.rs` — owns `ActivePicker` data for model/provider/
-  theme/character/persona/preset/saved-session flows and inspect metadata
+  theme/character/persona/preset/saved-session/tools flows and inspect metadata
   backing, plus the shared open/filter/sort/title helpers. Mode-specific
   `PickerController` methods live in sibling files: `model_provider.rs`
   (model/provider pickers and preview revert), `theme.rs`, `roleplay.rs`
@@ -277,7 +287,8 @@ Key modules and responsibilities:
    - append an assistant placeholder,
    - build API history,
    - return `AppCommand::SpawnStream`.
-4. The executor runs the stream command and dispatches chunk callbacks as
+4. The event loop hands the stream command to `ChatStreamService::spawn_stream`
+   and turns the resulting stream messages into
    `StreamingAction::AppendResponseChunk` (plus tool/MCP actions as needed).
 5. Each chunk is reduced back through `actions::streaming`, which appends text
    via `ConversationController::append_to_response`, updating transcript content,
@@ -351,7 +362,7 @@ interactive responsiveness.
 Provider models carry a [`ModelKind`] derived from the provider model list:
 OpenRouter's `architecture.output_modalities` (`image` → image, `text` →
 chat, other outputs filtered out), Venice's `type` field (`type: "image"` →
-image, `type: "text"` → chat, other media types filtered out), and OpenAI's
+image, known non-chat media types filtered out, anything else → chat), and OpenAI's
 model IDs (since `/models` exposes no modality metadata, `gpt-image*`,
 `chatgpt-image*`, and `dall-e*` are classified as image models). Missing types
 default to chat. Image-capable providers advertise an `image_protocol`; built-in
@@ -460,13 +471,15 @@ JPEG, and WebP, RGBA decoding via `png`, `zune-jpeg`, and `image-webp`, PNG
 encoding for Kitty uploads, content hashing, Markdown data-URI parsing, and
 extraction of image blocks from serialized MCP tool/resource payloads.
 
-Images enter the transcript from three paths:
+Images enter the transcript from four paths:
 
 - Provider adapters decode Anthropic `image` blocks and OpenAI-compatible
   content arrays/stream deltas into `StreamEvent::Image`, which the chat stream
   routes as `StreamMessage::Image` to `StreamingAction::AppendResponseImage`.
-- MCP tool/resource results are scanned for `image` content and embedded image
-  resource blobs when recorded in the transcript.
+- MCP tool/resource results and structured built-in tool results are scanned for
+  `image` content and embedded image resource blobs when recorded in the
+  transcript.
+- Image mode appends the images returned by the provider's image endpoint.
 - Markdown data-URI images are parsed during markdown rendering instead of
   emitting a remote image link; remote Markdown image ALT links keep their
   existing OSC 8 behavior.
@@ -544,14 +557,15 @@ erase it, so output must not depend on either behavior.
 
 - Kitty uploads each distinct image once with APC `a=t,f=100` chunks (at most
   4096 base64 bytes, continuation chunks carrying only `m`/`q`). PNG attachments
-  reuse their normalized base64 payload directly; JPEG and WebP attachments are
-  decoded to RGBA and re-encoded as PNG first. Images are placed at their visible cell origin with
+  that fit their placeholder area reuse their normalized base64 payload directly;
+  larger PNGs and all JPEG and WebP attachments are decoded to RGBA, scaled down
+  if needed, and re-encoded as PNG first. Images are placed at their visible cell origin with
   `a=p` and `C=1`, using `x`/`y`/`w`/`h` source rectangles when clipped. Stale
   placements are deleted, and image data is freed on `clear`, terminal restore,
   and the RAII guard fallback.
 - Sixel decodes supported PNG/JPEG/WebP attachments to RGBA via `core::image`,
-  scales to the full placeholder cell rectangle using approximate 8x16 cell
-  pixels, crops to the visible cell region, quantizes to a per-image 6x6x6
+  scales to the full placeholder cell rectangle using the detected cell
+  pixel size, crops to the visible cell region, quantizes to a per-image 6x6x6
   palette, and emits a transparent-background DCS sequence cached by content
   hash, crop, and visible dimensions. Because Sixel has no placement registry,
   stale rectangles are cleared by repainting cells, covering cells are redrawn
@@ -562,8 +576,9 @@ erase it, so output must not depend on either behavior.
 Scroll calculations use the same inline-image flag so wrap heights stay
 consistent with the renderer.
 
-`ui::sixel` owns bilinear scaling, quantization, and Sixel encoding of decoded
-RGBA images; performance-sensitive encoding is covered by a Criterion bench.
+`core::image` owns bilinear scaling, shared by both protocols and by image viewing.
+`ui::sixel` owns cropping, quantization, and Sixel encoding of decoded RGBA images;
+performance-sensitive encoding is covered by a Criterion bench.
 
 ## Configuration orchestration and test isolation
 Config reads/writes are serialized through `ConfigOrchestrator`
@@ -596,11 +611,13 @@ here; `event_loop_tests.rs` covers paste, stream processing and reducer-level
 behavior that does not route keys.
 
 ## Source file tree
-Paths are relative to `src/`.
+Paths are relative to `src/`. Every source file is listed.
 
 - `main.rs` – Entry point
+- `lib.rs` – Library crate root and module declarations
 - `api/` – API data structures and model-related helpers
   - `mod.rs` – API data structures
+  - `fixtures/` – Recorded provider streams and errors for adapter tests
   - `neutral.rs` – provider-neutral requests, content parts, usage, errors, and events
   - `adapters.rs` – OpenAI-compatible and native Anthropic wire adapters
   - `models.rs` – Model fetching and sorting functionality
@@ -623,28 +640,60 @@ Paths are relative to `src/`.
   - `mod.rs` – Module exports and public API
   - `png_text.rs` – PNG tEXt chunk reader/writer
   - `service.rs` – Shared character cache and resolution helpers for the TUI and CLI
+  - `test_helpers.rs` – Character card builders for tests
+  - `tests_integration.rs` – Character import, selection, and conversation tests
 - `cli/` – Command-line interface parsing and handling
   - `character_list.rs` – Character card listing functionality
+  - `mcp.rs` – `chabeau mcp` commands for servers, tokens, and OAuth grants
   - `mod.rs` – CLI argument parsing and command dispatching
   - `model_list.rs` – Model listing functionality
+  - `prompts.rs` – Interactive line prompts shared by the provider and MCP commands
+  - `provider.rs` – `chabeau provider` commands for providers and their tokens
   - `provider_list.rs` – Provider listing functionality
   - `say.rs` – TUI-less `say` command for streaming single-turn chat output
   - `service.rs` – `chabeau service` list/add/remove commands for built-in services
   - `settings/` – Trait-based `set`/`unset` handler registry
+    - `error.rs` – Settings error type and exit codes
+    - `handlers/` – Handlers grouped by the shape of the setting
+      - `boolean.rs` – On/off settings (markdown, syntax, built-in presets)
+      - `mcp.rs` – MCP server settings
+      - `mod.rs` – Handler module declarations
+      - `provider_keyed.rs` – Settings stored per provider (default model)
+      - `provider_model_keyed.rs` – Settings stored per provider and model (default character, persona, preset)
+      - `simple.rs` – Single-value settings (default provider, theme)
+      - `string.rs` – Free-text settings (refine instructions and prefix)
+    - `helpers.rs` – Config mutation, argument parsing, and message helpers
+    - `mod.rs` – `SettingHandler` trait and set context
+    - `registry.rs` – Handler lookup by setting key
+  - `tests.rs` – CLI parsing and command tests
   - `theme_list.rs` – Theme listing functionality
 - `commands/` – Chat command processing and registry-driven dispatch
-  - `handlers/` – Domain-specific command handlers (`core`, `config`, `io`, `mcp`, `session`)
+  - `handlers/` – Domain-specific command handlers
+    - `config.rs` – Tools, theme, model, provider, rendering, character, persona, and preset commands
+    - `core.rs` – `/help` and `/clear`
+    - `io.rs` – `/log` and `/dump`
+    - `mcp.rs` – `/mcp`, `/yolo`, and MCP prompt invocation
+    - `mod.rs` – Helpers shared by the handlers
+    - `session.rs` – `/save`, `/load`, `/sessions`, and session restore
   - `mcp_prompt_parser.rs` – `/server-id:prompt-id` parser and helpers
   - `mod.rs` – Command dispatcher and command result plumbing
-  - `refine.rs` – Message refinement logic
+  - `refine.rs` – `/refine` command handler
   - `registry.rs` – Static command metadata registry
+  - `tests.rs` – Slash-command tests
 - `core/` – Core application components
   - `app/` – Application state and controllers
     - `actions/` – Internal action definitions grouped by domain plus dispatcher routing
-      - `input/` – Input subdomains for compose, command, inspect, and status actions
+      - `image_generation.rs` – Image-mode submission, retry, completion, and cancellation
+      - `input/` – Input actions by subdomain
+        - `command.rs` – Input submission, slash-command results, and completed edits
+        - `compose.rs` – Compose mode, paste, and cancelling or finishing input prompts
+        - `inspect.rs` – Tool inspection overlay actions
+        - `mod.rs` – Input action types and routing
+        - `status.rs` – Status line actions
       - `file_prompt.rs` – File prompt handlers for conversation dump and code block save-to-file flows
       - `mcp_gate.rs` – MCP initialization gating and deferred-send handling
       - `mcp_prompt.rs` – MCP prompt handler for collecting and validating sequential prompt arguments
+      - `mod.rs` – Action and command types, dispatcher, and top-level reducers
       - `picker.rs` – Picker action handlers (navigation, selection, escape)
       - `sampling.rs` – MCP sampling request queueing and permission flow
       - `stream_errors.rs` – Stream error handling and MCP unsupported fallback flow
@@ -652,26 +701,36 @@ Paths are relative to `src/`.
       - `streaming.rs` – Streaming action dispatcher
       - `tool_calls.rs` – Tool permission and tool-result completion handling
       - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
-    - `app.rs` – Main `App` struct and event loop integration
+    - `app.rs` – `App` methods that hand out focused controllers
     - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
+    - `conversation_tests.rs` – Conversation controller tests
     - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
-    - `mod.rs` – App struct and module exports
-    - `picker/` – Generic picker that powers all TUI selection dialogs
-    - `pickers.rs` – Picker constructors and helpers for each picker type
-    - `session.rs` – Session bootstrap and provider/model state
+    - `mod.rs` – `App` struct, initialization, and module exports
+    - `picker/` – Picker state and controller behind all TUI selection dialogs
+      - `inspect.rs` – Metadata and detail text for picker items
+      - `mod.rs` – Picker state types and shared open/filter/sort/title helpers
+      - `model_provider.rs` – Model and provider pickers with preview revert
+      - `roleplay.rs` – Character, persona, and preset pickers
+      - `tests.rs` – Picker tests
+      - `theme.rs` – Theme picker
+      - `tools.rs` – Checkbox picker for built-in tools and permission scopes
+    - `pickers.rs` – `App` methods that open pickers and apply their selections
+    - `session.rs` – Session bootstrap, provider/model state, and tool pipeline state
     - `settings.rs` – Theme and provider controllers
     - `streaming.rs` – Stream request construction, tool-flow orchestration, and MCP integration helpers
+    - `tests.rs` – App state and request construction tests
     - `ui_helpers.rs` – UI state transition helpers
     - `input_edit.rs` – Editing commands for the text input
     - `ui_state.rs` – UI state management and text input helpers
-  - `builtin_mcp.rs` – Built-in MCP prompt/tool context injection helpers
+  - `builtin_mcp.rs` – Embedded MCP preamble loader
   - `builtin_oauth.rs` – Built-in OAuth callback assets and helpers
   - `builtin_presets.rs` – Built-in preset loader
   - `builtin_providers.rs` – Built-in provider configuration (loads from `builtins/models.toml`)
   - `builtin_tools/` – In-process built-in toolbox specifications, operations, and global key/value memory
     - `mod.rs` – Tool specs, dynamic permission-scoped schemas, validation, dispatch, and preamble helper
-    - `operations.rs` – File, shell, URL, search, model/provider, and nested-prompt tool implementations
+    - `operations.rs` – File, shell, URL, search, model/provider, nested-prompt, and image-viewing tool implementations
     - `memory.rs` – Atomic global key/value memory store
+    - `tests.rs` – Tool specification and execution tests
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
   - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, scaling, data-URI parsing, and MCP image extraction helpers
   - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
@@ -686,19 +745,22 @@ Paths are relative to `src/`.
   - `mcp_auth.rs` – Keyring-backed MCP token storage
   - `mcp_sampling.rs` – MCP sampling request conversion and summarization helpers
   - `message.rs` – Message data structures
+  - `mod.rs` – Core module declarations and shared constants
   - `oauth.rs` – Shared MCP OAuth discovery, browser flow, callback handling, and token refresh helpers
   - `persona.rs` – Persona management and variable substitution
+  - `persona_integration_tests.rs` – Persona command, picker, and persistence tests
   - `preset.rs` – System instruction preset management
   - `providers.rs` – Provider selection and shared provider utilities
   - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
   - `session_store.rs` – Saved chat session bundle persistence (`session.json` + image files)
-  - `shared_selection.rs` – Shared current-selection helpers
-  - `text_wrapping.rs` – Text wrapping utilities
+  - `shared_selection.rs` – Active and default selection state shared by personas and presets
+  - `text_wrapping.rs` – Input wrapping and cursor layout
 - `mcp/` – Model Context Protocol client integration
   - `client/` – MCP client orchestration, transport plumbing, protocol parsing, and operations
     - `mod.rs` – Public MCP client manager API, state, and shared context types
     - `operations.rs` – MCP `execute_*` entry points and shared request flow helpers
     - `protocol.rs` – MCP response parsing and protocol-version helpers
+    - `tests.rs` – Client manager and transport tests
     - `transport_http.rs` – Streamable HTTP session lifecycle, request exchange interface, and event listener helpers
     - `transport_stdio.rs` – Stdio transport client lifecycle, request dispatch, and server I/O readers
   - `events.rs` – MCP server request envelopes
@@ -709,22 +771,27 @@ Paths are relative to `src/`.
   - `mod.rs` – MCP module exports and tool name constants
   - `permissions.rs` – Per-tool permission decision store
 - `ui/` – Terminal interface rendering
-  - `appearance.rs` – Theme and style definitions
+  - `appearance.rs` – Light/dark preference detection from the operating system
   - `builtin_themes.rs` – Built-in theme spec definitions and deserialization
   - `chat_loop/` – Mode-aware chat loop orchestrating UI flows, keybindings, and command routing
     - `event_loop.rs` – Async terminal loop orchestration, event polling, terminal handoffs, and stream dispatch
+    - `event_loop_tests.rs` – Paste, stream processing, and reducer-level loop tests
     - `event_reader.rs` – Pausable terminal input reader with acknowledged editor suspend/resume coordination
-    - `executors/` – Background task executors for model loading, image generation, and MCP operations
+    - `executors/` – Background task executors for model loading, image generation, built-in tools, and MCP operations
       - `builtin_tools.rs` – Async in-process built-in tool executor with cancellation
       - `image_generation.rs` – Async cancellable image-generation request executor
       - `mcp_init.rs` – Async MCP server initialization spawner
       - `mcp_tools.rs` – Async MCP tool call executor with sampling support and timeout handling
+      - `mod.rs` – Context shared by the executors
       - `model_loader.rs` – Async model list fetcher that dispatches picker loaded/failed actions
     - `keybindings/` – Mode-aware keybinding registry and handlers
       - `handlers.rs` – Keybinding handler implementations organized by mode and category
       - `input_keys.rs` – Key map for text editing and Ctrl+G commands
+      - `mod.rs` – Loop actions and construction of the default registry
       - `registry.rs` – Keybinding registry system with handler trait and result types
+    - `key_flow_tests.rs` – End-to-end key routing tests
     - `lifecycle.rs` – Terminal setup/teardown helpers and resource guards
+    - `mod.rs` – Module exports and the shared `AppHandle`
     - `modes.rs` – Mode-aware key handlers and text interaction utilities
     - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
   - `detail_modal.rs` – Reusable responsive modal frame with wide list/detail split and narrow stacked fallback
@@ -732,37 +799,49 @@ Paths are relative to `src/`.
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
   - `image_graphics.rs` – Inline image placement state and Kitty/Sixel output
   - `image_prepare.rs` – Background preparation and caching of Kitty and Sixel image payloads
-  - `sixel.rs` – Scaling, quantization, and Sixel encoding for inline terminal previews
+  - `sixel.rs` – Cropping, quantization, and Sixel encoding for inline terminal previews
   - `layout.rs` – Shared width-aware layout engine for Markdown, plain text, and inline image placeholders
   - `markdown/` – Modular markdown pipeline (parser, renderer, lists, code, metadata, table) plus wrapping helpers
     - `code.rs` – Fenced code block parsing and syntax-highlighted rendering
     - `lists.rs` – List parsing and rendering
     - `metadata.rs` – Span metadata for inline styles and links
+    - `mod.rs` – Markdown module declarations and exports
     - `parser.rs` – Markdown token parser
     - `render.rs` – Markdown-to-terminal renderer with theme and syntax support
     - `table.rs` – Table parsing and rendering
-    - `tests/` – Markdown rendering test suites (wrapping, lists, tables, syntax spans)
+    - `test_fixtures.rs` – Messages with code block edge cases for tests
+    - `tests/` – Markdown rendering test suites
+      - `helpers.rs` – Shared assertions and render helpers
+      - `lists.rs` – List tests
+      - `misc.rs` – Tests outside the other suites
+      - `mod.rs` – Test module declarations
+      - `syntax_spans.rs` – Syntax highlighting and span metadata tests
+      - `tables.rs` – Table tests
+      - `wrapping.rs` – Wrapping tests
   - `markdown_wrap.rs` – Unicode-aware span wrapping shared between markdown rendering and range computation
   - `mod.rs` – UI module declarations
-  - `osc.rs` / `osc_backend.rs` / `osc_state.rs` – OSC hyperlink support, terminal color sequences, and inline image placement/render state
+  - `osc.rs` – OSC 8 hyperlink encoding for rendered lines
+  - `osc_backend.rs` – Ratatui backend that emits hyperlinks, wide glyphs, and inline images
+  - `osc_state.rs` – Visible hyperlink and image placements for each frame
   - `picker.rs` – Picker controls and rendering
   - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
   - `tools_picker.rs` – Built-in `/tools` picker rendering: grouped rows, danger badges, detail pane, and footer
-  - `span.rs` – Span metadata for clickable links
+  - `span.rs` – Semantic span metadata for links, prefixes, code, and images
   - `theme.rs` – Theme loading and management
   - `title.rs` – Header bar rendering
 - `utils/` – Utility functions and helpers
-  - `auth.rs` – Auth and provider utility helpers
+  - `auth.rs` – Provider authentication headers and same-origin redirect client
   - `clipboard.rs` – Cross-platform clipboard helper
   - `color.rs` – Terminal color detection and palette quantization
   - `editor.rs` – External editor command parsing and async process execution
   - `interactive_command.rs` – PTY-backed interactive command runner, output capture, and sanitization
-  - `input.rs` – Keyboard/input utility helpers
+  - `input.rs` – Text input sanitization
   - `line_editor.rs` – Shared single-line terminal editor for interactive CLI/auth prompts
   - `logging.rs` – Chat logging functionality
   - `mod.rs` – Utility module declarations
   - `scroll.rs` – Text wrapping and scroll calculations
   - `syntax.rs` – Syntax highlighting support helpers
   - `terminal_handoff.rs` – Shared guard that suspends and restores the TUI around external programs
+  - `test_utils.rs` – Test app, environment guard, mock HTTP, and image helpers
   - `text.rs` – Whitespace collapsing and truncation for summaries and labels
   - `url.rs` – URL parsing and normalization helpers

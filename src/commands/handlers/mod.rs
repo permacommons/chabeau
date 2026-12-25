@@ -30,7 +30,7 @@ pub(super) fn required_arg<'a>(
 
 pub(super) fn add_info_and_focus(app: &mut App, content: String) -> CommandResult {
     app.conversation()
-        .add_app_message(AppMessageKind::Info, content);
+        .add_command_output(AppMessageKind::Info, content);
     app.ui.focus_transcript();
     CommandResult::ContinueWithTranscriptFocus
 }

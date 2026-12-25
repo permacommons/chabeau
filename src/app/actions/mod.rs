@@ -44,7 +44,6 @@ use crate::api::ToolCallDelta;
 use crate::app::ModelPickerRequest;
 use crate::core::attachments::Attachment;
 use crate::core::chat_stream::StreamParams;
-use crate::core::message::AppMessageKind;
 use crate::core::tool_call::{McpPromptRequest, ToolCallOutput, ToolCallRequest};
 use crate::mcp::client::McpServerState;
 use crate::mcp::events::McpServerRequest;
@@ -77,11 +76,6 @@ pub enum StreamingAction {
         stream_id: u64,
         model: String,
         message: String,
-    },
-    StreamAppMessage {
-        kind: AppMessageKind,
-        message: String,
-        stream_id: u64,
     },
     StreamToolCallDelta {
         delta: ToolCallDelta,

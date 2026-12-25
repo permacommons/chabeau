@@ -253,7 +253,7 @@ fn handle_mcp_list(app: &mut App) -> CommandResult {
     if servers.is_empty() {
         output.push_str("No MCP servers configured. Add `[[mcp_servers]]` to config.toml.\n");
         app.conversation()
-            .add_app_message(AppMessageKind::Info, output);
+            .add_command_output(AppMessageKind::Info, output);
         return CommandResult::ContinueWithTranscriptFocus;
     }
 
@@ -277,7 +277,7 @@ fn handle_mcp_list(app: &mut App) -> CommandResult {
         .push_str("\nUse `/mcp <server-id>` to fetch tools, resources, prompts, and templates.\n");
 
     app.conversation()
-        .add_app_message(AppMessageKind::Info, output);
+        .add_command_output(AppMessageKind::Info, output);
     CommandResult::ContinueWithTranscriptFocus
 }
 

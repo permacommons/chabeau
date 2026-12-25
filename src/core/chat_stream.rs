@@ -17,7 +17,6 @@ use crate::api::adapters::{AdapterKind, StreamDecoder};
 use crate::api::neutral::{ChatCompletionResult, StreamEvent, Usage};
 use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
-use crate::core::message::AppMessageKind;
 use crate::utils::text::collapse_whitespace;
 use crate::utils::url::construct_api_url;
 
@@ -45,16 +44,6 @@ pub enum StreamMessage {
 
     /// An error occurred during streaming (e.g., API error, network failure).
     Error(String),
-
-    /// An application-level message with metadata for display in the UI.
-    ///
-    /// See [`AppMessageKind`] for message severity levels.
-    App {
-        /// The kind of application message (info, warning, error).
-        kind: AppMessageKind,
-        /// The message content to display.
-        content: String,
-    },
 
     /// The stream has ended (received `[DONE]` signal from API).
     End,
@@ -167,19 +156,18 @@ fn route_sse_frame(
             );
             true
         }
-        SseFrame::AppMessage { kind, content } => {
-            if !content.trim().is_empty() {
-                let _ = tx.send((StreamMessage::App { kind, content }, stream_id));
-            }
-            false
+        SseFrame::InvalidUtf8 => {
+            send_stream_error(
+                "The response was cut short because the provider sent invalid data (not UTF-8).",
+                tx,
+                stream_id,
+            );
+            true
         }
     }
 }
 
 /// Frames parsed from Server-Sent Events stream.
-///
-/// SSE data can represent either chat content or application-level messages
-/// (e.g., warnings about malformed UTF-8).
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum SseFrame {
     /// The joined data fields of a complete SSE event.
@@ -188,13 +176,8 @@ pub enum SseFrame {
     /// The transport closed with event data still pending.
     InterruptedEvent,
 
-    /// An application message generated during stream processing.
-    AppMessage {
-        /// Message severity level.
-        kind: AppMessageKind,
-        /// Message content.
-        content: String,
-    },
+    /// A line was not valid UTF-8, so the rest of the stream can't be trusted.
+    InvalidUtf8,
 }
 
 /// Parses byte chunks into complete SSE events.
@@ -211,10 +194,8 @@ pub trait SseFramer {
 pub struct SimpleSseFramer {
     buffer: Vec<u8>,
     data: Option<String>,
-    invalid_event: bool,
     saw_first_line: bool,
     skip_lf: bool,
-    utf8_warning_emitted: bool,
 }
 
 impl SimpleSseFramer {
@@ -232,29 +213,15 @@ impl SimpleSseFramer {
 
         if bytes.is_empty() {
             if let Some(data) = self.data.take() {
-                if !self.invalid_event {
-                    frames.push(SseFrame::Data(data));
-                }
+                frames.push(SseFrame::Data(data));
             }
-            self.invalid_event = false;
             return;
         }
 
-        let line = match std::str::from_utf8(bytes) {
-            Ok(line) => line,
-            Err(err) => {
-                self.invalid_event = true;
-                if !self.utf8_warning_emitted {
-                    self.utf8_warning_emitted = true;
-                    frames.push(SseFrame::AppMessage {
-                        kind: AppMessageKind::Warning,
-                        content: format!(
-                            "Received invalid UTF-8 in response stream: {err}. Bytes were ignored. Additional invalid UTF-8 warnings will be suppressed."
-                        ),
-                    });
-                }
-                return;
-            }
+        let Ok(line) = std::str::from_utf8(bytes) else {
+            self.data = None;
+            frames.push(SseFrame::InvalidUtf8);
+            return;
         };
         let value = match line.split_once(':') {
             Some(("data", value)) => value.strip_prefix(' ').unwrap_or(value),
@@ -493,9 +460,6 @@ impl ChatStreamService {
     ///         StreamMessage::Usage(_) | StreamMessage::AnthropicReplay(_) => {}
     ///         StreamMessage::End => break,
     ///         StreamMessage::Error(err) => eprintln!("Error: {}", err),
-    ///         StreamMessage::App { kind, content } => {
-    ///             eprintln!("[{:?}] {}", kind, content);
-    ///         }
     ///     }
     /// }
     /// # }
@@ -814,50 +778,31 @@ mod tests {
     }
 
     #[test]
-    fn simple_sse_framer_discards_the_whole_corrupt_event() {
+    fn invalid_utf8_ends_the_stream_with_an_error() {
+        let (service, mut rx) = ChatStreamService::new();
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
         let mut framer = SimpleSseFramer::new();
-        let frames = framer.push(b"data: incomplete\ndata: \xff\n\ndata: next\n\n");
+        let text = |text: &str| {
+            format!(
+                "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\n"
+            )
+        };
+        let mut bytes = text("before").into_bytes();
+        bytes.extend_from_slice(b"data:\xF0\x28\x8C\x28\n\n");
+        bytes.extend_from_slice(text("after").as_bytes());
+
+        let ended = framer
+            .push(&bytes)
+            .into_iter()
+            .any(|frame| route_sse_frame(frame, &mut decoder, &service.tx, 7));
+
+        assert!(ended);
+        assert!(matches!(rx.try_recv(), Ok((StreamMessage::Chunk(text), 7)) if text == "before"));
         assert!(
-            matches!(frames.as_slice(), [SseFrame::AppMessage { .. }, SseFrame::Data(data)] if data == "next")
+            matches!(rx.try_recv(), Ok((StreamMessage::Error(error), 7)) if error.contains("cut short"))
         );
-    }
-
-    #[test]
-    fn simple_sse_framer_reports_invalid_utf8() {
-        let mut framer = SimpleSseFramer::new();
-        let mut bytes = b"data:".to_vec();
-        bytes.extend_from_slice(&[0xF0, 0x28, 0x8C, 0x28]);
-        bytes.extend_from_slice(b"\n");
-
-        let frames = framer.push(&bytes);
-        match frames.as_slice() {
-            [SseFrame::AppMessage { kind, content }] => {
-                assert_eq!(*kind, AppMessageKind::Warning);
-                assert!(content.contains("Received invalid UTF-8 in response stream"));
-                assert!(content.contains("Bytes were ignored."));
-                assert!(content.contains("Additional invalid UTF-8 warnings will be suppressed."));
-            }
-            other => panic!("unexpected frames: {other:?}"),
-        }
-
-        assert!(framer.finish().is_empty());
-    }
-
-    #[test]
-    fn simple_sse_framer_suppresses_repeated_invalid_utf8() {
-        let mut framer = SimpleSseFramer::new();
-
-        let mut bytes = b"data:".to_vec();
-        bytes.extend_from_slice(&[0xF0, 0x28, 0x8C, 0x28]);
-        bytes.extend_from_slice(b"\n");
-        assert_eq!(framer.push(&bytes).len(), 1);
-
-        let mut second_bytes = b"data:".to_vec();
-        second_bytes.extend_from_slice(&[0xF0, 0x28, 0x8C, 0x28]);
-        second_bytes.extend_from_slice(b"\n");
-        assert!(framer.push(&second_bytes).is_empty());
-
-        assert!(framer.finish().is_empty());
+        assert!(matches!(rx.try_recv(), Ok((StreamMessage::End, 7))));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

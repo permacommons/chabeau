@@ -486,13 +486,6 @@ fn process_stream_updates(
                     stream_id: msg_stream_id,
                 });
             }
-            StreamMessage::App { kind, content } => {
-                followup_actions.push(StreamingAction::StreamAppMessage {
-                    kind,
-                    message: content,
-                    stream_id: msg_stream_id,
-                });
-            }
             StreamMessage::Error(err) => {
                 followup_actions.push(StreamingAction::StreamErrored {
                     message: err,

@@ -121,6 +121,10 @@ by one loop:
 - **Background work.** Executors copy what they need out of `App`, run without the
   lock, and report back by dispatching actions. Image preparation uses its own
   worker threads and signals a redraw when a payload is ready.
+- **Interrupting a response.** Anything the user types that writes to the chat area
+  interrupts a response in progress, so its text never has to continue past another
+  message. Write such output with `ConversationController::add_command_output`.
+  Commands that only open a picker or set the status line leave the stream running.
 - **Late results.** Each turn has a stream id (`SessionContext.current_stream_id`).
   Actions carrying results include the id they were started with, and reducers drop
   those that fail `App::is_current_stream`. Changing the provider or model during a
@@ -328,11 +332,11 @@ mutate user config.
 ## Streaming pipeline
 Provider streaming transport is implemented in `src/core/chat_stream.rs`.
 The SSE framer joins each event's data fields at the blank-line delimiter.
-An EOF with pending event data reports a stream error.
+An EOF with pending event data, or data that is not UTF-8, ends the stream with an
+error.
 `ChatStreamService` only frames transport data and consumes normalized events;
-it does not select endpoints or decode provider response shapes. It normalizes
-malformed chunks and propagates cancellation/error signaling back to the UI
-loop.
+it does not select endpoints or decode provider response shapes. It propagates
+cancellation/error signaling back to the UI loop.
 
 The adapter boundary lives under `src/api/`. `neutral.rs` owns the request
 model (`ChatRequest`, `ChatMessage`, tool definitions and calls) and the event

@@ -93,17 +93,6 @@ pub(super) fn handle_streaming_action(
             model,
             message,
         } => image_generation::failed(app, stream_id, model, message, ctx),
-        StreamingAction::StreamAppMessage {
-            kind,
-            message,
-            stream_id,
-        } => {
-            if !app.is_current_stream(stream_id) {
-                return None;
-            }
-            stream_lifecycle::append_stream_app_message(app, kind, message, ctx);
-            None
-        }
         StreamingAction::StreamToolCallDelta { delta, stream_id } => {
             if !app.is_current_stream(stream_id) {
                 return None;
@@ -179,7 +168,7 @@ fn handle_mcp_prompt_completed(
     let prompt_result = match result {
         Ok(result) => result,
         Err(err) => {
-            app.conversation().add_app_message(
+            app.conversation().add_command_output(
                 AppMessageKind::Error,
                 format!(
                     "MCP prompt {}:{} failed: {}",
@@ -191,7 +180,7 @@ fn handle_mcp_prompt_completed(
     };
 
     if prompt_result.messages.is_empty() {
-        app.conversation().add_app_message(
+        app.conversation().add_command_output(
             AppMessageKind::Warning,
             format!(
                 "MCP prompt {}:{} returned no messages.",
@@ -227,14 +216,15 @@ fn handle_mcp_prompt_completed(
             ),
         );
     }
-    app.scroll_to_latest(term_width, term_height);
 
     let (cancel_token, stream_id, api_messages) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
         let api_messages = conversation.api_messages_from_history();
+        conversation.add_assistant_placeholder();
         (cancel_token, stream_id, api_messages)
     };
+    app.scroll_to_latest(term_width, term_height);
 
     Some(AppCommand::SpawnStream(app.build_stream_params(
         api_messages,

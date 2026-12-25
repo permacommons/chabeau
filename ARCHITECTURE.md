@@ -350,9 +350,8 @@ shares the MCP tool-call pipeline while avoiding MCP transport/protocol work:
   handed off to the event loop instead of running in-process; the terminal is
   suspended and the command runs in a PTY with captured output, using the normal
   tool approval/YOLO policy.
-- `memory.rs` – atomic global key/value JSON store (`memory.json` beside the
-  saved-session base directory, honoring `CHABEAU_DATA_DIR`) with key/value
-  size limits.
+- `memory.rs` – atomic global key/value JSON store (`memory.json` in the
+  data directory) with key/value size limits.
 
 Configuration lives in `Config::builtin_tools` (`BuiltinToolsConfig` with
 `enabled` tool ids, global `yolo`, `cross_provider_access`, and
@@ -695,21 +694,21 @@ performance-sensitive encoding is covered by a Criterion bench.
 | --- | --- | --- |
 | Settings | `config.toml` in the config directory | `src/core/config/` |
 | Character cards | `cards/` in the config directory | `src/character/loader.rs` |
-| Saved sessions | `<id>/session.json` and `<id>/images/` in the sessions directory | `src/core/session_store.rs` |
+| Saved sessions | `sessions/<id>/session.json` and `sessions/<id>/images/` in the data directory | `src/core/session_store.rs` |
 | Built-in tool memory | `memory.json` in the data directory | `src/core/builtin_tools/memory.rs` |
 | Provider API keys | Keyring service `chabeau` | `src/auth/mod.rs` |
 | Search service keys | Keyring service `chabeau-service` | `src/core/services.rs` |
 | MCP tokens | Keyring service `chabeau-mcp` | `src/core/mcp_auth.rs` |
 | MCP OAuth grants | Keyring service `chabeau-mcp-oauth` | `src/core/mcp_auth.rs` |
 
-On Linux the config directory is `~/.config/chabeau`, the data directory is
-`~/.local/share/chabeau`, and sessions are in its `sessions/` subdirectory. Other
-platforms use their own standard locations. Session files never contain API keys.
+On Linux the config directory is `~/.config/chabeau` and the data directory is
+`~/.local/share/chabeau`; other platforms use their own standard locations. Both
+are resolved in `src/core/config/io.rs`. Session files never contain API keys.
 
 | Variable | Effect |
 | --- | --- |
 | `CHABEAU_CONFIG_DIR` | Replaces the config directory |
-| `CHABEAU_DATA_DIR` | Replaces both the data and the sessions directory, so session folders sit directly inside it |
+| `CHABEAU_DATA_DIR` | Replaces the data directory |
 | `CHABEAU_COLOR` | Forces the color depth: `truecolor`, `256`, or `16` |
 | `CHABEAU_IMAGE_PROTOCOL` | Forces inline images: `kitty`, `sixel`, or `off` |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | Provider credentials when none are configured, or with `--env` |

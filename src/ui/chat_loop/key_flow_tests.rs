@@ -429,8 +429,8 @@ fn session_picker_deletes_only_after_confirmation() {
     env_guard.set_var("CHABEAU_DATA_DIR", data_dir.path());
     save_session_fixture("sess-alpha", "Alpha");
     save_session_fixture("sess-beta", "Beta");
-    let alpha = data_dir.path().join("sess-alpha");
-    let beta = data_dir.path().join("sess-beta");
+    let alpha = data_dir.path().join("sessions/sess-alpha");
+    let beta = data_dir.path().join("sessions/sess-beta");
 
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {
@@ -498,7 +498,8 @@ fn failed_session_delete_reports_error_and_keeps_picker() {
         let mut flow = KeyFlow::with_default_app();
         flow.type_text("/sessions").await;
         flow.press(KeyCode::Enter).await;
-        std::fs::remove_dir_all(data_dir.path().join("sess-gone")).expect("remove session");
+        std::fs::remove_dir_all(data_dir.path().join("sessions/sess-gone"))
+            .expect("remove session");
 
         flow.press(KeyCode::Delete).await;
         flow.press(KeyCode::Char('y')).await;

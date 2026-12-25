@@ -12,7 +12,7 @@
 use crate::api::{ChatMessage, ModelKind};
 use crate::character::card::CharacterCard;
 use crate::core::app::session::ToolPayloadHistoryEntry;
-use crate::core::config::data::{Persona, Preset};
+use crate::core::config::data::{Config, Persona, Preset};
 use crate::core::image::{
     content_hash, decode_image_bytes, extension_for_mime, inspect_image_bytes,
     sanitize_tool_payload_images, ImageAttachment,
@@ -375,26 +375,20 @@ impl From<&ToolPayloadHistoryEntry> for ToolPayload {
 // Directory helpers
 // ---------------------------------------------------------------------------
 
-/// Returns the directory where session files are stored.
-///
-/// Uses `~/.local/share/chabeau/sessions/` (XDG_DATA_HOME) on Linux, or the
-/// platform-equivalent data directory on other platforms.
+/// Returns the directory where session files are stored: `sessions/` in the
+/// data directory, created if needed.
 fn session_dir() -> Result<PathBuf, SessionError> {
-    let base = if let Some(override_dir) = std::env::var_os("CHABEAU_DATA_DIR") {
-        PathBuf::from(override_dir)
-    } else {
-        let proj_dirs = directories::BaseDirs::new().ok_or_else(|| SessionError::CreateDir {
+    let dir = Config::get_data_dir()
+        .ok_or_else(|| SessionError::CreateDir {
             path: PathBuf::new(),
             source: std::io::Error::other("no user home directory"),
-        })?;
-        proj_dirs.data_local_dir().join("chabeau").join("sessions")
-    };
-    let base_clone = base.clone();
-    fs::create_dir_all(&base).map_err(|source| SessionError::CreateDir {
-        path: base_clone,
+        })?
+        .join("sessions");
+    fs::create_dir_all(&dir).map_err(|source| SessionError::CreateDir {
+        path: dir.clone(),
         source,
     })?;
-    Ok(base)
+    Ok(dir)
 }
 
 /// Returns the directory for a session bundle given its ID.
@@ -1082,7 +1076,7 @@ mod tests {
         let outside = root.path().join("outside.json");
         fs::write(&outside, "outside fixture").expect("write fixture");
 
-        with_data_dir(&session_dir, || {
+        with_data_dir(root.path(), || {
             for id in ["../outside", "../../outside", "/tmp/outside", r"C:\outside"] {
                 assert!(matches!(
                     load_session(id),
@@ -1116,7 +1110,7 @@ mod tests {
         });
 
         assert!(matches!(result, Err(SessionError::InvalidId { .. })));
-        assert!(!dir.path().join("../outside.json").exists());
+        assert!(!dir.path().join("outside.json").exists());
     }
 
     #[test]
@@ -1151,7 +1145,7 @@ mod tests {
             save_test_session("test-file", "File Test");
         });
 
-        let path = dir.path().join("test-file").join("session.json");
+        let path = dir.path().join("sessions/test-file").join("session.json");
         assert!(path.exists(), "session file should exist");
         let contents = fs::read_to_string(&path).expect("read file");
         assert!(contents.contains("File Test"));
@@ -1211,8 +1205,9 @@ mod tests {
         let sessions = with_data_dir(dir.path(), || {
             save_test_session("valid", "Valid Session");
 
-            fs::write(dir.path().join("corrupt.json"), "not json{{{").expect("write corrupt");
-            fs::write(dir.path().join("readme.txt"), "hello").expect("write txt");
+            fs::write(dir.path().join("sessions/corrupt.json"), "not json{{{")
+                .expect("write corrupt");
+            fs::write(dir.path().join("sessions/readme.txt"), "hello").expect("write txt");
 
             list_sessions().expect("list")
         });
@@ -1226,7 +1221,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         with_data_dir(dir.path(), || {
             save_test_session("test-delete", "To Delete");
-            let sess_path = dir.path().join("test-delete");
+            let sess_path = dir.path().join("sessions/test-delete");
             assert!(sess_path.is_dir());
 
             delete_session("test-delete").expect("delete");
@@ -1256,7 +1251,8 @@ mod tests {
     fn load_corrupt_json_returns_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let result = with_data_dir(dir.path(), || {
-            fs::write(dir.path().join("bad.json"), "{{{invalid json}}}").expect("write corrupt");
+            let sessions = session_dir().expect("session dir");
+            fs::write(sessions.join("bad.json"), "{{{invalid json}}}").expect("write corrupt");
             load_session("bad")
         });
 
@@ -1276,6 +1272,10 @@ mod tests {
         });
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, "env-test");
+        assert!(custom_dir
+            .path()
+            .join("sessions/env-test/session.json")
+            .is_file());
     }
 
     #[test]
@@ -1348,7 +1348,7 @@ mod tests {
             })
             .expect("save");
 
-            let bundle = dir.path().join("img-bundle");
+            let bundle = dir.path().join("sessions/img-bundle");
             let json = fs::read_to_string(bundle.join("session.json")).expect("json");
             assert!(
                 !json.contains(&image.data),
@@ -1401,7 +1401,7 @@ mod tests {
                 ..Default::default()
             })
             .expect("save");
-            let images_dir = dir.path().join("dedupe").join("images");
+            let images_dir = dir.path().join("sessions/dedupe").join("images");
             assert_eq!(fs::read_dir(&images_dir).expect("images").count(), 1);
 
             let without_images = vec![Message::new(TranscriptRole::User, "text only")];
@@ -1431,7 +1431,9 @@ mod tests {
     #[test]
     fn legacy_text_session_loads_and_migrates_on_save() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let legacy_path = dir.path().join("legacy-text.json");
+        let sessions = dir.path().join("sessions");
+        fs::create_dir(&sessions).expect("create session dir");
+        let legacy_path = sessions.join("legacy-text.json");
         let timestamp = "2025-01-02T03:04:05Z";
         let legacy = serde_json::json!({
             "id": "legacy-text",
@@ -1483,7 +1485,7 @@ mod tests {
             })
             .expect("migrate save");
             assert!(!legacy_path.exists(), "legacy file should be removed");
-            assert!(dir.path().join("legacy-text").join("session.json").exists());
+            assert!(sessions.join("legacy-text").join("session.json").exists());
             let loaded = load_session("legacy-text").expect("load migrated");
             assert_eq!(loaded.messages.len(), 2);
             assert_eq!(loaded.messages[1].images.len(), 1);
@@ -1534,7 +1536,7 @@ mod tests {
                 ..Default::default()
             })
             .expect("save");
-            let bundle = dir.path().join("tool-images");
+            let bundle = dir.path().join("sessions/tool-images");
             let json = fs::read_to_string(bundle.join("session.json")).expect("json");
             assert!(
                 !json.contains(&image.data),
@@ -1591,7 +1593,7 @@ mod tests {
                 ..Default::default()
             })
             .expect("save");
-            let images_dir = dir.path().join("missing-image").join("images");
+            let images_dir = dir.path().join("sessions/missing-image").join("images");
             for entry in fs::read_dir(&images_dir).expect("images") {
                 fs::remove_file(entry.expect("entry").path()).expect("remove");
             }

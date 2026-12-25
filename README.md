@@ -213,7 +213,8 @@ permanently delete the selected session; any other key cancels.
 Saved sessions are directories under Chabeau's data directory, such as
 `~/.local/share/chabeau/sessions/<session-id>/` on Linux. Each contains
 `session.json` and an `images/` directory for image attachments, keeping image
-bytes out of the session JSON. Sessions include transcript and session context,
+bytes out of the session JSON. Set `CHABEAU_DATA_DIR` to use a different data
+directory; sessions are stored in its `sessions/` subdirectory. Sessions include transcript and session context,
 but not API keys. Start from a saved session with
 `chabeau --session <session-id>`. Older flat `<session-id>.json` sessions remain
 readable and move to the directory layout when saved again.
@@ -387,7 +388,7 @@ Built-in services are lightweight, built-in integrations listed with `chabeau se
 
 `builtin_web_search` defaults to `service: "auto"`, which uses Brave when an API key is configured and Exa otherwise. The `/tools` detail pane shows which backend auto currently selects under **Current behavior:**.
 
-Global memory is stored as JSON next to the saved-session directory, at `~/.local/share/chabeau/memory.json` on Linux (honoring `CHABEAU_DATA_DIR`). Memory values are strings; keys and values are bounded in size. Memories are only accessed through the memory tools, not injected automatically into prompts.
+Global memory is stored as JSON in Chabeau's data directory, at `~/.local/share/chabeau/memory.json` on Linux (or `memory.json` in `CHABEAU_DATA_DIR` when set). Memory values are strings; keys and values are bounded in size. Memories are only accessed through the memory tools, not injected automatically into prompts.
 
 Only enabled tools are advertised to models that support tool calling. If a provider rejects tool calling, Chabeau retries without tools and disables tool calling for that session until you switch models. Built-in tool calls use the same approval prompts, transcript results, Ctrl+O inspection, and save/load behavior as MCP tools. Whenever any tools are active, `chabeau_instant_recall` is available to recall full prior MCP or built-in tool payloads by call ID.
 

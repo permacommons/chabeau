@@ -1644,7 +1644,10 @@ mod session_tests {
                 );
                 assert_eq!(app.session.provider_protocol.auth_mode, "openai");
 
-                let path = dir.join("sess-gateway-protocol").join("session.json");
+                let path = dir
+                    .join("sessions")
+                    .join("sess-gateway-protocol")
+                    .join("session.json");
                 let mut legacy: serde_json::Value =
                     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                 let saved = legacy.as_object_mut().unwrap();

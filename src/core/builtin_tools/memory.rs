@@ -7,23 +7,18 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::core::config::data::Config;
+
 const MAX_KEY_CHARS: usize = 128;
 const MAX_VALUE_BYTES: usize = 8 * 1024;
 const MAX_STORE_BYTES: usize = 64 * 1024;
 
 pub(crate) const MEMORY_FILE_NAME: &str = "memory.json";
 
-pub(crate) fn data_root() -> Result<PathBuf, String> {
-    if let Some(override_dir) = std::env::var_os("CHABEAU_DATA_DIR") {
-        return Ok(PathBuf::from(override_dir));
-    }
-    let base = directories::BaseDirs::new()
-        .ok_or_else(|| "Unable to determine the user data directory.".to_string())?;
-    Ok(base.data_local_dir().join("chabeau"))
-}
-
 pub(crate) fn memory_file_path() -> Result<PathBuf, String> {
-    Ok(data_root()?.join(MEMORY_FILE_NAME))
+    Config::get_data_dir()
+        .map(|dir| dir.join(MEMORY_FILE_NAME))
+        .ok_or_else(|| "Unable to determine the user data directory.".to_string())
 }
 
 fn load_store(path: &Path) -> Result<BTreeMap<String, String>, String> {

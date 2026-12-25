@@ -3,6 +3,7 @@ use std::time::Instant;
 use super::{App, AppActionContext};
 use crate::api::{ChatMessage, Role, Tool};
 use crate::core::chat_stream::StreamParams;
+use crate::core::recall::DEFAULT_RECALL_CHARS;
 use crate::core::tool_history::describe_calls;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
 use serde_json::json;
@@ -396,9 +397,9 @@ impl App {
         }
 
         let mut note = format!(
-            "{MCP_PAYLOAD_NOTE_MARKER} Default MCP tool output policy: only the current turn's raw outputs stay in chat context to save tokens; longer outputs from earlier turns are replaced by a short note. Full payloads remain available via chabeau_instant_recall using tool_call_id, which reinserts earlier outputs from system memory (NO software limit on retention)."
+            "{MCP_PAYLOAD_NOTE_MARKER} Results from the current turn are in context. Longer results from earlier turns may be replaced by a note with their size and tool_call_id, depending on the server's policy; use {} to read them.",
+            crate::core::INSTANT_RECALL_TOOL
         );
-        note.push_str("\nConfigure per server in config.toml with tool_payloads: turn (current turn only), window (last N raw outputs; set tool_payload_window), all (keep all raw outputs in context; token-expensive).");
         note.push_str("\nMCP tool payload policy by server: ");
         note.push_str(&entries.join(" | "));
         Some(note)
@@ -467,8 +468,7 @@ fn instant_recall_tool_definition() -> Tool {
     Tool {
         name: crate::core::INSTANT_RECALL_TOOL.to_string(),
         description: Some(
-            "Recall the full payload from a prior MCP or built-in tool call using a tool_call_id."
-                .to_string(),
+            format!("Read the stored result of an earlier MCP or built-in tool call. Returns up to {DEFAULT_RECALL_CHARS} characters unless you set limit (0 for no limit). For a long result, use query to get only the passages you need, or offset and limit to read a range. Text that the tool itself truncated is not available."),
         ),
         input_schema: json!({
             "type": "object",
@@ -476,7 +476,21 @@ fn instant_recall_tool_definition() -> Tool {
             "properties": {
                 "tool_call_id": {
                     "type": "string",
-                    "description": "Tool call id to recall."
+                    "description": "Id of the earlier tool call."
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Return only passages containing this text (case-insensitive, not a pattern)."
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Character position to start reading or searching from. Default 0."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": format!("Most characters to return. Default {DEFAULT_RECALL_CHARS}; 0 means no limit.")
                 }
             }
         }),

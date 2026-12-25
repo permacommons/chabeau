@@ -419,7 +419,11 @@ What the model sees is worked out for each request and never changes what is sto
   reported as cancelled.
 - The server's `tool_payloads` setting decides whether an older result is sent in
   full or as a note with its size and call id. Results of the current turn and very
-  short ones are always sent. `chabeau_instant_recall` returns the stored text.
+  short ones are always sent.
+- `chabeau_instant_recall` reads the stored text back (`src/core/recall.rs`): a range,
+  or the passages around a search term. The amount is limited unless the model asks
+  for more, because MCP results have no size limit. Recalled text is only sent during
+  the current turn and is not stored again.
 - `describe_calls` turns calls into plain notes for a request without tools, and for
   calls made with another provider, which may not accept their ids.
 - Call ids are made unique within the conversation (`unique_call_id`), because some
@@ -1013,6 +1017,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `persona.rs` – Persona management and variable substitution
   - `preset.rs` – System instruction preset management
   - `providers.rs` – Provider selection and shared provider utilities
+  - `recall.rs` – Reads ranges or search matches from stored tool results
   - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
   - `session_store.rs` – Saved chat session bundle persistence (`session.json` + attachments)
   - `shared_selection.rs` – Active and default selection state shared by personas and presets

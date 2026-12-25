@@ -29,6 +29,7 @@ use crate::core::chat_stream::StreamParams;
 use crate::core::image::ImageAttachment;
 use crate::core::mcp_sampling::{serialize_sampling_params, summarize_sampling_request};
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
+use crate::core::recall::RecallArguments;
 use crate::core::tool_call::{McpPromptRequest, ToolCallRequest};
 use crate::core::tool_history::{
     self, summarize_arguments, ToolFailureKind, ToolResultRecord, ToolResultStatus,
@@ -875,14 +876,7 @@ fn server_supports_resources(server: &crate::mcp::client::McpServerState) -> boo
 fn parse_instant_recall_arguments(raw: &str) -> Result<Map<String, Value>, String> {
     let arguments = parse_tool_arguments(raw)?
         .ok_or_else(|| "Instant recall arguments are required.".to_string())?;
-    let tool_call_id = arguments
-        .get("tool_call_id")
-        .and_then(|value| value.as_str())
-        .map(str::to_string)
-        .ok_or_else(|| "Instant recall requires tool_call_id.".to_string())?;
-    if tool_call_id.trim().is_empty() {
-        return Err("Instant recall requires tool_call_id.".to_string());
-    }
+    RecallArguments::parse(&arguments)?;
     Ok(arguments)
 }
 
@@ -929,20 +923,13 @@ fn recall_tool_payload(app: &App, request: &ToolCallRequest) -> Result<(String, 
         .arguments
         .as_ref()
         .ok_or_else(|| "Instant recall arguments are required.".to_string())?;
-    let tool_call_id = arguments
-        .get("tool_call_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "Instant recall requires tool_call_id.".to_string())?
-        .trim()
-        .to_string();
-    if tool_call_id.is_empty() {
-        return Err("Instant recall requires tool_call_id.".to_string());
-    }
+    let recall = RecallArguments::parse(arguments)?;
+    let tool_call_id = &recall.tool_call_id;
     let results = tool_history::results(&app.ui.messages);
     let (_, record, arguments) = results
         .iter()
         .rev()
-        .find(|(_, record, _)| record.tool_call_id.as_deref() == Some(&tool_call_id))
+        .find(|(_, record, _)| record.tool_call_id.as_ref() == Some(tool_call_id))
         .ok_or_else(|| format!("No tool result found for tool_call_id={tool_call_id}."))?;
     let arguments = summarize_arguments(arguments.unwrap_or_default());
     let label = if arguments.is_empty() {
@@ -950,7 +937,7 @@ fn recall_tool_payload(app: &App, request: &ToolCallRequest) -> Result<(String, 
     } else {
         format!("{} args: {arguments}", record.title())
     };
-    Ok((record.content.clone(), label))
+    Ok((recall.select(&record.content)?, label))
 }
 
 /// Adds a result to the transcript and to the request that follows the tool
@@ -1620,6 +1607,31 @@ mod tests {
             assert_eq!(record.tool_call_id.as_deref(), Some("tool-call-3"));
             assert!(record.content.contains(message), "{}", record.content);
         }
+    }
+
+    #[test]
+    fn instant_recall_returns_the_requested_part_without_storing_it() {
+        let mut app = create_test_app();
+        let content = format!("{}needle{}", "a".repeat(5000), "b".repeat(5000));
+        crate::utils::test_utils::push_tool_call(&mut app, "call-1", "alpha", "{}", &content);
+        let request = ToolCallRequest {
+            server_id: MCP_SESSION_MEMORY_SERVER_ID.to_string(),
+            tool_name: INSTANT_RECALL_TOOL.to_string(),
+            arguments: serde_json::json!({"tool_call_id": "call-1", "query": "NEEDLE"})
+                .as_object()
+                .cloned(),
+            raw_arguments: String::new(),
+            tool_call_id: Some("recall-1".to_string()),
+        };
+
+        handle_instant_recall_tool_request(&mut app, request, default_ctx());
+
+        let sent = &app.session.tool_pipeline.tool_results[0];
+        assert!(!sent.tool_result_is_error);
+        assert!(sent.content.contains("aneedleb"));
+        assert!(sent.content.len() < 1000);
+        assert_eq!(tool_results(&app).len(), 1);
+        assert_eq!(tool_results(&app)[0].content, content);
     }
 
     #[test]

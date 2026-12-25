@@ -332,11 +332,11 @@ mutate user config.
 ## Streaming pipeline
 Provider streaming transport is implemented in `src/core/chat_stream.rs`.
 The SSE framer joins each event's data fields at the blank-line delimiter.
-An EOF with pending event data reports a stream error.
+An EOF with pending event data, or data that is not UTF-8, ends the stream with an
+error.
 `ChatStreamService` only frames transport data and consumes normalized events;
-it does not select endpoints or decode provider response shapes. It normalizes
-malformed chunks and propagates cancellation/error signaling back to the UI
-loop.
+it does not select endpoints or decode provider response shapes. It propagates
+cancellation/error signaling back to the UI loop.
 
 The adapter boundary lives under `src/api/`. `neutral.rs` owns the request
 model (`ChatRequest`, `ChatMessage`, tool definitions and calls) and the event

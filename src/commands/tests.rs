@@ -1608,6 +1608,50 @@ mod session_tests {
     }
 
     #[test]
+    fn retrying_after_loading_a_session_forgets_an_earlier_refine() {
+        use crate::app::actions::{apply_action, AppActionContext};
+        use crate::app::{AppCommand, StreamingAction};
+
+        let ctx = AppActionContext {
+            term_width: 80,
+            term_height: 24,
+        };
+        with_test_config_env(|_| {
+            with_session_dir(|_| {
+                let conversation = |question: &str, answer: &str| {
+                    let mut app = create_test_app();
+                    for (role, content) in [("user", question), ("assistant", answer)] {
+                        app.ui
+                            .messages
+                            .push_back(create_test_message(role, content));
+                    }
+                    app.session.has_received_assistant_message = true;
+                    app
+                };
+                let mut saved = conversation("new question", "new answer");
+                saved.session.session_id = "new-session".into();
+                process_input(&mut saved, "/save new");
+
+                let mut app = conversation("old question", "old answer");
+                let prompt = "shorter".to_string();
+                let refine = StreamingAction::RefineLastMessage { prompt };
+                apply_action(&mut app, refine.into(), ctx);
+                do_load_session(&mut app, "new-session").unwrap();
+
+                app.session.last_retry_time -= std::time::Duration::from_secs(1);
+                let retry = StreamingAction::RetryLastMessage;
+                let Some(AppCommand::SpawnStream(params)) =
+                    apply_action(&mut app, retry.into(), ctx)
+                else {
+                    panic!("expected a stream");
+                };
+                let sent: Vec<_> = params.api_messages.iter().map(|m| &m.content).collect();
+                assert_eq!(sent, ["new question"]);
+            });
+        });
+    }
+
+    #[test]
     fn loading_a_session_keeps_waiting_for_mcp_servers_to_start() {
         with_test_config_env(|_| {
             with_session_dir(|_| {

@@ -93,17 +93,6 @@ pub(super) fn handle_streaming_action(
             model,
             message,
         } => image_generation::failed(app, stream_id, model, message, ctx),
-        StreamingAction::StreamAppMessage {
-            kind,
-            message,
-            stream_id,
-        } => {
-            if !app.is_current_stream(stream_id) {
-                return None;
-            }
-            stream_lifecycle::append_stream_app_message(app, kind, message, ctx);
-            None
-        }
         StreamingAction::StreamToolCallDelta { delta, stream_id } => {
             if !app.is_current_stream(stream_id) {
                 return None;

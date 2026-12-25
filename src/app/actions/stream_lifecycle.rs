@@ -1,6 +1,5 @@
 use super::{App, AppActionContext, AppCommand};
 use crate::core::image::ImageAttachment;
-use crate::core::message::AppMessageKind;
 
 pub(super) fn spawn_stream_for_message(
     app: &mut App,
@@ -74,22 +73,6 @@ pub(super) fn append_response_image(app: &mut App, image: ImageAttachment, ctx: 
     conversation.append_image_to_response(image, available_height, ctx.term_width);
 }
 
-pub(super) fn append_stream_app_message(
-    app: &mut App,
-    kind: AppMessageKind,
-    message: String,
-    ctx: AppActionContext,
-) {
-    let trimmed = message.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-
-    let mut conversation = app.conversation();
-    conversation.add_app_message(kind, trimmed.to_string());
-    app.scroll_to_latest(ctx.term_width, ctx.term_height);
-}
-
 pub(super) fn append_tool_call_delta(app: &mut App, delta: crate::api::ToolCallDelta) {
     let entry = app
         .session
@@ -117,7 +100,7 @@ pub(super) fn append_tool_call_delta(app: &mut App, delta: crate::api::ToolCallD
 mod tests {
     use super::*;
     use crate::app::actions::AppCommand;
-    use crate::core::message::{AppMessageKind, TranscriptRole};
+    use crate::core::message::TranscriptRole;
     use crate::utils::test_utils::create_test_app;
 
     fn default_ctx() -> AppActionContext {
@@ -125,29 +108,6 @@ mod tests {
             term_width: 80,
             term_height: 24,
         }
-    }
-
-    #[test]
-    fn stream_app_message_adds_trimmed_content_and_keeps_stream_alive() {
-        let mut app = create_test_app();
-        let ctx = default_ctx();
-        let command = spawn_stream_for_message(&mut app, "Hello there".into(), ctx);
-        let stream_id = match command {
-            Some(AppCommand::SpawnStream(params)) => params.stream_id,
-            _ => panic!("expected stream"),
-        };
-        append_stream_app_message(
-            &mut app,
-            AppMessageKind::Warning,
-            "  invalid utf8  ".into(),
-            ctx,
-        );
-        let result = finalize_stream(&mut app, ctx);
-        assert!(result.is_none() || matches!(result, Some(AppCommand::SpawnStream(_))));
-        let last = app.ui.messages.back().expect("message");
-        assert_eq!(last.role, TranscriptRole::AppWarning);
-        assert_eq!(last.content, "invalid utf8");
-        assert!(app.ui.is_streaming || stream_id > 0);
     }
 
     #[test]

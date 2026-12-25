@@ -127,16 +127,23 @@ impl<'a> ConversationController<'a> {
     pub fn clear_transcript(&mut self) {
         self.interrupt_response();
         self.ui.messages.clear();
-        self.ui.current_response.clear();
         self.ui.invalidate_prewrap_cache();
 
+        self.forget_response_state();
+        self.session.has_received_assistant_message = false;
+        self.session.character_greeting_shown = false;
+        self.session.tool_pipeline.reset();
+    }
+
+    /// Forgets the response that Ctrl+R or a refine would work on, which belongs to
+    /// the conversation being replaced.
+    pub fn forget_response_state(&mut self) {
+        self.ui.current_response.clear();
+        self.session.active_assistant_message_index = None;
         self.session.retrying_message_index = None;
         self.session.is_refining = false;
         self.session.original_refining_content = None;
         self.session.last_refine_prompt = None;
-        self.session.has_received_assistant_message = false;
-        self.session.character_greeting_shown = false;
-        self.session.tool_pipeline.reset();
     }
 
     pub fn remove_trailing_empty_assistant_messages(&mut self) {

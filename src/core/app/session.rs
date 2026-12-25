@@ -426,6 +426,13 @@ impl SessionContext {
 }
 
 impl ToolPipelineState {
+    /// Forgets everything, including the history of completed calls. Use it when
+    /// the conversation they belong to is replaced.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Drops the state of the current tool round and keeps completed calls.
     pub fn reset(&mut self) {
         self.pending_tool_calls.clear();
         self.pending_tool_queue.clear();

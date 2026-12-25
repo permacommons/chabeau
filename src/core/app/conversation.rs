@@ -109,7 +109,7 @@ impl<'a> ConversationController<'a> {
         self.session.last_refine_prompt = None;
         self.session.has_received_assistant_message = false;
         self.session.character_greeting_shown = false;
-        self.session.tool_pipeline.reset();
+        self.session.tool_pipeline.clear();
     }
 
     pub fn remove_trailing_empty_assistant_messages(&mut self) {

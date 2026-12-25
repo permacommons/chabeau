@@ -1624,6 +1624,61 @@ mod session_tests {
         });
     }
 
+    fn record_old_tool_result(app: &mut App) {
+        let summary = "lookup on old server".to_string();
+        app.session.tool_pipeline.tool_result_history.push(
+            crate::core::app::session::ToolResultRecord {
+                tool_name: "lookup".into(),
+                server_name: None,
+                server_id: None,
+                status: crate::core::app::session::ToolResultStatus::Success,
+                failure_kind: None,
+                content: "old result".into(),
+                summary,
+                tool_call_id: Some("call-old".into()),
+                raw_arguments: None,
+                assistant_message_index: Some(1),
+            },
+        );
+    }
+
+    fn next_request_mentions_old_tool_result(app: &mut App) -> bool {
+        let messages = app
+            .conversation()
+            .add_user_message("a new conversation".into());
+        let params =
+            app.build_stream_params(messages, tokio_util::sync::CancellationToken::new(), 1);
+        params
+            .api_messages
+            .iter()
+            .any(|message| message.content.contains("old server"))
+    }
+
+    #[test]
+    fn clearing_the_transcript_forgets_its_tool_results() {
+        let mut app = create_test_app();
+        record_old_tool_result(&mut app);
+
+        process_input(&mut app, "/clear");
+
+        assert!(!next_request_mentions_old_tool_result(&mut app));
+    }
+
+    #[test]
+    fn loading_a_session_forgets_the_tool_results_of_the_replaced_conversation() {
+        with_test_config_env(|_| {
+            with_session_dir(|_| {
+                save_openai_session("new-session", "New Session");
+                let mut app = create_test_app();
+                record_old_tool_result(&mut app);
+
+                do_load_session(&mut app, "new-session").unwrap();
+
+                assert!(!next_request_mentions_old_tool_result(&mut app));
+            });
+        });
+    }
+
     #[test]
     fn loading_a_session_drops_an_edit_of_the_replaced_conversation() {
         with_test_config_env(|_| {

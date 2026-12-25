@@ -295,7 +295,7 @@ fn restore_session(
     app.end_tool_operation_if_active();
     app.ui.cancel_tool_prompt();
     app.session.current_stream_id += 1;
-    app.session.tool_pipeline.reset();
+    app.session.tool_pipeline.clear();
     app.session.session_id = snapshot.id.clone();
     app.ui.messages = snapshot.messages.into_iter().collect();
     app.ui.invalidate_prewrap_cache();

@@ -100,6 +100,25 @@ pub async fn mock_json_http(
 #[cfg(test)]
 static TEST_ENV_GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
+/// The directory variables as they were before any test changed them.
+#[cfg(test)]
+static INHERITED_DIR_VARS: LazyLock<Vec<(&str, Option<OsString>)>> = LazyLock::new(|| {
+    ["CHABEAU_CONFIG_DIR", "CHABEAU_DATA_DIR"]
+        .map(|name| (name, env::var_os(name)))
+        .to_vec()
+});
+
+/// Reads a directory variable, ignoring a value inherited from the shell that
+/// started the tests: it may point to real user data.
+#[cfg(test)]
+pub fn var_set_by_test(name: &str) -> Option<OsString> {
+    let (_, inherited) = INHERITED_DIR_VARS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .expect("a known directory variable");
+    env::var_os(name).filter(|value| Some(value) != inherited.as_ref())
+}
+
 #[cfg(test)]
 thread_local! {
     static ENV_GUARD_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -184,6 +203,7 @@ impl TestEnvVarGuard {
                 None
             }
         });
+        LazyLock::force(&INHERITED_DIR_VARS);
         Self {
             _lock: lock,
             previous_vars: Vec::new(),

@@ -1,5 +1,4 @@
 use crate::core::config::data::{path_display, Config};
-use directories::{BaseDirs, ProjectDirs};
 use std::env;
 use std::error::Error as StdError;
 use std::fmt;
@@ -110,26 +109,63 @@ impl Config {
         Ok(())
     }
 
+    #[cfg(not(test))]
     pub(crate) fn get_config_path() -> PathBuf {
         Self::get_config_base_dir().join("config.toml")
     }
 
     pub(crate) fn get_config_base_dir() -> PathBuf {
-        if let Some(override_dir) = env::var_os("CHABEAU_CONFIG_DIR") {
-            return PathBuf::from(override_dir);
-        }
-        let proj_dirs = ProjectDirs::from("org", "permacommons", "chabeau")
-            .expect("Failed to determine config directory");
-        proj_dirs.config_dir().to_path_buf()
+        dir_override("CHABEAU_CONFIG_DIR").unwrap_or_else(default_config_dir)
     }
 
     /// Directory for user data such as saved sessions and tool memory:
     /// `CHABEAU_DATA_DIR` when set, otherwise the platform's local data
     /// directory. Returns `None` when there is no home directory.
     pub(crate) fn get_data_dir() -> Option<PathBuf> {
-        if let Some(override_dir) = env::var_os("CHABEAU_DATA_DIR") {
-            return Some(PathBuf::from(override_dir));
-        }
-        Some(BaseDirs::new()?.data_local_dir().join("chabeau"))
+        dir_override("CHABEAU_DATA_DIR").or_else(default_data_dir)
     }
+}
+
+#[cfg(not(test))]
+fn dir_override(name: &str) -> Option<PathBuf> {
+    env::var_os(name).map(PathBuf::from)
+}
+
+/// Only honors directories set by a test, not those from the developer's shell.
+#[cfg(test)]
+fn dir_override(name: &str) -> Option<PathBuf> {
+    crate::utils::test_utils::var_set_by_test(name).map(PathBuf::from)
+}
+
+#[cfg(not(test))]
+fn default_config_dir() -> PathBuf {
+    directories::ProjectDirs::from("org", "permacommons", "chabeau")
+        .expect("Failed to determine config directory")
+        .config_dir()
+        .to_path_buf()
+}
+
+#[cfg(not(test))]
+fn default_data_dir() -> Option<PathBuf> {
+    Some(
+        directories::BaseDirs::new()?
+            .data_local_dir()
+            .join("chabeau"),
+    )
+}
+
+/// Stands in for the user's directories in tests that do not set their own.
+#[cfg(test)]
+fn unset_test_dir() -> PathBuf {
+    env::temp_dir().join(format!("chabeau-test-{}", std::process::id()))
+}
+
+#[cfg(test)]
+fn default_config_dir() -> PathBuf {
+    unset_test_dir().join("config")
+}
+
+#[cfg(test)]
+fn default_data_dir() -> Option<PathBuf> {
+    Some(unset_test_dir().join("data"))
 }

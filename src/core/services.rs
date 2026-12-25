@@ -5,9 +5,7 @@
 
 use std::error::Error;
 
-use keyring::Entry;
-
-use crate::core::keyring::KeyringAccessError;
+use crate::core::keyring::{open_entry, KeyringAccessError};
 
 const SERVICE_KEYRING_SERVICE: &str = "chabeau-service";
 
@@ -62,7 +60,7 @@ impl ServiceTokenStore {
         if !self.use_keyring {
             return Ok(None);
         }
-        let entry = Entry::new(SERVICE_KEYRING_SERVICE, service_id)?;
+        let entry = open_entry(SERVICE_KEYRING_SERVICE, service_id)?;
         match entry.get_password() {
             Ok(token) => Ok(Some(token)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -74,7 +72,7 @@ impl ServiceTokenStore {
         if !self.use_keyring {
             return Ok(());
         }
-        let entry = Entry::new(SERVICE_KEYRING_SERVICE, service_id)?;
+        let entry = open_entry(SERVICE_KEYRING_SERVICE, service_id)?;
         entry
             .set_password(token)
             .map_err(|err| Box::new(KeyringAccessError::from(err)) as Box<dyn Error>)
@@ -84,7 +82,7 @@ impl ServiceTokenStore {
         if !self.use_keyring {
             return Ok(false);
         }
-        let entry = Entry::new(SERVICE_KEYRING_SERVICE, service_id)?;
+        let entry = open_entry(SERVICE_KEYRING_SERVICE, service_id)?;
         match entry.delete_credential() {
             Ok(()) => Ok(true),
             Err(keyring::Error::NoEntry) => Ok(false),

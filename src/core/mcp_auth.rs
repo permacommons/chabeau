@@ -1,5 +1,4 @@
-use crate::core::keyring::KeyringAccessError;
-use keyring::Entry;
+use crate::core::keyring::{open_entry, KeyringAccessError};
 use serde::{Deserialize, Serialize};
 
 const KEYRING_SERVICE: &str = "chabeau-mcp";
@@ -51,7 +50,7 @@ impl McpTokenStore {
             return Ok(None);
         }
 
-        let entry = Entry::new(KEYRING_SERVICE, server_id)?;
+        let entry = open_entry(KEYRING_SERVICE, server_id)?;
         match entry.get_password() {
             Ok(token) => Ok(Some(token)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -68,7 +67,7 @@ impl McpTokenStore {
             return Ok(());
         }
 
-        let entry = Entry::new(KEYRING_SERVICE, server_id)?;
+        let entry = open_entry(KEYRING_SERVICE, server_id)?;
         entry
             .set_password(token)
             .map_err(|err| Box::new(KeyringAccessError::from(err)) as Box<dyn std::error::Error>)
@@ -79,7 +78,7 @@ impl McpTokenStore {
             return Ok(false);
         }
 
-        let entry = Entry::new(KEYRING_SERVICE, server_id)?;
+        let entry = open_entry(KEYRING_SERVICE, server_id)?;
         match entry.delete_credential() {
             Ok(()) => Ok(true),
             Err(keyring::Error::NoEntry) => Ok(false),
@@ -95,7 +94,7 @@ impl McpTokenStore {
             return Ok(None);
         }
 
-        let entry = Entry::new(OAUTH_KEYRING_SERVICE, server_id)?;
+        let entry = open_entry(OAUTH_KEYRING_SERVICE, server_id)?;
         match entry.get_password() {
             Ok(raw) => {
                 let grant: McpOAuthGrant = serde_json::from_str(&raw)?;
@@ -115,7 +114,7 @@ impl McpTokenStore {
             return Ok(());
         }
 
-        let entry = Entry::new(OAUTH_KEYRING_SERVICE, server_id)?;
+        let entry = open_entry(OAUTH_KEYRING_SERVICE, server_id)?;
         let payload = serde_json::to_string(grant)?;
         entry
             .set_password(&payload)
@@ -127,7 +126,7 @@ impl McpTokenStore {
             return Ok(false);
         }
 
-        let entry = Entry::new(OAUTH_KEYRING_SERVICE, server_id)?;
+        let entry = open_entry(OAUTH_KEYRING_SERVICE, server_id)?;
         match entry.delete_credential() {
             Ok(()) => Ok(true),
             Err(keyring::Error::NoEntry) => Ok(false),

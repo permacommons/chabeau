@@ -325,9 +325,21 @@ interactive responsiveness.
 Config reads/writes are serialized through `ConfigOrchestrator`
 (`src/core/config/orchestrator.rs`).
 
-Test helpers in `src/utils/test_utils.rs` can redirect config persistence to a
-temporary config base directory via `CHABEAU_CONFIG_DIR` so test runs do not
-mutate user config.
+Unit tests cannot reach real user data or desktop settings, even if they set up
+nothing:
+
+- `Config::load` returns the default config and `Config::save` does nothing.
+- The config and data directories resolve to a path under the system temp
+  directory. `CHABEAU_CONFIG_DIR` and `CHABEAU_DATA_DIR` values inherited from
+  the shell are ignored.
+- `open_entry` in `src/core/keyring.rs`, the only place that opens keyring
+  entries, returns an empty in-memory credential.
+- `detect_preferred_appearance` in `src/ui/appearance.rs` gives no hint instead of
+  asking the desktop, so the default theme is always dark.
+
+Tests that need persistence use the helpers in `src/utils/test_utils.rs`, which
+redirect it to a temporary directory. These protections depend on `cfg(test)`,
+so they do not cover benchmarks or integration tests in `tests/`.
 
 ## Streaming pipeline
 Provider streaming transport is implemented in `src/core/chat_stream.rs`.
@@ -992,7 +1004,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `orchestrator.rs` – Cached config loader, mutation orchestrator, and test isolation
     - `tests.rs` – Configuration tests
   - `export.rs` – Conversation text and file writing for `/dump` and saved code blocks
-  - `keyring.rs` – Secure storage for API keys
+  - `keyring.rs` – Opens keyring entries (in-memory in tests) and classifies access errors
   - `mcp_auth.rs` – Keyring-backed MCP token storage
   - `mcp_sampling.rs` – MCP sampling request conversion and summarization helpers
   - `message.rs` – Message data structures

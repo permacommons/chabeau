@@ -7,11 +7,19 @@ pub enum Appearance {
 
 /// Try to detect the preferred appearance via OS-level app theme preference.
 /// Returns None if no hint is available.
+#[cfg(not(test))]
 pub fn detect_preferred_appearance() -> Option<Appearance> {
     detect_via_os_hint()
 }
 
+/// Gives no hint, so that tests do not depend on the developer's desktop.
+#[cfg(test)]
+pub fn detect_preferred_appearance() -> Option<Appearance> {
+    None
+}
+
 /// Detect OS-level app theme preference (best-effort, with conservative fallbacks)
+#[cfg(not(test))]
 fn detect_via_os_hint() -> Option<Appearance> {
     #[cfg(target_os = "macos")]
     {

@@ -2,6 +2,22 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+/// Opens a credential in the system keyring. All keyring access goes through
+/// here, so that tests can never reach real credentials.
+#[cfg(not(test))]
+pub(crate) fn open_entry(service: &str, name: &str) -> keyring::Result<keyring::Entry> {
+    keyring::Entry::new(service, name)
+}
+
+/// Opens an in-memory credential that starts out empty and is forgotten when
+/// the entry is dropped.
+#[cfg(test)]
+pub(crate) fn open_entry(_service: &str, _name: &str) -> keyring::Result<keyring::Entry> {
+    Ok(keyring::Entry::new_with_credential(Box::new(
+        keyring::mock::MockCredential::default(),
+    )))
+}
+
 /// Describes failures when attempting to access the system keyring.
 ///
 /// Recoverable errors indicate that the credential backend was

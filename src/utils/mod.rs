@@ -11,4 +11,5 @@ pub mod syntax;
 pub mod terminal_handoff;
 #[cfg(test)]
 pub mod test_utils;
+pub mod text;
 pub mod url;

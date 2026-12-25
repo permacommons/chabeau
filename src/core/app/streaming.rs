@@ -4,6 +4,7 @@ use std::time::Instant;
 use super::{App, AppActionContext};
 use crate::api::{ChatMessage, ChatToolDefinition, ChatToolFunction};
 use crate::core::chat_stream::StreamParams;
+use crate::utils::text::{collapse_whitespace, truncate_chars};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -547,7 +548,10 @@ impl App {
             note.push_str(&id);
             if let Some(alt) = image.alt.as_deref() {
                 note.push_str(": ");
-                note.push_str(&abbreviate(alt, MAX_IMAGE_LIST_ALT_CHARS));
+                note.push_str(&truncate_chars(
+                    &collapse_whitespace(alt),
+                    MAX_IMAGE_LIST_ALT_CHARS,
+                ));
             }
         }
 
@@ -648,36 +652,6 @@ fn inject_mcp_payload_note(api_messages: &mut Vec<ChatMessage>, note: &str) {
     }
 
     inject_or_replace_system_block(api_messages, MCP_PAYLOAD_NOTE_MARKER, note);
-}
-
-pub(crate) fn abbreviate_args(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "(none)".to_string();
-    }
-    abbreviate(trimmed, 60)
-}
-
-/// Collapse whitespace onto one line and cut the text after `max_chars`.
-fn abbreviate(text: &str, max_chars: usize) -> String {
-    let mut summary = String::new();
-    let mut count = 0;
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            if summary.ends_with(' ') {
-                continue;
-            }
-            summary.push(' ');
-        } else {
-            summary.push(ch);
-        }
-        count += 1;
-        if count >= max_chars {
-            summary.push('…');
-            break;
-        }
-    }
-    summary
 }
 
 fn inject_or_replace_system_block(api_messages: &mut Vec<ChatMessage>, marker: &str, block: &str) {

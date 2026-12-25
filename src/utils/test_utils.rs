@@ -41,6 +41,15 @@ async fn read_mock_http_headers(
     }
 }
 
+/// Complete `200 OK` response that closes the connection after `body`.
+#[cfg(test)]
+pub fn mock_http_ok(content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 #[cfg(test)]
 pub async fn reply_to_mock_http_get(listener: &tokio::net::TcpListener, reply: &str) -> String {
     use tokio::io::{AsyncWriteExt, BufReader};

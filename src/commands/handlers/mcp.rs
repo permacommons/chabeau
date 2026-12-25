@@ -88,7 +88,7 @@ pub(crate) fn handle_prompt_invocation(app: &mut App, input: &str) -> Option<Com
     if !missing.is_empty() {
         app.ui
             .start_mcp_prompt_input(crate::core::app::ui_state::McpPromptInput {
-                server_id: server_id_label.clone(),
+                server_id: server_id_label,
                 server_name,
                 prompt_name: prompt.name.clone(),
                 pending_args: missing,

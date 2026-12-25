@@ -1,5 +1,5 @@
 use super::{App, AppActionContext, AppCommand};
-use crate::core::app::session::{ToolCallOutput, ToolFailureKind};
+use crate::core::app::session::{ToolCallOutput, ToolFailureKind, ToolResultStatus};
 use crate::mcp::permissions::ToolPermissionDecision;
 use tracing::debug;
 
@@ -156,52 +156,38 @@ pub(super) fn handle_tool_call_completed(
     let server_label = Some(super::resolve_server_label(app, &request.server_id));
     app.end_tool_operation_if_active();
 
-    match result {
+    let mut meta = ToolResultMeta::new(
+        server_label,
+        Some(request.server_id),
+        tool_call_id,
+        Some(request.raw_arguments),
+    );
+    let (payload, transcript_images) = match result {
         Ok(output) => {
             let parts = output.into_parts();
-            let mut meta = ToolResultMeta::new(
-                server_label,
-                Some(request.server_id.clone()),
-                tool_call_id.clone(),
-                Some(request.raw_arguments.clone()),
-            );
             meta.model_images = parts.model_images;
-            if parts.is_error {
-                meta.failure_kind = Some(ToolFailureKind::ToolError);
-            }
-            super::record_tool_result(
-                app,
-                &tool_name,
-                meta,
-                parts.payload,
-                parts.images,
-                if parts.is_error {
-                    crate::core::app::session::ToolResultStatus::Error
-                } else {
-                    crate::core::app::session::ToolResultStatus::Success
-                },
-                ctx,
-            );
+            meta.failure_kind = parts.is_error.then_some(ToolFailureKind::ToolError);
+            (parts.payload, parts.images)
         }
         Err(err) => {
-            let mut meta = ToolResultMeta::new(
-                server_label,
-                Some(request.server_id.clone()),
-                tool_call_id,
-                Some(request.raw_arguments.clone()),
-            );
             meta.failure_kind = Some(ToolFailureKind::ToolCallFailure);
-            super::record_tool_result(
-                app,
-                &tool_name,
-                meta,
-                format!("Tool call failure: {err}"),
-                Vec::new(),
-                crate::core::app::session::ToolResultStatus::Error,
-                ctx,
-            );
+            (format!("Tool call failure: {err}"), Vec::new())
         }
-    }
+    };
+    let status = if meta.failure_kind.is_some() {
+        ToolResultStatus::Error
+    } else {
+        ToolResultStatus::Success
+    };
+    super::record_tool_result(
+        app,
+        &tool_name,
+        meta,
+        payload,
+        transcript_images,
+        status,
+        ctx,
+    );
 
     super::advance_tool_queue(app, ctx)
 }
@@ -209,7 +195,7 @@ pub(super) fn handle_tool_call_completed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::app::session::{ToolCallRequest, ToolResultStatus};
+    use crate::core::app::session::ToolCallRequest;
     use crate::utils::test_utils::create_test_app;
 
     fn default_ctx() -> AppActionContext {

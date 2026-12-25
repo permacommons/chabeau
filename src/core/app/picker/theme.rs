@@ -80,7 +80,7 @@ impl PickerController {
                 search_filter: String::new(),
                 all_items: items,
                 before_theme: Some(ui.theme.clone()),
-                before_theme_id: cfg.theme.clone(),
+                before_theme_id: cfg.theme,
             })),
         };
 

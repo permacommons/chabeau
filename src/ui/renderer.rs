@@ -294,7 +294,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             };
             let line = Line::from(vec![
                 Span::styled(" ", app.ui.theme.input_border_style),
-                Span::styled(text_raw.clone(), style),
+                Span::styled(text_raw, style),
                 Span::styled(" ", app.ui.theme.input_border_style),
                 Span::styled(right_border, app.ui.theme.input_border_style),
             ]);

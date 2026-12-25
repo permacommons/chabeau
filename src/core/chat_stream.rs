@@ -20,6 +20,7 @@ use crate::api::neutral::{
 use crate::api::{ChatMessage, ChatRequest, ChatToolDefinition};
 use crate::core::image::ImageAttachment;
 use crate::core::message::AppMessageKind;
+use crate::utils::text::collapse_whitespace;
 use crate::utils::url::construct_api_url;
 
 /// Messages emitted by the SSE streaming service.
@@ -408,10 +409,7 @@ fn extract_error_summary(value: &serde_json::Value) -> Option<String> {
                 .and_then(|v| v.as_str().map(str::to_owned))
         });
 
-    summary.map(|text| {
-        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        collapsed.trim().to_string()
-    })
+    summary.map(|text| collapse_whitespace(&text))
 }
 
 pub(crate) fn format_api_error(error_text: &str) -> String {

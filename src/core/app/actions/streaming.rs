@@ -36,6 +36,7 @@ use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::INSTANT_RECALL_TOOL;
 use crate::mcp::permissions::ToolPermissionDecision;
 use crate::mcp::MCP_SESSION_MEMORY_SERVER_ID;
+use crate::utils::text::{collapse_whitespace, truncate_chars};
 use rust_mcp_schema::{ContentBlock, PromptMessage, Role, RpcError};
 use serde_json::{Map, Value};
 use tracing::debug;
@@ -919,12 +920,8 @@ fn is_instant_recall_tool(tool_name: &str) -> bool {
 }
 
 fn summarize_tool_arguments(raw: &str) -> String {
-    let summary = crate::core::app::streaming::abbreviate_args(raw);
-    if summary == "(none)" {
-        String::new()
-    } else {
-        summary
-    }
+    const MAX_ARGUMENT_SUMMARY_CHARS: usize = 60;
+    truncate_chars(&collapse_whitespace(raw), MAX_ARGUMENT_SUMMARY_CHARS)
 }
 
 fn handle_instant_recall_tool_request(
@@ -998,22 +995,24 @@ fn recall_tool_payload(
 fn record_tool_result(
     app: &mut App,
     tool_name: &str,
-    mut meta: tool_calls::ToolResultMeta,
+    meta: tool_calls::ToolResultMeta,
     payload: String,
     transcript_images: Vec<ImageAttachment>,
     status: ToolResultStatus,
     ctx: AppActionContext,
 ) {
-    let model_images = std::mem::take(&mut meta.model_images);
-    let tool_call_id = meta.tool_call_id.clone();
-    let raw_arguments = meta.raw_arguments.clone();
     let assistant_message_index = app.session.active_assistant_message_index;
-    let server_id = meta.server_id.clone();
-    let server_label = meta.server_label.clone();
-    let failure_kind = meta.failure_kind;
     let summary = build_tool_result_summary(tool_name, &meta, status);
     let (payload_policy, payload_window) =
         resolve_tool_payload_policy(app, meta.server_id.as_deref());
+    let tool_calls::ToolResultMeta {
+        server_label,
+        server_id,
+        tool_call_id,
+        raw_arguments,
+        failure_kind,
+        model_images,
+    } = meta;
     let mut transcript_payload = tool_name.to_string();
     if let Some(server) = server_label.as_ref() {
         if !server.trim().is_empty() {
@@ -1066,14 +1065,14 @@ fn record_tool_result(
         payload_policy,
         McpToolPayloadRetention::Window | McpToolPayloadRetention::All
     ) {
-        if let Some(tool_call_id) = tool_call_id.clone() {
+        if let Some(tool_call_id) = tool_call_id {
             let assistant_message =
                 ChatMessage::assistant("").with_tool_calls(vec![ChatToolCall {
                     id: tool_call_id.clone(),
                     kind: "function".to_string(),
                     function: ChatToolCallFunction {
                         name: tool_name.to_string(),
-                        arguments: raw_arguments.clone().unwrap_or_default(),
+                        arguments: raw_arguments.unwrap_or_default(),
                     },
                 }]);
             let tool_message = ChatMessage::tool_result(

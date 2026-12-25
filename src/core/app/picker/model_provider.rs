@@ -268,7 +268,7 @@ impl PickerController {
     pub fn open_provider_picker(&mut self, session_context: &SessionContext) -> Result<(), String> {
         let auth_manager = AuthManager::new().map_err(|err| err.to_string())?;
         let cfg = Config::load_test_safe().map_err(|err| err.to_string())?;
-        let default_provider = cfg.default_provider.clone();
+        let default_provider = cfg.default_provider;
         let mut items: Vec<PickerItem> = Vec::new();
 
         let builtin_providers = load_builtin_providers();

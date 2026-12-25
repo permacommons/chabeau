@@ -23,6 +23,7 @@ use crate::character::card::CharacterCard;
 use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::utils::scroll::ScrollCalculator;
+use crate::utils::text::{collapse_whitespace, truncate_chars};
 use serde_json::Value;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -847,37 +848,7 @@ fn summarize_tool_call_value(value: &Value) -> String {
 
 fn abbreviate_tool_call_value(value: &str) -> String {
     const TOOL_CALL_VALUE_LIMIT: usize = 100;
-    if value.chars().count() <= TOOL_CALL_VALUE_LIMIT {
-        return value.to_string();
-    }
-
-    let mut shortened = String::with_capacity(TOOL_CALL_VALUE_LIMIT + 1);
-    for (idx, ch) in value.chars().enumerate() {
-        if idx >= TOOL_CALL_VALUE_LIMIT {
-            break;
-        }
-        shortened.push(ch);
-    }
-    shortened.push('…');
-    shortened
-}
-
-fn collapse_whitespace(input: &str) -> String {
-    let mut out = String::new();
-    let mut last_was_space = false;
-    for ch in input.chars() {
-        if ch.is_whitespace() {
-            if last_was_space {
-                continue;
-            }
-            last_was_space = true;
-            out.push(' ');
-            continue;
-        }
-        last_was_space = false;
-        out.push(ch);
-    }
-    out.trim().to_string()
+    truncate_chars(value, TOOL_CALL_VALUE_LIMIT)
 }
 
 #[cfg(test)]

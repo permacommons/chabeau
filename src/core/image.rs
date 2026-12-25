@@ -98,7 +98,7 @@ impl ImageAttachment {
             .map(|info| format!("img_{:016x}", info.content_hash))
     }
 
-    /// Base64 payload without embedded whitespace, for provider requests.
+    /// Base64 payload without embedded whitespace.
     pub fn compact_data(&self) -> String {
         self.data
             .chars()
@@ -188,11 +188,7 @@ pub fn decode_image_bytes(attachment: &ImageAttachment) -> Result<Vec<u8>, Image
     if !within_early_payload_bound(&attachment.data) {
         return Err(ImageError::TooLarge);
     }
-    let compact: String = attachment
-        .data
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace())
-        .collect();
+    let compact = attachment.compact_data();
     let max_encoded = max_encoded_len();
     if compact.len() > max_encoded {
         return Err(ImageError::TooLarge);

@@ -5,7 +5,7 @@ use crate::core::config::data::CustomProvider;
 use crate::core::image::extract_mcp_images_from_payload;
 use crate::core::image_generation::ImageGenerationProtocol;
 use crate::utils::test_utils::{
-    mock_json_http, reply_to_mock_http_get, test_png_attachment, TestEnvVarGuard,
+    mock_http_ok, mock_json_http, reply_to_mock_http_get, test_png_attachment, TestEnvVarGuard,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -28,7 +28,7 @@ fn tool_request(name: &str, args: Value) -> ToolCallRequest {
     }
 }
 
-fn test_context(config: Config) -> BuiltinToolContext {
+pub(super) fn test_context(config: Config) -> BuiltinToolContext {
     BuiltinToolContext {
         config,
         client: reqwest::Client::builder()
@@ -364,11 +364,7 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
         .expect("listener");
     let address = listener.local_addr().expect("addr");
     let body = "<html><body><h1>Hello</h1><p>World &amp; more</p></body></html>";
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
+    let reply = mock_http_ok("text/html", body);
     let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
 
     let context = test_context(Config::default());
@@ -400,11 +396,7 @@ async fn list_models_and_run_prompt_use_configured_provider_credentials() {
         .expect("listener");
     let base_url = format!("http://{}/v1", listener.local_addr().expect("addr"));
     let body = r#"{"data":[{"id":"model-b"},{"id":"model-a"}]}"#;
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
+    let reply = mock_http_ok("application/json", body);
     let models_server =
         tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
     let provider_id = "builtin-models-test";
@@ -625,11 +617,7 @@ async fn list_models_defaults_to_current_provider_and_paginates() {
     let address = listener.local_addr().expect("addr");
     let base_url = format!("http://{address}/v1");
     let body = r#"{"data":[{"id":"m1"},{"id":"m2"},{"id":"m3"}]}"#;
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
+    let reply = mock_http_ok("application/json", body);
     let server = tokio::spawn(async move {
         let first = reply_to_mock_http_get(&listener, &reply).await;
         let second = reply_to_mock_http_get(&listener, &reply).await;
@@ -939,10 +927,7 @@ async fn run_prompt_edits_input_images_without_model_lookup() {
 #[tokio::test]
 async fn venice_edit_models_are_labelled_and_need_source_images() {
     let body = r#"{"data":[{"id":"flux-edit","type":"inpaint"},{"id":"flux","type":"image"}]}"#;
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
+    let reply = mock_http_ok("application/json", body);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("listener");
@@ -992,10 +977,7 @@ async fn view_image_shows_images_within_the_models_limit() {
                 {"id": "test-model", "model_spec": {"capabilities": capabilities}}
             ]})
             .to_string();
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{models}",
-                models.len()
-            );
+            let reply = mock_http_ok("application/json", &models);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("listener");

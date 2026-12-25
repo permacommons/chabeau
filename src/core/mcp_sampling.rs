@@ -1,5 +1,6 @@
 use crate::api::ChatMessage;
 use crate::core::image::ImageAttachment;
+use crate::utils::text::truncate_chars;
 use rust_mcp_schema::{
     CreateMessageContent, CreateMessageRequest, CreateMessageRequestParams, ImageContent,
     MessageMeta, Role, SamplingMessageContent, SamplingMessageContentBlock, TextContent,
@@ -156,14 +157,7 @@ fn sampling_block_to_text(block: &SamplingMessageContentBlock) -> Result<String,
 }
 
 fn summarize_prompt(prompt: &str) -> String {
-    let trimmed = prompt.trim();
-    if trimmed.len() <= 48 {
-        trimmed.to_string()
-    } else {
-        let mut truncated = trimmed.chars().take(48).collect::<String>();
-        truncated.push('…');
-        truncated
-    }
+    truncate_chars(prompt.trim(), 48)
 }
 
 #[cfg(test)]

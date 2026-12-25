@@ -37,7 +37,7 @@ impl SimpleCache {
         if !self.map.contains_key(&k) {
             self.order.push_back(k.clone());
         }
-        self.map.insert(k.clone(), v);
+        self.map.insert(k, v);
         while self.map.len() > self.cap {
             if let Some(old) = self.order.pop_front() {
                 self.map.remove(&old);

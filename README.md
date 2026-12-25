@@ -809,6 +809,7 @@ Chabeau uses a modular design with focused components:
   - `scroll.rs` – Text wrapping and scroll calculations
   - `syntax.rs` – Syntax highlighting support helpers
   - `terminal_handoff.rs` – Shared guard that suspends and restores the TUI around external programs
+  - `text.rs` – Whitespace collapsing and truncation for summaries and labels
   - `url.rs` – URL parsing and normalization helpers
 
 ## Development

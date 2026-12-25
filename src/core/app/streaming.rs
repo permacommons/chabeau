@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 const MCP_RESOURCES_MARKER: &str = "MCP resources and templates (by server id):";
 const MCP_PAYLOAD_NOTE_MARKER: &str = "MCP tool payload retention note:";
+const TOOL_SUMMARY_MARKER: &str = "TOOL SUMMARY (system-added per MCP payload policy):";
 const IMAGE_LIST_MARKER: &str = "IMAGES IN THIS CONVERSATION (system-added):";
 const MAX_IMAGE_LIST_ALT_CHARS: usize = 160;
 
@@ -464,6 +465,7 @@ impl App {
     }
 
     fn inject_tool_summary_history(&self, api_messages: &mut Vec<ChatMessage>) {
+        remove_injected_notes(api_messages, TOOL_SUMMARY_MARKER);
         if self.session.tool_pipeline.tool_result_history.is_empty() {
             return;
         }
@@ -488,10 +490,7 @@ impl App {
                 }
             }
             summaries.push(ChatMessage::assistant({
-                let mut summary = format!(
-                    "TOOL SUMMARY (system-added per MCP payload policy): {}",
-                    record.summary
-                );
+                let mut summary = format!("{TOOL_SUMMARY_MARKER} {}", record.summary);
                 if let Some(id) = record
                     .tool_call_id
                     .as_ref()
@@ -521,12 +520,7 @@ impl App {
         api_messages: &mut Vec<ChatMessage>,
         tools: Option<&[ChatToolDefinition]>,
     ) {
-        // Requests that follow a tool round start from the previous request's
-        // messages, which already contain a list.
-        api_messages.retain(|message| {
-            message.role != "assistant" || !message.content.starts_with(IMAGE_LIST_MARKER)
-        });
-
+        remove_injected_notes(api_messages, IMAGE_LIST_MARKER);
         let run_prompt = crate::core::builtin_tools::RUN_PROMPT_TOOL;
         if !tools
             .unwrap_or_default()
@@ -554,6 +548,13 @@ impl App {
 
         insert_before_last_user_message(api_messages, [ChatMessage::assistant(note)]);
     }
+}
+
+/// Drop notes injected into an earlier request. Requests that follow a tool
+/// round start from the previous request's messages, which already contain them.
+fn remove_injected_notes(api_messages: &mut Vec<ChatMessage>, marker: &str) {
+    api_messages
+        .retain(|message| message.role != "assistant" || !message.content.starts_with(marker));
 }
 
 fn insert_before_last_user_message(

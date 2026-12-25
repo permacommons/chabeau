@@ -752,6 +752,41 @@ fn stream_params_list_editable_images_for_run_prompt() {
 }
 
 #[test]
+fn tool_summaries_are_not_repeated_after_tool_rounds() {
+    use crate::core::app::session::{ToolResultRecord, ToolResultStatus};
+
+    let mut app = create_test_app();
+    for id in ["call-1", "call-2"] {
+        app.session
+            .tool_pipeline
+            .tool_result_history
+            .push(ToolResultRecord {
+                tool_name: "lookup".into(),
+                server_name: None,
+                server_id: None,
+                status: ToolResultStatus::Success,
+                failure_kind: None,
+                content: "payload".into(),
+                summary: "lookup (success)".into(),
+                tool_call_id: Some(id.into()),
+                raw_arguments: None,
+                assistant_message_index: None,
+            });
+    }
+    let mut messages = vec![ChatMessage::user("hello")];
+    for _ in 0..3 {
+        messages = app
+            .build_stream_params(messages, tokio_util::sync::CancellationToken::new(), 1)
+            .api_messages;
+        let summaries = messages
+            .iter()
+            .filter(|message| message.content.starts_with("TOOL SUMMARY"))
+            .count();
+        assert_eq!(summaries, 2);
+    }
+}
+
+#[test]
 fn editable_image_list_is_refreshed_after_tool_rounds() {
     use crate::utils::test_utils::test_png_attachment;
 

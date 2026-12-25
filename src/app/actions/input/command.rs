@@ -1,7 +1,7 @@
 use super::{update_scroll_after_command, App, AppActionContext, AppCommand, CommandAction};
 use crate::app::actions::streaming;
-use crate::app::StreamingAction;
-use crate::commands::{process_input, CommandResult};
+use crate::app::{BlockingJob, StreamingAction};
+use crate::commands::{process_input, save_session_job, CommandResult};
 use crate::core::message::Message;
 
 pub(super) fn handle_command_action(
@@ -33,7 +33,21 @@ pub(super) fn handle_command_action(
             copied,
             failed,
         } => Some(super::copy_text(text, copied, failed)),
+        CommandAction::SaveAndQuit => Some(save_and_quit(app).into()),
     }
+}
+
+fn save_and_quit(app: &App) -> BlockingJob {
+    save_session_job(app, None).then(|app, saved, _| {
+        match saved {
+            Ok(_) => {
+                app.ui.print_transcript_on_exit = true;
+                app.request_exit();
+            }
+            Err(e) => app.conversation().set_status(e),
+        }
+        None
+    })
 }
 
 /// Removes a user or assistant message and everything after it. Returns the

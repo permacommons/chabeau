@@ -176,6 +176,7 @@ fn test_filter_sessions_updates_rendered_items_from_source_list() {
         state: picker_state,
         data: PickerData::SavedSession(SavedSessionPickerState {
             pending_delete: None,
+            sessions: HashMap::new(),
             search_filter: "claude".to_string(),
             all_items: items,
         }),
@@ -201,6 +202,34 @@ fn test_filter_sessions_updates_rendered_items_from_source_list() {
 
     let session = controller.active().expect("session load picker");
     assert_eq!(session.state.items.len(), 3);
+}
+
+#[test]
+fn saved_sessions_are_ordered_by_last_modified_by_default() {
+    let now = chrono::Utc::now();
+    let session = |name: &str, minutes_ago| SessionSummary {
+        id: name.to_lowercase(),
+        name: name.to_string(),
+        modified_at: now - chrono::Duration::minutes(minutes_ago),
+        ..Default::default()
+    };
+    let labels = |controller: &PickerController| -> Vec<String> {
+        let state = controller.state().expect("picker");
+        state.items.iter().map(|item| item.label.clone()).collect()
+    };
+    let mut controller = PickerController::new();
+    controller.open_saved_session_picker(vec![
+        session("Alpha", 20),
+        session("Beta", 0),
+        session("Gamma", 10),
+    ]);
+    assert_eq!(labels(&controller), ["Beta", "Gamma", "Alpha"]);
+    let title = &controller.state().expect("picker").title;
+    assert_eq!(title, "Load Session (Sort by: last modified)");
+
+    controller.state_mut().expect("picker").cycle_sort_mode();
+    controller.sort_items();
+    assert_eq!(labels(&controller), ["Alpha", "Beta", "Gamma"]);
 }
 
 #[test]

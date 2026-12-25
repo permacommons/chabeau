@@ -51,6 +51,8 @@ pub enum CommandAction {
         copied: String,
         failed: String,
     },
+    /// Saves the session and quits, or stays open if saving fails.
+    SaveAndQuit,
 }
 
 pub enum InspectAction {

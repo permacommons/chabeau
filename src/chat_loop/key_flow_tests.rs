@@ -6,10 +6,9 @@ use super::*;
 use crate::app::actions::{AppActionEnvelope, AppCommand};
 use crate::app::picker::PickerMode;
 use crate::app::ui_state::{EditSelectTarget, McpPromptArgument, McpPromptInput};
-use crate::app::{App, BlockingAction};
+use crate::app::{App, BlockingAction, ExitPrompt};
 use crate::core::message::{Message, TranscriptRole};
-use crate::core::session_store::{save_session, SessionSaveData};
-use crate::ui::picker::PickerItem;
+use crate::core::session_store::{save_session, SessionSaveData, SessionSummary};
 use crate::utils::test_utils::{create_test_app, TestEnvVarGuard};
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -412,12 +411,10 @@ async fn tab_toggles_focus_without_slash_prefix() {
 async fn session_picker_character_keys_do_not_fall_through_to_input() {
     let mut flow = KeyFlow::with_default_app();
     flow.update(|app| {
-        app.picker.open_saved_session_picker(vec![PickerItem {
+        app.picker.open_saved_session_picker(vec![SessionSummary {
             id: "sess-alpha".to_string(),
-            label: "Alpha Session".to_string(),
-            metadata: Some("openai | gpt-4".to_string()),
-            inspect_metadata: None,
-            sort_key: None,
+            name: "Alpha Session".to_string(),
+            ..Default::default()
         }]);
     })
     .await;
@@ -1632,4 +1629,158 @@ async fn retrying_after_deleting_a_refined_answer_does_not_bring_it_back() {
         .map(|message| message.content.clone())
         .collect();
     assert_eq!(sent, ["first question"]);
+}
+
+async fn flow_with_conversation() -> KeyFlow {
+    let flow = KeyFlow::with_default_app();
+    flow.update(|app| {
+        app.session.session_id = "sess-exit".into();
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::User, "Hello".to_string()));
+    })
+    .await;
+    flow
+}
+
+async fn exit_state(flow: &KeyFlow) -> (Option<ExitPrompt>, bool, bool) {
+    flow.read(|app| {
+        (
+            app.ui.exit_prompt,
+            app.ui.exit_requested,
+            app.ui.print_transcript_on_exit,
+        )
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ctrl_c_asks_for_confirmation_only_with_an_active_transcript() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.press_with(KeyCode::Char('c'), CTRL).await;
+    assert!(flow.exit_requested);
+
+    let mut flow = flow_with_conversation().await;
+    flow.press_with(KeyCode::Char('c'), CTRL).await;
+    assert!(!flow.exit_requested);
+    let screen = flow.render().await;
+    assert!(screen.contains("Press Ctrl+C again to quit"), "{screen}");
+
+    // Typing withdraws the question and is not lost.
+    flow.type_text("hi").await;
+    assert_eq!(flow.input().await, "hi");
+    assert_eq!(exit_state(&flow).await.0, None);
+
+    flow.press_with(KeyCode::Char('c'), CTRL).await;
+    assert!(!flow.exit_requested);
+    flow.press_with(KeyCode::Char('c'), CTRL).await;
+    assert!(flow.exit_requested);
+    assert!(!exit_state(&flow).await.2, "no transcript is printed");
+}
+
+#[tokio::test]
+async fn ctrl_c_prompt_is_visible_over_pickers_and_keeps_keys_from_them() {
+    let mut flow = flow_with_conversation().await;
+    open_theme_picker(&mut flow).await;
+    let selected = flow.selected_label().await;
+
+    flow.press_with(KeyCode::Char('c'), CTRL).await;
+    assert!(flow.render().await.contains("Press Ctrl+C again to quit"));
+    flow.press(KeyCode::Down).await;
+
+    assert_eq!(exit_state(&flow).await.0, None);
+    assert_eq!(flow.selected_label().await, selected);
+}
+
+#[tokio::test]
+async fn ctrl_d_can_be_declined_or_cancelled() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    assert!(flow.exit_requested, "nothing to save");
+
+    let mut flow = flow_with_conversation().await;
+    for cancel in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char('q')] {
+        flow.press_with(KeyCode::Char('d'), CTRL).await;
+        flow.press_with(KeyCode::Char('d'), CTRL).await;
+        assert!(flow
+            .render()
+            .await
+            .contains("Save session before quitting?"));
+        flow.press(cancel).await;
+        assert_eq!(exit_state(&flow).await, (None, false, false));
+        assert_eq!(flow.input().await, "");
+    }
+    assert!(!flow.exit_requested);
+
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    flow.press(KeyCode::Char('n')).await;
+    assert!(flow.exit_requested);
+    assert!(exit_state(&flow).await.2, "the transcript is printed");
+}
+
+#[test]
+fn ctrl_d_saves_and_quits_only_if_saving_succeeds() {
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    let mut env_guard = TestEnvVarGuard::new();
+    // A file in place of the data directory makes saving fail.
+    let blocked = data_dir.path().join("blocked");
+    std::fs::write(&blocked, "").expect("write file");
+    env_guard.set_var("CHABEAU_DATA_DIR", &blocked);
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut flow = flow_with_conversation().await;
+        flow.press_with(KeyCode::Char('d'), CTRL).await;
+        flow.press(KeyCode::Char('y')).await;
+        assert_eq!(exit_state(&flow).await, (None, false, false));
+        let status = flow.status().await.unwrap_or_default();
+        assert!(status.starts_with("Save error:"), "{status}");
+
+        env_guard.set_var("CHABEAU_DATA_DIR", data_dir.path());
+        flow.type_text("/save Named").await;
+        flow.press(KeyCode::Enter).await;
+        assert!(!flow.read(|app| app.has_unsaved_conversation()).await);
+
+        // Saving on exit keeps the name.
+        flow.update(|app| {
+            app.ui
+                .messages
+                .push_back(Message::new(TranscriptRole::User, "More".to_string()))
+        })
+        .await;
+        flow.press_with(KeyCode::Char('d'), CTRL).await;
+        flow.press(KeyCode::Char('y')).await;
+        assert_eq!(exit_state(&flow).await, (None, true, true));
+        let saved = crate::core::session_store::load_session("sess-exit").expect("saved session");
+        assert_eq!(saved.name, "Named");
+        assert_eq!(saved.messages.len(), 2);
+
+        // Nothing is left to ask about.
+        flow.press_with(KeyCode::Char('c'), CTRL).await;
+        assert!(flow.exit_requested);
+    });
+}
+
+#[test]
+fn leaving_the_resume_picker_returns_to_provider_selection() {
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    let mut env_guard = TestEnvVarGuard::new();
+    env_guard.set_var("CHABEAU_DATA_DIR", data_dir.path());
+    save_session_fixture("sess-alpha", "Alpha");
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut app = create_test_app();
+        app.session.base_url.clear();
+        app.session.model.clear();
+        app.picker.startup_requires_provider = true;
+        crate::commands::session_picker_job().run()(&mut app, AppActionContext::default());
+        let mut flow = KeyFlow::new(app);
+        assert_eq!(flow.selected_label().await.as_deref(), Some("Alpha"));
+
+        flow.press(KeyCode::Esc).await;
+
+        let mode = flow.read(|app| app.current_picker_mode()).await;
+        assert_eq!(mode, Some(PickerMode::Provider));
+    });
 }

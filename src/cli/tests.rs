@@ -75,6 +75,13 @@ fn test_character_flag_parsing() {
 }
 
 #[test]
+fn resume_accepts_startup_flags_before_it() {
+    let args = parse_args(&["chabeau", "--disable-mcp", "resume"]);
+    assert!(matches!(args.command, Some(Commands::Resume)));
+    assert!(args.disable_mcp);
+}
+
+#[test]
 fn test_persona_flag_parsing() {
     let cases: [(&[&str], Option<&str>); 2] = [
         (&["chabeau", "--persona", "alice-dev"], Some("alice-dev")),

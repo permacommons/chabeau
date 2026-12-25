@@ -19,6 +19,7 @@ use crate::core::providers::ProviderProtocol;
 use crate::core::tool_history::{
     ToolCallRecord, ToolEntry, ToolFailureKind, ToolResultRecord, ToolResultStatus,
 };
+use crate::utils::text::truncate_chars;
 use base64::Engine as _;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,8 @@ const FORMAT_VERSION: u32 = 2;
 const ATTACHMENTS_DIR: &str = "attachments";
 /// Longer tool results are stored as files, to keep `session.json` quick to read.
 const MAX_INLINE_RESULT_BYTES: usize = 64 * 1024;
+const MAX_EXCERPT_MESSAGES: usize = 6;
+const MAX_EXCERPT_CHARS: usize = 1000;
 
 /// Errors that can occur during session save/load operations.
 #[derive(Debug)]
@@ -153,7 +156,7 @@ impl std::error::Error for SessionError {
 }
 
 /// A summary of a saved session, returned by [`list_sessions`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct SessionSummary {
     pub id: String,
     pub name: String,
@@ -164,6 +167,75 @@ pub struct SessionSummary {
     pub preset: Option<String>,
     pub message_count: usize,
     pub modified_at: chrono::DateTime<Utc>,
+    pub excerpt: SessionExcerpt,
+}
+
+/// Enough of a conversation to recognize it by. Only what the user and the model
+/// wrote is included, with long messages cut short.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionExcerpt {
+    /// The first user message, unless it is already in `latest`.
+    pub opening: Option<ExcerptMessage>,
+    /// The last few messages, oldest first.
+    pub latest: Vec<ExcerptMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcerptMessage {
+    pub role: TranscriptRole,
+    /// Free of blank lines and control characters other than line breaks.
+    pub text: String,
+}
+
+impl ExcerptMessage {
+    fn from_stored(message: &SummaryMessage) -> Option<Self> {
+        if !message.role.is_user() && !message.role.is_assistant() {
+            return None;
+        }
+        let text = message
+            .content
+            .lines()
+            .map(|line| {
+                line.replace('\t', "    ")
+                    .replace(|c: char| c.is_control(), "")
+            })
+            .filter(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = if !text.is_empty() {
+            truncate_chars(&text, MAX_EXCERPT_CHARS)
+        } else if !message.images.is_empty() {
+            "[Image]".to_string()
+        } else {
+            return None;
+        };
+        Some(Self {
+            role: message.role,
+            text,
+        })
+    }
+}
+
+impl SessionExcerpt {
+    fn from_stored(messages: &[SummaryMessage]) -> Self {
+        let mut latest: Vec<(usize, ExcerptMessage)> = messages
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(index, message)| Some((index, ExcerptMessage::from_stored(message)?)))
+            .take(MAX_EXCERPT_MESSAGES)
+            .collect();
+        latest.reverse();
+        let first_shown = latest.first().map_or(0, |(index, _)| *index);
+        let opening = messages[..first_shown]
+            .iter()
+            .filter(|message| message.role.is_user())
+            .find_map(ExcerptMessage::from_stored);
+        Self {
+            opening,
+            latest: latest.into_iter().map(|(_, message)| message).collect(),
+        }
+    }
 }
 
 /// The saved sessions, as returned by [`list_sessions`].
@@ -253,8 +325,16 @@ struct StoredSummary {
     character: Option<CharacterCard>,
     persona: Option<Persona>,
     preset: Option<Preset>,
-    messages: Vec<serde::de::IgnoredAny>,
+    messages: Vec<SummaryMessage>,
     modified_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+struct SummaryMessage {
+    role: TranscriptRole,
+    content: String,
+    #[serde(default)]
+    images: Vec<serde::de::IgnoredAny>,
 }
 
 impl From<StoredSummary> for SessionSummary {
@@ -268,6 +348,7 @@ impl From<StoredSummary> for SessionSummary {
             persona: stored.persona.map(|p| p.display_name),
             preset: stored.preset.map(|p| p.id),
             message_count: stored.messages.len(),
+            excerpt: SessionExcerpt::from_stored(&stored.messages),
             modified_at: stored.modified_at,
         }
     }
@@ -1049,6 +1130,60 @@ mod tests {
         assert_eq!(sessions[0].message_count, 3);
         assert_eq!(sessions[0].provider, "test-provider");
         assert_eq!(sessions[0].model, "test-model");
+    }
+
+    #[test]
+    fn session_excerpt_has_opening_and_latest_chat_messages() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut messages = vec![
+            Message::new(TranscriptRole::AppInfo, "Welcome"),
+            Message::new(TranscriptRole::User, "First question"),
+        ];
+        for turn in 0..5 {
+            messages.push(Message::new(
+                TranscriptRole::Assistant,
+                format!("Answer {turn}"),
+            ));
+            messages.push(Message::new(
+                TranscriptRole::User,
+                format!("Follow-up {turn}"),
+            ));
+        }
+        messages.push(Message::new(
+            TranscriptRole::Assistant,
+            format!("a\tb\u{1b}[31m\n\n{}", "x".repeat(2000)),
+        ));
+        messages.push(Message::new(TranscriptRole::Assistant, ""));
+        messages.push(Message::new(TranscriptRole::AppLog, "Log entry"));
+
+        let excerpts = with_data_dir(dir.path(), || {
+            for (id, messages) in [("long", &messages[..]), ("short", &messages[..3])] {
+                save_session(SessionSaveData {
+                    session_id: id,
+                    messages,
+                    ..Default::default()
+                })
+                .expect("save");
+            }
+            let sessions = list_sessions().expect("list").sessions;
+            ["long", "short"].map(|id| {
+                let session = sessions.iter().find(|session| session.id == id);
+                session.expect("session").excerpt.clone()
+            })
+        });
+        let [long, short] = excerpts;
+
+        assert_eq!(long.opening.expect("opening").text, "First question");
+        assert_eq!(long.latest.len(), MAX_EXCERPT_MESSAGES);
+        assert_eq!(long.latest[4].text, "Follow-up 4");
+        let last = &long.latest[5].text;
+        assert!(last.starts_with("a    b[31m\nxxx"), "{last}");
+        assert!(last.ends_with('…'));
+        assert_eq!(last.chars().count(), MAX_EXCERPT_CHARS + 1);
+
+        // A message is not shown twice.
+        assert_eq!(short.opening, None);
+        assert_eq!(short.latest[0].text, "First question");
     }
 
     #[test]

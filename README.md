@@ -68,7 +68,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Slash command registry with inline help for faster command discovery
 - Conversation logging with pause/resume; quick `/dump` of contents to a file
 - Optional built-in tools for local files, shell commands, URL fetching, provider/model queries, and global key/value memory, configured with `/tools`
-- Saved chat sessions with `/save`, `/load`, `/sessions`, and startup restore
+- Saved chat sessions with `/save`, `/load`, `/sessions`, and `chabeau resume`
 - Syntax highlighting for fenced code blocks (Python, Bash, JavaScript, and more)
 - Inline block selection (Ctrl+B) to copy or save fenced code blocks
 - User message selection (Ctrl+P) to revisit and copy prior prompts
@@ -149,7 +149,8 @@ chabeau                              # Start chat with defaults (pickers on dema
 chabeau --provider openai            # Use specific provider
 chabeau --model gpt-5                # Use specific model
 chabeau --log conversation.log       # Enable logging immediately on startup
-chabeau --session <session-id>       # Restore a saved chat session
+chabeau resume                       # Pick a saved chat session to continue
+chabeau --session <session-id>       # Restore a specific saved chat session
 ```
 
 Discover available options:
@@ -207,15 +208,27 @@ Environment variable values can make their way into shell histories or other pla
 
 Use `/save [name]` to persist the current conversation. Use `/load` or
 `/sessions` to browse saved sessions in a picker, or `/load <session-id>` to
-restore one directly. In the picker, press Del and confirm with `y` to
-permanently delete the selected session; any other key cancels.
+restore one directly. The picker lists the most recently modified sessions first
+(F6 sorts by name) and previews the selected session, including its latest
+messages. Ctrl+O opens a longer excerpt with the session ID. Press Del and confirm
+with `y` to permanently delete the selected session; any other key cancels.
+
+Run `chabeau resume` to start with the session picker, or
+`chabeau --session <session-id>` to start from a specific session.
+
+If you quit with Ctrl+D and the conversation has changes that aren't saved,
+Chabeau asks whether to save it: `y` saves and quits, `n` quits without saving,
+and any other key returns to the chat. A session that already has a name keeps it.
+With Ctrl+C, press it a second time to quit without saving.
+
+`/clear` starts a new session, so saving afterwards doesn't overwrite the earlier
+one.
 
 Saved sessions are directories under Chabeau's data directory, such as
 `~/.local/share/chabeau/sessions/<session-id>/` on Linux. Each contains
 `session.json` and an `attachments/` directory for images, other files returned
 by tools, and very long tool results. Set `CHABEAU_DATA_DIR` to use a different
-data directory; sessions are stored in its `sessions/` subdirectory. Start from a
-saved session with `chabeau --session <session-id>`.
+data directory; sessions are stored in its `sessions/` subdirectory.
 
 **Privacy:** a saved session contains the whole conversation and the full
 arguments and results of every tool call. That can include file contents, command
@@ -630,7 +643,7 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - Ctrl+X selects assistant messages; when the selected message has images, press `s` to save them.
 - Tab switches focus between the transcript and input unless the current input starts with `/`. When it does, Tab autocompletes slash commands. The active region shows a `›`; the inactive one shows a `·`.
 - Ctrl+O opens the inspect view for picker items—providers include their ID, base URL, and auth mode; themes show their ID and every color override; character cards expand to the full v2 definition.
-- Ctrl+D on an empty input prints the transcript and exits; Ctrl+C exits immediately.
+- Ctrl+D on an empty input prints the transcript and exits, after asking whether to save an unsaved conversation. Ctrl+C exits without saving; if the conversation is unsaved, press it twice.
 
 ### Mousewheel
 

@@ -55,8 +55,9 @@ use super::executors::mcp_tools::{
 use super::executors::model_loader::{spawn_model_picker_loader, spawn_model_selection_loader};
 use super::executors::ExecutorContext;
 use super::keybindings::{
-    build_mode_aware_registry, input_edit_for_key, key_focuses_input, InputCommand, KeyContext,
-    KeyExecutionContext, KeyHandlingContext, KeyResult, ModeAwareRegistry,
+    build_mode_aware_registry, handle_exit_prompt_key, input_edit_for_key, key_focuses_input,
+    InputCommand, KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult,
+    ModeAwareRegistry,
 };
 use super::lifecycle::{
     apply_cursor_color_to_terminal, restore_terminal, setup_terminal, SharedTerminal,
@@ -76,6 +77,8 @@ pub struct RunChatOptions {
     pub disable_tools: bool,
     pub character_service: CharacterService,
     pub session: Option<String>,
+    /// Open the saved-session picker on startup.
+    pub resume: bool,
 }
 
 async fn is_exit_requested(app: &AppHandle) -> bool {
@@ -161,6 +164,7 @@ async fn process_ui_events(
                 }
             }
             UiEvent::Crossterm(Event::Paste(text)) => {
+                app.update(|app| app.ui.exit_prompt = None).await;
                 handle_paste_event(dispatcher, term_size.width, term_size.height, text).await;
                 outcome.request_redraw = true;
             }
@@ -229,7 +233,7 @@ async fn edit_input(app: &AppHandle, key: &event::KeyEvent, term_width: u16) -> 
 
 /// Handles Ctrl+G and the key after it, which runs a command on the input.
 /// Returns whether the key was used up. Any key that is not a command cancels,
-/// except Ctrl+C, which always quits.
+/// except Ctrl+C, which does what it always does.
 async fn handle_input_command_key(
     app: &AppHandle,
     dispatcher: &AppActionDispatcher,
@@ -308,6 +312,14 @@ async fn route_keyboard_event(
     key: event::KeyEvent,
     term_size: Size,
 ) -> Result<KeyboardEventOutcome, Box<dyn Error>> {
+    if let Some(result) = handle_exit_prompt_key(app, dispatcher, &key).await {
+        return Ok(KeyboardEventOutcome {
+            request_redraw: true,
+            exit_requested: result == KeyResult::Exit,
+            launch_external_editor: false,
+        });
+    }
+
     let context = app
         .read(|app| {
             let picker_open = app.active_picker().is_some();

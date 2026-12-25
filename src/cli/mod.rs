@@ -222,6 +222,8 @@ pub enum Commands {
         /// The prompt to send to the model
         prompt: Vec<String>,
     },
+    /// Pick a saved session and continue it
+    Resume,
     /// Manage MCP servers and authentication
     Mcp {
         #[command(subcommand)]
@@ -529,6 +531,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
     }
 
     let mut character_service = CharacterService::new();
+    let resume = matches!(args.command, Some(Commands::Resume));
 
     match args.command {
         Some(Commands::Provider { command }) => handle_provider_command(command).await,
@@ -592,7 +595,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        None => {
+        None | Some(Commands::Resume) => {
             // Check if -c was provided without a character name (empty string)
             if args.character.as_deref() == Some("") {
                 // -c was provided without a value, list available characters
@@ -655,6 +658,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                                     .take()
                                     .expect("character service available for run_chat"),
                                 session: args.session.clone(),
+                                resume,
                             })
                             .await
                         }
@@ -674,6 +678,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                                     .take()
                                     .expect("character service available for run_chat"),
                                 session: args.session.clone(),
+                                resume,
                             })
                             .await
                         }

@@ -519,10 +519,22 @@ under `src/commands/handlers/mcp.rs` and prompt parsing in
 
 Session commands live in `src/commands/handlers/session.rs`: `/save` writes the
 current `App` state through `session_store`, while `/load` and `/sessions` open
-the saved-session picker or restore by ID. Deletion is a picker action: the
+the saved-session picker or restore by ID. The picker
+(`src/app/picker/saved_session.rs`, drawn by `src/chat_loop/session_picker.rs`)
+shares the `src/ui/detail_modal.rs` layout with `/tools`. Its preview comes from the
+`SessionExcerpt` that `list_sessions` collects while reading each session, so moving
+the selection reads no files. Deletion is a picker action: the
 reducer in `src/app/actions/picker.rs` holds the target in
 `SavedSessionPickerState` and swallows key-driven actions until it is confirmed
-or cancelled.
+or cancelled. `chabeau resume` opens the same picker in `bootstrap_app`, in place
+of any startup provider or model picker; closing it returns to that picker if the
+session didn't supply both.
+
+`App::has_unsaved_conversation` (`src/app/unsaved.rs`) compares the conversation
+with a fingerprint taken when it was last saved or loaded. If it differs, Ctrl+C
+and Ctrl+D set `UiState.exit_prompt` instead of quitting. `route_keyboard_event`
+offers the next key to that prompt before anything else. Saving goes through
+`CommandAction::SaveAndQuit`, which requests the exit only once the save succeeds.
 
 The chat loop schedules MCP refresh/call work via executor helpers in
 `src/chat_loop/executors/` (`mcp_init.rs`, `mcp_tools.rs`).
@@ -860,6 +872,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `mod.rs` – Picker state types and shared open/filter/sort/title helpers
     - `model_provider.rs` – Model and provider pickers with preview revert
     - `roleplay.rs` – Character, persona, and preset pickers
+    - `saved_session.rs` – Saved-session picker and its labels and inspect text
     - `tests.rs` – Picker tests
     - `theme.rs` – Theme picker
     - `tools.rs` – Checkbox picker for built-in tools and permission scopes
@@ -871,6 +884,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `ui_helpers.rs` – UI state transition helpers
   - `input_edit.rs` – Editing commands for the text input
   - `ui_state.rs` – UI state management and text input helpers
+  - `unsaved.rs` – Detects conversation changes since the last save or load
 - `auth/` – Authentication and provider management
   - `mod.rs` – Authentication manager implementation
   - `ui.rs` – Interactive prompts and input helpers for auth flows
@@ -913,6 +927,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `lifecycle.rs` – Terminal setup/teardown helpers and resource guards
   - `mod.rs` – Module exports and the shared `AppHandle`
   - `modes.rs` – Mode-aware key handlers and text interaction utilities
+  - `session_picker.rs` – Saved-session picker rendering: rows with age, excerpt pane, and footer
   - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
   - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
   - `title.rs` – Header bar rendering

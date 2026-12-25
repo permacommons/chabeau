@@ -133,6 +133,11 @@ impl<'a> ConversationController<'a> {
         self.session.has_received_assistant_message = false;
         self.session.character_greeting_shown = false;
         self.session.tool_pipeline.reset();
+
+        // Saving what comes next must not overwrite the cleared conversation.
+        self.session.session_id = super::session::generate_session_id();
+        self.session.saved_attachments = Default::default();
+        self.session.saved_conversation = None;
     }
 
     /// Forgets the response that Ctrl+R or a refine would work on, which belongs to

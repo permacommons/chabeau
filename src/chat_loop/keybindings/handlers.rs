@@ -9,8 +9,9 @@
 
 use crate::app::ui_state::EditSelectTarget;
 use crate::app::{
-    App, AppAction, AppActionContext, AppActionDispatcher, ComposeAction, InputAction,
-    InspectAction, InspectMode, PickerAction, StatusAction, StreamingAction,
+    App, AppAction, AppActionContext, AppActionDispatcher, CommandAction, ComposeAction,
+    ExitPrompt, InputAction, InspectAction, InspectMode, PickerAction, StatusAction,
+    StreamingAction,
 };
 use crate::chat_loop::keybindings::registry::{KeyHandler, KeyResult};
 use crate::chat_loop::modes::{
@@ -81,20 +82,27 @@ pub fn scroll_block_into_view(
 // Basic System Handlers
 // ============================================================================
 
-/// Handler for Ctrl+C (quit)
+/// Handler for Ctrl+C (quit, after confirming if the conversation is unsaved)
 pub struct CtrlCHandler;
 
 #[async_trait::async_trait]
 impl KeyHandler for CtrlCHandler {
     async fn handle(
         &self,
-        _app: &AppHandle,
+        app: &AppHandle,
         _dispatcher: &AppActionDispatcher,
         _key: &KeyEvent,
         _term_width: u16,
         _term_height: u16,
     ) -> KeyResult {
-        KeyLoopAction::Break.into()
+        let must_confirm = app
+            .update(|app| ask_before_exit(app, ExitPrompt::ConfirmDiscard))
+            .await;
+        if must_confirm {
+            KeyResult::Handled
+        } else {
+            KeyLoopAction::Break.into()
+        }
     }
 }
 
@@ -228,17 +236,74 @@ impl KeyHandler for CtrlDHandler {
         _term_width: u16,
         _term_height: u16,
     ) -> KeyResult {
-        let is_empty = app.read(|app| app.ui.get_input_text().is_empty()).await;
-        if is_empty {
-            app.update(|app| {
+        app.update(|app| {
+            if !app.ui.get_input_text().is_empty() {
+                KeyResult::NotHandled
+            } else if ask_before_exit(app, ExitPrompt::Save) {
+                KeyResult::Handled
+            } else {
                 app.ui.print_transcript_on_exit = true;
-            })
-            .await;
-            KeyLoopAction::Break.into()
-        } else {
-            KeyResult::NotHandled
-        }
+                KeyLoopAction::Break.into()
+            }
+        })
+        .await
     }
+}
+
+/// Shows the prompt if quitting now would lose changes. Returns whether it did.
+fn ask_before_exit(app: &mut App, prompt: ExitPrompt) -> bool {
+    let unsaved = app.has_unsaved_conversation();
+    if unsaved {
+        app.ui.exit_prompt = Some(prompt);
+    }
+    unsaved
+}
+
+/// Handles a key while an exit prompt is shown. Returns `None` if the key should
+/// go on to do what it normally does.
+pub async fn handle_exit_prompt_key(
+    app: &AppHandle,
+    dispatcher: &AppActionDispatcher,
+    key: &KeyEvent,
+) -> Option<KeyResult> {
+    let is_ctrl = |c| key.code == KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
+    app.update(|app| {
+        let prompt = app.ui.exit_prompt.take()?;
+        if is_ctrl('c') {
+            return Some(KeyResult::Exit);
+        }
+        match prompt {
+            ExitPrompt::Save => match key.code {
+                // Pressing it twice must neither lose the conversation nor save it.
+                _ if is_ctrl('d') => app.ui.exit_prompt = Some(prompt),
+                KeyCode::Char('y' | 'Y') if is_plain(key) => dispatcher
+                    .dispatch_input_many([CommandAction::SaveAndQuit], AppActionContext::default()),
+                KeyCode::Char('n' | 'N') if is_plain(key) => {
+                    app.ui.print_transcript_on_exit = true;
+                    return Some(KeyResult::Exit);
+                }
+                _ => {}
+            },
+            // Typing just continues. Elsewhere, such as in a picker or a tool
+            // prompt, the key could trigger something the user isn't looking at.
+            ExitPrompt::ConfirmDiscard => {
+                let continues_typing = key.code != KeyCode::Esc
+                    && app.ui.accepts_text()
+                    && app.active_picker().is_none()
+                    && app.inspect_state().is_none();
+                if continues_typing {
+                    return None;
+                }
+            }
+        }
+        Some(KeyResult::Handled)
+    })
+    .await
+}
+
+fn is_plain(key: &KeyEvent) -> bool {
+    !key.modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
 }
 
 // ============================================================================

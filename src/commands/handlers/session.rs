@@ -1,14 +1,13 @@
 use super::usage_status;
-use crate::app::{App, BlockingJob};
+use crate::app::{App, BlockingJob, SavedConversation};
 use crate::auth::AuthManager;
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
 use crate::core::config::data::Config;
 use crate::core::providers::{resolve_env_session_with_config, ProviderProtocol, ProviderSession};
 use crate::core::session_store::{
-    list_sessions, load_session, save_session, SessionSaveData, SessionSnapshot, SessionSummary,
+    list_sessions, load_session, save_session, SessionSaveData, SessionSnapshot,
 };
-use crate::ui::picker::PickerItem;
 
 const USAGE_SAVE: &str = "Usage: /save [name]";
 const USAGE_LOAD: &str = "Usage: /load [session-id]";
@@ -108,6 +107,27 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
         _ => return usage_status(app, USAGE_SAVE),
     };
 
+    CommandResult::Blocking(save_session_job(app, Some(name)).then(|app, saved, _| {
+        app.conversation()
+            .set_status(saved.unwrap_or_else(|error| error));
+        CommandResult::ContinueWithTranscriptFocus
+    }))
+}
+
+/// Saves the conversation and returns the text to show for it. Without a name, a
+/// session that was saved before keeps the one it has.
+pub(crate) fn save_session_job(
+    app: &App,
+    name: Option<String>,
+) -> BlockingJob<Result<String, String>> {
+    let name = name
+        .or_else(|| {
+            let saved = app.session.saved_conversation.as_ref()?;
+            Some(saved.name.clone())
+        })
+        .unwrap_or_else(|| generate_session_name(&app.ui.messages));
+    let fingerprint = app.conversation_fingerprint();
+
     let session_id = app.session.session_id.clone();
     let provider = app.session.provider_name.clone();
     let model = app.session.model.clone();
@@ -123,7 +143,7 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
     let markdown_enabled = app.ui.markdown_enabled;
     let syntax_enabled = app.ui.syntax_enabled;
 
-    CommandResult::Blocking(BlockingJob::new(
+    BlockingJob::new(
         "Saving session",
         move || {
             save_session(SessionSaveData {
@@ -143,25 +163,23 @@ pub(crate) fn handle_save(app: &mut App, invocation: CommandInvocation<'_>) -> C
                 markdown_enabled,
                 syntax_enabled,
             })
-            .map(|saved| (saved, format!("Session saved: {} ({})", name, session_id)))
+            .map(|attachments| (attachments, name, session_id))
         },
-        |app, saved, _| {
-            let status = match saved {
-                Ok((attachments, status)) => {
-                    app.session.saved_attachments = attachments;
-                    status
-                }
-                Err(e) => format!("Save error: {}", e),
-            };
-            app.conversation().set_status(status);
-            CommandResult::ContinueWithTranscriptFocus
+        move |app, saved, _| match saved {
+            Ok((attachments, name, session_id)) => {
+                let status = format!("Session saved: {} ({})", name, session_id);
+                app.session.saved_attachments = attachments;
+                app.session.saved_conversation = Some(SavedConversation { name, fingerprint });
+                Ok(status)
+            }
+            Err(e) => Err(format!("Save error: {}", e)),
         },
-    ))
+    )
 }
 
 pub(crate) fn handle_load(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
     match invocation.args_len() {
-        0 => session_picker_result(),
+        0 => CommandResult::Blocking(session_picker_job()),
         1 => {
             let Some(id) = invocation.arg(0) else {
                 return usage_status(app, USAGE_LOAD);
@@ -178,11 +196,12 @@ pub(crate) fn handle_load(app: &mut App, invocation: CommandInvocation<'_>) -> C
 }
 
 pub(crate) fn handle_sessions(_app: &mut App, _invocation: CommandInvocation<'_>) -> CommandResult {
-    session_picker_result()
+    CommandResult::Blocking(session_picker_job())
 }
 
-fn session_picker_result() -> CommandResult {
-    CommandResult::Blocking(BlockingJob::new(
+/// Opens the saved-session picker, or shows a status if there is nothing to pick.
+pub(crate) fn session_picker_job() -> BlockingJob<CommandResult> {
+    BlockingJob::new(
         "Loading sessions",
         || list_sessions().map_err(|e| e.to_string()),
         |app, sessions, _| {
@@ -196,7 +215,7 @@ fn session_picker_result() -> CommandResult {
                         )),
                     };
                     if !list.sessions.is_empty() {
-                        show_session_picker(app, &list.sessions);
+                        app.picker.open_saved_session_picker(list.sessions);
                         if let Some(hidden) = hidden {
                             app.conversation().set_status(hidden);
                         }
@@ -209,7 +228,7 @@ fn session_picker_result() -> CommandResult {
             app.conversation().set_status(status);
             CommandResult::ContinueWithTranscriptFocus
         },
-    ))
+    )
 }
 
 fn generate_session_name(
@@ -358,6 +377,9 @@ fn restore_session(
     if let Some(character) = snapshot.character {
         app.session.set_character(character);
     }
+    if !app.ui.messages.is_empty() {
+        app.session.mark_greeting_shown();
+    }
     if let Some(persona) = snapshot.persona {
         app.persona_manager.set_active_persona(&persona.id).ok();
     }
@@ -371,34 +393,10 @@ fn restore_session(
         format!("Loaded session: {}", snapshot.name)
     };
     app.conversation().set_status(status);
-}
-
-fn show_session_picker(app: &mut App, sessions: &[SessionSummary]) {
-    let items: Vec<PickerItem> = sessions
-        .iter()
-        .map(|s| {
-            let provider = &s.provider;
-            let model = &s.model;
-            let char_label = s.character.as_deref().unwrap_or("-");
-            let meta = format!(
-                "{} | {} | {} | {} msgs | {}",
-                provider,
-                model,
-                char_label,
-                s.message_count,
-                s.modified_at.format("%Y-%m-%d %H:%M")
-            );
-            PickerItem {
-                id: s.id.clone(),
-                label: s.name.clone(),
-                metadata: Some(meta),
-                inspect_metadata: None,
-                sort_key: Some(s.modified_at.to_string()),
-            }
-        })
-        .collect();
-
-    app.picker.open_saved_session_picker(items);
+    app.session.saved_conversation = Some(SavedConversation {
+        name: snapshot.name,
+        fingerprint: app.conversation_fingerprint(),
+    });
 }
 
 #[cfg(test)]

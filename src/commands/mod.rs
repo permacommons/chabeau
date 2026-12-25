@@ -6,7 +6,7 @@ mod refine;
 mod registry;
 
 pub(crate) use handlers::mcp::build_mcp_server_output;
-pub(crate) use handlers::session::load_session_job;
+pub(crate) use handlers::session::{load_session_job, save_session_job, session_picker_job};
 pub use registry::{all_commands, matching_commands, CommandInvocation};
 
 use crate::app::{App, BlockingJob};

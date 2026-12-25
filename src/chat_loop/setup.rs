@@ -36,6 +36,7 @@ pub async fn bootstrap_app(
         disable_tools,
         character_service,
         session,
+        resume,
     } = options;
     let config = Config::load()?;
     let auth_manager = AuthManager::from_config(config.clone(), true);
@@ -196,6 +197,12 @@ pub async fn bootstrap_app(
             eprintln!("{}", startup_session_load_error(session_id, &e));
             std::process::exit(1);
         }
+    }
+
+    // Replaces a startup picker, which comes back afterwards if still needed.
+    if resume {
+        let open_picker = crate::commands::session_picker_job().run();
+        open_picker(&mut app, Default::default());
     }
 
     let app = Arc::new(Mutex::new(app));

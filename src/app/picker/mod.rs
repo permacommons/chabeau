@@ -14,7 +14,8 @@
 //!
 //! # Layout
 //! Shared types and helpers live here. Mode-specific [`PickerController`]
-//! methods live in `model_provider`, `theme` and `roleplay`.
+//! methods live in `model_provider`, `theme`, `roleplay`, `saved_session` and
+//! `tools`.
 //!
 //! # Call flow entrypoints
 //! Picker actions from the event loop call methods on [`PickerController`]
@@ -25,6 +26,7 @@
 use crate::api::ModelKind;
 use crate::core::config::data::CustomTheme;
 use crate::core::providers::ProviderSession;
+use crate::core::session_store::SessionSummary;
 use crate::ui::picker::{PickerItem, PickerState, SortMode};
 use crate::ui::theme::Theme;
 use std::collections::{HashMap, HashSet};
@@ -32,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 mod inspect;
 mod model_provider;
 mod roleplay;
+mod saved_session;
 mod theme;
 mod tools;
 pub(crate) use inspect::build_inspect_text;
@@ -187,6 +190,8 @@ impl ToolsPickerState {
 pub struct SavedSessionPickerState {
     /// Session awaiting delete confirmation.
     pub pending_delete: Option<PickerItem>,
+    /// What the detail pane shows, by session ID.
+    pub sessions: HashMap<String, SessionSummary>,
     pub search_filter: String,
     pub all_items: Vec<PickerItem>,
 }
@@ -220,12 +225,12 @@ impl PickerData {
     fn prefers_alphabetical(&self) -> bool {
         match self {
             PickerData::Model(state) => !state.has_dates,
+            PickerData::SavedSession(_) => false,
             PickerData::Theme(_)
             | PickerData::Provider(_)
             | PickerData::Character(_)
             | PickerData::Persona(_)
             | PickerData::Preset(_)
-            | PickerData::SavedSession(_)
             | PickerData::Tools(_) => true,
         }
     }
@@ -463,21 +468,6 @@ impl PickerController {
             .collect();
     }
 
-    /// Start a picker for saved chat sessions.
-    pub fn open_saved_session_picker(&mut self, items: Vec<PickerItem>) {
-        let selected = 0;
-        let picker_state = PickerState::new("Load Session", items.clone(), selected);
-        let active_picker = ActivePicker {
-            state: picker_state,
-            data: PickerData::SavedSession(SavedSessionPickerState {
-                pending_delete: None,
-                search_filter: String::new(),
-                all_items: items,
-            }),
-        };
-        self.start_active_picker(active_picker, None);
-    }
-
     fn start_active_picker(
         &mut self,
         mut active_picker: ActivePicker,
@@ -652,6 +642,7 @@ impl PickerController {
             }
         } else {
             match picker.sort_mode {
+                SortMode::Date if mode == PickerMode::SavedSession => "last modified",
                 SortMode::Date => "date",
                 SortMode::Name => "name",
             }
@@ -675,24 +666,6 @@ impl PickerController {
                 sort_text
             )
         };
-    }
-
-    /// Drop a session from the picker, keeping the filter and a nearby selection.
-    pub fn remove_saved_session(&mut self, id: &str) {
-        let Some(picker) = self.active_mut() else {
-            return;
-        };
-        let Some(state) = picker.saved_session_state_mut() else {
-            return;
-        };
-        state.all_items.retain(|item| item.id != id);
-        let last_remaining = picker.state.items.len().saturating_sub(2);
-        picker.state.selected = picker.state.selected.min(last_remaining);
-        self.filter_saved_sessions();
-    }
-
-    pub fn filter_saved_sessions(&mut self) {
-        self.filter_session_items(PickerMode::SavedSession, &[]);
     }
 
     fn prefers_alphabetical(&self) -> bool {

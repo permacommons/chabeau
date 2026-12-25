@@ -8,7 +8,9 @@ pub mod input_keys;
 pub mod registry;
 
 // Public exports
-pub use handlers::{scroll_block_into_view, wrap_next_index, wrap_previous_index};
+pub use handlers::{
+    handle_exit_prompt_key, scroll_block_into_view, wrap_next_index, wrap_previous_index,
+};
 pub use input_keys::{input_edit_for_key, key_focuses_input, InputCommand};
 pub use registry::{
     KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult, ModeAwareRegistry,
@@ -270,7 +272,7 @@ pub fn build_mode_aware_registry(
             Box::new(CtrlTHandler),
         )
         // Mode-specific system handlers (must come before catch-all handlers)
-        // Ctrl+C should work in all modes (emergency exit)
+        // Ctrl+C should work in all modes
         .register_for_context(
             KeyContext::Typing,
             KeyPattern::ctrl(KeyCode::Char('c')),

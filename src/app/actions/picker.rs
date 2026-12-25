@@ -184,16 +184,18 @@ fn resolve_pending_session_delete(
             }
             if app.session.session_id == item.id {
                 app.session.saved_attachments = Default::default();
+                app.session.saved_conversation = None;
             }
             app.picker.remove_saved_session(&item.id);
-            if app
+            let is_empty = app
                 .saved_session_picker_state()
-                .is_some_and(|state| state.all_items.is_empty())
-            {
-                app.close_picker();
-            }
+                .is_some_and(|state| state.all_items.is_empty());
             input::set_status_message(app, format!("Deleted session: {}", item.label), ctx);
-            None
+            if is_empty {
+                close_session_picker(app)
+            } else {
+                None
+            }
         },
     );
     Some(job.into())
@@ -517,9 +519,7 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) -> Option<AppComma
         Some(PickerMode::Preset) => {
             app.close_picker();
         }
-        Some(PickerMode::SavedSession) => {
-            app.close_picker();
-        }
+        Some(PickerMode::SavedSession) => return close_session_picker(app),
         Some(PickerMode::Tools) => {
             let has_changes = app
                 .tools_picker_state()
@@ -653,12 +653,28 @@ fn handle_picker_apply_selection(
                     Ok(()) => {}
                     Err(e) => input::set_status_message(app, format!("Load error: {e}"), ctx),
                 }
-                app.close_picker();
-                None
+                close_session_picker(app)
             });
             Some(job.into())
         }
         PickerMode::Tools => Some(save_tools_selection(app).into()),
+    }
+}
+
+/// Closes the saved-session picker. After `chabeau resume`, a provider or model
+/// may still have to be chosen, unless the loaded session came with both.
+fn close_session_picker(app: &mut App) -> Option<AppCommand> {
+    app.close_picker();
+    if !app.session.base_url.is_empty() && !app.session.model.is_empty() {
+        app.picker.startup_requires_provider = false;
+        app.picker.startup_requires_model = false;
+        None
+    } else if app.picker.startup_requires_provider {
+        Some(app.provider_picker_job().into())
+    } else if app.picker.startup_requires_model {
+        open_model_picker(app)
+    } else {
+        None
     }
 }
 

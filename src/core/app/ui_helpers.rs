@@ -28,9 +28,7 @@ impl App {
     pub fn insert_into_input(&mut self, text: &str) {
         self.ui.focus_input();
         self.ui.input_command_pending = false;
-        self.ui.apply_textarea_edit(|ta| {
-            ta.insert_str(text);
-        });
+        self.ui.insert_input_text(text);
     }
 
     pub fn complete_slash_command(&mut self) -> bool {

@@ -32,7 +32,7 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+A/Ctrl+E: Jump to the start/end of the visible line
 - Ctrl+Backspace/Delete (or Alt), Ctrl+W: Delete a word
 - Ctrl+U/Ctrl+K: Delete to the start/end of the line
-- Ctrl+Z/Ctrl+Y: Undo/redo
+- Ctrl+Z/Ctrl+Y: Undo/redo, one word at a time while typing
 - Shift with any movement key: Select text; typing or deleting replaces the selection
 - Ctrl+G, then a key: `c` copies the selection, `x` cuts it, `v` pastes the last copied or cut text, `a` selects everything
 

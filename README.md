@@ -412,7 +412,7 @@ Built-in services are lightweight, built-in integrations listed with `chabeau se
 
 Global memory is stored as JSON in Chabeau's data directory, at `~/.local/share/chabeau/memory.json` on Linux (or `memory.json` in `CHABEAU_DATA_DIR` when set). Memory values are strings; keys and values are bounded in size. Memories are only accessed through the memory tools, not injected automatically into prompts.
 
-Only enabled tools are advertised to models that support tool calling. If a provider rejects tool calling, Chabeau retries without tools and disables tool calling for that session until you switch models. Built-in tool calls use the same approval prompts, transcript results, Ctrl+O inspection, and save/load behavior as MCP tools. Whenever any tools are active, `chabeau_instant_recall` is available to recall full prior MCP or built-in tool payloads by call ID.
+Only enabled tools are advertised to models that support tool calling. If a provider rejects tool calling, Chabeau retries without tools and disables tool calling for that session until you switch models. Built-in tool calls use the same approval prompts, transcript results, Ctrl+O inspection, and save/load behavior as MCP tools. Whenever any tools are active, the model can use `chabeau_instant_recall` to read results of earlier MCP or built-in tool calls again. It returns up to 32,768 characters by default, and the model can change or lift that limit, read a specific range, or search for the passages it needs.
 
 Approval is controlled separately from enablement:
 

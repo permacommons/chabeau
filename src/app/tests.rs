@@ -563,12 +563,7 @@ fn requests_show_earlier_tool_calls_in_place_and_omit_long_results() {
         .iter()
         .find(|msg| msg.role == Role::System)
         .expect("missing system message");
-    assert!(system.content.contains(
-        "MCP tool payload retention note: Default MCP tool output policy: only the current turn's raw outputs stay in chat context to save tokens; longer outputs from earlier turns are replaced by a short note. Full payloads remain available via chabeau_instant_recall using tool_call_id, which reinserts earlier outputs from system memory (NO software limit on retention)."
-    ));
-    assert!(system.content.contains(
-        "Configure per server in config.toml with tool_payloads: turn (current turn only), window (last N raw outputs; set tool_payload_window), all (keep all raw outputs in context; token-expensive)."
-    ));
+    assert!(system.content.contains("MCP tool payload retention note:"));
     assert!(system
         .content
         .contains("MCP tool payload policy by server: alpha: default (turn)"));

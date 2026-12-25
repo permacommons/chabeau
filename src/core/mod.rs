@@ -13,7 +13,7 @@
 //! Ownership boundary: nothing here knows about the application state in
 //! [`crate::app`] or the terminal interface.
 
-/// Shared tool name used to recall full prior MCP or built-in tool payloads.
+/// Shared tool name used to read back results of earlier MCP or built-in tool calls.
 pub const INSTANT_RECALL_TOOL: &str = "chabeau_instant_recall";
 
 pub mod attachments;
@@ -35,6 +35,7 @@ pub mod oauth;
 pub mod persona;
 pub mod preset;
 pub mod providers;
+pub mod recall;
 pub mod services;
 pub mod session_store;
 mod shared_selection;

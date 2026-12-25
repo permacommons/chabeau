@@ -177,11 +177,9 @@ fn add_user_message_omits_trailing_empty_assistant_turns() {
 fn test_prepare_retry_excludes_system_messages() {
     let mut app = create_test_app();
 
-    app.ui.messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::User,
-        content: "Test question".to_string(),
-    });
+    app.ui
+        .messages
+        .push_back(Message::new(TranscriptRole::User, "Test question"));
 
     {
         let mut conversation = ConversationController::new(
@@ -196,11 +194,9 @@ fn test_prepare_retry_excludes_system_messages() {
         );
     }
 
-    app.ui.messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Test response".to_string(),
-    });
+    app.ui
+        .messages
+        .push_back(Message::new(TranscriptRole::Assistant, "Test response"));
 
     app.session.retrying_message_index = Some(2);
     app.session.has_received_assistant_message = true;

@@ -963,11 +963,9 @@ mod tests {
             let handle = setup_app();
             handle
                 .update(|app| {
-                    app.ui.messages.push_back(Message {
-                        images: Vec::new(),
-                        role: TranscriptRole::User,
-                        content: "rewrite me".into(),
-                    });
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::User, "rewrite me"));
                     app.ui.enter_edit_select_mode(EditSelectTarget::User);
                 })
                 .await;
@@ -999,16 +997,12 @@ mod tests {
             let handle = setup_app();
             handle
                 .update(|app| {
-                    app.ui.messages.push_back(Message {
-                        images: Vec::new(),
-                        role: TranscriptRole::User,
-                        content: "keep".into(),
-                    });
-                    app.ui.messages.push_back(Message {
-                        images: Vec::new(),
-                        role: TranscriptRole::Assistant,
-                        content: "adjust me".into(),
-                    });
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::User, "keep"));
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::Assistant, "adjust me"));
                     app.session.active_assistant_message_index = Some(1);
                     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
                 })
@@ -1043,16 +1037,12 @@ mod tests {
             let handle = setup_app();
             handle
                 .update(|app| {
-                    app.ui.messages.push_back(Message {
-                        images: Vec::new(),
-                        role: TranscriptRole::Assistant,
-                        content: "to remove".into(),
-                    });
-                    app.ui.messages.push_back(Message {
-                        images: Vec::new(),
-                        role: TranscriptRole::User,
-                        content: "later".into(),
-                    });
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::Assistant, "to remove"));
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::User, "later"));
                     app.session.active_assistant_message_index = Some(0);
                     app.session.tool_pipeline.active_tool_request =
                         Some(crate::core::app::session::ToolCallRequest {
@@ -1120,16 +1110,12 @@ mod tests {
             let handle = setup_app();
             handle
                 .update(|app| {
-                    app.ui.messages.push_back(Message {
-                        images: Vec::new(),
-                        role: TranscriptRole::User,
-                        content: "keep".into(),
-                    });
-                    app.ui.messages.push_back(Message {
-                        images: Vec::new(),
-                        role: TranscriptRole::Assistant,
-                        content: "to edit".into(),
-                    });
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::User, "keep"));
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::Assistant, "to edit"));
                     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
                 })
                 .await;
@@ -1337,21 +1323,17 @@ mod tests {
         // Add: block -> non-code -> block (exactly what user tested)
         app_handle
             .update(|app| {
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::Assistant,
-                    content: "First block:\n```rust\nfn first() {}\n```".to_string(),
-                });
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::User,
-                    content: "Show me more code".to_string(),
-                });
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::Assistant,
-                    content: "Second block:\n```python\ndef second():\n    pass\n```".to_string(),
-                });
+                app.ui.messages.push_back(Message::new(
+                    TranscriptRole::Assistant,
+                    "First block:\n```rust\nfn first() {}\n```",
+                ));
+                app.ui
+                    .messages
+                    .push_back(Message::new(TranscriptRole::User, "Show me more code"));
+                app.ui.messages.push_back(Message::new(
+                    TranscriptRole::Assistant,
+                    "Second block:\n```python\ndef second():\n    pass\n```",
+                ));
             })
             .await;
 
@@ -1401,38 +1383,31 @@ mod tests {
         app_handle
             .update(|app| {
                 // Message 1
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::User,
-                    content: "Show me Rust code".to_string(),
-                });
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::Assistant,
-                    content: "Here it is:\n```rust\nfn first() {}\n```".to_string(),
-                });
+                app.ui
+                    .messages
+                    .push_back(Message::new(TranscriptRole::User, "Show me Rust code"));
+                app.ui.messages.push_back(Message::new(
+                    TranscriptRole::Assistant,
+                    "Here it is:\n```rust\nfn first() {}\n```",
+                ));
                 // Message 2
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::User,
-                    content: "Thanks, what about Python?".to_string(),
-                });
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::Assistant,
-                    content: "Sure, let me explain first...".to_string(),
-                });
+                app.ui.messages.push_back(Message::new(
+                    TranscriptRole::User,
+                    "Thanks, what about Python?",
+                ));
+                app.ui.messages.push_back(Message::new(
+                    TranscriptRole::Assistant,
+                    "Sure, let me explain first...",
+                ));
                 // Message 3
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::User,
-                    content: "Show me the Python code".to_string(),
-                });
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::Assistant,
-                    content: "Here you go:\n```python\ndef second():\n    pass\n```".to_string(),
-                });
+                app.ui.messages.push_back(Message::new(
+                    TranscriptRole::User,
+                    "Show me the Python code",
+                ));
+                app.ui.messages.push_back(Message::new(
+                    TranscriptRole::Assistant,
+                    "Here you go:\n```python\ndef second():\n    pass\n```",
+                ));
             })
             .await;
 
@@ -1503,16 +1478,13 @@ mod tests {
         // Add first two messages with a code block
         app_handle
             .update(|app| {
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::User,
-                    content: "Show me code".to_string(),
-                });
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::Assistant,
-                    content: "```rust\nfn first() {}\n```".to_string(),
-                });
+                app.ui
+                    .messages
+                    .push_back(Message::new(TranscriptRole::User, "Show me code"));
+                app.ui.messages.push_back(Message::new(
+                    TranscriptRole::Assistant,
+                    "```rust\nfn first() {}\n```",
+                ));
             })
             .await;
 
@@ -1526,16 +1498,13 @@ mod tests {
         // NOW add another message - this triggers incremental update (splice)
         app_handle
             .update(|app| {
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::User,
-                    content: "And another".to_string(),
-                });
-                app.ui.messages.push_back(Message {
-                    images: Vec::new(),
-                    role: TranscriptRole::Assistant,
-                    content: "```python\ndef second():\n    pass\n```".to_string(),
-                });
+                app.ui
+                    .messages
+                    .push_back(Message::new(TranscriptRole::User, "And another"));
+                app.ui.messages.push_back(Message::new(
+                    TranscriptRole::Assistant,
+                    "```python\ndef second():\n    pass\n```",
+                ));
             })
             .await;
 
@@ -1778,11 +1747,9 @@ mod tests {
             let handle = setup_app();
             handle
                 .update(|app| {
-                    app.ui.messages.push_back(Message {
-                        images: Vec::new(),
-                        role: TranscriptRole::Assistant,
-                        content: "text only".into(),
-                    });
+                    app.ui
+                        .messages
+                        .push_back(Message::new(TranscriptRole::Assistant, "text only"));
                     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
                 })
                 .await;

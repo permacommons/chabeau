@@ -11,24 +11,22 @@ use std::collections::VecDeque;
 fn make_messages(n_pairs: usize, base: &str) -> VecDeque<Message> {
     let mut v = VecDeque::new();
     for i in 0..n_pairs {
-        v.push_back(Message {
-            role: if i % 2 == 0 {
+        v.push_back(Message::new(
+            if i % 2 == 0 {
                 TranscriptRole::User
             } else {
                 TranscriptRole::Assistant
             },
-            content: base.into(),
-            images: Vec::new(),
-        });
-        v.push_back(Message {
-            role: if i % 2 == 0 {
+            base,
+        ));
+        v.push_back(Message::new(
+            if i % 2 == 0 {
                 TranscriptRole::Assistant
             } else {
                 TranscriptRole::User
             },
-            content: base.into(),
-            images: Vec::new(),
-        });
+            base,
+        ));
     }
     v
 }

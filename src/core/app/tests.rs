@@ -824,15 +824,14 @@ fn image_list_is_refreshed_after_tool_rounds() {
 fn test_prewrap_cache_reuse_when_unchanged() {
     let mut app = create_test_app();
     for i in 0..50 {
-        app.ui.messages.push_back(Message {
-            images: Vec::new(),
-            role: if i % 2 == 0 {
+        app.ui.messages.push_back(Message::new(
+            if i % 2 == 0 {
                 TranscriptRole::User
             } else {
                 TranscriptRole::Assistant
             },
-            content: "lorem ipsum dolor sit amet consectetur adipiscing elit".into(),
-        });
+            "lorem ipsum dolor sit amet consectetur adipiscing elit",
+        ));
     }
     let w = 100u16;
 
@@ -1033,16 +1032,13 @@ fn prewrap_cache_plain_text_last_message_wrapping() {
     let theme = app.ui.theme.clone();
 
     // Start with two assistant messages
-    app.ui.messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Short".into(),
-    });
-    app.ui.messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "This is a very long plain text line that should wrap when width is small".into(),
-    });
+    app.ui
+        .messages
+        .push_back(Message::new(TranscriptRole::Assistant, "Short"));
+    app.ui.messages.push_back(Message::new(
+        TranscriptRole::Assistant,
+        "This is a very long plain text line that should wrap when width is small",
+    ));
 
     let width = 20u16;
     app.get_prewrapped_lines_cached(width);
@@ -1579,11 +1575,10 @@ fn test_scroll_height_consistency_with_tables_regression() {
 | Monarchy | A form of government in which a single person, known as a monarch, rules until death or abdication. | Hereditary succession, Often ceremonial with limited political power |
 "#;
 
-    app.ui.messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: table_content.to_string(),
-    });
+    app.ui.messages.push_back(Message::new(
+        TranscriptRole::Assistant,
+        table_content.to_string(),
+    ));
 
     let width = 80u16;
 
@@ -1660,11 +1655,10 @@ fn test_scroll_height_consistency_narrow_terminal_regression() {
 
 Some additional text after the table."#;
 
-    app.ui.messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: wide_table.to_string(),
-    });
+    app.ui.messages.push_back(Message::new(
+        TranscriptRole::Assistant,
+        wide_table.to_string(),
+    ));
 
     // Use very narrow width that will force aggressive table column rebalancing
     let width = 40u16;

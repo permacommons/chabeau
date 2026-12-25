@@ -988,16 +988,12 @@ mod tests {
         let handler = CtrlNHandler;
         let mut app = create_test_app();
         app.session.last_refine_prompt = Some("Tighten it up".to_string());
-        app.ui.messages.push_back(Message {
-            images: Vec::new(),
-            role: TranscriptRole::User,
-            content: "Question".to_string(),
-        });
-        app.ui.messages.push_back(Message {
-            images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: "Answer".to_string(),
-        });
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::User, "Question"));
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::Assistant, "Answer"));
 
         let app = AppHandle::new(Arc::new(Mutex::new(app)));
         let key_event = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
@@ -1022,16 +1018,12 @@ mod tests {
     fn ctrl_n_handler_sets_status_when_prompt_missing() {
         let handler = CtrlNHandler;
         let mut app = create_test_app();
-        app.ui.messages.push_back(Message {
-            images: Vec::new(),
-            role: TranscriptRole::User,
-            content: "Question".to_string(),
-        });
-        app.ui.messages.push_back(Message {
-            images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: "Answer".to_string(),
-        });
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::User, "Question"));
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::Assistant, "Answer"));
 
         let app = AppHandle::new(Arc::new(Mutex::new(app)));
         let key_event = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
@@ -1057,11 +1049,9 @@ mod tests {
         let handler = CtrlNHandler;
         let mut app = create_test_app();
         app.session.last_refine_prompt = Some("Polish it".to_string());
-        app.ui.messages.push_back(Message {
-            images: Vec::new(),
-            role: TranscriptRole::User,
-            content: "Question".to_string(),
-        });
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::User, "Question"));
         // No assistant message added
 
         let app = AppHandle::new(Arc::new(Mutex::new(app)));

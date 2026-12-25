@@ -14,12 +14,10 @@ use unicode_width::UnicodeWidthStr;
 #[test]
 fn shared_renderer_with_metadata_matches_details_wrapper() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "A [link](https://example.com) and a code block.\n\n```rust\nfn main() {}\n```"
-            .into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "A [link](https://example.com) and a code block.\n\n```rust\nfn main() {}\n```",
+    );
 
     let expected = render_message_markdown_details_with_policy_and_user_name(
         &message,
@@ -58,11 +56,10 @@ fn shared_renderer_with_metadata_matches_details_wrapper() {
 #[test]
 fn markdown_links_wrap_at_word_boundaries_with_width() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "abcd efgh [hypertext dreams](https://docs.hypertext.org) and more text".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "abcd efgh [hypertext dreams](https://docs.hypertext.org) and more text",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, true, Some(10));
     let lines = line_texts(&rendered.lines);
@@ -96,11 +93,10 @@ fn markdown_links_wrap_at_word_boundaries_with_width() {
 #[test]
 fn markdown_links_wrap_in_long_paragraph_without_mid_word_break() {
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: SAMPLE_HYPERTEXT_PARAGRAPH.to_string(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        SAMPLE_HYPERTEXT_PARAGRAPH.to_string(),
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, true, Some(158));
     let combined = rendered
@@ -215,11 +211,10 @@ fn wrapped_code_preserves_metadata_across_lines() {
 fn emphasis_ending_one_after_width() {
     // Test when italic word extends one char past the width
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Space exploration is *fundamentally* good.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Space exploration is *fundamentally* good.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(34));
     let lines = line_texts(&rendered.lines);
@@ -240,11 +235,10 @@ fn emphasis_ending_one_after_width() {
 fn strong_emphasis_ending_at_width() {
     // Test with **bold** text
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Space exploration is **fundamentally** useful.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Space exploration is **fundamentally** useful.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(35));
     let lines = line_texts(&rendered.lines);
@@ -264,11 +258,10 @@ fn strong_emphasis_ending_at_width() {
 fn inline_code_ending_at_width() {
     // Test with `code` text
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "The function is `very_important_func` today.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "The function is `very_important_func` today.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(35));
     let lines = line_texts(&rendered.lines);
@@ -305,11 +298,10 @@ fn inline_code_ending_at_width() {
 fn link_ending_at_width() {
     // Test with [text](url) links
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Check out [this important resource](http://example.com) here.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Check out [this important resource](http://example.com) here.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(35));
     let lines = line_texts(&rendered.lines);
@@ -329,11 +321,10 @@ fn link_ending_at_width() {
 fn strikethrough_ending_at_width() {
     // Test with ~~strikethrough~~ text
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "This approach is ~~fundamentally~~ useful.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "This approach is ~~fundamentally~~ useful.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(30));
     let lines = line_texts(&rendered.lines);
@@ -353,11 +344,10 @@ fn strikethrough_ending_at_width() {
 fn emphasis_with_punctuation_at_width() {
     // Test emphasis followed by punctuation then space
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Space exploration is *fundamentally*, I think, useful.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Space exploration is *fundamentally*, I think, useful.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
     let lines = line_texts(&rendered.lines);
@@ -379,11 +369,10 @@ fn emphasis_with_punctuation_at_width() {
 fn emphasis_with_paren_inside_at_width() {
     // Test paren INSIDE emphasis: *(word)* next
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Space exploration is *(fundamentally)* useful.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Space exploration is *(fundamentally)* useful.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
     let lines = line_texts(&rendered.lines);
@@ -421,11 +410,10 @@ fn emphasis_with_paren_outside_one_past_width() {
     // Total = 36 chars (exactly at width)
     // Then ")" is at position 37 (1 past boundary)
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Space exploration is *fundamentally_x*) useful.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Space exploration is *fundamentally_x*) useful.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
     let lines = line_texts(&rendered.lines);
@@ -459,11 +447,10 @@ fn emphasis_with_paren_outside_one_past_width() {
 fn code_with_closing_paren_at_width() {
     // Test inline code followed by closing paren: `code`) next
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "The function is `very_important_func`) today.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "The function is `very_important_func`) today.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
     let lines = line_texts(&rendered.lines);
@@ -499,11 +486,10 @@ fn emphasis_with_multiple_adjacent_punctuation() {
     // "Space exploration is fundamentally" = 34 chars
     // Then "))) more" - width limit is 37, so first ) fits but not all
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Space exploration is *fundamentally*))) more.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Space exploration is *fundamentally*))) more.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(37));
     let lines = line_texts(&rendered.lines);
@@ -541,11 +527,10 @@ fn emphasis_preserves_style_during_backtracking() {
     // ") useful" doesn't fit, triggers backtracking
     // The word "fundamentally_x" MUST remain italic on the wrapped line
     let theme = crate::ui::theme::Theme::dark_default();
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Space exploration is *fundamentally_x*) useful.".into(),
-    };
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "Space exploration is *fundamentally_x*) useful.",
+    );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
 
@@ -592,11 +577,7 @@ fn emphasis_fills_entire_width_with_adjacent_punct() {
 
     // Create a word that's exactly 36 chars
     let word = "a_very_long_italicized_word_here"; // 32 chars
-    let message = Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: format!("*{}*) more.", word),
-    };
+    let message = Message::new(TranscriptRole::Assistant, format!("*{}*) more.", word));
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(32));
     let lines = line_texts(&rendered.lines);

@@ -185,11 +185,9 @@ fn process_stream_updates_dispatches_actions() {
     let mut app = setup_app();
     let (action_tx, mut action_rx) = mpsc::unbounded_channel::<AppActionEnvelope>();
     app.session.current_stream_id = 42;
-    app.ui.messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: String::new(),
-    });
+    app.ui
+        .messages
+        .push_back(Message::new(TranscriptRole::Assistant, String::new()));
     app.ui.is_streaming = true;
 
     let dispatcher = AppActionDispatcher::new(action_tx);
@@ -286,16 +284,12 @@ fn retry_last_message_returns_none_without_history() {
 #[test]
 fn retry_last_message_emits_command_with_history() {
     let mut app = setup_app();
-    app.ui.messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::User,
-        content: "Hi".into(),
-    });
-    app.ui.messages.push_back(Message {
-        images: Vec::new(),
-        role: TranscriptRole::Assistant,
-        content: "Hello".into(),
-    });
+    app.ui
+        .messages
+        .push_back(Message::new(TranscriptRole::User, "Hi"));
+    app.ui
+        .messages
+        .push_back(Message::new(TranscriptRole::Assistant, "Hello"));
     app.session.last_retry_time = Instant::now() - Duration::from_millis(500);
 
     let ctx = default_context();

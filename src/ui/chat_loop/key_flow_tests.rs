@@ -532,11 +532,9 @@ fn failed_session_delete_reports_error_and_keeps_picker() {
 async fn tab_does_not_switch_focus_in_edit_select_mode() {
     let mut flow = KeyFlow::with_default_app();
     flow.update(|app| {
-        app.ui.messages.push_back(Message {
-            images: Vec::new(),
-            role: TranscriptRole::User,
-            content: "hello".into(),
-        });
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::User, "hello"));
         app.ui.enter_edit_select_mode(EditSelectTarget::User);
     })
     .await;
@@ -555,11 +553,9 @@ async fn tab_does_not_switch_focus_in_edit_select_mode() {
 async fn tab_does_not_switch_focus_in_assistant_edit_select_mode() {
     let mut flow = KeyFlow::with_default_app();
     flow.update(|app| {
-        app.ui.messages.push_back(Message {
-            images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: "response".into(),
-        });
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::Assistant, "response"));
         app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
     })
     .await;

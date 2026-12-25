@@ -755,11 +755,7 @@ mod tests {
         let theme = Theme::dark_default();
         let mut messages: VecDeque<Message> = VecDeque::new();
         let content = "Short line\n\nThis is a much longer line that might wrap depending on terminal width\nAnother short one";
-        messages.push_back(Message {
-            images: Vec::new(),
-            role: TranscriptRole::Assistant,
-            content: content.into(),
-        });
+        messages.push_back(Message::new(TranscriptRole::Assistant, content));
 
         let lines_wide = ScrollCalculator::build_display_lines_with_theme_and_flags_and_width(
             &messages,
@@ -796,11 +792,7 @@ mod tests {
         let theme = Theme::dark_default();
         let mut messages: VecDeque<Message> = VecDeque::new();
         let long = "This is a very long plain text line without explicit newlines that should wrap when markdown is disabled";
-        messages.push_back(Message {
-            role: TranscriptRole::Assistant,
-            content: long.into(),
-            images: Vec::new(),
-        });
+        messages.push_back(Message::new(TranscriptRole::Assistant, long));
 
         let width = 20usize;
         let lines = ScrollCalculator::build_display_lines_with_theme_and_flags_and_width(
@@ -924,11 +916,10 @@ mod tests {
     fn test_layout_engine_and_prewrap_preserve_link_words() {
         let theme = Theme::dark_default();
         let mut messages = VecDeque::new();
-        messages.push_back(Message {
-            role: TranscriptRole::Assistant,
-            content: SAMPLE_HYPERTEXT_PARAGRAPH.into(),
-            images: Vec::new(),
-        });
+        messages.push_back(Message::new(
+            TranscriptRole::Assistant,
+            SAMPLE_HYPERTEXT_PARAGRAPH,
+        ));
 
         let layout = crate::ui::layout::LayoutEngine::layout_messages(
             &messages,

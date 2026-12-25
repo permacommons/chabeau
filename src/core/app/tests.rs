@@ -3,12 +3,13 @@ use crate::api::{ChatMessage, ChatToolCall, ChatToolCallFunction};
 use crate::core::app::picker::{
     ActivePicker, ModelPickerState, PickerData, ProviderPickerState, ThemePickerState,
 };
-use crate::core::app::session::{PendingToolCall, StreamContinuation, ToolCallRequest};
+use crate::core::app::session::{PendingToolCall, StreamContinuation};
 use crate::core::app::ui_state::VerticalCursorDirection;
 use crate::core::app::InputEdit;
 use crate::core::config::data::McpServerConfig;
 use crate::core::message::{Message, TranscriptRole};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
+use crate::core::tool_call::ToolCallRequest;
 use crate::ui::picker::{PickerItem, PickerState};
 use crate::utils::test_utils::{
     create_test_app, create_test_message, create_test_message_with_role, push_tool_call,

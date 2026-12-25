@@ -582,7 +582,7 @@ fn test_table_should_not_wrap_borders() {
     // Test the CORRECT semantic approach: render with width constraints from the start
     let terminal_width = 120u16;
     let lines =
-        crate::utils::scroll::ScrollCalculator::build_display_lines_with_theme_and_flags_and_width(
+        crate::ui::scroll::ScrollCalculator::build_display_lines_with_theme_and_flags_and_width(
             &messages,
             &theme,
             true,

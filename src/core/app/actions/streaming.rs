@@ -22,15 +22,14 @@ use std::time::Instant;
 use super::{image_generation, App, AppActionContext, AppCommand, StreamingAction};
 use crate::api::adapters::AdapterKind;
 use crate::api::{ChatMessage, ChatToolCall, ChatToolCallFunction};
-use crate::core::app::session::{
-    McpPromptRequest, McpSamplingRequest, PendingToolCall, ToolCallRequest,
-};
+use crate::core::app::session::{McpSamplingRequest, PendingToolCall};
 use crate::core::app::ui_state::ToolPromptRequest;
 use crate::core::builtin_tools::{self, BuiltinToolUnavailable};
 use crate::core::chat_stream::StreamParams;
 use crate::core::image::ImageAttachment;
 use crate::core::mcp_sampling::{serialize_sampling_params, summarize_sampling_request};
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
+use crate::core::tool_call::{McpPromptRequest, ToolCallRequest};
 use crate::core::tool_history::{
     self, summarize_arguments, ToolFailureKind, ToolResultRecord, ToolResultStatus,
 };
@@ -1143,7 +1142,7 @@ mod tests {
                 stream_id: 1,
                 tool_name: "lookup".into(),
                 tool_call_id: Some("reused-id".into()),
-                result: Ok(crate::core::app::session::ToolCallOutput::Text(
+                result: Ok(crate::core::tool_call::ToolCallOutput::Text(
                     "previous stream result".into()
                 )),
             },

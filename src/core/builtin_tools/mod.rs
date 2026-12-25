@@ -12,9 +12,9 @@ use std::sync::LazyLock;
 use serde_json::{json, Value};
 
 use crate::api::{ChatToolDefinition, ChatToolFunction};
-use crate::core::app::session::{ToolCallOutput, ToolCallRequest};
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
+use crate::core::tool_call::{ToolCallOutput, ToolCallRequest};
 
 pub const BUILTIN_TOOLS_SERVER_ID: &str = "builtin";
 

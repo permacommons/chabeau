@@ -25,10 +25,11 @@ use crate::core::providers::{
     resolve_env_session_with_config, resolve_session, ProviderProtocol, ProviderResolutionError,
     ProviderSession, ResolveSessionError,
 };
+use crate::core::tool_call::ToolCallRequest;
 use crate::ui::appearance::{detect_preferred_appearance, Appearance};
 use crate::ui::builtin_themes::{find_builtin_theme, theme_spec_from_custom};
+use crate::ui::theme::quantize_theme_for_current_terminal;
 use crate::ui::theme::Theme;
-use crate::utils::color::quantize_theme_for_current_terminal;
 use crate::utils::logging::LoggingState;
 
 /// Generate a new session ID using a hex-encoded random value.
@@ -127,82 +128,11 @@ pub struct PendingToolCall {
     pub arguments: String,
 }
 
-/// Output of a completed tool call, tagged by how its payload may be read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToolCallOutput {
-    /// Serialized MCP-style result whose JSON carries `isError` and image blocks.
-    Structured(String),
-    /// Plain text that is never inspected for error flags or images.
-    Text(String),
-    /// Text plus images for the model, not the transcript, to view.
-    ModelImages {
-        text: String,
-        images: Vec<crate::core::image::ImageAttachment>,
-    },
-    /// Payload describing a failure reported by the tool.
-    Error(String),
-}
-
-/// What a [`ToolCallOutput`] contains.
-#[derive(Default)]
-pub struct ToolCallOutputParts {
-    pub payload: String,
-    pub is_error: bool,
-    /// Images to show in the transcript.
-    pub images: Vec<crate::core::image::ImageAttachment>,
-    /// Images to send to the model.
-    pub model_images: Vec<crate::core::image::ImageAttachment>,
-    /// Other binary files, taken out of the payload.
-    pub files: Vec<crate::core::attachments::FileAttachment>,
-}
-
-impl ToolCallOutput {
-    pub fn into_parts(self) -> ToolCallOutputParts {
-        let mut parts = ToolCallOutputParts::default();
-        match self {
-            Self::Structured(payload) => {
-                parts.is_error = serde_json::from_str::<serde_json::Value>(&payload)
-                    .ok()
-                    .and_then(|value| value.get("isError").and_then(serde_json::Value::as_bool))
-                    .unwrap_or(false);
-                parts.images = crate::core::image::extract_mcp_images_from_payload(&payload);
-                (parts.payload, parts.files) = crate::core::attachments::extract_files(payload);
-            }
-            Self::Text(payload) => parts.payload = payload,
-            Self::ModelImages { text, images } => {
-                parts.payload = text;
-                parts.model_images = images;
-            }
-            Self::Error(payload) => {
-                parts.payload = payload;
-                parts.is_error = true;
-            }
-        }
-        parts
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ToolCallRequest {
-    pub server_id: String,
-    pub tool_name: String,
-    pub arguments: Option<serde_json::Map<String, serde_json::Value>>,
-    pub raw_arguments: String,
-    pub tool_call_id: Option<String>,
-}
-
 #[derive(Clone)]
 pub struct McpSamplingRequest {
     pub server_id: String,
     pub request: CreateMessageRequest,
     pub messages: Vec<ChatMessage>,
-}
-
-#[derive(Debug, Clone)]
-pub struct McpPromptRequest {
-    pub server_id: String,
-    pub prompt_name: String,
-    pub arguments: std::collections::HashMap<String, String>,
 }
 
 pub struct SessionBootstrap {

@@ -56,7 +56,7 @@ pub fn scroll_block_into_view(
     term_height: u16,
     block_start: usize,
 ) {
-    let lines = crate::utils::scroll::ScrollCalculator::build_display_lines_with_theme_and_flags_and_width_and_inline_images(
+    let lines = crate::ui::scroll::ScrollCalculator::build_display_lines_with_theme_and_flags_and_width_and_inline_images(
         &app_guard.ui.messages,
         &app_guard.ui.theme,
         app_guard.ui.markdown_enabled,
@@ -65,7 +65,7 @@ pub fn scroll_block_into_view(
         app_guard.ui.inline_images_enabled,
     );
     let available_height = app_guard.transcript_height(term_width, term_height);
-    let desired = crate::utils::scroll::ScrollCalculator::scroll_offset_to_line_start(
+    let desired = crate::ui::scroll::ScrollCalculator::scroll_offset_to_line_start(
         &lines,
         term_width,
         available_height,

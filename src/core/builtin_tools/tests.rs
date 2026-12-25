@@ -1,9 +1,9 @@
 use super::*;
 use crate::api::ChatToolDefinition;
-use crate::core::app::session::ToolCallRequest;
 use crate::core::config::data::CustomProvider;
 use crate::core::image::extract_mcp_images_from_payload;
 use crate::core::image_generation::ImageGenerationProtocol;
+use crate::core::tool_call::ToolCallRequest;
 use crate::utils::test_utils::{
     mock_http_ok, mock_json_http, reply_to_mock_http_get, test_png_attachment, TestEnvVarGuard,
 };

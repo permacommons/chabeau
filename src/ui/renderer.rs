@@ -89,7 +89,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     || message.role == crate::core::message::TranscriptRole::Assistant
             })
         });
-        crate::utils::scroll::ScrollCalculator::apply_edit_selection_highlight(
+        crate::ui::scroll::ScrollCalculator::apply_edit_selection_highlight(
             &mut lines,
             &metadata,
             &message_spans,

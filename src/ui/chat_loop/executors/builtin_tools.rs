@@ -1,8 +1,8 @@
-use crate::core::app::session::ToolCallRequest;
 use crate::core::app::{App, StreamingAction};
 use crate::core::builtin_tools::{
     self, BuiltinToolContext, BuiltinToolUnavailable, BUILTIN_TOOLS_SERVER_ID,
 };
+use crate::core::tool_call::ToolCallRequest;
 
 use super::mcp_tools::run_cancellable;
 use super::ExecutorContext;

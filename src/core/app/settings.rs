@@ -19,7 +19,7 @@ impl<'a> ThemeController<'a> {
     }
 
     fn apply_theme(&mut self, theme: Theme) {
-        self.ui.theme = crate::utils::color::quantize_theme_for_current_terminal(theme);
+        self.ui.theme = crate::ui::theme::quantize_theme_for_current_terminal(theme);
         self.ui.configure_textarea();
     }
 

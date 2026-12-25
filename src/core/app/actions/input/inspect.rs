@@ -19,10 +19,10 @@
 use super::{App, AppActionContext, AppCommand, InspectAction};
 use crate::core::app::actions::input::status::set_status_message;
 use crate::core::app::picker::build_inspect_text;
-use crate::core::app::session::ToolCallRequest;
 use crate::core::app::{InspectMode, ToolInspectKind, ToolInspectView};
 use crate::core::attachments::{Attachment, SavedAttachments};
 use crate::core::image::ImageAttachment;
+use crate::core::tool_call::ToolCallRequest;
 use crate::core::tool_history::{self, ToolResultRecord, ToolResultStatus};
 
 pub(super) fn handle_inspect_action(

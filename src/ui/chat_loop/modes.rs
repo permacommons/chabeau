@@ -1059,7 +1059,7 @@ mod tests {
                         .push_back(Message::new(TranscriptRole::User, "later"));
                     app.session.active_assistant_message_index = Some(0);
                     app.session.tool_pipeline.active_tool_request =
-                        Some(crate::core::app::session::ToolCallRequest {
+                        Some(crate::core::tool_call::ToolCallRequest {
                             server_id: "alpha".to_string(),
                             tool_name: "lookup".to_string(),
                             arguments: None,

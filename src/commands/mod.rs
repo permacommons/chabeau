@@ -30,7 +30,7 @@ pub enum CommandResult {
     OpenPersonaPicker,
     OpenPresetPicker,
     Refine(String),
-    RunMcpPrompt(crate::core::app::session::McpPromptRequest),
+    RunMcpPrompt(crate::core::tool_call::McpPromptRequest),
     RefreshMcp {
         server_id: String,
     },

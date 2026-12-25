@@ -10,11 +10,11 @@ use super::{truncate_output, BuiltinToolContext, MAX_TOOL_OUTPUT_BYTES};
 use crate::api::models::{fetch_models_for_provider, sort_models};
 use crate::api::{ChatMessage, ChatRequest, ModelInfo, ModelKind};
 use crate::auth::AuthManager;
-use crate::core::app::session::ToolCallOutput;
 use crate::core::builtin_providers::load_builtin_providers;
 use crate::core::chat_stream::request_chat_completion;
 use crate::core::image::{fit_image_for_model, inspect_image, ImageAttachment};
 use crate::core::image_generation::{request_image_generation, ImageGenerationParams};
+use crate::core::tool_call::ToolCallOutput;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
 use tokio_util::sync::CancellationToken;
 

@@ -421,7 +421,7 @@ present. Calls are parsed/validated alongside MCP calls in
 and `ToolPermissionStore`, and dispatched via `AppCommand::RunBuiltinTool` to
 `src/ui/chat_loop/executors/builtin_tools.rs`, which executes in-process and
 returns through `StreamingAction::ToolCallCompleted`. Results are typed as
-`ToolCallOutput` (`src/core/app/session.rs`): only `Structured` MCP-style payloads
+`ToolCallOutput` (`src/core/tool_call.rs`): only `Structured` MCP-style payloads
 are inspected for `isError`, images and other files, while `Text` output from built-in tools is
 never interpreted. A disabled tool or
 invalid arguments produce tool-error results before any permission prompt.
@@ -870,6 +870,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `conversation_tests.rs` – Conversation controller tests
     - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
     - `mod.rs` – `App` struct, initialization, and module exports
+    - `persona_tests.rs` – Persona command, picker, and persistence tests
     - `picker/` – Picker state and controller behind all TUI selection dialogs
       - `inspect.rs` – Metadata and detail text for picker items
       - `mod.rs` – Picker state types and shared open/filter/sort/title helpers
@@ -915,13 +916,13 @@ Paths are relative to `src/`. Every source file is listed.
   - `mod.rs` – Core module declarations and shared constants
   - `oauth.rs` – Shared MCP OAuth discovery, browser flow, callback handling, and token refresh helpers
   - `persona.rs` – Persona management and variable substitution
-  - `persona_integration_tests.rs` – Persona command, picker, and persistence tests
   - `preset.rs` – System instruction preset management
   - `providers.rs` – Provider selection and shared provider utilities
   - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
   - `session_store.rs` – Saved chat session bundle persistence (`session.json` + attachments)
   - `shared_selection.rs` – Active and default selection state shared by personas and presets
   - `text_wrapping.rs` – Input wrapping and cursor layout
+  - `tool_call.rs` – Tool and MCP prompt requests, and tool output
   - `tool_history.rs` – Tool calls stored in the transcript and how requests show them
 - `mcp/` – Model Context Protocol client integration
   - `client/` – MCP client orchestration, transport plumbing, protocol parsing, and operations
@@ -968,6 +969,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
   - `image_graphics.rs` – Inline image placement state and Kitty/Sixel output
   - `image_prepare.rs` – Background preparation and caching of Kitty and Sixel image payloads
+  - `scroll.rs` – Text wrapping and scroll calculations
   - `sixel.rs` – Cropping, quantization, and Sixel encoding for inline terminal previews
   - `layout.rs` – Shared width-aware layout engine for Markdown, plain text, and inline image placeholders
   - `markdown/` – Modular markdown pipeline (parser, renderer, lists, code, metadata, table) plus wrapping helpers
@@ -996,6 +998,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
   - `tools_picker.rs` – Built-in `/tools` picker rendering: grouped rows, danger badges, detail pane, and footer
   - `span.rs` – Semantic span metadata for links, prefixes, code, and images
+  - `syntax.rs` – Syntax highlighting support helpers
   - `theme.rs` – Theme loading and management
   - `title.rs` – Header bar rendering
 - `utils/` – Utility functions and helpers
@@ -1008,8 +1011,6 @@ Paths are relative to `src/`. Every source file is listed.
   - `line_editor.rs` – Shared single-line terminal editor for interactive CLI/auth prompts
   - `logging.rs` – Conversation log with a background writer thread
   - `mod.rs` – Utility module declarations
-  - `scroll.rs` – Text wrapping and scroll calculations
-  - `syntax.rs` – Syntax highlighting support helpers
   - `terminal_handoff.rs` – Shared guard that suspends and restores the TUI around external programs
   - `test_utils.rs` – Test app, environment guard, mock HTTP, and image helpers
   - `text.rs` – Whitespace collapsing and truncation for summaries and labels

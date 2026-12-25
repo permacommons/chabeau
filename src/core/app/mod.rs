@@ -29,6 +29,8 @@ pub mod ui_state;
 
 #[allow(clippy::module_inception)]
 mod app;
+#[cfg(test)]
+mod persona_tests;
 mod pickers;
 mod streaming;
 #[cfg(test)]

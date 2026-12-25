@@ -26,7 +26,7 @@ use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::tool_history::{
     unique_call_id, Retention, ToolCallRecord, ToolEntry, ToolResultRecord, ToolRounds,
 };
-use crate::utils::scroll::ScrollCalculator;
+use crate::ui::scroll::ScrollCalculator;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
 use serde_json::Value;
 use std::time::Instant;

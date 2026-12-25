@@ -27,12 +27,12 @@ const INPUT_BURST_POLL_INTERVAL_MS: u64 = 1;
 const INPUT_BURST_WINDOW_MS: u64 = 200;
 
 use crate::character::CharacterService;
-use crate::core::app::session::ToolCallOutput;
 use crate::core::app::{
     ActionQueue, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
     CommandAction, ComposeAction, InspectAction, InspectMode, StreamingAction,
 };
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
+use crate::core::tool_call::ToolCallOutput;
 use crate::ui::image_prepare;
 use crate::ui::renderer::ui;
 use crate::utils::editor::{launch_external_editor, ExternalEditorError, ExternalEditorOutcome};
@@ -666,7 +666,7 @@ impl TerminalHandoff<'_> {
 async fn run_interactive_builtin_tool(
     handoff: &mut TerminalHandoff<'_>,
     dispatcher: &AppActionDispatcher,
-    request: crate::core::app::session::ToolCallRequest,
+    request: crate::core::tool_call::ToolCallRequest,
     stream_id: u64,
     spec: crate::utils::interactive_command::InteractiveCommandRequest,
 ) {

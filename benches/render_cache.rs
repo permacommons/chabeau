@@ -3,8 +3,8 @@ use chabeau::core::app::App;
 use chabeau::core::image::ImageAttachment;
 use chabeau::core::message::{Message, TranscriptRole};
 use chabeau::ui::layout::{LayoutConfig, LayoutEngine, TableOverflowPolicy};
+use chabeau::ui::scroll::ScrollCalculator;
 use chabeau::ui::theme::Theme;
-use chabeau::utils::scroll::ScrollCalculator;
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use std::collections::VecDeque;
 

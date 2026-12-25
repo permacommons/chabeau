@@ -1,5 +1,5 @@
 use super::{App, AppActionContext, AppCommand};
-use crate::core::app::session::{ToolCallOutput, ToolCallOutputParts, ToolCallRequest};
+use crate::core::tool_call::{ToolCallOutput, ToolCallOutputParts, ToolCallRequest};
 use crate::core::tool_history::{ToolFailureKind, ToolResultRecord, ToolResultStatus};
 use crate::mcp::permissions::ToolPermissionDecision;
 use tracing::debug;

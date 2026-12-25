@@ -44,7 +44,7 @@ pub(super) fn flush_code_block_buffer(
 
     let produced_lines = if syntax_enabled {
         let joined = code_block_lines.join("\n");
-        crate::utils::syntax::highlight_code_block(language_hint.unwrap_or(""), &joined, theme)
+        crate::ui::syntax::highlight_code_block(language_hint.unwrap_or(""), &joined, theme)
             .unwrap_or_else(|| plain_codeblock_lines(code_block_lines, theme))
     } else {
         plain_codeblock_lines(code_block_lines, theme)

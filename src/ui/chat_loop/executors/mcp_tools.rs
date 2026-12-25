@@ -5,11 +5,11 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use crate::api::ChatRequest;
-use crate::core::app::session::{ToolCallOutput, ToolCallRequest};
 use crate::core::app::StreamingAction;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::mcp_sampling::{build_sampling_result_content, map_finish_reason};
 use crate::core::message::AppMessageKind;
+use crate::core::tool_call::{ToolCallOutput, ToolCallRequest};
 use rust_mcp_schema::schema_utils::ResultFromClient;
 use rust_mcp_schema::{CreateMessageResult, Role};
 
@@ -163,7 +163,7 @@ pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest, s
 
 pub fn spawn_mcp_prompt_call(
     context: ExecutorContext,
-    request: crate::core::app::session::McpPromptRequest,
+    request: crate::core::tool_call::McpPromptRequest,
 ) {
     tokio::spawn(async move {
         let ctx = context.action_context();

@@ -1,5 +1,5 @@
 use super::{input, App, AppActionContext, AppCommand, McpPromptAction};
-use crate::core::app::session::McpPromptRequest;
+use crate::core::tool_call::McpPromptRequest;
 
 pub(super) fn handle_mcp_prompt_action(
     app: &mut App,

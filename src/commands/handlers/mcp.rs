@@ -2,12 +2,12 @@ use super::{add_info_and_focus, required_arg, usage_status};
 use crate::commands::mcp_prompt_parser::{parse_prompt_args, validate_prompt_args};
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
-use crate::core::app::session::McpPromptRequest;
 use crate::core::app::{App, BlockingJob};
 use crate::core::config::data::McpServerConfig;
 use crate::core::config::ConfigChange;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::message::AppMessageKind;
+use crate::core::tool_call::McpPromptRequest;
 
 const USAGE_MCP: &str = "Usage: /mcp <server-id> [on|off|forget]";
 const USAGE_YOLO: &str = "Usage: /yolo <server-id|tools> [on|off]";

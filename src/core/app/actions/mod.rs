@@ -40,12 +40,12 @@ use tokio::sync::mpsc;
 use super::blocking::{BlockingJob, Completion};
 use super::App;
 use crate::api::ModelsResponse;
-use crate::core::app::session::{McpPromptRequest, ToolCallOutput, ToolCallRequest};
 use crate::core::app::ModelPickerRequest;
 use crate::core::attachments::Attachment;
 use crate::core::chat_stream::StreamParams;
 use crate::core::chat_stream::ToolCallDelta;
 use crate::core::message::AppMessageKind;
+use crate::core::tool_call::{McpPromptRequest, ToolCallOutput, ToolCallRequest};
 use crate::mcp::events::McpServerRequest;
 
 /// Root action union consumed by the app reducer loop.
@@ -348,7 +348,7 @@ pub enum AppCommand {
     ResolveModelSelection(ModelPickerRequest, String),
     RunMcpTool(ToolCallRequest, u64),
     RunBuiltinTool(ToolCallRequest, u64),
-    RunMcpPrompt(crate::core::app::session::McpPromptRequest),
+    RunMcpPrompt(crate::core::tool_call::McpPromptRequest),
     RunMcpSampling(Box<crate::core::app::session::McpSamplingRequest>),
     SendMcpServerError {
         server_id: String,

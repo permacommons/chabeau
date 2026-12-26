@@ -5,6 +5,9 @@
 //! in a Tokio task, posts [`StreamMessage`] frames into an unbounded channel,
 //! normalizes malformed input, and reports API errors with helpful summaries.
 //!
+//! Requests that fail for a temporary reason are sent again, unless part of the
+//! reply has arrived.
+//!
 //! Cancellation tokens allow user interrupts to stop streaming promptly.
 //!
 //! See also: [`spawn_stream`](ChatStreamService::spawn_stream), [`StreamParams`]
@@ -19,6 +22,7 @@ use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
 use crate::core::input_support::{drop_unsupported_attachments, needs_media_as_files, ModelTarget};
 use crate::core::output_limit::fill_required_limit;
+use crate::core::retry::Failure;
 use crate::utils::text::collapse_whitespace;
 use crate::utils::url::construct_api_url;
 
@@ -49,6 +53,9 @@ pub enum StreamMessage {
 
     /// Something about the request that the user should know, although it was sent.
     Notice(String),
+
+    /// A failed request will be sent again after a pause. `None` ends the pause.
+    Retrying(Option<String>),
 
     /// The response is incomplete. Followed by [`StreamMessage::End`].
     Incomplete(FinishReason),
@@ -100,90 +107,156 @@ pub async fn request_chat_completion(
     adapter.decode_completion(&body)
 }
 
-fn route_normalized_event(
-    event: StreamEvent,
-    tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
+/// Passes on the messages of one attempt to get a response.
+struct StreamOutput<'a> {
+    tx: &'a mpsc::UnboundedSender<(StreamMessage, u64)>,
     stream_id: u64,
-) -> bool {
+    /// Whether part of the reply was passed on, which another attempt would repeat.
+    started: bool,
+    /// Why the request should be sent again, if it should.
+    failure: Option<Failure>,
+}
+
+impl<'a> StreamOutput<'a> {
+    fn new(tx: &'a mpsc::UnboundedSender<(StreamMessage, u64)>, stream_id: u64) -> Self {
+        Self {
+            tx,
+            stream_id,
+            started: false,
+            failure: None,
+        }
+    }
+
+    fn send(&mut self, message: StreamMessage) {
+        self.started |= match &message {
+            StreamMessage::Chunk(text) => !text.is_empty(),
+            StreamMessage::Image(_) | StreamMessage::ToolCallDelta(_) => true,
+            _ => false,
+        };
+        let _ = self.tx.send((message, self.stream_id));
+    }
+
+    fn fail(&mut self, failure: Failure) {
+        if failure.is_temporary() && !self.started {
+            self.failure = Some(failure);
+        } else {
+            self.send_error(&failure.error);
+        }
+    }
+
+    fn send_error(&mut self, error: &str) {
+        self.send(StreamMessage::Error(format_api_error(error)));
+        self.send(StreamMessage::End);
+    }
+}
+
+/// Returns whether the event ends the stream.
+fn route_normalized_event(event: StreamEvent, output: &mut StreamOutput<'_>) -> bool {
     let message = match event {
-        StreamEvent::TextDelta(text) => Some(StreamMessage::Chunk(text)),
-        StreamEvent::Image(image) => Some(StreamMessage::Image(image)),
-        StreamEvent::ToolCallDelta(delta) => Some(StreamMessage::ToolCallDelta(delta)),
-        StreamEvent::Usage(usage) => Some(StreamMessage::Usage(usage)),
-        StreamEvent::Replay(replay) => Some(StreamMessage::Replay(replay)),
+        StreamEvent::TextDelta(text) => StreamMessage::Chunk(text),
+        StreamEvent::Image(image) => StreamMessage::Image(image),
+        StreamEvent::ToolCallDelta(delta) => StreamMessage::ToolCallDelta(delta),
+        StreamEvent::Usage(usage) => StreamMessage::Usage(usage),
+        StreamEvent::Replay(replay) => StreamMessage::Replay(replay),
         StreamEvent::Failed(error) => {
-            send_stream_error(
-                error.raw_payload.as_deref().unwrap_or(&error.message),
-                tx,
-                stream_id,
-            );
+            output.fail(Failure::from_provider_error(error));
             return true;
         }
         StreamEvent::Completed { finish_reason } => {
             if let Some(reason) =
                 finish_reason.filter(|reason| reason.incomplete_notice().is_some())
             {
-                let _ = tx.send((StreamMessage::Incomplete(reason), stream_id));
+                output.send(StreamMessage::Incomplete(reason));
             }
-            Some(StreamMessage::End)
+            output.send(StreamMessage::End);
+            return true;
         }
-        StreamEvent::ReasoningDelta(_) | StreamEvent::Status { .. } => None,
+        StreamEvent::ReasoningDelta(_) | StreamEvent::Status { .. } => return false,
     };
-    if let Some(message) = message {
-        let done = matches!(message, StreamMessage::End);
-        let _ = tx.send((message, stream_id));
-        done
-    } else {
-        false
-    }
-}
-
-fn send_stream_error(
-    error: &str,
-    tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
-    stream_id: u64,
-) {
-    let _ = tx.send((StreamMessage::Error(format_api_error(error)), stream_id));
-    let _ = tx.send((StreamMessage::End, stream_id));
+    output.send(message);
+    false
 }
 
 fn process_sse_payload(
     payload: &str,
     decoder: &mut StreamDecoder,
-    tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
-    stream_id: u64,
+    output: &mut StreamOutput<'_>,
 ) -> bool {
     decoder.decode_event(payload).into_iter().any(|event| {
         if decoder.starts_reasoning(&event) {
-            let _ = tx.send((StreamMessage::Thinking, stream_id));
+            output.send(StreamMessage::Thinking);
         }
-        route_normalized_event(event, tx, stream_id)
+        route_normalized_event(event, output)
     })
 }
 
 fn route_sse_frame(
     frame: SseFrame,
     decoder: &mut StreamDecoder,
-    tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
-    stream_id: u64,
+    output: &mut StreamOutput<'_>,
 ) -> bool {
     match frame {
-        SseFrame::Data(payload) => process_sse_payload(&payload, decoder, tx, stream_id),
+        SseFrame::Data(payload) => process_sse_payload(&payload, decoder, output),
         SseFrame::InterruptedEvent => {
-            send_stream_error(
+            output.fail(Failure::interrupted(
                 "Response stream ended in the middle of an SSE event.",
-                tx,
-                stream_id,
-            );
+            ));
             true
         }
         SseFrame::InvalidUtf8 => {
-            send_stream_error(
+            output.fail(Failure::permanent(
                 "The response was cut short because the provider sent invalid data (not UTF-8).",
-                tx,
-                stream_id,
-            );
+            ));
             true
+        }
+    }
+}
+
+/// Sends a request and passes on the response. Problems are left in `output`.
+async fn stream_response(
+    request: reqwest::RequestBuilder,
+    adapter: AdapterKind,
+    output: &mut StreamOutput<'_>,
+) {
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => return output.fail(Failure::from_send_error(&error)),
+    };
+    let status = response.status();
+    if !status.is_success() {
+        let headers = response.headers().clone();
+        let body = response
+            .text()
+            .await
+            .unwrap_or_else(|_| "<no body>".to_string());
+        return output.fail(Failure::from_response(status.as_u16(), &headers, body));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut framer = SimpleSseFramer::new();
+    let mut decoder = adapter.stream_decoder();
+    while let Some(chunk) = stream.next().await {
+        let bytes = match chunk {
+            Ok(bytes) => bytes,
+            Err(error) => return output.fail(Failure::interrupted(error)),
+        };
+        for frame in framer.push(&bytes) {
+            if route_sse_frame(frame, &mut decoder, output) {
+                return;
+            }
+        }
+    }
+    for frame in framer.finish() {
+        if route_sse_frame(frame, &mut decoder, output) {
+            return;
+        }
+    }
+    for event in decoder.finish() {
+        match event {
+            StreamEvent::Failed(error) => output.fail(Failure::interrupted(error.message)),
+            event => {
+                route_normalized_event(event, output);
+            }
         }
     }
 }
@@ -534,6 +607,7 @@ impl ChatStreamService {
     ///         StreamMessage::Thinking => {}
     ///         StreamMessage::Usage(_) | StreamMessage::Replay(_) => {}
     ///         StreamMessage::Notice(_notice) => {}
+    ///         StreamMessage::Retrying(_status) => {}
     ///         StreamMessage::Incomplete(_reason) => {}
     ///         StreamMessage::End => break,
     ///         StreamMessage::Error(err) => eprintln!("Error: {}", err),
@@ -600,71 +674,33 @@ impl ChatStreamService {
                     )
                     .await;
                     let chat_url = construct_api_url(&base_url, adapter.adapter().endpoint());
-                    let http_request = match crate::utils::auth::provider_request(
-                        &client,
-                        reqwest::Method::POST,
-                        chat_url,
-                        &auth_mode,
-                        &api_key,
-                    ) {
-                        Ok(request) => request,
-                        Err(error) => {
-                            send_stream_error(&error.to_string(), &tx_clone, stream_id);
+                    let body = adapter.adapter().encode_request(&request);
+                    let mut retries = 0;
+                    loop {
+                        let mut output = StreamOutput::new(&tx_clone, stream_id);
+                        match crate::utils::auth::provider_request(
+                            &client,
+                            reqwest::Method::POST,
+                            chat_url.clone(),
+                            &auth_mode,
+                            &api_key,
+                        ) {
+                            Ok(request) => {
+                                stream_response(request.json(&body), adapter, &mut output).await;
+                            }
+                            Err(error) => output.fail(Failure::permanent(error)),
+                        }
+                        let Some(failure) = output.failure.take() else {
                             return;
-                        }
-                    };
-
-                    match http_request
-                        .json(&adapter.adapter().encode_request(&request))
-                        .send()
-                        .await
-                    {
-                        Ok(response) => {
-                            if !response.status().is_success() {
-                                let error_text = response
-                                    .text()
-                                    .await
-                                    .unwrap_or_else(|_| "<no body>".to_string());
-                                send_stream_error(&error_text, &tx_clone, stream_id);
-                                return;
-                            }
-
-                            let mut stream = response.bytes_stream();
-                            let mut framer = SimpleSseFramer::new();
-                            let mut decoder = adapter.stream_decoder();
-
-                            while let Some(chunk) = stream.next().await {
-                                if cancel_token.is_cancelled() {
-                                    return;
-                                }
-
-                                let chunk_bytes = match chunk {
-                                    Ok(bytes) => bytes,
-                                    Err(error) => {
-                                        send_stream_error(&error.to_string(), &tx_clone, stream_id);
-                                        return;
-                                    }
-                                };
-                                for frame in framer.push(&chunk_bytes) {
-                                    if route_sse_frame(frame, &mut decoder, &tx_clone, stream_id) {
-                                        return;
-                                    }
-                                }
-                            }
-
-                            for frame in framer.finish() {
-                                if route_sse_frame(frame, &mut decoder, &tx_clone, stream_id) {
-                                    return;
-                                }
-                            }
-
-                            for event in decoder.finish() {
-                                route_normalized_event(event, &tx_clone, stream_id);
-                            }
-                        }
-                        Err(e) => {
-                            send_stream_error(&e.to_string(), &tx_clone, stream_id);
-                        }
+                        };
+                        let Some(retry) = failure.next_retry(retries) else {
+                            return output.send_error(&failure.error);
+                        };
+                        retries += 1;
+                        tracing::warn!(error = %failure.error, "{}", retry.status);
+                        output.send(StreamMessage::Retrying(Some(retry.status)));
+                        tokio::time::sleep(retry.pause).await;
+                        output.send(StreamMessage::Retrying(None));
                     }
                 } => {}
                 _ = cancel_token.cancelled() => {}
@@ -714,7 +750,11 @@ mod tests {
             let (service, mut rx) = ChatStreamService::new();
             let mut decoder = kind.stream_decoder();
             for payload in payloads {
-                process_sse_payload(payload, &mut decoder, &service.tx, 1);
+                process_sse_payload(
+                    payload,
+                    &mut decoder,
+                    &mut StreamOutput::new(&service.tx, 1),
+                );
             }
             if let Some(expected) = expected {
                 assert!(
@@ -803,7 +843,7 @@ mod tests {
             let mut decoder = kind.stream_decoder();
             let (tx, mut rx) = mpsc::unbounded_channel();
             for payload in &payloads {
-                process_sse_payload(payload, &mut decoder, &tx, 1);
+                process_sse_payload(payload, &mut decoder, &mut StreamOutput::new(&tx, 1));
             }
             let messages: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
                 .map(|(message, _)| message)
@@ -883,7 +923,11 @@ mod tests {
         let frames = framer.push(b"\r\n");
         assert_eq!(frames.len(), 1);
         for frame in frames {
-            assert!(!route_sse_frame(frame, &mut decoder, &service.tx, 1));
+            assert!(!route_sse_frame(
+                frame,
+                &mut decoder,
+                &mut StreamOutput::new(&service.tx, 1)
+            ));
         }
         assert!(
             matches!(rx.try_recv().unwrap(), (StreamMessage::Chunk(text), 1) if text == "Hello")
@@ -898,8 +942,7 @@ mod tests {
         assert!(process_sse_payload(
             r#"{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"lookup","arguments":{"q":"value"}}}]}}]}"#,
             &mut decoder,
-            &service.tx,
-            1
+            &mut StreamOutput::new(&service.tx, 1)
         ));
         assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::Error(_)));
         assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::End));
@@ -915,8 +958,7 @@ mod tests {
         assert!(process_sse_payload(
             r#"{"error":{"message":"Unsupported parameter","param":"tools"}}"#,
             &mut decoder,
-            &service.tx,
-            0
+            &mut StreamOutput::new(&service.tx, 0)
         ));
         let (StreamMessage::Error(message), stream_id) = rx.try_recv().unwrap() else {
             panic!("expected provider error");
@@ -947,8 +989,7 @@ mod tests {
         assert!(process_sse_payload(
             r#"{"detail":"upstream unavailable"}"#,
             &mut decoder,
-            &service.tx,
-            1
+            &mut StreamOutput::new(&service.tx, 1)
         ));
         assert!(
             matches!(rx.try_recv().unwrap().0, StreamMessage::Error(text)
@@ -968,7 +1009,7 @@ mod tests {
             r#"{"choices":[],"usage":{"total_tokens":12}}"#,
             "[DONE]",
         ] {
-            process_sse_payload(line, &mut decoder, &service.tx, 1);
+            process_sse_payload(line, &mut decoder, &mut StreamOutput::new(&service.tx, 1));
         }
         let messages: Vec<_> =
             std::iter::from_fn(|| rx.try_recv().ok().map(|(message, _)| message)).collect();
@@ -991,7 +1032,11 @@ mod tests {
         ] {
             let (service, mut rx) = ChatStreamService::new();
             let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
-            assert!(process_sse_payload(line, &mut decoder, &service.tx, 1));
+            assert!(process_sse_payload(
+                line,
+                &mut decoder,
+                &mut StreamOutput::new(&service.tx, 1)
+            ));
             assert!(
                 matches!(rx.try_recv().unwrap().0, StreamMessage::Error(text)
                 if text.starts_with("API Error: gateway unavailable\n") && text.contains("upstream"))
@@ -1070,8 +1115,10 @@ mod tests {
             assert!(framer.push(unfinished).is_empty());
             let frames = framer.finish();
             assert_eq!(frames, vec![SseFrame::InterruptedEvent]);
+            let mut output = StreamOutput::new(&service.tx, 1);
+            output.started = true;
             for frame in frames {
-                assert!(route_sse_frame(frame, &mut decoder, &service.tx, 1));
+                assert!(route_sse_frame(frame, &mut decoder, &mut output));
             }
             assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::Error(_)));
             assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::End));
@@ -1093,10 +1140,9 @@ mod tests {
         bytes.extend_from_slice(b"data:\xF0\x28\x8C\x28\n\n");
         bytes.extend_from_slice(text("after").as_bytes());
 
-        let ended = framer
-            .push(&bytes)
-            .into_iter()
-            .any(|frame| route_sse_frame(frame, &mut decoder, &service.tx, 7));
+        let ended = framer.push(&bytes).into_iter().any(|frame| {
+            route_sse_frame(frame, &mut decoder, &mut StreamOutput::new(&service.tx, 7))
+        });
 
         assert!(ended);
         assert!(matches!(rx.try_recv(), Ok((StreamMessage::Chunk(text), 7)) if text == "before"));
@@ -1124,8 +1170,7 @@ mod tests {
         assert!(process_sse_payload(
             error_line,
             &mut decoder,
-            &service.tx,
-            stream_id
+            &mut StreamOutput::new(&service.tx, stream_id)
         ));
 
         let (message, received_id) = rx.try_recv().expect("expected error message");
@@ -1193,5 +1238,164 @@ mod tests {
 
         assert_eq!(formatted_xml, "API Error:\n```xml\n<error>bad</error>\n```");
         assert_eq!(formatted_plain, "API Error:\n```\napi failure\n```");
+    }
+
+    async fn mock_attempts(
+        replies: Vec<String>,
+        adapter: AdapterKind,
+    ) -> (Vec<StreamMessage>, usize) {
+        use crate::utils::test_utils::reply_to_mock_http_get;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = requests.clone();
+        let server = tokio::spawn(async move {
+            for reply in replies {
+                reply_to_mock_http_get(&listener, &reply).await;
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let mut app = crate::utils::test_utils::create_test_app();
+        app.session.base_url = base_url;
+        let mut params =
+            app.build_stream_params(vec![ChatMessage::user("Hi")], CancellationToken::new(), 1);
+        params.adapter = adapter;
+        params.max_tokens = Some(64);
+        let (service, mut rx) = ChatStreamService::new();
+        service.spawn_stream(params);
+        let mut messages = Vec::new();
+        loop {
+            let (message, _) = rx.recv().await.unwrap();
+            let ended = matches!(message, StreamMessage::End);
+            messages.push(message);
+            if ended {
+                server.abort();
+                return (messages, requests.load(std::sync::atomic::Ordering::SeqCst));
+            }
+        }
+    }
+
+    fn mock_error(status: u16, headers: &str) -> String {
+        let body = r#"{"error":{"message":"Busy"}}"#;
+        format!(
+            "HTTP/1.1 {status} Error\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn mock_stream(events: &str) -> String {
+        crate::utils::test_utils::mock_http_ok("text/event-stream", events)
+    }
+
+    const HELLO: &str =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: [DONE]\n\n";
+
+    #[tokio::test]
+    async fn temporary_failures_are_retried() {
+        let no_wait = "retry-after: 0\r\n";
+        let (messages, requests) = mock_attempts(
+            vec![
+                mock_error(529, no_wait),
+                mock_error(429, no_wait),
+                mock_stream(HELLO),
+            ],
+            AdapterKind::OpenaiChatCompletions,
+        )
+        .await;
+        assert_eq!(requests, 3);
+        assert!(
+            matches!(&messages[..], [
+                StreamMessage::Retrying(Some(first)), StreamMessage::Retrying(None),
+                StreamMessage::Retrying(Some(second)), StreamMessage::Retrying(None),
+                StreamMessage::Chunk(text), StreamMessage::End,
+            ] if first == "Overloaded, retrying in 0 s (1 of 3)"
+                && second == "Rate limited, retrying in 0 s (2 of 3)"
+                && text == "Hello"),
+            "{messages:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn retries_end_with_the_error() {
+        for (status, headers, expected) in [
+            (503, "retry-after: 0\r\n", 4),
+            (503, "retry-after: 3600\r\n", 1),
+            (401, "", 1),
+        ] {
+            let replies = vec![mock_error(status, headers); 5];
+            let (messages, requests) =
+                mock_attempts(replies, AdapterKind::OpenaiChatCompletions).await;
+            assert_eq!(requests, expected, "{status} {headers}");
+            let errors: Vec<_> = messages
+                .iter()
+                .filter(|message| matches!(message, StreamMessage::Error(text) if text.starts_with("API Error: Busy")))
+                .collect();
+            assert_eq!(errors.len(), 1, "{messages:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn streams_that_break_before_the_reply_are_retried() {
+        let start =
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3}}}\n\n";
+        let overloaded = "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Busy\"}}\n\n";
+        let text = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
+        );
+        let (messages, requests) = mock_attempts(
+            vec![
+                mock_stream(&format!("{start}{overloaded}")),
+                mock_stream(start),
+                mock_stream(&format!("{start}{text}{overloaded}")),
+            ],
+            AdapterKind::AnthropicMessages,
+        )
+        .await;
+        assert_eq!(requests, 3);
+        let statuses: Vec<_> = messages
+            .iter()
+            .filter_map(|message| match message {
+                StreamMessage::Retrying(status) => status.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                "Overloaded, retrying in 2 s (1 of 3)",
+                "Connection lost, retrying in 4 s (2 of 3)"
+            ]
+        );
+        // The third attempt had sent text, which a retry would repeat.
+        assert!(
+            matches!(&messages[messages.len() - 3..],
+                [StreamMessage::Chunk(text), StreamMessage::Error(error), StreamMessage::End]
+                    if text == "Hello" && error.starts_with("API Error: Busy")),
+            "{messages:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_ends_the_pause() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut app = crate::utils::test_utils::create_test_app();
+        app.session.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let cancel_token = CancellationToken::new();
+        let params =
+            app.build_stream_params(vec![ChatMessage::user("Hi")], cancel_token.clone(), 1);
+        let (service, mut rx) = ChatStreamService::new();
+        service.spawn_stream(params);
+        let reply = mock_error(429, "retry-after: 50\r\n");
+        crate::utils::test_utils::reply_to_mock_http_get(&listener, &reply).await;
+        assert!(matches!(
+            rx.recv().await,
+            Some((StreamMessage::Retrying(Some(_)), 1))
+        ));
+        cancel_token.cancel();
+        drop(service);
+        // The channel closes when the task ends.
+        let next = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
+        assert!(next.expect("the task goes on").is_none());
     }
 }

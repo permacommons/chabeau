@@ -263,6 +263,8 @@ pub struct UiState {
     pub(super) attachments: Vec<UserAttachment>,
     /// The status that reports attached files, and their placeholders.
     pub(super) attached_status: Option<(String, Vec<String>)>,
+    /// The status about a failed request, until it is sent again.
+    retry_status: Option<String>,
 }
 
 /// Edits kept for undo. Typing records one per character.
@@ -675,6 +677,20 @@ impl UiState {
         }
     }
 
+    /// Reports the pause before a failed request is sent again, or its end.
+    pub fn set_retry_status(&mut self, status: Option<String>) {
+        let previous = self.retry_status.take();
+        if status.is_some() {
+            self.set_thinking(false);
+            self.status = status.clone();
+            self.status_set_at = Some(Instant::now());
+            self.retry_status = status;
+        } else if previous.is_some() && self.status == previous {
+            self.status = None;
+            self.status_set_at = None;
+        }
+    }
+
     /// Marks the start of an image-generation request.
     pub fn begin_image_generation(&mut self) {
         self.is_streaming = true;
@@ -686,6 +702,7 @@ impl UiState {
     /// Marks the end of assistant streaming and clears streaming activity state.
     pub fn end_streaming(&mut self) {
         self.is_streaming = false;
+        self.set_retry_status(None);
         if matches!(
             self.activity_indicator,
             Some(ActivityKind::ChatStream | ActivityKind::Thinking | ActivityKind::ImageGeneration)
@@ -740,6 +757,7 @@ impl UiState {
             input_clipboard: String::new(),
             input_command_pending: false,
             attached_status: None,
+            retry_status: None,
             attachments: Vec::new(),
         }
     }

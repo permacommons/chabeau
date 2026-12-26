@@ -38,6 +38,7 @@ pub mod persona;
 pub mod preset;
 pub mod providers;
 pub mod recall;
+pub(crate) mod retry;
 pub mod services;
 pub mod session_store;
 mod shared_selection;

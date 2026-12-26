@@ -155,6 +155,12 @@ pub(super) fn handle_streaming_action(
             }
             None
         }
+        StreamingAction::StreamRetrying { status, stream_id } => {
+            if app.is_current_stream(stream_id) {
+                app.ui.set_retry_status(status);
+            }
+            None
+        }
         StreamingAction::StreamIncomplete { reason, stream_id } => {
             if app.is_current_stream(stream_id) {
                 stream_lifecycle::report_incomplete_response(app, &reason, ctx);

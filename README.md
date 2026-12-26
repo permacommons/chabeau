@@ -458,6 +458,7 @@ Chabeau lets you connect MCP servers (HTTP or stdio) and use their tools/resourc
 - Advanced MCP HTTP configs support custom request headers via `headers = { KEY = "VALUE" }` in `[[mcp_servers]]`.
 - Streamable HTTP transport reuses pooled HTTP connections across MCP initialize/list/tool calls for lower request overhead.
 - `chabeau mcp add` probes OAuth discovery for HTTP/HTTPS servers and starts browser auth when available. You can also run `chabeau mcp oauth list [server-id]`, `chabeau mcp oauth add <server-id>`, and `chabeau mcp oauth remove <server-id>` directly. Use `chabeau mcp oauth add <server-id> -a` to provide an OAuth client id manually.
+- Chabeau requests the permissions that a server asks for. If a tool needs more, the error message has the command to sign in again, such as `chabeau mcp oauth add <server-id> --scope "files:write"`. Permissions that you already granted are kept.
 - For OAuth-backed MCP HTTP servers, Chabeau refreshes access tokens when they are about to expire or the server rejects them, and then repeats the request. If that fails, sign in again with `chabeau mcp oauth add <server-id>`; you don't need to restart a running Chabeau.
 - Stdio servers run a local command with optional `args` and `env`.
 - In the TUI, `/mcp` lists servers and `/mcp <server-id>` shows server info, including whether cached MCP tool schemas have client-side validation available. Toggle with `/mcp <server-id> on|off` (or `chabeau set mcp <server-id> on|off`). To also clear session runtime MCP state, use `/mcp <server-id> forget` instead.

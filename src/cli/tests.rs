@@ -281,23 +281,25 @@ fn test_mcp_command_parsing() {
             command: McpCommands::Oauth {
                 command: McpOauthCommands::Add {
                     server,
-                    advanced: false
+                    advanced: false,
+                    scope: None
                 }
             }
         },
         server == "agpedia"
     );
     assert_command!(
-        ["mcp", "oauth", "add", "agpedia", "-a"],
+        ["mcp", "oauth", "add", "agpedia", "-a", "--scope", "a b"],
         Commands::Mcp {
             command: McpCommands::Oauth {
                 command: McpOauthCommands::Add {
                     server,
-                    advanced: true
+                    advanced: true,
+                    scope: Some(scope)
                 }
             }
         },
-        server == "agpedia"
+        server == "agpedia" && scope == "a b"
     );
     assert_command!(
         ["mcp", "oauth", "list"],

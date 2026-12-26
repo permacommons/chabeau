@@ -24,6 +24,9 @@ pub struct McpOAuthGrant {
     pub token_endpoint: Option<String>,
     pub revocation_endpoint: Option<String>,
     pub issuer: Option<String>,
+    /// The identifier of the MCP server that the tokens are for.
+    #[serde(default)]
+    pub resource: Option<String>,
 }
 
 #[cfg(test)]

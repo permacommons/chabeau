@@ -53,6 +53,16 @@ impl McpHttpAuth {
             .map_err(|err| err.to_string())
     }
 
+    /// Finds a token that was stored since, such as one with more permissions.
+    pub(crate) fn newer_token(&self, current: Option<&str>) -> Option<String> {
+        let stored = self.0.token_store.get_token(&self.0.server_id).ok()??;
+        if Some(stored.as_str()) == current {
+            return None;
+        }
+        self.set_token(Some(stored.clone()));
+        Some(stored)
+    }
+
     /// Finds a replacement for a token that the server rejected. Returns `None` if
     /// there is no other token and no way to get one.
     pub(crate) async fn renew(&self, rejected: Option<String>) -> Result<Option<String>, String> {
@@ -99,6 +109,8 @@ mod tests {
     struct TokenServer {
         access: StdMutex<String>,
         refresh: StdMutex<String>,
+        /// Only accepts the token `wide`, and asks for this scope otherwise.
+        required_scope: StdMutex<Option<&'static str>>,
         /// The JSON-RPC methods and refreshes that were asked for, with the status.
         log: StdMutex<Vec<String>>,
     }
@@ -121,7 +133,11 @@ mod tests {
                     json!({"access_token": *access, "refresh_token": *refresh, "expires_in": 3600}),
                 );
             }
-            if authorization != format!("Bearer {}", self.access.lock().unwrap()) {
+            let is_wide = authorization == "Bearer wide";
+            if !is_wide && self.required_scope.lock().unwrap().is_some() {
+                return (403, json!({}));
+            }
+            if !is_wide && authorization != format!("Bearer {}", self.access.lock().unwrap()) {
                 return (401, json!({}));
             }
             let message: Value = serde_json::from_str(body).unwrap();
@@ -164,8 +180,9 @@ mod tests {
             });
             self.log.lock().unwrap().push(format!("{method} {status}"));
             let answer = answer.to_string();
+            let scope = self.required_scope.lock().unwrap().unwrap_or_default();
             let reply = format!(
-                "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nmcp-session-id: s\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                "HTTP/1.1 {status} Status\r\nWWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"{scope}\"\r\nContent-Type: application/json\r\nmcp-session-id: s\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                 answer.len()
             );
             stream.write_all(reply.as_bytes()).await.unwrap();
@@ -210,6 +227,7 @@ mod tests {
             token_endpoint: Some(format!("{base_url}/token")),
             revocation_endpoint: None,
             issuer: None,
+            resource: None,
         };
         store.set_oauth_grant("alpha", &grant).unwrap();
         store.set_token("alpha", "access").unwrap();
@@ -305,6 +323,24 @@ mod tests {
         server.expire_token();
         call(&manager).await.unwrap();
         assert!(server.take_log().contains(&"refresh 200".to_string()));
+    }
+
+    #[tokio::test]
+    async fn missing_permissions_are_explained_and_new_ones_used() {
+        let (server, manager, store) = connect(None).await;
+        *server.required_scope.lock().unwrap() = Some("files:read files:write");
+        let err = call(&manager).await.unwrap_err();
+        let command = "`chabeau mcp oauth add alpha --scope \"files:read files:write\"`";
+        assert!(err.contains(command), "{err}");
+
+        *server.required_scope.lock().unwrap() = Some("$(reboot)");
+        let err = call(&manager).await.unwrap_err();
+        assert!(err.contains("`chabeau mcp oauth add alpha`"), "{err}");
+
+        store.set_token("alpha", "wide").unwrap();
+        server.take_log();
+        call(&manager).await.unwrap();
+        assert_eq!(server.take_log(), ["tools/call 403", "tools/call 200"]);
     }
 
     #[tokio::test]

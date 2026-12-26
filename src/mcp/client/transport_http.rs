@@ -24,6 +24,7 @@ use super::{
     MCP_HTTP_REQUEST_TIMEOUT_SECONDS, SAMPLING_TIMEOUT_MULTIPLIER,
 };
 use crate::core::config::data::McpServerConfig;
+use crate::core::oauth::BearerChallenge;
 use crate::mcp::events::McpEventSink;
 use crate::mcp::message::ServerMessage;
 use crate::mcp::transport::streamable_http::{
@@ -397,7 +398,7 @@ async fn post(
             break;
         };
         debug!(%server_id, "Renewing rejected MCP access token");
-        match auth.renew(token).await {
+        match auth.renew(token.clone()).await {
             Ok(Some(renewed)) => {
                 response = send(Some(renewed.clone())).await?;
                 token = Some(renewed);
@@ -410,7 +411,22 @@ async fn post(
         }
     }
 
+    let mut challenge = BearerChallenge::default();
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        challenge = BearerChallenge::from_headers(response.headers());
+        let auth = endpoint.auth.as_ref();
+        if let Some(newer) = auth.and_then(|auth| auth.newer_token(token.as_deref())) {
+            response = send(Some(newer)).await?;
+            challenge = BearerChallenge::from_headers(response.headers());
+        }
+    }
+
     let status = response.status();
+    if status == reqwest::StatusCode::FORBIDDEN
+        && challenge.error.as_deref() == Some("insufficient_scope")
+    {
+        return Err(insufficient_scope_message(server_id, challenge.scope));
+    }
     if status == reqwest::StatusCode::UNAUTHORIZED {
         let id = server_id;
         let problem = problem.map(|err| format!(" The access token couldn't be renewed: {err}"));
@@ -423,6 +439,19 @@ async fn post(
         return Err(format!("HTTP error: {status}"));
     }
     Ok(response)
+}
+
+/// Says how to get the missing permissions. The scope is part of a command that people may
+/// copy, so it is left out if it has unusual characters.
+fn insufficient_scope_message(server_id: &str, scope: Option<String>) -> String {
+    let is_safe = |c: char| c.is_ascii_alphanumeric() || " .:/_-".contains(c);
+    let option = scope
+        .filter(|scope| !scope.trim().is_empty() && scope.chars().all(is_safe))
+        .map(|scope| format!(" --scope \"{scope}\""))
+        .unwrap_or_default();
+    format!(
+        "The server requires more permissions for this. Sign in again with `chabeau mcp oauth add {server_id}{option}`."
+    )
 }
 
 async fn send_client_message_with_context<C: StreamableHttpContext>(

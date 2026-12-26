@@ -677,8 +677,13 @@ optional headers, tool allow-lists, protocol version, payload retention policy,
 and the per-server `yolo` flag.
 
 HTTP auth tokens and OAuth grants are stored via `McpTokenStore` in
-`src/core/mcp_auth.rs`. OAuth discovery, the browser flow, and token refresh live
-in `src/core/oauth.rs`.
+`src/core/mcp_auth.rs`. The browser flow and token refresh live in `src/core/oauth.rs`.
+
+`src/core/oauth/discovery.rs` follows the authorization rules of the MCP specification. A
+request without a token shows where the server describes its authorization servers and
+which scopes it wants. Metadata is only used if it is about the MCP server or the issuer
+that it was requested for, and if it states support for PKCE. All token requests name the
+MCP server as their `resource`, and callbacks must come from the expected issuer (`iss`).
 
 `McpHttpAuth` (`src/mcp/client/auth.rs`) holds the access token of a connected server.
 Every copy of the server's state and every pending request shares it. If the server
@@ -1240,7 +1245,8 @@ Paths are relative to `src/`. Every source file is listed.
   - `message.rs` – Message data structures
   - `model_info.rs` – What Chabeau finds out from providers about their models
   - `mod.rs` – Core module declarations and shared constants
-  - `oauth.rs` – Shared MCP OAuth discovery, browser flow, callback handling, and token refresh helpers
+  - `oauth.rs` – MCP OAuth browser flow, callback handling, and token refresh helpers
+  - `oauth/discovery.rs` – Finds out where and with which scopes to sign in to an MCP server
   - `persona.rs` – Persona management and variable substitution
   - `preset.rs` – System instruction preset management
   - `provider_quirks.rs` – Fixed rules for what sets providers apart that share a protocol

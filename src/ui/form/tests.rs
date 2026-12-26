@@ -320,3 +320,55 @@ fn text_from_elsewhere_cannot_hide_anything() {
     assert_eq!(form.title(), "ab c");
     assert_eq!(form.notes[0].text, "x[31myz");
 }
+
+#[test]
+fn fields_taller_than_the_window_show_what_keys_act_on() {
+    let choices = (1..=60).map(|i| Choice::new(i.to_string(), format!("Option {i:02}")));
+    let mut form = Form::new("Test")
+        .field(Field::choices("many", "Many", choices.collect(), &[]))
+        .field(Field::text("long", "Long", &"word ".repeat(200)));
+    assert!(screen(&mut form, 50, 16).0.contains("Option 01"));
+    for number in 2..=60 {
+        press(&mut form, KeyCode::Right);
+        let (text, _) = screen(&mut form, 50, 16);
+        assert!(text.contains(&format!("Option {number:02}")), "{text}");
+    }
+    press(&mut form, KeyCode::Tab);
+    press_ctrl(&mut form, 'a');
+    for motion in [KeyCode::Home, KeyCode::End] {
+        form.handle_key(&KeyEvent::new(motion, KeyModifiers::CONTROL));
+        let (text, cursor) = screen(&mut form, 50, 16);
+        let row = text.lines().nth(usize::from(cursor.y)).unwrap();
+        assert!(cursor.y > 0 && row.contains("word"), "{cursor:?}\n{text}");
+    }
+}
+
+#[test]
+fn typing_finds_choices() {
+    let labels = ["Option 4", "Option 43", "Option 437", "Oslo", "Paris"];
+    let choices = || labels.map(|label| Choice::new(label, label)).to_vec();
+    let mut form = Form::new("Test")
+        .field(Field::choice("one", "One", choices(), None))
+        .field(Field::choices("many", "Many", choices(), &[]));
+    type_text(&mut form, "option 437");
+    press(&mut form, KeyCode::Tab);
+    type_text(&mut form, "os p ");
+    let expected = [
+        ("one".into(), FieldValue::Choice("Option 437".into())),
+        (
+            "many".into(),
+            FieldValue::Choices(vec!["Oslo".into(), "Paris".into()]),
+        ),
+    ];
+    assert_eq!(submitted(&mut form), expected);
+}
+
+#[test]
+fn long_help_keeps_the_keys_and_shows_what_is_missing() {
+    let choices = (1..=60).map(|i| Choice::new(i.to_string(), format!("Option {i:02}")));
+    let field = Field::choice("one", "One", choices.collect(), None);
+    let mut form = Form::new("Test").field(field.description(&"Long description. ".repeat(50)));
+    let (text, _) = screen(&mut form, 60, 20);
+    assert!(text.contains("←/→ or type to choose: Option 01"), "{text}");
+    assert_eq!(text.matches(" …").count(), 2, "{text}");
+}

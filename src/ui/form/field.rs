@@ -3,6 +3,7 @@
 use super::text::TextInput;
 use super::{one_line, visible_text, CursorMotion, InputEdit};
 use serde_json::Number;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldValue {
@@ -100,9 +101,10 @@ pub(super) enum FieldKind {
 pub struct Field {
     pub(super) id: String,
     pub(super) label: String,
-    description: String,
+    pub(super) description: String,
     pub(super) required: bool,
     pub(super) kind: FieldKind,
+    search: Search,
     /// What is wrong with the value, found when the focus left the field.
     pub(super) problem: Option<String>,
 }
@@ -115,6 +117,7 @@ impl Field {
             description: String::new(),
             required: false,
             kind,
+            search: Search::default(),
             problem: None,
         }
     }
@@ -220,9 +223,9 @@ impl Field {
         self
     }
 
-    /// Explains the field while it has the focus.
-    pub(super) fn help(&self) -> String {
-        let hint = match &self.kind {
+    /// The keys and limits of the field.
+    pub(super) fn hint(&self) -> String {
+        match &self.kind {
             FieldKind::Text {
                 min_length,
                 max_length,
@@ -257,19 +260,16 @@ impl Field {
             FieldKind::Toggle(_) => "Space=change".to_owned(),
             FieldKind::Choice { choices, .. } => {
                 let labels: Vec<_> = choices.iter().map(|c| c.label.as_str()).collect();
-                format!("←/→=choose: {}", labels.join(", "))
+                format!("←/→ or type to choose: {}", labels.join(", "))
             }
             FieldKind::Choices { min, max, .. } => {
-                let keys = "←/→=move, Space=select";
+                let keys = "←/→ or type to move, Space=select";
                 match limits(*min, *max) {
                     Some(limits) => format!("{keys}. {limits} can be selected"),
                     None => keys.to_owned(),
                 }
             }
-        };
-        let parts = [self.description.as_str(), &hint];
-        let parts = parts.into_iter().filter(|part| !part.is_empty());
-        parts.collect::<Vec<_>>().join("\n")
+        }
     }
 
     /// Returns the value if there is one, and notes what is wrong with it.
@@ -391,7 +391,7 @@ impl Field {
                     let next = moved(current, step, count);
                     *selected = (next < choices.len()).then_some(next);
                 }
-                (InputEdit::Insert(' '), _) => {
+                (InputEdit::Insert(' '), _) if !self.search.can_add(' ', choices.iter()) => {
                     *selected = Some(moved(
                         selected.unwrap_or(choices.len() - 1),
                         1,
@@ -399,9 +399,7 @@ impl Field {
                     ));
                 }
                 (InputEdit::Insert(letter), _) => {
-                    let start = selected.map_or(0, |selected| selected + 1);
-                    let labels = choices.iter().map(|choice| choice.label.as_str());
-                    match find_letter(labels, start, letter) {
+                    match self.search.add(letter, choices.iter(), *selected) {
                         Some(found) => *selected = Some(found),
                         None => return,
                     }
@@ -418,8 +416,8 @@ impl Field {
                 }
                 (InputEdit::Insert(' '), _) => choices[*cursor].1 ^= true,
                 (InputEdit::Insert(letter), _) => {
-                    let labels = choices.iter().map(|(choice, _)| choice.label.as_str());
-                    if let Some(found) = find_letter(labels, *cursor + 1, letter) {
+                    let choices = choices.iter().map(|(choice, _)| choice);
+                    if let Some(found) = self.search.add(letter, choices, Some(*cursor)) {
                         *cursor = found;
                     }
                     return;
@@ -437,18 +435,66 @@ fn moved(position: usize, step: isize, count: usize) -> usize {
     (position + count).saturating_add_signed(step) % count
 }
 
-/// The next label that starts with a letter, from `start` on and then from the top.
-fn find_letter<'a>(
-    labels: impl ExactSizeIterator<Item = &'a str> + Clone,
-    start: usize,
-    letter: char,
-) -> Option<usize> {
-    let count = labels.len();
-    let mut labels = labels.enumerate().cycle().skip(start).take(count);
-    let letter = letter.to_lowercase().to_string();
-    labels
-        .find(|(_, label)| label.to_lowercase().starts_with(&letter))
-        .map(|(position, _)| position)
+/// The start of a label that the user is typing to find it.
+#[derive(Debug, Clone, Default)]
+struct Search {
+    text: String,
+    last_key: Option<Instant>,
+}
+
+impl Search {
+    /// A longer pause starts a new search.
+    const PAUSE: Duration = Duration::from_millis(1500);
+
+    fn text(&self) -> &str {
+        let is_recent = self.last_key.is_some_and(|key| key.elapsed() < Self::PAUSE);
+        if is_recent {
+            &self.text
+        } else {
+            ""
+        }
+    }
+
+    fn can_add<'a>(&self, letter: char, choices: impl Iterator<Item = &'a Choice>) -> bool {
+        let text = self.text();
+        !text.is_empty() && find(choices, 0, &format!("{text}{letter}")).is_some()
+    }
+
+    /// Returns the next choice that starts with what was typed. If there is none, only the
+    /// new letter counts, so the same letter goes through all choices that start with it.
+    fn add<'a>(
+        &mut self,
+        letter: char,
+        choices: impl Iterator<Item = &'a Choice> + Clone,
+        current: Option<usize>,
+    ) -> Option<usize> {
+        let text = format!("{}{letter}", self.text());
+        let longer = (text.chars().count() > 1)
+            .then(|| find(choices.clone(), current.unwrap_or(0), &text))
+            .flatten();
+        self.last_key = Some(Instant::now());
+        if longer.is_some() {
+            self.text = text;
+            return longer;
+        }
+        self.text = letter.to_string();
+        find(
+            choices,
+            current.map_or(0, |current| current + 1),
+            &self.text,
+        )
+    }
+}
+
+/// The next label that starts with a text, from `start` on and then from the top.
+fn find<'a>(choices: impl Iterator<Item = &'a Choice>, start: usize, text: &str) -> Option<usize> {
+    let text = text.to_lowercase();
+    let matches = choices.enumerate().filter_map(|(position, choice)| {
+        let is_match = choice.label.to_lowercase().starts_with(&text);
+        is_match.then_some(position)
+    });
+    // Those before the start come last.
+    matches.min_by_key(|position| (*position < start, *position))
 }
 
 fn limits<T: ToString + PartialEq>(min: Option<T>, max: Option<T>) -> Option<String> {

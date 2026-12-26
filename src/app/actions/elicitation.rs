@@ -25,7 +25,7 @@ pub(super) fn handle_elicitation(
                 page,
             };
             let can_continue = app.elicitations.is_visited(&question.page.url);
-            let form = question.form(app, can_continue);
+            let form = question.form(app, can_continue, None);
             let (server_id, request_id) = (question.server_id.clone(), question.request_id.clone());
             let form = app
                 .forms
@@ -62,9 +62,9 @@ struct PageQuestion {
 }
 
 impl PageQuestion {
-    fn form(&self, app: &App, can_continue: bool) -> Form {
+    fn form(&self, app: &App, can_continue: bool, problem: Option<&str>) -> Form {
         let server = super::resolve_server_label(app, &self.server_id);
-        self.page.form(&server, can_continue)
+        self.page.form(&server, can_continue, problem)
     }
 
     fn close(self, app: &mut App, outcome: FormOutcome) -> Option<AppCommand> {
@@ -114,10 +114,7 @@ impl PageQuestion {
         if !app.elicitations.is_open(&self.server_id, &self.request_id) {
             return;
         }
-        let mut form = self.form(app, true);
-        if let Some(problem) = problem {
-            form = form.warning(problem);
-        }
+        let form = self.form(app, true, problem);
         let (server_id, request_id) = (self.server_id.clone(), self.request_id.clone());
         app.elicitations.remove(&server_id, &request_id);
         let form = app

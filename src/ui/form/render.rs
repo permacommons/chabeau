@@ -21,7 +21,9 @@ const MAX_WIDTH: u16 = 100;
 const MIN_VALUE_WIDTH: usize = 24;
 /// The marker of the field with the focus.
 const MARKER_WIDTH: usize = 2;
-const MAX_HELP_HEIGHT: usize = 4;
+const MIN_HELP_LIMIT: usize = 4;
+/// Lines for the keys and limits of a field, which can include a long list of choices.
+const MAX_HINT_HEIGHT: usize = 2;
 
 struct Styles {
     text: Style,
@@ -53,6 +55,8 @@ impl Styles {
 struct Body {
     lines: Vec<Line<'static>>,
     focused: Range<usize>,
+    /// The line that keys act on, in the focused field.
+    active: usize,
     /// Line and column of the text cursor.
     cursor: Option<(usize, usize)>,
 }
@@ -65,16 +69,17 @@ pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Them
     let inner_width = usize::from(width.saturating_sub(4)).max(1);
     let body = build_body(form, inner_width, &styles);
 
-    let help = form.fields.get(form.focus).map(Field::help);
-    let help = wrap(&help.unwrap_or_default(), inner_width);
+    let max_height = usize::from(space.height.saturating_sub(2));
+    let help_limit = (max_height / 3).max(MIN_HELP_LIMIT);
+    let help = form.fields.get(form.focus);
+    let help = help.map_or_else(Vec::new, |field| help_lines(field, inner_width, help_limit));
     // Stays the same for all fields, so that the window doesn't change its size.
     let help_heights = form
         .fields
         .iter()
-        .map(|f| wrap(&f.help(), inner_width).len());
-    let help_height = help_heights.max().unwrap_or(0).min(MAX_HELP_HEIGHT);
+        .map(|field| help_lines(field, inner_width, help_limit).len());
+    let help_height = help_heights.max().unwrap_or(0);
 
-    let max_height = usize::from(space.height.saturating_sub(2));
     let mut footer = footer_lines(form, false, inner_width);
     let fixed_height = |footer: &[String]| footer.len() + help_height + 3;
     let mut body_height = max_height.saturating_sub(fixed_height(&footer));
@@ -94,12 +99,18 @@ pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Them
 
     let max_scroll = body.lines.len().saturating_sub(body_height);
     if form.follows_focus {
+        // A field that doesn't fit shows the part that keys act on.
+        let shown = if body.focused.len() > body_height {
+            body.active..body.active + 1
+        } else {
+            body.focused.clone()
+        };
         // The first field comes with the text above it if possible.
-        let earliest = body.focused.end.saturating_sub(body_height);
+        let earliest = shown.end.saturating_sub(body_height);
         let latest = if form.focus == 0 && earliest == 0 {
             0
         } else {
-            body.focused.start
+            shown.start
         };
         form.scroll = form.scroll.min(latest).max(earliest);
     }
@@ -148,6 +159,28 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     }
     let wrapped = TextWrapper::wrap_text(text, &WrapConfig::new(width));
     wrapped.split('\n').map(str::to_owned).collect()
+}
+
+fn help_lines(field: &Field, width: usize, limit: usize) -> Vec<String> {
+    let hint = shortened(wrap(&field.hint(), width), MAX_HINT_HEIGHT);
+    let mut lines = shortened(wrap(&field.description, width), limit - hint.len());
+    lines.extend(hint);
+    lines
+}
+
+/// Marks where lines are missing.
+fn shortened(mut lines: Vec<String>, limit: usize) -> Vec<String> {
+    if lines.len() > limit {
+        lines.truncate(limit);
+        if let Some(last) = lines.last_mut() {
+            // The line can be full.
+            if let Some((start, _)) = last.trim_end().rsplit_once(' ') {
+                *last = start.to_owned();
+            }
+            last.push_str(" …");
+        }
+    }
+    lines
 }
 
 fn footer_lines(form: &Form, scrolls: bool, width: usize) -> Vec<String> {
@@ -234,8 +267,9 @@ fn build_body(form: &Form, width: usize, styles: &Styles) -> Body {
             }
         }
 
-        let (mut value_lines, cursor) = value_lines(field, has_focus, value_width, styles);
+        let (mut value_lines, cursor, active) = value_lines(field, has_focus, value_width, styles);
         if has_focus {
+            body.active = body.lines.len() + active;
             body.cursor = cursor.map(|(line, column)| (body.lines.len() + line, indent + column));
         }
         if let Some(problem) = &field.problem {
@@ -271,13 +305,13 @@ fn label(field: &Field) -> String {
 
 type Cursor = Option<(usize, usize)>;
 
-/// The value of a field, with the place of the text cursor in it.
+/// The value of a field, with the place of the text cursor in it and the line that keys act on.
 fn value_lines(
     field: &Field,
     has_focus: bool,
     width: usize,
     styles: &Styles,
-) -> (Vec<Line<'static>>, Cursor) {
+) -> (Vec<Line<'static>>, Cursor, usize) {
     // What the keys act on next.
     let active = if has_focus {
         styles.value.add_modifier(Modifier::REVERSED)
@@ -292,21 +326,23 @@ fn value_lines(
     };
     match &field.kind {
         FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => {
-            text_lines(input, has_focus, width, styles)
+            let (lines, cursor) = text_lines(input, has_focus, width, styles);
+            (lines, cursor, cursor.map_or(0, |(line, _)| line))
         }
-        FieldKind::Toggle(true) => (line("[x] yes".into(), active), None),
-        FieldKind::Toggle(false) => (line("[ ] no".into(), active), None),
+        FieldKind::Toggle(true) => (line("[x] yes".into(), active), None, 0),
+        FieldKind::Toggle(false) => (line("[ ] no".into(), active), None, 0),
         FieldKind::Choice { choices, selected } => {
             let text = match selected {
                 Some(selected) => format!("‹ {} ›", choices[*selected].label),
                 None => "‹ nothing selected ›".to_owned(),
             };
-            (line(text, active), None)
+            (line(text, active), None, 0)
         }
         FieldKind::Choices {
             choices, cursor, ..
         } => {
             let mut lines: Vec<Line<'static>> = Vec::new();
+            let mut active_line = 0;
             for (index, (choice, is_checked)) in choices.iter().enumerate() {
                 let mark = if *is_checked { 'x' } else { ' ' };
                 let text = format!("[{mark}] {}", choice.label);
@@ -320,10 +356,19 @@ fn value_lines(
                         line.push_span(Span::styled("  ", styles.value));
                         line.push_span(Span::styled(text, style));
                     }
-                    _ => lines.extend::<Vec<Line<'static>>>(line(text, style)),
+                    _ => {
+                        if index == *cursor {
+                            active_line = lines.len();
+                        }
+                        lines.extend::<Vec<Line<'static>>>(line(text, style));
+                        continue;
+                    }
+                }
+                if index == *cursor {
+                    active_line = lines.len() - 1;
                 }
             }
-            (lines, None)
+            (lines, None, active_line)
         }
     }
 }

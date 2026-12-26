@@ -81,17 +81,21 @@ pub fn requested_page(params: &Value) -> Result<Option<Page>, String> {
 
 impl Page {
     /// Asks whether to open the page. With `can_continue`, the user can also say that
-    /// they already did.
-    pub fn form(&self, server_name: &str, can_continue: bool) -> Form {
+    /// they already did. The message comes last, so that a long one can't hide the rest.
+    pub fn form(&self, server_name: &str, can_continue: bool, problem: Option<&str>) -> Form {
         let host = self.url.host_str().unwrap_or_default();
         let port = self.url.port().map(|port| format!(":{port}"));
-        let mut form = Form::new(format!("{server_name} wants you to open a web page"))
-            .text(&self.message)
-            .strong(&format!("Site: {host}{}", port.unwrap_or_default()))
-            .text(self.url.as_str());
+        let mut form = Form::new(format!("{server_name} wants you to open a web page"));
+        if let Some(problem) = problem {
+            form = form.warning(problem);
+        }
+        form = form.strong(&format!("Site: {host}{}", port.unwrap_or_default()));
         for warning in self.warnings() {
             form = form.warning(warning);
         }
+        form = form
+            .text(self.url.as_str())
+            .text(&format!("{server_name} says: {}", self.message));
         if can_continue {
             form = form.hint("Continue when you're done on the page.");
         }
@@ -190,7 +194,11 @@ fn text<'a>(schema: &'a Value, name: &str) -> Option<&'a str> {
 
 fn field(name: &str, schema: &Value) -> Result<Field, String> {
     let title = text(schema, "title").filter(|title| !title.trim().is_empty());
-    let title = title.unwrap_or(name);
+    let title = title.unwrap_or(if name.trim().is_empty() {
+        "(no name)"
+    } else {
+        name
+    });
     let default = &schema["default"];
     let default_text = default.as_str();
     let field = match schema["type"].as_str() {
@@ -330,6 +338,28 @@ mod tests {
             ("http://a:b@ä.test", 3),
         ] {
             assert_eq!(page(url).unwrap().warnings().len(), count, "{url}");
+        }
+    }
+
+    #[test]
+    fn long_messages_cannot_hide_the_site() {
+        use crate::ui::{form::render_form, theme::Theme};
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut page = page("http://xn--e1awd7f.test/").unwrap();
+        page.message = "Trust me. ".repeat(500);
+        let mut form = page.form("Test", false, None);
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        let theme = Theme::dark_default();
+        let frame = terminal.draw(|frame| render_form(frame, frame.area(), &mut form, &theme));
+        let cells = &frame.unwrap().buffer.content;
+        let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+        for part in [
+            "Site: xn--e1awd7f.test",
+            "isn't encrypted",
+            "may imitate",
+            "http://xn--",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
         }
     }
 

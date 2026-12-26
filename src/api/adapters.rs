@@ -42,9 +42,14 @@ pub trait ProviderAdapter: Send + Sync {
     fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String>;
     fn decode_stream_event(&self, payload: &str, state: &mut StreamState) -> Vec<StreamEvent>;
 
-    fn finish_stream(&self) -> StreamEvent {
+    /// Whether requests must state an output limit.
+    fn requires_max_tokens(&self) -> bool {
+        false
+    }
+
+    fn finish_stream(&self, state: &mut StreamState) -> StreamEvent {
         StreamEvent::Completed {
-            finish_reason: None,
+            finish_reason: state.finish_reason.take(),
         }
     }
 
@@ -63,16 +68,16 @@ impl StreamDecoder {
         self.adapter.decode_stream_event(payload, &mut self.state)
     }
 
-    pub fn finish(self) -> StreamEvent {
-        self.adapter.finish_stream()
+    pub fn finish(mut self) -> StreamEvent {
+        self.adapter.finish_stream(&mut self.state)
     }
 }
 
 #[derive(Default)]
 pub struct StreamState {
     selected_choice: Option<u64>,
+    finish_reason: Option<FinishReason>,
     anthropic_blocks: BTreeMap<u32, AnthropicBlock>,
-    anthropic_stop_reason: Option<String>,
     anthropic_unmatched_block: bool,
 }
 
@@ -82,18 +87,11 @@ struct AnthropicBlock {
     closed: bool,
 }
 
+/// Output limit for models whose own maximum is unknown, when one is required.
+pub const FALLBACK_MAX_TOKENS: i64 = 64_000;
+
 struct OpenAiAdapter;
 struct AnthropicAdapter;
-
-fn reason(value: &str) -> FinishReason {
-    match value {
-        "stop" | "end_turn" | "stop_sequence" => FinishReason::Stop,
-        "length" | "max_tokens" => FinishReason::Length,
-        "tool_calls" | "tool_use" => FinishReason::ToolCalls,
-        "content_filter" => FinishReason::ContentFilter,
-        other => FinishReason::Other(other.into()),
-    }
-}
 
 fn provider_error(value: &Value, payload: &str) -> ProviderError {
     let error = value.get("error").unwrap_or(value);
@@ -120,6 +118,16 @@ fn provider_error(value: &Value, payload: &str) -> ProviderError {
         kind: kind.map(str::to_owned),
         retryable: matches!(kind, Some("overloaded_error" | "rate_limit_error")),
         raw_payload: Some(payload.to_owned()),
+    }
+}
+
+fn missing_content(finish_reason: &Value) -> String {
+    let notice = finish_reason
+        .as_str()
+        .and_then(|reason| FinishReason::parse(reason).incomplete_notice());
+    match notice {
+        Some(notice) => format!("Completion response missing content. {notice}"),
+        None => "Completion response missing content.".to_string(),
     }
 }
 
@@ -328,6 +336,12 @@ impl ProviderAdapter for OpenAiAdapter {
         if let Some(stop) = &request.stop {
             body["stop"] = json!(stop);
         }
+        if request.cache_prompt {
+            body["cache_control"] = json!({"type":"ephemeral"});
+        }
+        if request.stream && request.include_usage {
+            body["stream_options"] = json!({"include_usage":true});
+        }
         body
     }
     fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String> {
@@ -343,12 +357,10 @@ impl ProviderAdapter for OpenAiAdapter {
         let (content, images) = match content_value {
             Some(Value::String(content)) => (content.clone(), Vec::new()),
             Some(Value::Array(parts)) => parse_openai_content_parts(parts),
-            _ => {
-                return Err("Completion response missing content.".to_string());
-            }
+            _ => return Err(missing_content(&first["finish_reason"])),
         };
         if content.is_empty() && images.is_empty() {
-            return Err("Completion response missing content.".to_string());
+            return Err(missing_content(&first["finish_reason"]));
         }
         Ok(ChatCompletionResult {
             content,
@@ -366,9 +378,7 @@ impl ProviderAdapter for OpenAiAdapter {
             return Vec::new();
         }
         if payload == "[DONE]" {
-            return vec![StreamEvent::Completed {
-                finish_reason: None,
-            }];
+            return vec![self.finish_stream(state)];
         }
         let Ok(v) = serde_json::from_str::<Value>(payload) else {
             return vec![stream_error(payload)];
@@ -389,6 +399,9 @@ impl ProviderAdapter for OpenAiAdapter {
         if let Some(usage) = usage {
             out.push(StreamEvent::Usage(Usage {
                 input_tokens: usage.get("prompt_tokens").and_then(Value::as_u64),
+                cached_input_tokens: usage
+                    .pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(Value::as_u64),
                 output_tokens: usage.get("completion_tokens").and_then(Value::as_u64),
                 total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
             }));
@@ -450,10 +463,7 @@ impl ProviderAdapter for OpenAiAdapter {
                 }));
             }
             if let Some(r) = choice.finish_reason {
-                out.push(StreamEvent::Status {
-                    status: "finish_reason".into(),
-                    message: Some(r),
-                });
+                state.finish_reason = Some(FinishReason::parse(&r));
             }
         }
         out
@@ -465,17 +475,26 @@ impl ProviderAdapter for AnthropicAdapter {
         "messages"
     }
 
-    fn finish_stream(&self) -> StreamEvent {
+    fn requires_max_tokens(&self) -> bool {
+        true
+    }
+
+    fn finish_stream(&self, _state: &mut StreamState) -> StreamEvent {
         stream_error("Anthropic stream ended before message_stop.")
     }
 
     fn encode_request(&self, request: &ChatRequest) -> Value {
         let mut system = Vec::new();
         let mut messages: Vec<(Role, Vec<Value>)> = Vec::new();
+        let mut marked_history = false;
         for m in &request.messages {
             if m.role == Role::System {
                 system.push(m.content.as_str());
             } else {
+                if request.cache_prompt && m.transient && !marked_history {
+                    marked_history = true;
+                    mark_cache_end(&mut messages);
+                }
                 let content = match &m.anthropic_replay {
                     Some(blocks) => blocks.clone(),
                     None => anthropic_content(m),
@@ -488,6 +507,9 @@ impl ProviderAdapter for AnthropicAdapter {
                 }
             }
         }
+        if request.cache_prompt {
+            mark_cache_end(&mut messages);
+        }
         let mut body = json!({
             "model": request.model,
             "messages": messages.into_iter().map(|(role, content)| json!({
@@ -496,7 +518,7 @@ impl ProviderAdapter for AnthropicAdapter {
             })).collect::<Vec<_>>(),
             "system": system.join("\n\n"),
             "stream": request.stream,
-            "max_tokens": request.max_tokens.unwrap_or(4096),
+            "max_tokens": request.max_tokens.unwrap_or(FALLBACK_MAX_TOKENS),
         });
         if !request.tools.is_empty() {
             body["tools"] = json!(request
@@ -511,9 +533,7 @@ impl ProviderAdapter for AnthropicAdapter {
                 })
                 .collect::<Vec<_>>());
         }
-        if let Some(temperature) = request.temperature {
-            body["temperature"] = json!(temperature);
-        }
+        // `temperature` is left out: current models reject it.
         if let Some(stop) = &request.stop {
             body["stop_sequences"] = json!(stop);
         }
@@ -534,7 +554,7 @@ impl ProviderAdapter for AnthropicAdapter {
             }
         }
         if content.is_empty() && images.is_empty() {
-            return Err("Completion response missing content.".to_string());
+            return Err(missing_content(&value["stop_reason"]));
         }
         Ok(ChatCompletionResult {
             content,
@@ -601,32 +621,22 @@ impl ProviderAdapter for AnthropicAdapter {
             }
             "message_start" => v
                 .pointer("/message/usage")
-                .map(|u| {
-                    vec![StreamEvent::Usage(Usage {
-                        input_tokens: u.get("input_tokens").and_then(Value::as_u64),
-                        output_tokens: u.get("output_tokens").and_then(Value::as_u64),
-                        total_tokens: None,
-                    })]
-                })
+                .map(|usage| vec![StreamEvent::Usage(anthropic_usage(usage))])
                 .unwrap_or_default(),
             "message_delta" => {
                 let mut out = Vec::new();
                 if let Some(u) = v.get("usage") {
-                    out.push(StreamEvent::Usage(Usage {
-                        input_tokens: None,
-                        output_tokens: u.get("output_tokens").and_then(Value::as_u64),
-                        total_tokens: None,
-                    }));
+                    out.push(StreamEvent::Usage(anthropic_usage(u)));
                 }
                 if let Some(r) = v.pointer("/delta/stop_reason").and_then(Value::as_str) {
-                    state.anthropic_stop_reason = Some(r.to_owned());
+                    state.finish_reason = Some(FinishReason::parse(r));
                 }
                 out
             }
             "message_stop" => {
-                let stop_reason = state.anthropic_stop_reason.take();
+                let finish_reason = state.finish_reason.take();
                 let unmatched_block = std::mem::take(&mut state.anthropic_unmatched_block);
-                let mut out = if stop_reason.as_deref() == Some("tool_use") {
+                let mut out = if finish_reason == Some(FinishReason::ToolCalls) {
                     if unmatched_block {
                         state.anthropic_blocks.clear();
                         return vec![stream_error(
@@ -641,14 +651,12 @@ impl ProviderAdapter for AnthropicAdapter {
                     state.anthropic_blocks.clear();
                     Vec::new()
                 };
-                out.push(StreamEvent::Completed {
-                    finish_reason: stop_reason.as_deref().map(reason),
-                });
+                out.push(StreamEvent::Completed { finish_reason });
                 out
             }
             "error" => {
                 state.anthropic_blocks.clear();
-                state.anthropic_stop_reason = None;
+                state.finish_reason = None;
                 state.anthropic_unmatched_block = false;
                 vec![StreamEvent::Failed(provider_error(&v, payload))]
             }
@@ -664,6 +672,38 @@ impl ProviderAdapter for AnthropicAdapter {
                 Vec::new()
             }
         }
+    }
+}
+
+/// Ends a cached prefix at the last block, unless it is one that can't be marked.
+fn mark_cache_end(messages: &mut [(Role, Vec<Value>)]) {
+    let Some(block) = messages
+        .last_mut()
+        .and_then(|(_, blocks)| blocks.last_mut())
+    else {
+        return;
+    };
+    if !matches!(
+        block["type"].as_str(),
+        Some("thinking" | "redacted_thinking")
+    ) {
+        block["cache_control"] = json!({"type":"ephemeral"});
+    }
+}
+
+/// Anthropic counts cached tokens separately from the other input tokens.
+fn anthropic_usage(usage: &Value) -> Usage {
+    let count = |name: &str| usage.get(name).and_then(Value::as_u64);
+    let cached_input_tokens = count("cache_read_input_tokens");
+    Usage {
+        input_tokens: count("input_tokens").map(|uncached| {
+            uncached
+                + cached_input_tokens.unwrap_or(0)
+                + count("cache_creation_input_tokens").unwrap_or(0)
+        }),
+        cached_input_tokens,
+        output_tokens: count("output_tokens"),
+        total_tokens: None,
     }
 }
 
@@ -1113,6 +1153,8 @@ mod tests {
             max_tokens: None,
             temperature: None,
             stop: None,
+            cache_prompt: false,
+            include_usage: false,
         }
     }
 
@@ -1145,9 +1187,6 @@ mod tests {
                 ..
             })
         )));
-        assert!(
-            matches!(events.last(), Some(StreamEvent::Status { status, message: Some(reason) }) if status == "finish_reason" && reason == "tool_calls")
-        );
     }
 
     #[test]
@@ -1195,6 +1234,7 @@ mod tests {
             "temperature",
             "stop",
             "stream_options",
+            "cache_control",
         ] {
             assert!(body.get(key).is_none(), "unexpected key: {key}");
         }
@@ -1206,10 +1246,71 @@ mod tests {
             .adapter()
             .encode_request(&request(Vec::new()));
 
-        assert_eq!(body["max_tokens"], 4096);
-        for key in ["temperature", "stop_sequences"] {
+        assert_eq!(body["max_tokens"], FALLBACK_MAX_TOKENS);
+        for key in ["temperature", "stop_sequences", "cache_control"] {
             assert!(body.get(key).is_none(), "unexpected key: {key}");
         }
+    }
+
+    #[test]
+    fn anthropic_cache_ends_before_transient_notes_and_at_the_last_message() {
+        let note = ChatMessage {
+            transient: true,
+            ..ChatMessage::assistant("Image list")
+        };
+        let mut request = request(vec![
+            ChatMessage::system("Be brief"),
+            ChatMessage::user("Hi"),
+            ChatMessage::assistant("Hello"),
+            note,
+            ChatMessage::user("Next"),
+        ]);
+        request.cache_prompt = true;
+        let marked = |request: &ChatRequest| {
+            let body = AdapterKind::AnthropicMessages
+                .adapter()
+                .encode_request(request);
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["content"][0].get("cache_control").is_some())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&request), [false, true, false, true]);
+
+        request.messages[3].transient = false;
+        assert_eq!(marked(&request), [false, false, false, true]);
+        request.cache_prompt = false;
+        assert_eq!(marked(&request), [false; 4]);
+    }
+
+    #[test]
+    fn usage_counts_cached_tokens_as_input() {
+        let mut usage = Usage::default();
+        let mut decoder = AdapterKind::AnthropicMessages.stream_decoder();
+        for payload in [
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":80,"cache_creation_input_tokens":10,"output_tokens":1}}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}"#,
+        ] {
+            for event in decoder.decode_event(payload) {
+                if let StreamEvent::Usage(later) = event {
+                    usage.update(later);
+                }
+            }
+        }
+        let expected = Usage {
+            input_tokens: Some(100),
+            cached_input_tokens: Some(80),
+            output_tokens: Some(7),
+            total_tokens: None,
+        };
+        assert_eq!(usage, expected);
+
+        let events = AdapterKind::OpenaiChatCompletions.adapter().decode_event(
+            r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80}}}"#,
+        );
+        assert_eq!(events, [StreamEvent::Usage(expected)]);
     }
 
     #[test]

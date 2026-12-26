@@ -11,9 +11,16 @@ pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
     pub stream: bool,
     pub tools: Vec<Tool>,
+    /// Most tokens to generate. `None` leaves the limit to the provider, or uses
+    /// the model's own maximum if the protocol requires a value.
     pub max_tokens: Option<i64>,
     pub temperature: Option<f64>,
     pub stop: Option<Vec<String>>,
+    /// Ask the provider to cache the prompt for later requests. Only for providers
+    /// that need to be asked: cache writes can cost more than plain input.
+    pub cache_prompt: bool,
+    /// Ask for token usage at the end of an OpenAI-style stream.
+    pub include_usage: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +58,9 @@ pub struct ChatMessage {
     /// Original content of an assistant message, which Anthropic needs back
     /// unchanged while a tool round is in progress. Replaces the other fields.
     pub anthropic_replay: Option<Vec<Value>>,
+    /// The message is left out of later requests, so a prompt cache should also
+    /// end before it.
+    pub transient: bool,
 }
 
 impl ChatMessage {
@@ -63,6 +73,7 @@ impl ChatMessage {
             tool_result_is_error: false,
             images: Vec::new(),
             anthropic_replay: None,
+            transient: false,
         }
     }
 
@@ -152,9 +163,22 @@ pub struct ToolCallDelta {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
+    /// All input tokens, including cached ones.
     pub input_tokens: Option<u64>,
+    /// Input tokens read from the provider's prompt cache.
+    pub cached_input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// Applies a later report from the same response. Counts are running totals.
+    pub fn update(&mut self, later: Usage) {
+        self.input_tokens = later.input_tokens.or(self.input_tokens);
+        self.cached_input_tokens = later.cached_input_tokens.or(self.cached_input_tokens);
+        self.output_tokens = later.output_tokens.or(self.output_tokens);
+        self.total_tokens = later.total_tokens.or(self.total_tokens);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,7 +187,38 @@ pub enum FinishReason {
     Length,
     ToolCalls,
     ContentFilter,
+    ContextWindow,
     Other(String),
+}
+
+impl FinishReason {
+    /// Reads the value a provider reports.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "stop" | "end_turn" | "stop_sequence" => Self::Stop,
+            "length" | "max_tokens" => Self::Length,
+            "tool_calls" | "tool_use" => Self::ToolCalls,
+            "content_filter" | "refusal" => Self::ContentFilter,
+            "model_context_window_exceeded" | "model_length" => Self::ContextWindow,
+            other => Self::Other(other.into()),
+        }
+    }
+
+    /// What to tell the user when the response is incomplete.
+    pub fn incomplete_notice(&self) -> Option<&'static str> {
+        match self {
+            Self::Length => {
+                Some("The response was cut off because it reached the output token limit.")
+            }
+            Self::ContextWindow => {
+                Some("The response was cut off because the model's context window is full.")
+            }
+            Self::ContentFilter => {
+                Some("The response was stopped by a refusal or the provider's content filter.")
+            }
+            Self::Stop | Self::ToolCalls | Self::Other(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

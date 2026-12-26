@@ -347,7 +347,9 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
         (cancel_token, stream_id, api_messages)
     };
 
-    let params = app.build_stream_params(api_messages, cancel_token, stream_id);
+    let mut params = app.build_stream_params(api_messages, cancel_token, stream_id);
+
+    params.reuse_prompt = false;
 
     // Begin streaming completions on a background task and listen for chunks
     // over the channel receiver.
@@ -358,6 +360,8 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
     let stdout_is_terminal = stdout.is_terminal();
     let mut output_mode = OutputMode::new(stdout_is_terminal);
     output_mode.render_prefix(&mut app, term_width, &mut stdout)?;
+
+    let mut incomplete_notice = None;
 
     // Drive the stream until completion, flushing chunks to stdout as they
     // arrive.
@@ -402,10 +406,17 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
                 output_mode.on_error(trimmed, &mut app, term_width, &mut stdout)?;
                 std::process::exit(1);
             }
+            Some((StreamMessage::Incomplete(reason), _)) => {
+                incomplete_notice = reason.incomplete_notice();
+            }
             Some((StreamMessage::End, _)) => {
                 let mut conversation = app.conversation();
                 conversation.finalize_response();
                 output_mode.finish(&mut stdout)?;
+                // Not on stdout, which may be piped into another program.
+                if let Some(notice) = incomplete_notice {
+                    eprintln!("Warning: {notice}");
+                }
                 break;
             }
             None => break,

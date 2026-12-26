@@ -145,6 +145,12 @@ impl App {
             model: self.session.model.clone(),
             api_messages,
             tools,
+            max_tokens: self
+                .session
+                .provider_protocol
+                .max_output_tokens
+                .map(i64::from),
+            reuse_prompt: true,
             cancel_token,
             stream_id,
         }
@@ -442,7 +448,12 @@ impl App {
             }
         }
 
-        insert_before_last_user_message(api_messages, [ChatMessage::assistant(note)]);
+        // The list moves with every user message.
+        let note = ChatMessage {
+            transient: true,
+            ..ChatMessage::assistant(note)
+        };
+        insert_before_last_user_message(api_messages, [note]);
     }
 }
 

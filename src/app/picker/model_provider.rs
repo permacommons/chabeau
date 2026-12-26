@@ -320,6 +320,7 @@ impl PickerController {
                             mode: None,
                             adapter: crate::api::adapters::AdapterKind::OpenaiChatCompletions,
                             image_protocol: None,
+                            max_output_tokens: None,
                         });
                 let (metadata, inspect_metadata) =
                     provider_metadata_custom(&provider_details, is_default);

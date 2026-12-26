@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 
 use super::{truncate_output, BuiltinToolContext, MAX_TOOL_OUTPUT_BYTES};
 use crate::api::models::{fetch_models_for_provider, sort_models};
+use crate::api::neutral::FinishReason;
 use crate::api::{ChatMessage, ChatRequest, ModelInfo, ModelKind};
 use crate::auth::AuthManager;
 use crate::core::builtin_providers::load_builtin_providers;
@@ -44,9 +45,8 @@ const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_MODEL_LIST_LIMIT: usize = 50;
 const MAX_MODEL_LIST_LIMIT: usize = 200;
 const MAX_MODEL_DESCRIPTION_CHARS: usize = 100;
-const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(300);
-const PROMPT_MAX_TOKENS: i64 = 2048;
 
 fn require_string<'a>(arguments: &'a Map<String, Value>, name: &str) -> Result<&'a str, String> {
     arguments
@@ -1443,9 +1443,11 @@ pub(crate) async fn run_prompt(
         messages: vec![ChatMessage::user(prompt)],
         stream: false,
         tools: Vec::new(),
-        max_tokens: Some(PROMPT_MAX_TOKENS),
+        max_tokens: session.protocol.max_output_tokens.map(i64::from),
         temperature: None,
         stop: None,
+        cache_prompt: false,
+        include_usage: false,
     };
     let completion = tokio::time::timeout(
         PROMPT_TIMEOUT,
@@ -1467,10 +1469,15 @@ pub(crate) async fn run_prompt(
             "Provider {provider}/{model} returned an empty response."
         ));
     }
-    Ok(ToolCallOutput::Text(truncate_output(
-        content,
-        MAX_TOOL_OUTPUT_BYTES,
-    )))
+    let mut output = truncate_output(content, MAX_TOOL_OUTPUT_BYTES);
+    if let Some(notice) = completion
+        .finish_reason
+        .as_deref()
+        .and_then(|reason| FinishReason::parse(reason).incomplete_notice())
+    {
+        output.push_str(&format!("\n\n[{notice}]"));
+    }
+    Ok(ToolCallOutput::Text(output))
 }
 
 #[cfg(test)]
@@ -1636,6 +1643,7 @@ mod tests {
                 image_protocol: Some(
                     crate::core::image_generation::ImageGenerationProtocol::OpenAiImages,
                 ),
+                max_output_tokens: None,
             },
         };
 

@@ -106,6 +106,9 @@ pub struct ModelInfo {
     pub architecture: Option<ModelArchitecture>,
     #[serde(rename = "description", default)]
     pub model_description: Option<String>,
+    /// Most output tokens the model can generate, if the provider reports it.
+    #[serde(default)]
+    pub max_tokens: Option<i64>,
     /// Provider-specific capability metadata.
     #[serde(default)]
     pub capabilities: Option<Value>,

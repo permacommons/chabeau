@@ -214,7 +214,49 @@ fn mcp_field(app: &App) -> Option<FieldVariant> {
     Some(FieldVariant::new(format!("MCP: {}", status)))
 }
 
+/// Token usage of the latest request, such as `Tokens: 12.3k in (90% cached), 512 out`.
+fn usage_field(app: &App) -> Option<String> {
+    let usage = app.session.usage.as_ref()?;
+    let input = usage.input_tokens?;
+    let mut text = format!("Tokens: {} in", format_token_count(input));
+    if let Some(cached) = usage
+        .cached_input_tokens
+        .filter(|cached| *cached > 0 && input > 0)
+    {
+        text.push_str(&format!(" ({}% cached)", cached.min(input) * 100 / input));
+    }
+    if let Some(output) = usage.output_tokens {
+        text.push_str(&format!(", {} out", format_token_count(output)));
+    }
+    Some(text)
+}
+
+fn format_token_count(count: u64) -> String {
+    match count {
+        0..=999 => count.to_string(),
+        1_000..=999_949 => format!("{:.1}k", count as f64 / 1_000.0),
+        _ => format!("{:.1}M", count as f64 / 1_000_000.0),
+    }
+}
+
+/// The title of the transcript. Token usage is only shown where it fits next to
+/// everything else.
 pub fn build_main_title(app: &App, available_width: u16) -> String {
+    let mut title = build_session_title(app, available_width);
+    if let Some(usage) = usage_field(app).filter(|_| !app.session.is_image_mode()) {
+        let width = [title.as_str(), SEPARATOR, usage.as_str()]
+            .into_iter()
+            .map(UnicodeWidthStr::width)
+            .sum::<usize>();
+        if width <= available_width as usize {
+            title.push_str(SEPARATOR);
+            title.push_str(&usage);
+        }
+    }
+    title
+}
+
+fn build_session_title(app: &App, available_width: u16) -> String {
     let available_width = available_width as usize;
 
     let image_mode = app.session.is_image_mode() && !app.picker.in_provider_model_transition;
@@ -334,4 +376,42 @@ pub fn build_main_title(app: &App, available_width: u16) -> String {
         None,
         &logging_variant,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::neutral::Usage;
+    use crate::utils::test_utils::create_test_app;
+
+    #[test]
+    fn usage_is_shown_when_it_fits() {
+        let mut app = create_test_app();
+        let without_usage = build_main_title(&app, 1000);
+        app.session.usage = Some(Usage {
+            input_tokens: Some(12_345),
+            cached_input_tokens: Some(11_111),
+            output_tokens: Some(512),
+            total_tokens: None,
+        });
+
+        assert_eq!(
+            build_main_title(&app, 1000),
+            format!("{without_usage} • Tokens: 12.3k in (90% cached), 512 out")
+        );
+        let narrow = UnicodeWidthStr::width(without_usage.as_str()) as u16 + 5;
+        assert_eq!(build_main_title(&app, narrow), without_usage);
+    }
+
+    #[test]
+    fn token_counts_are_shortened() {
+        for (count, expected) in [
+            (999, "999"),
+            (1_000, "1.0k"),
+            (999_949, "999.9k"),
+            (999_950, "1.0M"),
+        ] {
+            assert_eq!(format_token_count(count), expected);
+        }
+    }
 }

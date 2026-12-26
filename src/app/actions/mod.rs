@@ -39,6 +39,7 @@ use tokio::sync::mpsc;
 
 use super::blocking::{BlockingJob, Completion};
 use super::App;
+use crate::api::neutral::{FinishReason, Usage};
 use crate::api::ModelsResponse;
 use crate::api::ToolCallDelta;
 use crate::app::ModelPickerRequest;
@@ -113,6 +114,15 @@ pub enum StreamingAction {
         request: Box<McpServerRequest>,
     },
     McpSamplingFinished,
+    StreamUsage {
+        usage: Usage,
+        stream_id: u64,
+    },
+    /// The response ended early. `StreamCompleted` follows.
+    StreamIncomplete {
+        reason: FinishReason,
+        stream_id: u64,
+    },
     StreamErrored {
         message: String,
         stream_id: u64,

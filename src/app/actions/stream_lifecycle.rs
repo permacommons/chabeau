@@ -1,5 +1,7 @@
 use super::{App, AppActionContext, AppCommand};
+use crate::api::neutral::FinishReason;
 use crate::core::image::ImageAttachment;
+use crate::core::message::AppMessageKind;
 
 pub(super) fn spawn_stream_for_message(
     app: &mut App,
@@ -55,6 +57,23 @@ pub(super) fn finalize_stream(app: &mut App, ctx: AppActionContext) -> Option<Ap
     }
 
     super::prepare_tool_flow(app, pending_tool_calls, ctx)
+}
+
+/// Tells the user why a response is incomplete. Tool calls in it may be
+/// incomplete too, so they are not run.
+pub(super) fn report_incomplete_response(
+    app: &mut App,
+    reason: &FinishReason,
+    ctx: AppActionContext,
+) {
+    let Some(notice) = reason.incomplete_notice() else {
+        return;
+    };
+    let mut conversation = app.conversation();
+    conversation.remove_trailing_empty_assistant_messages();
+    conversation.clear_pending_tool_calls();
+    conversation.add_app_message(AppMessageKind::Warning, notice.to_string());
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 pub(super) fn append_response_chunk(app: &mut App, chunk: &str, ctx: AppActionContext) {
@@ -146,6 +165,38 @@ mod tests {
             .messages
             .iter()
             .any(|msg| msg.role == TranscriptRole::ToolResult));
+    }
+
+    #[test]
+    fn incomplete_response_warns_and_drops_its_tool_calls() {
+        let mut app = create_test_app();
+        let ctx = default_ctx();
+        spawn_stream_for_message(&mut app, "Run a tool".into(), ctx);
+        append_response_chunk(&mut app, "Partial", ctx);
+        append_tool_call_delta(
+            &mut app,
+            crate::api::ToolCallDelta {
+                index: 0,
+                id: Some("call-1".into()),
+                name: Some("lookup".into()),
+                arguments: Some("{\"q\":".into()),
+            },
+        );
+
+        report_incomplete_response(&mut app, &FinishReason::Length, ctx);
+        assert!(finalize_stream(&mut app, ctx).is_none());
+
+        let roles: Vec<_> = app.ui.messages.iter().map(|message| message.role).collect();
+        assert_eq!(
+            roles,
+            [
+                TranscriptRole::User,
+                TranscriptRole::Assistant,
+                TranscriptRole::AppWarning
+            ]
+        );
+        assert_eq!(app.ui.messages[1].content, "Partial");
+        assert!(!app.has_interruptible_activity());
     }
 
     #[test]

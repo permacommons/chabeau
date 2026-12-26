@@ -134,6 +134,21 @@ pub(super) fn handle_streaming_action(
             }
             stream_errors::handle_stream_error(app, message, ctx)
         }
+        StreamingAction::StreamUsage { usage, stream_id } => {
+            if app.is_current_stream(stream_id) {
+                app.session
+                    .usage
+                    .get_or_insert_with(Default::default)
+                    .update(usage);
+            }
+            None
+        }
+        StreamingAction::StreamIncomplete { reason, stream_id } => {
+            if app.is_current_stream(stream_id) {
+                stream_lifecycle::report_incomplete_response(app, &reason, ctx);
+            }
+            None
+        }
         StreamingAction::StreamCompleted { stream_id } => {
             if !app.is_current_stream(stream_id) {
                 return None;

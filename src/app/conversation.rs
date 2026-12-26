@@ -132,6 +132,7 @@ impl<'a> ConversationController<'a> {
         self.forget_response_state();
         self.session.has_received_assistant_message = false;
         self.session.character_greeting_shown = false;
+        self.session.usage = None;
         self.session.tool_pipeline.reset();
 
         // Saving what comes next must not overwrite the cleared conversation.
@@ -690,6 +691,7 @@ impl<'a> ConversationController<'a> {
     pub fn start_new_stream(&mut self) -> (CancellationToken, u64) {
         self.cancel_current_stream();
         self.session.tool_pipeline.reset();
+        self.session.usage = None;
         self.session.mcp_tools_enabled = false;
 
         self.session.current_stream_id += 1;

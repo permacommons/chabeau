@@ -73,6 +73,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Inline block selection (Ctrl+B) to copy or save fenced code blocks
 - User message selection (Ctrl+P) to revisit and copy prior prompts
 - Assistant message editing (Ctrl+X) to revise or truncate assistant responses without resending; selected messages containing images can be saved with `s` (single files or numbered multi-image exports)
+- Token usage of the latest request in the title bar, where the provider reports it and the terminal is wide enough
 - Prettified API error output with Markdown summaries for easier troubleshooting
 
 For features under consideration, see [WISHLIST.md](WISHLIST.md).
@@ -327,6 +328,17 @@ base_url = "https://gateway.example/v1"
 auth_mode = "anthropic"
 api_protocol = "anthropic-messages"
 ```
+
+Chabeau doesn't limit the length of responses. The Messages protocol requires a
+limit, so Chabeau looks up the model's maximum, or uses 64,000 tokens if the
+provider doesn't report it. If a custom provider needs a different limit, set
+`max_output_tokens` in its `[[custom_providers]]` entry. A warning appears when a
+response is cut off by a limit, or stopped by a refusal or content filter.
+
+Chabeau asks for prompt caching where it is not automatic: with Anthropic, and for
+Claude models on OpenRouter. This makes longer chats cheaper, although the first
+use of a prompt costs a little more. `chabeau say` doesn't use it. The title bar
+shows the tokens of the latest request and how much of the input was cached.
 
 Existing configs can still use `mode` and `adapter`. Chabeau writes the new
 names when it saves the config.

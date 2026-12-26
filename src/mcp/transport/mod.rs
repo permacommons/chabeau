@@ -4,7 +4,7 @@
 //! HTTP so higher-level code can preserve common state invariants.
 
 use crate::core::config::data::McpServerConfig;
-use rust_mcp_schema::schema_utils::ServerMessage;
+use crate::mcp::message::ServerMessage;
 
 pub mod stdio;
 pub mod streamable_http;

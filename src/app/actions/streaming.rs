@@ -430,12 +430,12 @@ fn resolve_instant_recall_call(call: RawToolCall) -> ToolCallResolution {
     }
 }
 
-fn resolve_mcp_tool_call(app: &App, call: RawToolCall) -> ToolCallResolution {
-    let server_id = match resolve_tool_server(app, &call.tool_name) {
-        Ok((server_id, _)) => server_id,
+fn resolve_mcp_tool_call(app: &App, mut call: RawToolCall) -> ToolCallResolution {
+    let (server_id, tool_name) = match find_offered_tool(app, &call.tool_name) {
+        Ok(found) => found,
         Err(err) => return Err(call.error(None, err, ToolFailureKind::ToolCallFailure)),
     };
-    let tool_name = call.tool_name.clone();
+    call.tool_name = tool_name.clone();
     resolve_validated_call(call, &server_id, |arguments| {
         tool_validation::validate_mcp_tool_arguments(app, &server_id, &tool_name, arguments)
     })
@@ -778,52 +778,29 @@ pub(super) fn run_tool_command(request: ToolCallRequest, stream_id: u64) -> AppC
     }
 }
 
-fn resolve_tool_server(app: &App, tool_name: &str) -> Result<(String, String), String> {
-    let mut matches = Vec::new();
-
-    for server in app.mcp.servers() {
-        if !server.config.is_enabled() {
-            continue;
-        }
-        let Some(list) = &server.cached_tools else {
-            continue;
-        };
-
-        let allowed_tools = server.allowed_tools();
-        for tool in &list.tools {
-            if !tool.name.eq_ignore_ascii_case(tool_name) {
-                continue;
-            }
-            if let Some(allowed) = allowed_tools {
-                if !allowed
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&tool.name))
-                {
-                    continue;
-                }
-            }
-
-            let display_name = if server.config.display_name.trim().is_empty() {
-                server.config.id.clone()
-            } else {
-                server.config.display_name.clone()
-            };
-            matches.push((server.config.id.clone(), display_name));
-            break;
-        }
-    }
-
-    match matches.len() {
-        0 => Err(format!("No MCP server provides tool '{tool_name}'.")),
-        1 => Ok(matches.remove(0)),
+/// Finds the server that a call is for, and the server's own name of the tool. The model
+/// may still use that name from before the tool was offered under a different one.
+fn find_offered_tool(app: &App, name: &str) -> Result<(String, String), String> {
+    let tools = app.mcp.offered_tools();
+    let found = tools
+        .iter()
+        .find(|offered| offered.name == name)
+        .or_else(|| tools.iter().find(|o| o.name.eq_ignore_ascii_case(name)));
+    let matches: Vec<_> = match found {
+        Some(offered) => vec![offered],
+        None => tools
+            .iter()
+            .filter(|offered| offered.tool.name.eq_ignore_ascii_case(name))
+            .collect(),
+    };
+    match matches[..] {
+        [] => Err(format!("No MCP server provides tool '{name}'.")),
+        [offered] => Ok((offered.server.config.id.clone(), offered.tool.name.clone())),
         _ => {
-            let labels = matches
-                .iter()
-                .map(|(_, name)| name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
+            let names: Vec<_> = matches.iter().map(|o| o.name.as_str()).collect();
             Err(format!(
-                "Tool '{tool_name}' is available on multiple MCP servers: {labels}."
+                "Several MCP servers have a tool '{name}'. Use one of these: {}.",
+                names.join(", ")
             ))
         }
     }

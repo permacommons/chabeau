@@ -25,13 +25,13 @@ use super::{
 };
 use crate::core::config::data::McpServerConfig;
 use crate::mcp::events::McpEventSink;
+use crate::mcp::message::ServerMessage;
 use crate::mcp::transport::streamable_http::{
     is_event_stream_content_type, next_sse_server_message, sse_data_payload, SseLineBuffer,
 };
 use futures_util::StreamExt;
 use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, NotificationFromClient, RequestFromClient,
-    ServerMessage,
 };
 use rust_mcp_schema::RequestId;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,22 +46,100 @@ const LISTENER_MAX_PAUSE: Duration = Duration::from_secs(300);
 /// connection is lost.
 const LISTENER_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
+const TIMED_OUT: &str = "Timed out waiting for MCP HTTP response.";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(MCP_HTTP_REQUEST_TIMEOUT_SECONDS);
 /// For requests during which the server asks for something, such as sampling.
 const EXTENDED_REQUEST_TIMEOUT: Duration =
     Duration::from_secs(MCP_HTTP_REQUEST_TIMEOUT_SECONDS * SAMPLING_TIMEOUT_MULTIPLIER);
 
-fn apply_mcp_http_headers(
-    request: reqwest::RequestBuilder,
-    headers: Option<&std::collections::HashMap<String, String>>,
-) -> reqwest::RequestBuilder {
-    let mut request = request;
-    if let Some(headers) = headers {
-        for (name, value) in headers {
+/// Where and how to reach a server.
+#[derive(Clone)]
+pub(crate) struct HttpEndpoint {
+    pub client: reqwest::Client,
+    pub url: String,
+    pub headers: Option<std::collections::HashMap<String, String>>,
+    pub auth: Option<McpHttpAuth>,
+    pub session_id: Option<String>,
+    pub protocol_version: String,
+}
+
+impl HttpEndpoint {
+    fn from_context<C: StreamableHttpContext>(context: &C) -> Result<Self, String> {
+        Ok(Self {
+            client: context
+                .http_client()
+                .ok_or_else(|| "MCP HTTP client not connected.".to_string())?
+                .clone(),
+            url: require_http_base_url(context.config())?,
+            headers: context.config().headers.clone(),
+            auth: context.auth().cloned(),
+            session_id: context.session_id().cloned(),
+            protocol_version: context.effective_protocol_version(),
+        })
+    }
+
+    fn token(&self) -> Option<String> {
+        self.auth.as_ref().and_then(McpHttpAuth::token)
+    }
+
+    fn add_headers(
+        &self,
+        request: reqwest::RequestBuilder,
+        token: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        let mut request =
+            apply_streamable_http_protocol_version_header(request, Some(&self.protocol_version));
+        for (name, value) in self.headers.iter().flatten() {
             request = request.header(name, value);
         }
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        if let Some(session_id) = &self.session_id {
+            request = request.header("mcp-session-id", session_id);
+        }
+        request
     }
-    request
+
+    fn post(&self, payload: &str, token: Option<&str>) -> reqwest::RequestBuilder {
+        let request = apply_streamable_http_client_post_headers(self.client.post(&self.url));
+        self.add_headers(request, token).body(payload.to_string())
+    }
+
+    /// Failures are ignored, as nothing depends on these messages.
+    fn send_in_background(&self, message: Option<ClientMessage>) {
+        let payload = message.and_then(|message| serde_json::to_string(&message).ok());
+        let (Some(payload), Ok(runtime)) = (payload, tokio::runtime::Handle::try_current()) else {
+            return;
+        };
+        let request = self.post(&payload, self.token().as_deref());
+        runtime.spawn(async move {
+            let _ = request.send().await;
+        });
+    }
+
+    fn answer_ping(&self, message: &ServerMessage) {
+        if let Some(request_id) = message.ping_id() {
+            self.send_in_background(protocol::ping_response(request_id.clone()));
+        }
+    }
+}
+
+/// Tells the server if a request is no longer waited for.
+struct CancelGuard(Option<(HttpEndpoint, RequestId)>);
+
+impl CancelGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        if let Some((endpoint, request_id)) = self.0.take() {
+            endpoint.send_in_background(protocol::cancellation(request_id));
+        }
+    }
 }
 
 /// Context contract required by streamable HTTP operation helpers.
@@ -84,19 +162,6 @@ pub(crate) trait StreamableHttpContext {
     fn effective_protocol_version(&self) -> String {
         protocol::effective_protocol_version(self.config(), self.negotiated_protocol_version())
     }
-}
-
-/// Immutable configuration for the background SSE listener.
-///
-/// Use this for messages that the server sends outside direct response handling, such
-/// as sampling requests and changed lists.
-pub(crate) struct StreamableHttpListenerConfig {
-    pub base_url: String,
-    pub auth: Option<McpHttpAuth>,
-    pub custom_headers: Option<std::collections::HashMap<String, String>>,
-    pub session_id: Option<String>,
-    pub protocol_version: String,
-    pub events: McpEventSink,
 }
 
 /// Ensures initialize/initialized handshake has completed for HTTP sessions.
@@ -130,13 +195,21 @@ pub(crate) async fn send_request_with_context<C: StreamableHttpContext>(
     context: &mut C,
     request: RequestFromClient,
 ) -> Result<ServerMessage, String> {
-    let request_id = context.next_request_id();
+    let request_id = RequestId::Integer(context.next_request_id());
+    // The protocol doesn't allow to cancel this one.
+    let can_cancel = !matches!(request, RequestFromClient::InitializeRequest(_));
     let message = ClientMessage::from_message(
         MessageFromClient::RequestFromClient(request),
-        Some(RequestId::Integer(request_id)),
+        Some(request_id.clone()),
     )
     .map_err(|err| err.to_string())?;
-    send_message(context, message).await
+    let endpoint = HttpEndpoint::from_context(context)?;
+    let mut guard = CancelGuard(can_cancel.then(|| (endpoint.clone(), request_id)));
+    let result = send_message(context, &endpoint, message).await;
+    if !matches!(&result, Err(err) if err == TIMED_OUT) {
+        guard.disarm();
+    }
+    result
 }
 
 pub(crate) async fn send_server_result_message(
@@ -151,15 +224,15 @@ pub(crate) async fn send_server_result_message(
 /// It reconnects when the connection ends, with growing pauses, until the server
 /// declines or the returned guard is dropped.
 pub(crate) fn spawn_streamable_http_listener(
-    client: reqwest::Client,
-    listener: StreamableHttpListenerConfig,
+    endpoint: HttpEndpoint,
+    events: McpEventSink,
 ) -> DropGuard {
     let stop = CancellationToken::new();
     let stopped = stop.clone();
     tokio::spawn(async move {
         tokio::select! {
             _ = stopped.cancelled() => {}
-            _ = listen(&client, &listener) => {}
+            _ = listen(&endpoint, &events) => {}
         }
     });
     stop.drop_guard()
@@ -180,18 +253,18 @@ struct StreamPosition {
     retry: Duration,
 }
 
-async fn listen(client: &reqwest::Client, listener: &StreamableHttpListenerConfig) {
+async fn listen(endpoint: &HttpEndpoint, events: &McpEventSink) {
     let mut position = StreamPosition::default();
     let mut pause = LISTENER_MIN_PAUSE;
     let mut is_first_attempt = true;
     loop {
-        match connect_listener(client, listener, position.last_event_id.as_deref()).await {
+        match connect_listener(endpoint, position.last_event_id.as_deref()).await {
             Connection::Open(response) => {
                 if !is_first_attempt && position.last_event_id.is_none() {
-                    listener.events.report_missed_messages();
+                    events.report_missed_messages();
                 }
                 let opened = Instant::now();
-                read_events(response, &listener.events, &mut position).await;
+                read_events(response, endpoint, events, &mut position).await;
                 if opened.elapsed() >= LISTENER_MAX_PAUSE {
                     pause = LISTENER_MIN_PAUSE;
                 }
@@ -207,37 +280,25 @@ async fn listen(client: &reqwest::Client, listener: &StreamableHttpListenerConfi
     }
 }
 
-async fn connect_listener(
-    client: &reqwest::Client,
-    listener: &StreamableHttpListenerConfig,
-    last_event_id: Option<&str>,
-) -> Connection {
+async fn connect_listener(endpoint: &HttpEndpoint, last_event_id: Option<&str>) -> Connection {
     let connect = |token: Option<String>| {
-        let mut request = apply_streamable_http_protocol_version_header(
-            client
-                .get(&listener.base_url)
-                .header("Accept", "text/event-stream")
-                .timeout(LISTENER_TIMEOUT),
-            Some(&listener.protocol_version),
-        );
-        request = apply_mcp_http_headers(request, listener.custom_headers.as_ref());
-        if let Some(token) = token {
-            request = request.bearer_auth(token);
-        }
-        if let Some(session_id) = &listener.session_id {
-            request = request.header("mcp-session-id", session_id);
-        }
+        let request = endpoint
+            .client
+            .get(&endpoint.url)
+            .header("Accept", "text/event-stream")
+            .timeout(LISTENER_TIMEOUT);
+        let mut request = endpoint.add_headers(request, token.as_deref());
         if let Some(id) = last_event_id {
             request = request.header("Last-Event-ID", id);
         }
         request.send()
     };
 
-    let token = listener.auth.as_ref().and_then(McpHttpAuth::token);
+    let token = endpoint.token();
     let mut response = connect(token.clone()).await;
     if let (Ok(reqwest::StatusCode::UNAUTHORIZED), Some(auth)) = (
         response.as_ref().map(reqwest::Response::status),
-        &listener.auth,
+        &endpoint.auth,
     ) {
         if let Ok(Some(renewed)) = auth.renew(token).await {
             response = connect(Some(renewed)).await;
@@ -272,6 +333,7 @@ async fn connect_listener(
 /// Reads until the connection ends.
 async fn read_events(
     response: reqwest::Response,
+    endpoint: &HttpEndpoint,
     events: &McpEventSink,
     position: &mut StreamPosition,
 ) {
@@ -284,6 +346,7 @@ async fn read_events(
             }
         } else if let Some(payload) = sse_data_payload(line) {
             if let Ok(message) = serde_json::from_str(payload) {
+                endpoint.answer_ping(&message);
                 events.handle(&message);
             }
         }
@@ -313,25 +376,30 @@ async fn send_notification<C: StreamableHttpContext>(
 }
 
 /// Posts a message, with a new access token if the server rejects the current one.
-async fn post<C: StreamableHttpContext>(
-    context: &C,
+async fn post(
+    endpoint: &HttpEndpoint,
+    server_id: &str,
     message: &ClientMessage,
     timeout: Duration,
 ) -> Result<reqwest::Response, String> {
     let payload = serde_json::to_string(message).map_err(|err| err.to_string())?;
-    let mut token = context.auth().and_then(McpHttpAuth::token);
-    let mut response = post_with_token(context, &payload, token.as_deref(), timeout).await?;
+    let send = |token: Option<String>| {
+        let request = endpoint.post(&payload, token.as_deref()).timeout(timeout);
+        async { request.send().await.map_err(|err| err.to_string()) }
+    };
+    let mut token = endpoint.token();
+    let mut response = send(token.clone()).await?;
     let mut problem = None;
     // The first replacement can be a stored token that has expired as well.
     for _ in 0..2 {
-        let (reqwest::StatusCode::UNAUTHORIZED, Some(auth)) = (response.status(), context.auth())
+        let (reqwest::StatusCode::UNAUTHORIZED, Some(auth)) = (response.status(), &endpoint.auth)
         else {
             break;
         };
-        debug!(server_id = %context.config().id, "Renewing rejected MCP access token");
+        debug!(%server_id, "Renewing rejected MCP access token");
         match auth.renew(token).await {
             Ok(Some(renewed)) => {
-                response = post_with_token(context, &payload, Some(&renewed), timeout).await?;
+                response = send(Some(renewed.clone())).await?;
                 token = Some(renewed);
             }
             Ok(None) => break,
@@ -344,7 +412,7 @@ async fn post<C: StreamableHttpContext>(
 
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        let id = &context.config().id;
+        let id = server_id;
         let problem = problem.map(|err| format!(" The access token couldn't be renewed: {err}"));
         return Err(format!(
             "Sign in with `chabeau mcp oauth add {id}`, or store a new token with `chabeau mcp token add {id}`. HTTP error: {status}.{}",
@@ -357,40 +425,12 @@ async fn post<C: StreamableHttpContext>(
     Ok(response)
 }
 
-async fn post_with_token<C: StreamableHttpContext>(
-    context: &C,
-    payload: &str,
-    token: Option<&str>,
-    timeout: Duration,
-) -> Result<reqwest::Response, String> {
-    let client = context
-        .http_client()
-        .ok_or_else(|| "MCP HTTP client not connected.".to_string())?;
-    let base_url = require_http_base_url(context.config())?;
-    let protocol_version = context.effective_protocol_version();
-    let mut request = apply_streamable_http_protocol_version_header(
-        apply_streamable_http_client_post_headers(client.post(base_url)),
-        Some(protocol_version.as_str()),
-    )
-    .timeout(timeout)
-    .body(payload.to_string());
-
-    request = apply_mcp_http_headers(request, context.config().headers.as_ref());
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    if let Some(session_id) = context.session_id() {
-        request = request.header("mcp-session-id", session_id);
-    }
-
-    request.send().await.map_err(|err| err.to_string())
-}
-
 async fn send_client_message_with_context<C: StreamableHttpContext>(
     context: &mut C,
     message: ClientMessage,
 ) -> Result<(), String> {
-    let response = post(context, &message, REQUEST_TIMEOUT).await?;
+    let endpoint = HttpEndpoint::from_context(context)?;
+    let response = post(&endpoint, &context.config().id, &message, REQUEST_TIMEOUT).await?;
     if let Some(session_id) = response
         .headers()
         .get("mcp-session-id")
@@ -405,13 +445,14 @@ async fn send_client_message_with_context<C: StreamableHttpContext>(
 
 async fn send_message<C: StreamableHttpContext>(
     context: &mut C,
+    endpoint: &HttpEndpoint,
     message: ClientMessage,
 ) -> Result<ServerMessage, String> {
     debug!(server_id = %context.config().id, "Sending MCP HTTP request");
     let started = Instant::now();
     let was_asked = AtomicBool::new(false);
     let result = {
-        let exchange = exchange_message(context, &message, &was_asked);
+        let exchange = exchange_message(context, endpoint, &message, &was_asked);
         tokio::pin!(exchange);
         match tokio::time::timeout_at(started + REQUEST_TIMEOUT, &mut exchange).await {
             // The user may have to approve what the server asks for.
@@ -421,8 +462,7 @@ async fn send_message<C: StreamableHttpContext>(
             result => result,
         }
     };
-    let (server_message, session_id) =
-        result.map_err(|_| "Timed out waiting for MCP HTTP response.".to_string())??;
+    let (server_message, session_id) = result.map_err(|_| TIMED_OUT.to_string())??;
     if let Some(session_id) = session_id {
         context.set_session_id(Some(session_id));
     }
@@ -433,10 +473,12 @@ async fn send_message<C: StreamableHttpContext>(
 /// `was_asked` tells whether the server sent requests of its own in the meantime.
 async fn exchange_message<C: StreamableHttpContext>(
     context: &C,
+    endpoint: &HttpEndpoint,
     message: &ClientMessage,
     was_asked: &AtomicBool,
 ) -> Result<(ServerMessage, Option<String>), String> {
-    let response = post(context, message, EXTENDED_REQUEST_TIMEOUT).await?;
+    let server_id = &context.config().id;
+    let response = post(endpoint, server_id, message, EXTENDED_REQUEST_TIMEOUT).await?;
 
     let session_id = response
         .headers()
@@ -452,7 +494,8 @@ async fn exchange_message<C: StreamableHttpContext>(
 
     let server_message = if is_event_stream_content_type(&content_type) {
         next_sse_server_message(response, |message| {
-            if matches!(message, ServerMessage::Request(_)) {
+            endpoint.answer_ping(message);
+            if matches!(message, ServerMessage::Request(_)) && message.ping_id().is_none() {
                 was_asked.store(true, Ordering::Relaxed);
             }
             if let Some(events) = context.events() {

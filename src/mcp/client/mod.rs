@@ -30,6 +30,8 @@
 use crate::core::config::data::{Config, McpServerConfig};
 use crate::core::mcp_auth::McpTokenStore;
 use crate::mcp::events::{McpEventSink, McpList, McpServerEvent, StaleLists};
+use crate::mcp::message::ServerMessage;
+use crate::mcp::tools::McpToolList;
 pub use crate::mcp::transport::McpTransportKind;
 use crate::mcp::transport::{self, ListFetch};
 use futures_util::{stream, StreamExt};
@@ -38,11 +40,11 @@ pub use operations::{
     execute_prompt, execute_resource_list, execute_resource_read, execute_resource_template_list,
     execute_tool_call, send_client_error, send_client_result,
 };
-use rust_mcp_schema::schema_utils::{RequestFromClient, ServerMessage};
+use rust_mcp_schema::schema_utils::RequestFromClient;
 use rust_mcp_schema::{
     ClientCapabilities, ClientSampling, Implementation, InitializeRequestParams, InitializeResult,
-    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
-    PaginatedRequestParams, RpcError, ServerCapabilities,
+    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
+    RpcError, ServerCapabilities,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -63,7 +65,7 @@ use transport_http::StreamableHttpContext;
 use transport_stdio::StdioClient;
 
 /// Upper bound for merged `tools/list` pagination results kept in cache.
-const MCP_MAX_TOOL_LIST: usize = 100;
+const MCP_MAX_TOOL_LIST: usize = 1000;
 
 /// Number of servers initialized concurrently during startup.
 const MCP_STARTUP_CONCURRENCY_LIMIT: usize = 3;
@@ -180,7 +182,7 @@ pub struct McpServerState {
     pub config: McpServerConfig,
     pub connected: bool,
     pub last_error: Option<String>,
-    pub cached_tools: Option<ListToolsResult>,
+    pub cached_tools: Option<McpToolList>,
     pub cached_tool_validators: HashMap<String, CachedToolSchemaValidator>,
     pub cached_resources: Option<ListResourcesResult>,
     pub cached_resource_templates: Option<ListResourceTemplatesResult>,
@@ -231,16 +233,25 @@ impl McpServerState {
 
     /// Keeps the current tools if nothing changed, so that their schemas don't have to
     /// be compiled again and requests stay the same.
-    pub fn set_cached_tools(&mut self, list: ListToolsResult) {
-        if self.cached_tools.as_ref().is_some_and(|current| {
-            current.next_cursor == list.next_cursor
-                && serde_json::to_value(&current.tools).ok()
-                    == serde_json::to_value(&list.tools).ok()
-        }) {
+    pub fn set_cached_tools(&mut self, list: impl Into<McpToolList>) {
+        let list = list.into();
+        if self.cached_tools.as_ref() == Some(&list) {
             return;
         }
-        self.cached_tool_validators = compile_tool_schema_validators(&list);
         self.cached_tools = Some(list);
+        self.cached_tool_validators = self.compile_tool_validators();
+    }
+
+    fn compile_tool_validators(&self) -> HashMap<String, CachedToolSchemaValidator> {
+        let validators = self.offered_tools().map(|tool| {
+            let schema = Value::Object(tool.input_schema.clone());
+            let validator = match build_tool_schema_validator(&schema) {
+                Ok(validator) => CachedToolSchemaValidator::enabled(validator),
+                Err(err) => CachedToolSchemaValidator::disabled(err),
+            };
+            (tool.name.to_ascii_lowercase(), validator)
+        });
+        validators.collect()
     }
 
     pub fn tool_validator(&self, tool_name: &str) -> Option<&CachedToolSchemaValidator> {
@@ -355,7 +366,6 @@ macro_rules! paginate_tools_list_with {
     ($fetch_fn:path, ($($arg:expr),*)) => {{
         match $fetch_fn($($arg),*, None).await {
             Ok(Some(mut list)) => {
-                let meta = list.meta.take();
                 let mut tools = std::mem::take(&mut list.tools);
                 let mut next_cursor = list.next_cursor.take();
                 let mut error: Option<String> = None;
@@ -387,8 +397,7 @@ macro_rules! paginate_tools_list_with {
 
                 match error {
                     Some(message) => Err(message),
-                    None => Ok(Some(ListToolsResult {
-                        meta,
+                    None => Ok(Some(McpToolList {
                         next_cursor,
                         tools,
                     })),
@@ -825,23 +834,24 @@ impl McpClientManager {
         if self.event_tx.is_none() || server.http_listener.is_some() {
             return;
         }
-        let (Some(client), Some(base_url)) =
+        let (Some(client), Some(url)) =
             (server.http_client.clone(), server.config.base_url.clone())
         else {
             return;
         };
-        let listener = transport_http::StreamableHttpListenerConfig {
-            base_url,
+        let endpoint = transport_http::HttpEndpoint {
+            client,
+            url,
+            headers: server.config.headers.clone(),
             auth: server.auth.clone(),
-            custom_headers: server.config.headers.clone(),
             session_id: server.session_id.clone(),
             protocol_version: protocol::effective_protocol_version(
                 &server.config,
                 server.negotiated_protocol_version.as_deref(),
             ),
-            events: self.event_sink(server),
         };
-        let guard = transport_http::spawn_streamable_http_listener(client, listener);
+        let events = self.event_sink(server);
+        let guard = transport_http::spawn_streamable_http_listener(endpoint, events);
         if let Some(server) = self.server_mut(id) {
             server.http_listener = Some(Arc::new(guard));
         }
@@ -947,7 +957,7 @@ impl McpClientManager {
         }
     }
 
-    async fn fetch_tools_listing(&mut self, id: &str) -> ListFetch<ListToolsResult> {
+    async fn fetch_tools_listing(&mut self, id: &str) -> ListFetch<McpToolList> {
         if self.uses_http(id) {
             if let Err(err) = self.ensure_streamable_http_session(id).await {
                 return ListFetch::Err(err);
@@ -1406,7 +1416,7 @@ fn paginated_params(cursor: Option<String>) -> Option<PaginatedRequestParams> {
 async fn fetch_tools_page_stdio(
     client: &Arc<StdioClient>,
     cursor: Option<String>,
-) -> Result<Option<ListToolsResult>, String> {
+) -> Result<Option<McpToolList>, String> {
     let params = paginated_params(cursor);
     let response = client
         .send_request(RequestFromClient::ListToolsRequest(params))
@@ -1424,7 +1434,7 @@ async fn fetch_tools_page_http(
     manager: &mut McpClientManager,
     id: &str,
     cursor: Option<String>,
-) -> Result<Option<ListToolsResult>, String> {
+) -> Result<Option<McpToolList>, String> {
     let params = paginated_params(cursor);
     let response = manager
         .send_streamable_http_request(id, RequestFromClient::ListToolsRequest(params))
@@ -1437,30 +1447,8 @@ async fn fetch_tools_page_http(
     }
 }
 
-fn empty_list_tools() -> ListToolsResult {
-    ListToolsResult {
-        meta: None,
-        next_cursor: None,
-        tools: Vec::new(),
-    }
-}
-
-fn compile_tool_schema_validators(
-    list: &ListToolsResult,
-) -> HashMap<String, CachedToolSchemaValidator> {
-    list.tools
-        .iter()
-        .map(|tool| {
-            let state = match serde_json::to_value(&tool.input_schema) {
-                Ok(schema) => match build_tool_schema_validator(&schema) {
-                    Ok(validator) => CachedToolSchemaValidator::enabled(validator),
-                    Err(err) => CachedToolSchemaValidator::disabled(err),
-                },
-                Err(err) => CachedToolSchemaValidator::disabled(err.to_string()),
-            };
-            (tool.name.to_ascii_lowercase(), state)
-        })
-        .collect()
+fn empty_list_tools() -> McpToolList {
+    McpToolList::default()
 }
 
 pub fn build_tool_schema_validator(schema: &Value) -> Result<JsonSchemaValidator, String> {

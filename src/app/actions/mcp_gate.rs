@@ -11,7 +11,13 @@ pub(super) fn handle_mcp_init_completed(
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
     for server in servers {
-        app.mcp.adopt(server);
+        let warning = server.too_many_tools_warning();
+        if app.mcp.adopt(server) {
+            if let Some(warning) = warning {
+                app.conversation()
+                    .add_app_message(AppMessageKind::Warning, warning);
+            }
+        }
     }
     let deferred_message = app.session.mcp_init.complete();
     app.end_tool_operation_if_active();

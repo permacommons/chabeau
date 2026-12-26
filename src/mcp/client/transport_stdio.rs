@@ -19,14 +19,15 @@ use super::{
 };
 use crate::core::config::data::McpServerConfig;
 use crate::mcp::events::McpEventSink;
+use crate::mcp::message::ServerMessage;
 use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, NotificationFromClient, RequestFromClient,
-    ResultFromClient, ServerMessage,
+    ResultFromClient,
 };
 use rust_mcp_schema::{InitializeRequestParams, InitializeResult, RequestId, RpcError};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex, Notify, RwLock};
@@ -37,19 +38,15 @@ const STDIN_WRITE_TIMEOUT: tokio::time::Duration = tokio::time::Duration::from_s
 
 type PendingRequests = Arc<Mutex<HashMap<RequestId, oneshot::Sender<ServerMessage>>>>;
 
+/// Forgets a request that is no longer waited for, and tells the server if it has
+/// received the request.
 struct PendingRequestGuard {
-    pending: PendingRequests,
+    client: Arc<StdioClient>,
     request_id: Option<RequestId>,
+    can_cancel: bool,
 }
 
 impl PendingRequestGuard {
-    fn new(pending: PendingRequests, request_id: RequestId) -> Self {
-        Self {
-            pending,
-            request_id: Some(request_id),
-        }
-    }
-
     fn disarm(&mut self) {
         self.request_id = None;
     }
@@ -60,14 +57,27 @@ impl Drop for PendingRequestGuard {
         let Some(request_id) = self.request_id.take() else {
             return;
         };
-        if let Ok(mut pending) = self.pending.try_lock() {
-            pending.remove(&request_id);
-        } else {
-            let pending = self.pending.clone();
-            tokio::spawn(async move {
-                pending.lock().await.remove(&request_id);
-            });
+        let is_removed = match self.client.pending.try_lock() {
+            Ok(mut pending) => {
+                pending.remove(&request_id);
+                true
+            }
+            Err(_) => false,
+        };
+        if is_removed && !self.can_cancel {
+            return;
         }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let client = self.client.clone();
+        let can_cancel = self.can_cancel;
+        runtime.spawn(async move {
+            client.pending.lock().await.remove(&request_id);
+            if can_cancel {
+                client.send_in_background(protocol::cancellation(request_id));
+            }
+        });
     }
 }
 
@@ -130,13 +140,7 @@ impl StdioClient {
             inflight_server_requests: Arc::new(AtomicI64::new(0)),
         });
 
-        Self::spawn_stdout_reader(
-            pending.clone(),
-            stdout,
-            client.events.clone(),
-            client.activity_notify.clone(),
-            client.inflight_server_requests.clone(),
-        );
+        Self::spawn_stdout_reader(Arc::downgrade(&client), stdout);
         Self::spawn_stderr_drain(stderr);
 
         tokio::spawn(async move {
@@ -150,7 +154,7 @@ impl StdioClient {
 
     /// Runs initialize/initialized handshake and caches server details.
     pub(crate) async fn initialize(
-        &self,
+        self: &Arc<Self>,
         details: InitializeRequestParams,
     ) -> Result<InitializeResult, String> {
         let response = self
@@ -164,11 +168,12 @@ impl StdioClient {
     }
 
     pub(crate) async fn send_request(
-        &self,
+        self: &Arc<Self>,
         request: RequestFromClient,
     ) -> Result<ServerMessage, String> {
         let request_id = self.next_request_id();
         debug!(request_id = ?request_id, "Sending MCP stdio request");
+        let is_initialize = matches!(request, RequestFromClient::InitializeRequest(_));
         let message = ClientMessage::from_message(
             MessageFromClient::RequestFromClient(request),
             Some(request_id.clone()),
@@ -180,9 +185,14 @@ impl StdioClient {
             let mut pending = self.pending.lock().await;
             pending.insert(request_id.clone(), tx);
         }
-        let mut pending_guard = PendingRequestGuard::new(self.pending.clone(), request_id.clone());
+        let mut pending_guard = PendingRequestGuard {
+            client: self.clone(),
+            request_id: Some(request_id),
+            can_cancel: false,
+        };
 
         self.send_client_message(&message).await?;
+        pending_guard.can_cancel = !is_initialize;
 
         let wait_timeout = self.timeout_for_wait();
         match tokio::time::timeout(wait_timeout, rx).await {
@@ -190,7 +200,10 @@ impl StdioClient {
                 pending_guard.disarm();
                 Ok(message)
             }
-            Ok(Err(_)) => Err("MCP stdio response channel closed.".to_string()),
+            Ok(Err(_)) => {
+                pending_guard.disarm();
+                Err("MCP stdio response channel closed.".to_string())
+            }
             Err(_) => Err("Timed out waiting for MCP stdio response.".to_string()),
         }
     }
@@ -280,6 +293,16 @@ impl StdioClient {
         Ok(())
     }
 
+    /// Failures are ignored, as nothing depends on these messages.
+    fn send_in_background(self: &Arc<Self>, message: Option<ClientMessage>) {
+        let client = self.clone();
+        tokio::spawn(async move {
+            if let Some(message) = message {
+                let _ = client.send_client_message(&message).await;
+            }
+        });
+    }
+
     fn timeout_for_wait(&self) -> tokio::time::Duration {
         let inflight = self.inflight_server_requests.load(Ordering::SeqCst);
         let multiplier = if inflight > 0 {
@@ -311,42 +334,25 @@ impl StdioClient {
         RequestId::Integer(id)
     }
 
-    fn spawn_stdout_reader(
-        pending: Arc<Mutex<HashMap<RequestId, oneshot::Sender<ServerMessage>>>>,
-        stdout: tokio::process::ChildStdout,
-        events: McpEventSink,
-        activity_notify: Arc<Notify>,
-        inflight_server_requests: Arc<AtomicI64>,
-    ) {
+    /// Reads until the server exits or the client is no longer used.
+    fn spawn_stdout_reader(client: Weak<Self>, stdout: tokio::process::ChildStdout) {
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = reader.next_line().await {
-                let value = match serde_json::from_str::<serde_json::Value>(&line) {
-                    Ok(value) => value,
-                    Err(_) => continue,
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
                 };
-                if let Some(items) = value.as_array() {
-                    for item in items {
-                        if let Ok(message) = serde_json::from_value::<ServerMessage>(item.clone()) {
-                            Self::dispatch_message(
-                                &pending,
-                                message,
-                                &events,
-                                &activity_notify,
-                                &inflight_server_requests,
-                            )
-                            .await;
-                        }
+                let messages = match value {
+                    serde_json::Value::Array(messages) => messages,
+                    message => vec![message],
+                };
+                let Some(client) = client.upgrade() else {
+                    return;
+                };
+                for message in messages {
+                    if let Ok(message) = serde_json::from_value(message) {
+                        client.dispatch_message(message).await;
                     }
-                } else if let Ok(message) = serde_json::from_value::<ServerMessage>(value) {
-                    Self::dispatch_message(
-                        &pending,
-                        message,
-                        &events,
-                        &activity_notify,
-                        &inflight_server_requests,
-                    )
-                    .await;
                 }
             }
         });
@@ -359,33 +365,28 @@ impl StdioClient {
         });
     }
 
-    async fn dispatch_message(
-        pending: &Arc<Mutex<HashMap<RequestId, oneshot::Sender<ServerMessage>>>>,
-        message: ServerMessage,
-        events: &McpEventSink,
-        activity_notify: &Notify,
-        inflight_server_requests: &AtomicI64,
-    ) {
-        events.handle(&message);
-        match &message {
-            ServerMessage::Response(response) => {
-                if let Some(tx) = pending.lock().await.remove(&response.id) {
-                    let _ = tx.send(message);
-                }
-            }
-            ServerMessage::Error(error) => {
-                if let Some(id) = error.id.as_ref() {
-                    if let Some(tx) = pending.lock().await.remove(id) {
-                        let _ = tx.send(message);
-                    }
-                }
-            }
+    async fn dispatch_message(self: &Arc<Self>, message: ServerMessage) {
+        if let Some(request_id) = message.ping_id() {
+            self.send_in_background(protocol::ping_response(request_id.clone()));
+            return;
+        }
+        self.events.handle(&message);
+        let request_id = match &message {
+            ServerMessage::Response(response) => Some(&response.id),
+            ServerMessage::Error(error) => error.id.as_ref(),
             ServerMessage::Request(_) => {
-                let _ = inflight_server_requests.fetch_add(1, Ordering::SeqCst);
-                activity_notify.notify_waiters();
+                let _ = self.inflight_server_requests.fetch_add(1, Ordering::SeqCst);
+                self.activity_notify.notify_waiters();
+                None
             }
             ServerMessage::Notification(_) => {
-                activity_notify.notify_waiters();
+                self.activity_notify.notify_waiters();
+                None
+            }
+        };
+        if let Some(request_id) = request_id {
+            if let Some(tx) = self.pending.lock().await.remove(request_id) {
+                let _ = tx.send(message);
             }
         }
     }
@@ -481,8 +482,8 @@ mod tests {
         }
     }
 
-    fn test_client(writer: impl AsyncWrite + Send + Unpin + 'static) -> StdioClient {
-        StdioClient {
+    fn test_client(writer: impl AsyncWrite + Send + Unpin + 'static) -> Arc<StdioClient> {
+        Arc::new(StdioClient {
             stdin: Mutex::new(Box::new(writer)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_request_id: AtomicI64::new(0),
@@ -494,10 +495,10 @@ mod tests {
             },
             activity_notify: Arc::new(Notify::new()),
             inflight_server_requests: Arc::new(AtomicI64::new(0)),
-        }
+        })
     }
 
-    async fn assert_send_failure_cleans_pending(client: &StdioClient, expected: &str) {
+    async fn assert_send_failure_cleans_pending(client: &Arc<StdioClient>, expected: &str) {
         let error = client
             .send_request(RequestFromClient::PingRequest(None))
             .await
@@ -559,6 +560,33 @@ mod tests {
         assert!(result.is_err());
         tokio::task::yield_now().await;
         assert!(client.pending.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn server_learns_of_cancelled_requests_and_gets_ping_responses() {
+        let (writer, reader) = tokio::io::duplex(4096);
+        let client = test_client(writer);
+        let mut sent = BufReader::new(reader).lines();
+        let mut next = async || -> serde_json::Value {
+            let line = tokio::time::timeout(tokio::time::Duration::from_secs(10), sent.next_line());
+            serde_json::from_str(&line.await.unwrap().unwrap().unwrap()).unwrap()
+        };
+
+        let request = client.send_request(RequestFromClient::ListToolsRequest(None));
+        let mut request = Box::pin(request);
+        assert!(futures_util::poll!(&mut request).is_pending());
+        assert_eq!(next().await["method"], "tools/list");
+        drop(request);
+        let cancelled = next().await;
+        assert_eq!(cancelled["method"], "notifications/cancelled");
+        assert_eq!(cancelled["params"]["requestId"], 0);
+
+        let ping = serde_json::json!({"jsonrpc": "2.0", "id": "p", "method": "ping"});
+        client
+            .dispatch_message(serde_json::from_value(ping).unwrap())
+            .await;
+        let response = serde_json::json!({"jsonrpc": "2.0", "id": "p", "result": {}});
+        assert_eq!(next().await, response);
     }
 
     #[tokio::test]

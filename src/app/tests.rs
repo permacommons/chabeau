@@ -1944,7 +1944,7 @@ fn requests_list_mcp_servers_in_a_fixed_order() {
             let server = app.mcp.server_mut(id).expect("server");
             let tool = |name: &str| json!({"name": format!("{id}_{name}"), "inputSchema": {"type": "object"}});
             let tools = json!({"tools": [tool("second"), tool("first")]});
-            server.set_cached_tools(from_value(tools).expect("tools"));
+            server.set_cached_tools(from_value::<ListToolsResult>(tools).expect("tools"));
             let resources = json!({"resources": [{"name": id, "uri": format!("test://{id}")}]});
             server.cached_resources = Some(from_value(resources).expect("resources"));
         }

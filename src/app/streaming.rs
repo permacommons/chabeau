@@ -6,6 +6,7 @@ use crate::api::{ChatMessage, Role, Tool};
 use crate::core::chat_stream::StreamParams;
 use crate::core::recall::DEFAULT_RECALL_CHARS;
 use crate::core::tool_history::describe_calls;
+use crate::mcp::tools::OfferedTool;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -225,45 +226,29 @@ impl App {
                     can_list_resources = true;
                 }
             }
-            let Some(list) = &server.cached_tools else {
-                continue;
-            };
+        }
 
-            let allowed_tools = server.allowed_tools();
+        for OfferedTool { name, server, tool } in self.mcp.offered_tools() {
             let server_label = if server.config.display_name.is_empty() {
                 server.config.id.as_str()
             } else {
                 server.config.display_name.as_str()
             };
 
-            for tool in &list.tools {
-                if let Some(allowed) = allowed_tools {
-                    if !allowed
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(&tool.name))
-                    {
-                        continue;
-                    }
-                }
-
-                let Ok(parameters) = serde_json::to_value(&tool.input_schema) else {
-                    continue;
-                };
-
-                let description = tool
-                    .description
-                    .clone()
-                    .or_else(|| tool.title.clone())
-                    .or_else(|| tool.annotations.as_ref().and_then(|ann| ann.title.clone()))
-                    .map(|desc| format!("[MCP: {}] {}", server_label, desc))
-                    .or_else(|| Some(format!("[MCP: {}] MCP tool", server_label)));
-
-                tools.push(Tool {
-                    name: tool.name.clone(),
-                    description,
-                    input_schema: parameters,
-                });
-            }
+            let description = tool
+                .description
+                .clone()
+                .or_else(|| tool.title.clone())
+                .or_else(|| {
+                    let title = tool.annotations.as_ref()?.get("title")?.as_str()?;
+                    Some(title.to_owned())
+                })
+                .unwrap_or_else(|| "MCP tool".to_owned());
+            tools.push(Tool {
+                name,
+                description: Some(format!("[MCP: {server_label}] {description}")),
+                input_schema: tool.input_schema.clone().into(),
+            });
         }
 
         if has_resources {

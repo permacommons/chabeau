@@ -185,18 +185,9 @@ fn effective_protocol_version_prefers_negotiated_value() {
     );
 }
 
-fn sample_tool(name: String) -> rust_mcp_schema::Tool {
-    rust_mcp_schema::Tool {
-        annotations: None,
-        description: None,
-        execution: None,
-        icons: Vec::new(),
-        input_schema: rust_mcp_schema::ToolInputSchema::new(Vec::new(), None, None),
-        meta: None,
-        name,
-        output_schema: None,
-        title: None,
-    }
+fn sample_tool(name: String) -> crate::mcp::tools::McpTool {
+    let tool = serde_json::json!({"name": name, "inputSchema": {"type": "object"}});
+    serde_json::from_value(tool).unwrap()
 }
 
 struct ToolPageState {
@@ -220,28 +211,25 @@ type CapturedHttpRequests = Arc<
 async fn fetch_tools_page_test(
     state: &Arc<Mutex<ToolPageState>>,
     cursor: Option<String>,
-) -> Result<Option<ListToolsResult>, String> {
+) -> Result<Option<McpToolList>, String> {
     let mut state = state.lock().await;
     state.calls.push(cursor.clone());
     let result = match cursor.as_deref() {
-        None => ListToolsResult {
-            meta: None,
+        None => McpToolList {
             next_cursor: Some("c1".to_string()),
-            tools: (0..60)
+            tools: (0..600)
                 .map(|idx| sample_tool(format!("tool-{idx}")))
                 .collect(),
         },
-        Some("c1") => ListToolsResult {
-            meta: None,
+        Some("c1") => McpToolList {
             next_cursor: Some("c2".to_string()),
-            tools: (60..120)
+            tools: (600..1200)
                 .map(|idx| sample_tool(format!("tool-{idx}")))
                 .collect(),
         },
-        Some("c2") => ListToolsResult {
-            meta: None,
+        Some("c2") => McpToolList {
             next_cursor: None,
-            tools: vec![sample_tool("tool-120".to_string())],
+            tools: vec![sample_tool("tool-1200".to_string())],
         },
         Some(other) => {
             return Err(format!("Unexpected cursor: {other}"));
@@ -267,11 +255,10 @@ async fn paginate_tools_list_caps_and_preserves_cursor() {
 async fn fetch_tools_page_first_page_full(
     state: &Arc<Mutex<ToolPageState>>,
     cursor: Option<String>,
-) -> Result<Option<ListToolsResult>, String> {
+) -> Result<Option<McpToolList>, String> {
     let mut state = state.lock().await;
     state.calls.push(cursor.clone());
-    let result = ListToolsResult {
-        meta: None,
+    let result = McpToolList {
         next_cursor: Some("c1".to_string()),
         tools: (0..MCP_MAX_TOOL_LIST + 5)
             .map(|idx| sample_tool(format!("tool-{idx}")))
@@ -566,6 +553,7 @@ impl ToolServer {
         let server_log = log.clone();
         tokio::spawn(async move {
             let mut calls = 0;
+            let mut unanswered = Vec::new();
             while let Ok((mut stream, _)) = listener.accept().await {
                 let Ok((request_line, headers, body)) = read_http_request(&mut stream).await else {
                     continue;
@@ -593,7 +581,14 @@ impl ToolServer {
                             .collect::<Vec<_>>()}),
                         _ => serde_json::json!({"content": []}),
                     };
-                    let id = &request["id"];
+                    if request["params"]["name"] == "slow" {
+                        unanswered.push(stream);
+                        continue;
+                    }
+                    let id = match method.as_str() {
+                        "notifications/cancelled" => &request["params"]["requestId"],
+                        _ => &request["id"],
+                    };
                     let response =
                         serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
                     let name = format!("{method} {id}");
@@ -713,6 +708,40 @@ async fn http_listener_reconnects_and_reports_missed_changes() {
 }
 
 #[tokio::test]
+async fn http_pings_are_answered_and_cancelled_calls_reported() {
+    let server =
+        ToolServer::start("data: {\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}\n\n").await;
+    let (manager, mut events) = server.connect().await;
+    let mut call = manager.tool_call_context("alpha").unwrap();
+    let request = crate::core::tool_call::ToolCallRequest {
+        server_id: "alpha".into(),
+        tool_name: "slow".into(),
+        arguments: None,
+        raw_arguments: String::new(),
+        tool_call_id: None,
+    };
+    let call = execute_tool_call(&mut call, &request);
+    let call = tokio::time::timeout(Duration::from_millis(200), call);
+    assert!(call.await.is_err());
+
+    let is_done = async {
+        while server.requests("notifications/cancelled").is_empty()
+            || server.requests("result").is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let is_done = tokio::time::timeout(Duration::from_secs(10), is_done);
+    is_done.await.expect("both messages should arrive");
+    assert_eq!(server.requests("result")[0], "result \"p\"");
+    assert_eq!(
+        server.requests("notifications/cancelled"),
+        ["notifications/cancelled 1"]
+    );
+    assert!(events.try_recv().is_err(), "the app has nothing to do");
+}
+
+#[tokio::test]
 async fn http_listener_continues_where_the_stream_ended() {
     let server = ToolServer::start(
         "id: 7\nretry: 10\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/prompts/list_changed\"}\n\n",
@@ -732,7 +761,7 @@ fn unchanged_tools_are_kept() {
     let list = |description: &str| {
         let mut tool = sample_tool("lookup".into());
         tool.description = Some(description.into());
-        ListToolsResult {
+        McpToolList {
             tools: vec![tool],
             ..empty_list_tools()
         }

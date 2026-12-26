@@ -1,8 +1,7 @@
 //! What connected servers tell Chabeau on their own initiative.
 
-use rust_mcp_schema::schema_utils::{
-    ServerJsonrpcNotification, ServerJsonrpcRequest, ServerMessage,
-};
+use super::message::ServerMessage;
+use rust_mcp_schema::schema_utils::{ServerJsonrpcNotification, ServerJsonrpcRequest};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -128,10 +127,11 @@ pub(crate) struct McpEventSink {
 
 impl McpEventSink {
     /// Passes on requests and changed lists. Other messages end here, so that progress
-    /// reports and logs cause no work in the app.
+    /// reports and logs cause no work in the app. The connection answers pings itself.
     pub(crate) fn handle(&self, message: &ServerMessage) {
         use ServerJsonrpcNotification as Notification;
         let list = match message {
+            _ if message.ping_id().is_some() => return,
             ServerMessage::Request(request) => {
                 self.send(McpServerEvent::Request(Box::new(McpServerRequest {
                     server_id: self.server_id.clone(),

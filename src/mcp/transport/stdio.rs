@@ -3,7 +3,7 @@
 //! This module keeps stdio list handling aligned with HTTP list semantics so
 //! capability detection and cache refresh paths are transport-agnostic.
 
-use rust_mcp_schema::schema_utils::ServerMessage;
+use crate::mcp::message::ServerMessage;
 
 use super::{list_fetch_from_response, ListFetch};
 

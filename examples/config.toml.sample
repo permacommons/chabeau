@@ -54,7 +54,7 @@ id = "myproxy"
 display_name = "My Proxy"
 base_url = "https://api.example.com/v1"
 # auth_mode = "openai"
-# api_protocol = "openai-chat-completions"
+# api_protocol = "openai-chat-completions"  # or "openai-responses" / "anthropic-messages"
 # image_protocol = "openai-images"  # or "openrouter-images" / "venice"
 # max_output_tokens = 8192  # only if the provider needs a specific limit
 

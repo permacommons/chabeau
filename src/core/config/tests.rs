@@ -281,6 +281,26 @@ adapter = "anthropic-messages"
 }
 
 #[test]
+fn custom_provider_can_use_the_responses_api() {
+    use crate::api::adapters::AdapterKind;
+
+    let config: Config = toml::from_str(
+        r#"
+[[custom_providers]]
+id = "gateway"
+display_name = "Gateway"
+base_url = "https://example.test/v1"
+api_protocol = "openai-responses"
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        config.provider_adapter("gateway"),
+        AdapterKind::OpenaiResponses
+    );
+}
+
+#[test]
 fn custom_provider_without_adapter_uses_compatibility_default() {
     let provider: CustomProvider = toml::from_str(
         r#"

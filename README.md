@@ -300,6 +300,22 @@ Each provider selects an `auth_mode` for its authentication headers and an
 Venice, Groq, Mistral, and Cerebras use `openai-chat-completions` by default.
 Anthropic uses its native `anthropic-messages` protocol.
 
+`openai-responses` is for OpenAI's Responses API, which some OpenAI models need to
+use tools and reasoning together. No built-in provider uses it by default. To try
+it, add a custom provider, for example with OpenRouter:
+
+```toml
+[[custom_providers]]
+id = "openrouter-responses"
+display_name = "OpenRouter (Responses)"
+base_url = "https://openrouter.ai/api/v1"
+api_protocol = "openai-responses"
+```
+
+For OpenAI itself, use `https://api.openai.com/v1` as the `base_url`. Then store
+your API key with `chabeau provider token add <id>`. Chabeau asks the provider not
+to store responses, and sends the conversation with each request instead.
+
 OpenAI, OpenRouter, and Venice AI support image generation through their
 `image_protocol` settings: `openai-images`, `openrouter-images`, and `venice`.
 Open `/model` to see both chat and image models (image models are marked
@@ -361,7 +377,7 @@ Chabeau lets you connect MCP servers (HTTP or stdio) and use their tools/resourc
 - Stdio servers run a local command with optional `args` and `env`.
 - In the TUI, `/mcp` lists servers and `/mcp <server-id>` shows server info, including whether cached MCP tool schemas have client-side validation available. Toggle with `/mcp <server-id> on|off` (or `chabeau set mcp <server-id> on|off`). To also clear session runtime MCP state, use `/mcp <server-id> forget` instead.
 - By default, the model sees the full text of a tool result only during the turn that produced it. After that, longer results are replaced by a short note, and the model can call them up again when needed. Set `tool_payloads = "all"` in `[[mcp_servers]]` to always send a server's results in full, or `tool_payloads = "window"` with `tool_payload_window = <count>` for its most recent ones.
-- If a reasoning model calls tools, Chabeau sends its reasoning back with the results so it can pick up where it left off. This works with Anthropic, OpenRouter, Venice AI, Cerebras and Mistral. Reasoning is kept only until your next message: it is not shown, saved, or sent in later turns.
+- If a reasoning model calls tools, Chabeau sends its reasoning back with the results so it can pick up where it left off. This works with Anthropic, OpenRouter, Venice AI, Cerebras and Mistral, and with providers that use the Responses API. Reasoning is kept only until your next message: it is not shown, saved, or sent in later turns.
 - Images and other binary files in a tool result are kept as attachments, and the model sees a placeholder with an id. Press Ctrl+O to inspect tool calls and `s` to save the attachments of the one shown.
 - If a tool requires approval, Chabeau prompts you; use `/yolo <server-id> on|off` (or `chabeau set mcp <server-id> yolo on|off`) for per-server auto-approve.
 - `--disable-mcp` turns MCP off for a session. `--debug-mcp` writes verbose MCP logs to `mcp.log`.

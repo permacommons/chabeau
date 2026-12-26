@@ -1,5 +1,7 @@
 //! Translation boundary between the neutral API model and provider wire formats.
 
+mod responses;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -11,12 +13,14 @@ use super::neutral::{
     ChatCompletionResult, ChatMessage, ChatRequest, FinishReason, ProviderError, Replay, Role,
     StreamEvent, ToolCallDelta, Usage,
 };
+use responses::{ResponsesAdapter, ResponsesStream};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AdapterKind {
     #[default]
     OpenaiChatCompletions,
+    OpenaiResponses,
     AnthropicMessages,
 }
 
@@ -24,6 +28,7 @@ impl AdapterKind {
     pub fn adapter(self) -> &'static dyn ProviderAdapter {
         match self {
             Self::OpenaiChatCompletions => &OpenAiAdapter,
+            Self::OpenaiResponses => &ResponsesAdapter,
             Self::AnthropicMessages => &AnthropicAdapter,
         }
     }
@@ -91,6 +96,7 @@ pub struct StreamState {
     selected_choice: Option<u64>,
     finish_reason: Option<FinishReason>,
     openai_reasoning: OpenAiReasoning,
+    responses: ResponsesStream,
     anthropic_blocks: BTreeMap<u32, AnthropicBlock>,
     anthropic_unmatched_block: bool,
 }
@@ -477,7 +483,7 @@ impl ProviderAdapter for OpenAiAdapter {
                     }
                     value["content"] = json!(content);
                 }
-                Some(Replay::AnthropicBlocks(_)) | None => {}
+                Some(Replay::AnthropicBlocks(_) | Replay::ResponseItems(_)) | None => {}
             }
             if let Some(id) = &m.tool_call_id {
                 value["tool_call_id"] = json!(id);

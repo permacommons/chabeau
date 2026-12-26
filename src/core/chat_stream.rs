@@ -353,7 +353,7 @@ fn host_is(base_url: &str, expected: &str) -> bool {
 fn needs_cache_request(adapter: AdapterKind, base_url: &str, model: &str) -> bool {
     match adapter {
         AdapterKind::AnthropicMessages => true,
-        AdapterKind::OpenaiChatCompletions => {
+        AdapterKind::OpenaiChatCompletions | AdapterKind::OpenaiResponses => {
             host_is(base_url, "openrouter.ai")
                 && model.trim_start_matches('~').starts_with("anthropic/")
         }
@@ -828,6 +828,11 @@ mod tests {
             openai,
             openrouter,
             "~anthropic/claude-sonnet-latest"
+        ));
+        assert!(needs_cache_request(
+            AdapterKind::OpenaiResponses,
+            openrouter,
+            "anthropic/claude-opus-5.6"
         ));
         assert!(!needs_cache_request(openai, openrouter, "openai/gpt-oss"));
         assert!(!needs_cache_request(

@@ -15,6 +15,12 @@ This repository contains Chabeau, an open source (CC-0) chatbot TUI for remote A
 ## Additional style note for agents
 - Do not leave breadcrumb comments about past changes (e.g., "removed", "replaced", or historical notes in code). Keep comments focused on current behavior and intent only.
 
+## Trying out the interface
+- For changes to the interface or to requests, also try them in the app with `scripts/tui`, which runs Chabeau in an invisible terminal and lets you type, wait for text and read the screen. Run `scripts/tui --help` for the commands.
+- It needs a checkout of https://github.com/permacommons/chabeau-server in `../chabeau-server`, or in the folder that `CHABEAU_SERVER_DIR` names. Its README lists the messages that trigger tool calls, thinking, errors and more.
+- Use `scripts/tui wait` instead of `sleep`, and `scripts/tui stop` when you are done. For several sessions at once, use `--name`.
+- It doesn't replace unit tests: cover what you find with a test. It also can't tell you how real providers or other terminals behave.
+
 ## Commit summaries
 - When asked to draft a commit message, use a conventional commit format. The first line should be 50 characters wide max; subsequent lines 72 characters wide max. Keep it under 5 bullet points. Only summarize uncommitted (staged or working area) changes, not prior versions of those changes (e.g., if you refactored a function, and then refactored it again, only summarize its final state)
 - When constructing commit messages via CLI flags, prefer a single `-m` body with newline-separated bullets (or a heredoc) rather than multiple `-m` flags, to avoid extra blank lines between bullets.

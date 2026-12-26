@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Runs Chabeau in an invisible terminal, to try out changes to the interface.
+
+It talks to chabeau-server, which is expected in ../chabeau-server or in
+$CHABEAU_SERVER_DIR. Settings, tokens and logs are temporary, so your own are
+never touched, and connections to other computers are blocked. Needs Linux, tmux, Node.js, dbus-run-session, gdbus and
+gnome-keyring-daemon.
+
+Example:
+  scripts/tui start --api anthropic --model claude-opus-5-6
+  scripts/tui send "think I like trees"
+  scripts/tui wait
+  scripts/tui screen
+  scripts/tui requests --last 1
+  scripts/tui stop
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SESSIONS = REPO / "target" / "tui"
+SERVER_DIR = Path(os.environ.get("CHABEAU_SERVER_DIR") or REPO.parent / "chabeau-server")
+
+# The path and `api_protocol` of each API that chabeau-server offers. The ids of the
+# providers start with `test-`, as Chabeau's own providers would come before them.
+APIS = {
+    "openai": ("/v1", "openai-chat-completions"),
+    "responses": ("/v1", "openai-responses"),
+    "anthropic": ("/v1", "anthropic-messages"),
+    "gemini": ("/v1beta/openai", "openai-chat-completions"),
+}
+# Settings of the caller that would reach Chabeau or its helpers
+DROPPED_VARIABLES = re.compile(
+    r"^(CHABEAU_|OPENAI_|ANTHROPIC_|TMUX|GNOME_KEYRING|DBUS_|XDG_|DISPLAY$|WAYLAND_DISPLAY$|SSH_AUTH_SOCK$)"
+)
+SERVER_CODE = """
+import { createServer } from './server.js';
+createServer({ logPath: process.env.TUI_LOG }).listen(Number(process.env.TUI_PORT), '127.0.0.1');
+"""
+SETTLED_SECONDS = 0.6
+POLL_SECONDS = 0.05
+
+
+def fail(message):
+    sys.exit(f"tui: {message}")
+
+
+class Session:
+    def __init__(self, name):
+        if not re.fullmatch(r"[\w-]+", name):
+            fail("a session name can only have letters, digits, - and _")
+        self.name = name
+        self.dir = SESSIONS / name
+        self.state_file = self.dir / "state.json"
+
+    def load(self):
+        try:
+            state = json.loads(self.state_file.read_text())
+        except FileNotFoundError:
+            fail(f"no session '{self.name}' is running. Use `scripts/tui start`.")
+        self.runtime = Path(state["runtime"])
+        self.supervisor = state["supervisor"]
+        return self
+
+    def tmux(self, *args, check=True):
+        command = ["tmux", "-S", str(self.runtime / "tmux"), "-f", "/dev/null", *args]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if check and result.returncode != 0:
+            fail(f"the terminal is gone ({result.stderr.strip()}). Use `scripts/tui stop`.")
+        return result.stdout
+
+    def screen(self, color=False):
+        text = self.tmux("capture-pane", "-p", "-t", "app", *(["-e"] if color else []))
+        return "\n".join(line.rstrip() for line in text.rstrip("\n").split("\n"))
+
+    def is_dead(self):
+        return self.tmux("display-message", "-p", "-t", "app", "#{pane_dead}").strip() == "1"
+
+    def wait_for(self, condition, timeout, description):
+        """Waits until the condition holds for the text on the screen."""
+        deadline = time.monotonic() + timeout
+        while True:
+            is_dead = self.is_dead()
+            screen = self.screen()
+            if condition(screen):
+                return screen
+            if is_dead:
+                fail(f"the program exited before {description}. Its last screen:\n{screen}")
+            if time.monotonic() > deadline:
+                fail(f"timed out after {timeout:g} s, before {description}. The screen:\n{screen}")
+            time.sleep(POLL_SECONDS)
+
+    def wait_until_settled(self, timeout):
+        """Waits until the screen stops changing."""
+        last, since = None, 0.0
+
+        def is_settled(screen):
+            nonlocal last, since
+            if screen != last:
+                last, since = screen, time.monotonic()
+            return time.monotonic() - since >= SETTLED_SECONDS
+
+        return self.wait_for(is_settled, timeout, "the screen stopped changing")
+
+    def stop(self):
+        """Ends everything that belongs to the session, and deletes its files."""
+        supervisor = getattr(self, "supervisor", None)
+        if supervisor and is_supervisor(supervisor, self.dir):
+            os.kill(supervisor, signal.SIGTERM)
+            deadline = time.monotonic() + 10
+            while is_supervisor(supervisor, self.dir) and time.monotonic() < deadline:
+                time.sleep(POLL_SECONDS)
+            if is_supervisor(supervisor, self.dir):
+                fail(f"process {supervisor} doesn't end. The files of the session were kept.")
+        shutil.rmtree(self.runtime, ignore_errors=True)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def is_supervisor(pid, directory):
+    """Whether the process is ours. Its id may have been reused."""
+    try:
+        arguments = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return b"_supervise" in arguments and os.fsencode(directory) in arguments
+
+
+def write_config(session, port, args):
+    lines = [
+        f'default_provider = "test-{args.api}"',
+        *(["thinking_panel = true"] if args.thinking else []),
+    ]
+    if args.config:
+        lines.append(Path(args.config).read_text())
+    for api, (path, protocol) in APIS.items():
+        lines += [
+            "[[custom_providers]]",
+            f'id = "test-{api}"',
+            f'display_name = "{api}"',
+            f'base_url = "http://127.0.0.1:{port}{path}"',
+            f'api_protocol = "{protocol}"',
+        ]
+    (session.dir / "config").mkdir()
+    (session.dir / "config" / "config.toml").write_text("\n".join(lines) + "\n")
+
+
+def get_environment(session, port):
+    environment = {
+        name: value for name, value in os.environ.items() if not DROPPED_VARIABLES.match(name)
+    }
+    home = session.dir / "home"
+    environment |= {
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_RUNTIME_DIR": str(session.runtime),
+        "CHABEAU_CONFIG_DIR": str(session.dir / "config"),
+        "CHABEAU_DATA_DIR": str(session.dir / "data"),
+        "TERM": "xterm-256color",
+        "TUI_LOG": str(session.dir / "requests.log"),
+        "TUI_PORT": str(port),
+    }
+    # Nothing listens there, so requests to anything but this computer fail
+    for name in ("http_proxy", "https_proxy", "all_proxy"):
+        environment[name] = environment[name.upper()] = "http://127.0.0.1:9"
+    environment["no_proxy"] = environment["NO_PROXY"] = "127.0.0.1,localhost"
+    return environment
+
+
+def check_requirements(args):
+    if not sys.platform.startswith("linux"):
+        fail("only Linux is supported")
+    for program in ("tmux", "node", "dbus-run-session", "gdbus", "gnome-keyring-daemon"):
+        if not shutil.which(program):
+            fail(f"{program} is not installed")
+    if not (SERVER_DIR / "server.js").is_file():
+        fail(f"chabeau-server is not in {SERVER_DIR}. Set CHABEAU_SERVER_DIR to its folder.")
+    if not re.fullmatch(r"\d+x\d+", args.size):
+        fail("--size must look like 120x30")
+
+
+def find_binary(args):
+    if args.bin:
+        binary = Path(args.bin).resolve()
+    else:
+        if subprocess.run(["cargo", "build", "--quiet"], cwd=REPO).returncode != 0:
+            fail("the build failed")
+        metadata = subprocess.run(
+            ["cargo", "metadata", "--no-deps", "--format-version=1"],
+            cwd=REPO, capture_output=True, text=True, check=True,
+        )
+        binary = Path(json.loads(metadata.stdout)["target_directory"]) / "debug" / "chabeau"
+    if not binary.is_file():
+        fail(f"{binary} doesn't exist")
+    return binary
+
+
+def start(session, args):
+    check_requirements(args)
+    if session.dir.exists():
+        fail(f"session '{session.name}' exists already. Use `scripts/tui stop` first, or another --name.")
+    binary = find_binary(args)
+    for folder in ("home", "data"):
+        (session.dir / folder).mkdir(parents=True)
+    # Paths of sockets have to be short
+    session.runtime = Path(tempfile.mkdtemp(prefix="chabeau-tui-"))
+    try:
+        launch(session, binary, args)
+    except BaseException:
+        session.stop()
+        raise
+    print(session.screen())
+
+
+def launch(session, binary, args):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    write_config(session, port, args)
+    environment = get_environment(session, port)
+    log_path = session.dir / "supervisor.log"
+    with open(log_path, "w") as log:
+        supervisor = subprocess.Popen(
+            [sys.executable, __file__, "_supervise", str(session.dir), str(session.runtime)],
+            env=environment, cwd=REPO, start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+        )
+    session.supervisor = supervisor.pid
+    session.state_file.write_text(json.dumps({
+        "runtime": str(session.runtime), "supervisor": supervisor.pid,
+    }))
+    ready = session.runtime / "ready"
+    deadline = time.monotonic() + 15
+    while not (ready.exists() and accepts_connections(port)):
+        if supervisor.poll() is not None or time.monotonic() > deadline:
+            fail(f"the test server or the keyring didn't start:\n{log_path.read_text()}")
+        time.sleep(POLL_SECONDS)
+
+    width, height = args.size.split("x")
+    # Only the provider that is used gets a token
+    run_in_terminal(session, "new-session", ["-d", "-s", "app", "-x", width, "-y", height],
+                    [str(binary), "provider", "token", "add", f"test-{args.api}"])
+    session.wait_for(lambda screen: screen.strip(), 10, "asking for a token")
+    session.tmux("send-keys", "-t", "app", "-l", "test-token")
+    session.tmux("send-keys", "-t", "app", "Enter")
+    session.wait_for(lambda screen: "Stored provider token" in screen, 10, "storing the token")
+
+    command = [str(binary), "--provider", f"test-{args.api}", "--model", args.model, *args.arguments]
+    run_in_terminal(session, "respawn-pane", ["-k", "-t", "app"], command)
+    session.wait_for(lambda screen: "Chabeau v" in screen, 10, "showing the interface")
+    session.wait_until_settled(10)
+
+
+def run_in_terminal(session, tmux_command, options, command):
+    session.tmux(tmux_command, *options, "--", *command)
+
+
+def accepts_connections(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), 1).close()
+        return True
+    except OSError:
+        return False
+
+
+def supervise(runtime):
+    """Runs a keyring, a terminal and the test server until it is told to stop."""
+    if "DBUS_SESSION_BUS_ADDRESS" not in os.environ:
+        bus = subprocess.Popen(["dbus-run-session", "--", sys.executable, *sys.argv])
+        signal.signal(signal.SIGTERM, lambda *_: stop_children(bus.pid))
+        sys.exit(bus.wait())
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+    tmux = ["tmux", "-S", str(runtime / "tmux"), "-f", "/dev/null"]
+    children = []
+    try:
+        keyring = subprocess.Popen(
+            ["gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        )
+        children.append(keyring)
+        keyring.stdin.write(b"test")
+        keyring.stdin.close()
+        server = subprocess.Popen(
+            ["node", "--input-type=module", "--eval", SERVER_CODE], cwd=SERVER_DIR,
+        )
+        children.append(server)
+        subprocess.run(
+            [*tmux, "start-server", ";", "set", "-g", "exit-empty", "off", ";",
+             "set", "-g", "remain-on-exit", "on", ";", "set", "-g", "status", "off"],
+            check=True,
+        )
+        while subprocess.run(
+            ["gdbus", "wait", "--session", "--timeout", "5", "org.freedesktop.secrets"],
+        ).returncode != 0:
+            if keyring.poll() is not None:
+                sys.exit("the keyring exited")
+        (runtime / "ready").touch()
+        sys.exit(server.wait())
+    finally:
+        subprocess.run([*tmux, "kill-server"], stderr=subprocess.DEVNULL)
+        for child in children:
+            child.terminate()
+            child.wait()
+
+
+def stop_children(pid):
+    """Stops the process that dbus-run-session started, after which it exits too."""
+    children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+    for child in children:
+        arguments = Path(f"/proc/{child}/cmdline").read_bytes()
+        if b"_supervise" in arguments:
+            os.kill(int(child), signal.SIGTERM)
+
+
+def read_requests(session):
+    """Reads chabeau-server's log, leaving out the headers."""
+    log = session.dir / "requests.log"
+    text = log.read_text() if log.exists() else ""
+    for entry in re.split(r"^-{70}\n", text, flags=re.MULTILINE)[1:]:
+        heading = entry.split("\n", 1)[0].split("] ", 1)[1]
+        body = entry.partition("\nBody: ")[2]
+        yield f"{heading}\n{body}".rstrip()
+
+
+def show_requests(session, args):
+    requests = list(read_requests(session))
+    if not args.all:
+        requests = [request for request in requests if request.startswith("POST")]
+    if args.last:
+        requests = requests[-args.last:]
+    print("\n\n".join(requests) or "No requests yet.")
+
+
+def wait(session, args):
+    if args.text is None:
+        screen = session.wait_until_settled(args.timeout)
+    elif args.gone:
+        screen = session.wait_for(
+            lambda screen: args.text not in screen, args.timeout, f"'{args.text}' was gone")
+    else:
+        screen = session.wait_for(
+            lambda screen: args.text in screen, args.timeout, f"'{args.text}' appeared")
+    print(screen)
+
+
+def parse_arguments():
+    parser = argparse.ArgumentParser(
+        prog="scripts/tui", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--name", default="default", help="session name, to run several at once")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    command = commands.add_parser("start", help="build and start Chabeau, then print the screen")
+    command.add_argument("--api", choices=APIS, default="openai", help="API to use (default: openai)")
+    command.add_argument("--model", default="eliza-1.0", help="any name works (default: eliza-1.0)")
+    command.add_argument("--size", default="120x30", help="columns and rows (default: 120x30)")
+    command.add_argument("--thinking", action="store_true", help="open the thinking panel")
+    command.add_argument("--config", metavar="FILE", help="TOML to add to config.toml")
+    command.add_argument("--bin", metavar="FILE", help="use this binary instead of building one")
+    command.add_argument("arguments", nargs="*", metavar="-- ARGUMENTS", help="more arguments for Chabeau")
+
+    command = commands.add_parser("send", help="type a message or command and press Enter")
+    command.add_argument("text")
+    command = commands.add_parser("type", help="type without pressing Enter")
+    command.add_argument("text")
+    command = commands.add_parser("key", help="press keys by their tmux names, such as Tab, BTab, Escape, C-b")
+    command.add_argument("keys", nargs="+")
+
+    command = commands.add_parser("wait", help="wait until text appears, or the screen stops changing")
+    command.add_argument("text", nargs="?", help="has to fit on one line of the screen")
+    command.add_argument("--gone", action="store_true", help="wait until the text is gone")
+    command.add_argument("--timeout", type=float, default=15, metavar="SECONDS")
+
+    command = commands.add_parser("resize", help="change the size of the terminal")
+    command.add_argument("size", help="such as 80x24")
+    command = commands.add_parser("screen", help="print the screen")
+    command.add_argument("--color", action="store_true", help="keep the escape codes for colors")
+    command = commands.add_parser("requests", help="print the chat requests that Chabeau sent")
+    command.add_argument("--last", type=int, metavar="N", help="only the last ones")
+    command.add_argument("--all", action="store_true", help="include others, such as for model lists")
+    commands.add_parser("stop", help="stop everything and delete the session")
+    return parser.parse_args()
+
+
+def main():
+    if sys.argv[1:2] == ["_supervise"]:
+        supervise(Path(sys.argv[3]))
+        return
+    args = parse_arguments()
+    session = Session(args.name)
+    if args.command == "start":
+        start(session, args)
+        return
+    session.load()
+    if args.command in ("send", "type"):
+        session.tmux("send-keys", "-t", "app", "-l", "--", args.text)
+        if args.command == "send":
+            session.tmux("send-keys", "-t", "app", "Enter")
+    elif args.command == "key":
+        session.tmux("send-keys", "-t", "app", "--", *args.keys)
+    elif args.command == "wait":
+        wait(session, args)
+    elif args.command == "resize":
+        if not re.fullmatch(r"\d+x\d+", args.size):
+            fail("the size must look like 80x24")
+        width, height = args.size.split("x")
+        session.tmux("resize-window", "-t", "app", "-x", width, "-y", height)
+    elif args.command == "screen":
+        print(session.screen(args.color))
+    elif args.command == "requests":
+        show_requests(session, args)
+    elif args.command == "stop":
+        session.stop()
+
+
+if __name__ == "__main__":
+    main()

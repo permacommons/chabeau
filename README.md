@@ -789,6 +789,25 @@ cargo test scroll::           # Scroll functionality tests
 cargo test --release          # Faster execution
 ```
 
+### Trying Changes in the App
+
+`scripts/tui` runs Chabeau in an invisible terminal against
+[chabeau-server](https://github.com/permacommons/chabeau-server), with temporary
+settings and without access to other computers. It is meant for coding agents, but works
+by hand too:
+
+```bash
+scripts/tui start --api anthropic --model claude-opus-5-6
+scripts/tui send "think I like trees"
+scripts/tui wait       # until the screen stops changing, or for a given text
+scripts/tui requests   # what Chabeau sent
+scripts/tui stop
+```
+
+It expects chabeau-server in `../chabeau-server`; set `CHABEAU_SERVER_DIR` if it is
+elsewhere. It only runs on Linux, and needs tmux, Node.js, `dbus-run-session`, `gdbus` and
+`gnome-keyring-daemon`. See `scripts/tui --help` for all commands.
+
 ### Local Quality Checks
 ```bash
 cargo check

@@ -76,7 +76,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Images, PDFs, audio, video and text files in your messages with `/attach`, and pasted screenshots
 - The model's thinking in a separate panel with `/thinking`, where the provider sends it
 - Reasoning effort per model with `/effort`, for models that support it
-- Token usage of the latest request in the title bar, where the provider reports it and the terminal is wide enough
+- Token usage of the latest request and how full the context is in the title bar, where the provider reports it and the terminal is wide enough; `/usage` for details
 - Automatic retries when a provider is overloaded, limits your request rate, or can't be reached: up to three, as long as no part of the reply has arrived. The status line says when the next one is due, and `Esc` cancels it
 - Prettified API error output with Markdown summaries for easier troubleshooting
 
@@ -372,6 +372,15 @@ Chabeau asks for prompt caching where it is not automatic: with Anthropic, and f
 Claude models on OpenRouter. This makes longer chats cheaper, although the first
 use of a prompt costs a little more. `chabeau say` doesn't use it. The title bar
 shows the tokens of the latest request and how much of the input was cached.
+
+Use `/usage` to see how much of the model's context the conversation fills, and the
+tokens used since Chabeau started, for each model. This includes tool calls and requests
+from MCP servers and the Run prompt tool, but not image generation. `/clear` doesn't
+reset it. Costs are only shown if the provider reports them in its replies, as
+OpenRouter does.
+
+Many providers report the size of the context in their model list, but not all do. For a
+custom provider, you can set `max_context_tokens` in its `[[custom_providers]]` entry.
 
 Existing configs can still use `mode` and `adapter`. Chabeau writes the new
 names when it saves the config.

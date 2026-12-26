@@ -157,6 +157,7 @@ impl App {
             effort,
             show_thinking: self.ui.thinking.enabled,
             reuse_prompt: true,
+            usage_log: self.usage_log.clone(),
             cancel_token,
             stream_id,
         }

@@ -213,7 +213,7 @@ pub fn spawn_mcp_sampling_call(
         let start = std::time::Instant::now();
         let ctx = context.action_context();
 
-        let (client, base_url, api_key, auth_mode, adapter, model) = context
+        let (client, base_url, api_key, auth_mode, adapter, model, usage) = context
             .app
             .read(|app| {
                 (
@@ -223,6 +223,8 @@ pub fn spawn_mcp_sampling_call(
                     app.session.provider_protocol.auth_mode.clone(),
                     app.session.provider_protocol.adapter,
                     app.session.model.clone(),
+                    app.usage_log
+                        .track(&app.session.provider_name, &app.session.model),
                 )
             })
             .await;
@@ -283,6 +285,7 @@ pub fn spawn_mcp_sampling_call(
                 &auth_mode,
                 adapter,
                 chat_request,
+                usage,
             ),
         )
         .await

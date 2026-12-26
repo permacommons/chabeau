@@ -239,7 +239,7 @@ fn format_token_count(count: u64) -> String {
     }
 }
 
-/// The title of the transcript. Effort and token usage are only shown where they
+/// The title of the transcript. Effort, context and token usage are only shown where they
 /// fit next to everything else.
 pub fn build_main_title(app: &App, available_width: u16) -> String {
     let mut title = build_session_title(app, available_width);
@@ -249,7 +249,10 @@ pub fn build_main_title(app: &App, available_width: u16) -> String {
     let effort = app
         .effort()
         .map(|effort| format!("Effort: {}", effort.as_str()));
-    for field in [effort, usage_field(app)].into_iter().flatten() {
+    let context = app
+        .context_percentage()
+        .map(|percentage| format!("Context: {percentage}%"));
+    for field in [effort, context, usage_field(app)].into_iter().flatten() {
         let width = [title.as_str(), SEPARATOR, field.as_str()]
             .into_iter()
             .map(UnicodeWidthStr::width)
@@ -399,12 +402,17 @@ mod tests {
             cached_input_tokens: Some(11_111),
             output_tokens: Some(512),
             total_tokens: None,
+            ..Default::default()
         });
 
         assert_eq!(
             build_main_title(&app, 1000),
             format!("{without_usage} • Tokens: 12.3k in (90% cached), 512 out")
         );
+        app.session.provider_protocol.max_context_tokens = Some(50_000);
+        assert!(build_main_title(&app, 1000).contains(" • Context: 25% • Tokens: "));
+        app.session.provider_protocol.max_context_tokens = None;
+
         let narrow = UnicodeWidthStr::width(without_usage.as_str()) as u16 + 5;
         assert_eq!(build_main_title(&app, narrow), without_usage);
     }

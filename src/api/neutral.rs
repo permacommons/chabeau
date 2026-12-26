@@ -240,7 +240,7 @@ pub struct Tool {
     pub input_schema: Value,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum StreamEvent {
     TextDelta(String),
     Image(ImageAttachment),
@@ -266,14 +266,18 @@ pub struct ToolCallDelta {
     pub arguments: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Usage {
     /// All input tokens, including cached ones.
     pub input_tokens: Option<u64>,
     /// Input tokens read from the provider's prompt cache.
     pub cached_input_tokens: Option<u64>,
+    /// All output tokens, including those for reasoning.
     pub output_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    /// What the provider charges for the request, in US dollars.
+    pub cost: Option<f64>,
 }
 
 impl Usage {
@@ -282,7 +286,25 @@ impl Usage {
         self.input_tokens = later.input_tokens.or(self.input_tokens);
         self.cached_input_tokens = later.cached_input_tokens.or(self.cached_input_tokens);
         self.output_tokens = later.output_tokens.or(self.output_tokens);
+        self.reasoning_tokens = later.reasoning_tokens.or(self.reasoning_tokens);
         self.total_tokens = later.total_tokens.or(self.total_tokens);
+        self.cost = later.cost.or(self.cost);
+    }
+
+    /// Adds the usage of another request.
+    pub fn add(&mut self, other: &Usage) {
+        fn sum<T: std::ops::Add<Output = T>>(a: Option<T>, b: Option<T>) -> Option<T> {
+            match (a, b) {
+                (Some(a), Some(b)) => Some(a + b),
+                (a, b) => a.or(b),
+            }
+        }
+        self.input_tokens = sum(self.input_tokens, other.input_tokens);
+        self.cached_input_tokens = sum(self.cached_input_tokens, other.cached_input_tokens);
+        self.output_tokens = sum(self.output_tokens, other.output_tokens);
+        self.reasoning_tokens = sum(self.reasoning_tokens, other.reasoning_tokens);
+        self.total_tokens = sum(self.total_tokens, other.total_tokens);
+        self.cost = sum(self.cost, other.cost);
     }
 }
 

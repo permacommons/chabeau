@@ -87,11 +87,16 @@ static KNOWN_SUPPORT: LazyLock<Mutex<KnownSupport>> = LazyLock::new(Default::def
 /// Lookups that are running or have failed, which aren't repeated for a draft.
 static ATTEMPTED: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(Default::default);
 
-/// Changes when a lookup for a draft ends.
+/// Changes when a lookup ends whose result may be on screen.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
+}
+
+/// Has the screen drawn again, after a lookup in the background.
+pub(crate) fn announce_lookup() {
+    GENERATION.fetch_add(1, Ordering::Release);
 }
 
 /// The model that attachments are for, and how to ask its provider about it.
@@ -164,7 +169,7 @@ impl ModelTarget {
         if attempted.insert(self.key()) {
             tokio::spawn(async move {
                 self.look_up().await;
-                GENERATION.fetch_add(1, Ordering::Release);
+                announce_lookup();
             });
         }
     }

@@ -20,6 +20,12 @@ pub(crate) fn handle_help(app: &mut App, _invocation: CommandInvocation<'_>) -> 
     CommandResult::ContinueWithTranscriptFocus
 }
 
+pub(crate) fn handle_usage(app: &mut App, _invocation: CommandInvocation<'_>) -> CommandResult {
+    let description = app.describe_usage();
+    app.open_inspect("Usage".to_string(), description);
+    CommandResult::Continue
+}
+
 pub(crate) fn handle_clear(app: &mut App, _invocation: CommandInvocation<'_>) -> CommandResult {
     let mut conversation = app.conversation();
     conversation.clear_transcript();

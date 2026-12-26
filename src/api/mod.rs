@@ -73,6 +73,9 @@ pub struct ModelSpecInfo {
     pub description: Option<String>,
     #[serde(default)]
     pub capabilities: Option<Value>,
+    /// The size of the context on Venice.
+    #[serde(default, rename = "availableContextTokens")]
+    pub context_tokens: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -115,6 +118,19 @@ pub struct ModelInfo {
     /// Most output tokens the model can generate, if the provider reports it.
     #[serde(default)]
     pub max_tokens: Option<i64>,
+    /// The size of the context, under the names that different providers use.
+    #[serde(default)]
+    pub context_length: Option<Value>,
+    #[serde(default)]
+    pub context_window: Option<Value>,
+    #[serde(default)]
+    pub max_input_tokens: Option<Value>,
+    #[serde(default)]
+    pub max_context_length: Option<Value>,
+    #[serde(default)]
+    pub max_model_len: Option<Value>,
+    #[serde(default)]
+    pub limits: Option<Value>,
     /// Provider-specific capability metadata.
     #[serde(default)]
     pub capabilities: Option<Value>,
@@ -154,6 +170,32 @@ impl EffortLevels {
 }
 
 impl ModelInfo {
+    /// Most tokens that fit into the context, if the provider reports it.
+    pub fn context_limit(&self) -> Option<u64> {
+        let venice = self
+            .model_spec
+            .as_ref()
+            .and_then(|spec| spec.context_tokens.as_ref());
+        [
+            self.context_length.as_ref(),
+            self.context_window.as_ref(),
+            self.max_input_tokens.as_ref(),
+            self.max_context_length.as_ref(),
+            self.max_model_len.as_ref(),
+            self.limits.as_ref(),
+            venice,
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|value| {
+            value
+                .as_u64()
+                .or_else(|| value["context_length"].as_u64())
+                .or_else(|| value["max_context_length"].as_u64())
+                .filter(|limit| *limit > 0)
+        })
+    }
+
     /// The effort levels of the model, or `None` if the provider doesn't report
     /// them.
     pub fn effort_levels(&self) -> Option<EffortLevels> {

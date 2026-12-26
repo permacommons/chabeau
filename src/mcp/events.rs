@@ -158,7 +158,7 @@ impl McpEventSink {
         self.report_changes(&McpList::ALL);
     }
 
-    fn report_changes(&self, lists: &[McpList]) {
+    pub(crate) fn report_changes(&self, lists: &[McpList]) {
         self.stale_lists.mark(lists);
         self.send(McpServerEvent::ListsChanged {
             server_id: self.server_id.clone(),

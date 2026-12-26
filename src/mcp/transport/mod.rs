@@ -6,7 +6,6 @@
 use crate::core::config::data::McpServerConfig;
 use crate::mcp::message::ServerMessage;
 
-pub mod stdio;
 pub mod streamable_http;
 
 /// JSON-RPC code used by servers to indicate unsupported list methods.

@@ -416,25 +416,25 @@ async fn streamable_http_end_to_end_handles_json_and_sse_responses() {
                 })
                 .to_string();
                 format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nmcp-session-id: test-session\r\ncontent-length: {}\r\n\r\n{}",
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nmcp-session-id: test-session\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{}",
                         body.len(), body
                     )
             } else if method == "notifications/initialized" {
                 let body = "{}";
                 format!(
-                        "HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                        "HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{}",
                         body.len(), body
                     )
             } else if method == "resources/list" {
                 let event = "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n";
                 format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: Text/Event-Stream; Charset=UTF-8\r\nmcp-session-id: test-session-2\r\ncontent-length: {}\r\n\r\n{}",
+                        "HTTP/1.1 200 OK\r\ncontent-type: Text/Event-Stream; Charset=UTF-8\r\nmcp-session-id: test-session-2\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{}",
                         event.len(), event
                     )
             } else {
                 let event = "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true}}\n\n";
                 format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: Text/Event-Stream; Charset=UTF-8\r\ncontent-length: {}\r\n\r\n{}",
+                        "HTTP/1.1 200 OK\r\ncontent-type: Text/Event-Stream; Charset=UTF-8\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{}",
                         event.len(), event
                     )
             };
@@ -474,7 +474,7 @@ async fn streamable_http_end_to_end_handles_json_and_sse_responses() {
             ),
             transport: Some("streamable-http".to_string()),
             allowed_tools: None,
-            protocol_version: None,
+            protocol_version: Some(LATEST_PROTOCOL_VERSION.to_string()),
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
@@ -736,7 +736,7 @@ async fn http_pings_are_answered_and_cancelled_calls_reported() {
     assert_eq!(server.requests("result")[0], "result \"p\"");
     assert_eq!(
         server.requests("notifications/cancelled"),
-        ["notifications/cancelled 1"]
+        ["notifications/cancelled 2"]
     );
     assert!(events.try_recv().is_err(), "the app has nothing to do");
 }
@@ -775,4 +775,231 @@ fn unchanged_tools_are_kept() {
     assert_eq!(tools_address(&state), address);
     state.set_cached_tools(list("New"));
     assert_ne!(tools_address(&state), address);
+}
+
+/// Answers with what `answer` returns for the headers and the message, as status and body.
+/// Without an answer, it closes the connection.
+async fn answering_server(
+    answer: impl Fn(&HashMap<String, String>, &Value) -> Option<(u16, Value)> + Send + 'static,
+) -> McpServerConfig {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = sample_config();
+    config.base_url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let Ok((_, headers, body)) = read_http_request(&mut stream).await else {
+                continue;
+            };
+            let headers = headers
+                .into_iter()
+                .map(|(n, v)| (n.to_ascii_lowercase(), v));
+            let message: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let Some((status, mut body)) = answer(&headers.collect(), &message) else {
+                continue;
+            };
+            if body.is_object() {
+                body["jsonrpc"] = "2.0".into();
+                body["id"] = message["id"].clone();
+            }
+            let body = body.to_string();
+            let response = format!(
+                "HTTP/1.1 {status} Status\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    config
+}
+
+async fn connect(config: McpServerConfig) -> McpClientManager {
+    let mut manager = McpClientManager::from_config(&Config {
+        mcp_servers: vec![config],
+        ..Config::default()
+    });
+    let token_store = McpTokenStore::new_with_keyring(false);
+    manager.connect_server("alpha", &token_store).await;
+    manager
+}
+
+fn handshake() -> Value {
+    serde_json::json!({"result": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "serverInfo": {"name": "mock", "version": "1"}
+    }})
+}
+
+fn discovery() -> Value {
+    serde_json::json!({"result": {
+        "supportedVersions": ["2026-07-28"],
+        "capabilities": {"tools": {}},
+    }})
+}
+
+#[tokio::test]
+async fn http_servers_get_a_handshake_if_they_do_not_know_discovery() {
+    let error = |code: i64| serde_json::json!({"error": {"code": code, "message": "?"}});
+    for answer in [
+        Some((400, error(-32000))),
+        Some((404, error(-32601))),
+        Some((200, error(-32602))),
+        Some((405, Value::Null)),
+        Some((500, Value::Null)),
+        Some((202, Value::Null)),
+        None,
+    ] {
+        let expected = format!("{answer:?}");
+        let config = answering_server(move |_, message| match message["method"].as_str() {
+            Some("server/discover") => answer.clone(),
+            Some("initialize") => Some((200, handshake())),
+            _ => Some((202, Value::Null)),
+        });
+        let manager = connect(config.await).await;
+        let server = manager.server("alpha").unwrap();
+        assert!(server.connected, "{expected}: {:?}", server.last_error);
+        assert!(!server.is_modern());
+    }
+}
+
+#[tokio::test]
+async fn http_servers_are_not_asked_for_a_handshake_without_need() {
+    let unauthorized = answering_server(|_, message| {
+        assert_eq!(message["method"], "server/discover");
+        Some((401, Value::Null))
+    });
+    let manager = connect(unauthorized.await).await;
+    let error = manager.server("alpha").unwrap().last_error.clone();
+    assert!(error.unwrap().starts_with("Sign in with"));
+
+    let mut pinned = answering_server(|_, message| {
+        assert_eq!(message["method"], "server/discover");
+        Some((400, Value::Null))
+    })
+    .await;
+    pinned.protocol_version = Some("2026-07-28".into());
+    let manager = connect(pinned).await;
+    let error = manager.server("alpha").unwrap().last_error.clone();
+    assert!(error.unwrap().contains("doesn't accept version 2026-07-28"));
+}
+
+#[tokio::test]
+async fn http_tool_calls_repeat_arguments_in_headers() {
+    let lists = Arc::new(AtomicI64::new(0));
+    let server_lists = lists.clone();
+    let config = answering_server(move |headers, message| {
+        assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
+        assert_eq!(headers["mcp-method"], message["method"].as_str().unwrap());
+        assert!(!headers.contains_key("mcp-session-id"));
+        let meta = &message["params"]["_meta"];
+        assert_eq!(
+            meta["io.modelcontextprotocol/protocolVersion"],
+            "2026-07-28"
+        );
+        Some(match message["method"].as_str().unwrap() {
+            "server/discover" => (200, discovery()),
+            "tools/list" => {
+                // The header has a new name after the tools were loaded.
+                let name = match server_lists.fetch_add(1, Ordering::SeqCst) {
+                    0 => "Old",
+                    _ => "New",
+                };
+                let place = serde_json::json!({"type": "string", "x-mcp-header": name});
+                let schema = serde_json::json!({"type": "object", "properties": {"place": place}});
+                let tools = serde_json::json!([{"name": "weather", "inputSchema": schema}]);
+                (200, serde_json::json!({"result": {"tools": tools}}))
+            }
+            _ if headers.get("mcp-param-new").map(String::as_str) != Some("Rome") => {
+                let error = serde_json::json!({"code": -32020, "message": "Header mismatch"});
+                (400, serde_json::json!({"error": error}))
+            }
+            _ => {
+                assert_eq!(headers["mcp-name"], "weather");
+                let result = serde_json::json!({
+                    "resultType": "complete", "content": [], "structuredContent": [21, 22]
+                });
+                (200, serde_json::json!({"result": result}))
+            }
+        })
+    });
+    let mut manager = connect(config.await).await;
+    manager.refresh_tools("alpha").await;
+    assert_eq!(manager.server("alpha").unwrap().last_error, None);
+
+    let arguments = serde_json::json!({"place": "Rome"});
+    let request = crate::core::tool_call::ToolCallRequest {
+        server_id: "alpha".into(),
+        tool_name: "weather".into(),
+        raw_arguments: arguments.to_string(),
+        arguments: arguments.as_object().cloned(),
+        tool_call_id: None,
+    };
+    let mut call = manager.tool_call_context("alpha").unwrap();
+    let result = execute_tool_call(&mut call, &request).await.unwrap();
+    assert_eq!(result.structured_content, Some(serde_json::json!([21, 22])));
+    assert_eq!(lists.load(Ordering::SeqCst), 2);
+    let stale = &manager.server("alpha").unwrap().stale_lists;
+    assert_eq!(stale.take(), BTreeSet::from([McpList::Tools]));
+}
+
+/// Starts a shell script as the server. `$line` is the last message that it read.
+#[cfg(unix)]
+async fn connect_to_script(script: &str) -> McpServerState {
+    // Without the outer braces, as the script adds more fields
+    let fields = |answer: Value| {
+        let answer = answer.to_string();
+        answer[1..answer.len() - 1].to_owned()
+    };
+    let answers = format!(
+        "answer() {{ id=${{line#*'\"id\":'}}; id=${{id%%[!0-9]*}}; printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,%s}}\\n' \"$id\" \"$1\"; }}\nhandshake='{}'\ndiscovery='{}'\n",
+        fields(handshake()),
+        fields(discovery()),
+    );
+    let mut config = sample_config();
+    config.transport = Some("stdio".into());
+    config.command = Some("sh".into());
+    config.args = Some(vec!["-c".into(), answers + script]);
+    let started = std::time::Instant::now();
+    let manager = connect(config).await;
+    assert!(started.elapsed() < Duration::from_secs(20));
+    manager.server("alpha").unwrap().clone()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_servers_get_the_version_they_speak() {
+    let error = r#"answer '"error":{"code":-32601,"message":"?"}'"#;
+    let for_methods = |discover: &str, initialize: &str| {
+        format!(
+            "while read -r line; do case $line in *server/discover*) {discover};; *'\"initialize\"'*) {initialize};; esac; done"
+        )
+    };
+    let handshake = "answer \"$handshake\"";
+    let discovery = "answer \"$discovery\"";
+    let quit = "exit 1";
+    let (modern, legacy) = (true, false);
+    let cases = [
+        (for_methods(discovery, quit), modern),
+        (for_methods(error, handshake), legacy),
+        (for_methods(":", handshake), legacy),
+        (for_methods(quit, handshake), legacy),
+        (for_methods(&format!("{error}; {quit}"), handshake), legacy),
+        // Slow to start, so that both questions wait for an answer
+        (
+            format!("sleep 3; {}", for_methods(discovery, error)),
+            modern,
+        ),
+        (
+            format!("sleep 3; {}", for_methods(error, handshake)),
+            legacy,
+        ),
+    ];
+    let checks = cases.map(|(script, expected)| async move {
+        let server = connect_to_script(&script).await;
+        assert!(server.connected, "{script}: {:?}", server.last_error);
+        assert_eq!(server.is_modern(), expected, "{script}");
+        assert!(server.server_details.is_some());
+    });
+    futures_util::future::join_all(checks).await;
 }

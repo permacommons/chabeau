@@ -3,8 +3,8 @@
 //!
 //! Lifecycle overview:
 //! - **Initialization:** [`McpClientManager::connect_server`] validates config,
-//!   acquires auth where needed, initializes the selected transport, and stores
-//!   server details plus negotiated protocol version.
+//!   acquires auth where needed, finds out which version of the protocol the server
+//!   speaks, and stores server details plus that version.
 //! - **Capability detection:** support checks (tools/resources/prompts) prefer
 //!   negotiated `initialize` capabilities and default to permissive behavior
 //!   until capabilities are known.
@@ -57,10 +57,14 @@ use tokio_util::sync::DropGuard;
 mod auth;
 mod operations;
 mod protocol;
+pub(crate) mod request;
+mod tool_headers;
 mod transport_http;
 mod transport_stdio;
 
 pub use auth::McpHttpAuth;
+use request::is_modern;
+use tool_headers::ToolHeaders;
 use transport_http::StreamableHttpContext;
 use transport_stdio::StdioClient;
 
@@ -184,6 +188,7 @@ pub struct McpServerState {
     pub last_error: Option<String>,
     pub cached_tools: Option<McpToolList>,
     pub cached_tool_validators: HashMap<String, CachedToolSchemaValidator>,
+    tool_headers: Arc<ToolHeaders>,
     pub cached_resources: Option<ListResourcesResult>,
     pub cached_resource_templates: Option<ListResourceTemplatesResult>,
     pub cached_prompts: Option<ListPromptsResult>,
@@ -210,6 +215,7 @@ impl McpServerState {
             last_error: None,
             cached_tools: None,
             cached_tool_validators: HashMap::new(),
+            tool_headers: Arc::default(),
             cached_resources: None,
             cached_resource_templates: None,
             cached_prompts: None,
@@ -234,12 +240,29 @@ impl McpServerState {
     /// Keeps the current tools if nothing changed, so that their schemas don't have to
     /// be compiled again and requests stay the same.
     pub fn set_cached_tools(&mut self, list: impl Into<McpToolList>) {
-        let list = list.into();
+        let mut list = list.into();
+        let tool_headers = if self.uses_modern_http() {
+            ToolHeaders::from_list(&mut list)
+        } else {
+            ToolHeaders::default()
+        };
         if self.cached_tools.as_ref() == Some(&list) {
             return;
         }
         self.cached_tools = Some(list);
+        self.tool_headers = Arc::new(tool_headers);
         self.cached_tool_validators = self.compile_tool_validators();
+    }
+
+    fn uses_modern_http(&self) -> bool {
+        let kind = McpTransportKind::from_config(&self.config);
+        kind == Ok(McpTransportKind::StreamableHttp) && self.is_modern()
+    }
+
+    /// Whether requests to the server work without a handshake.
+    fn is_modern(&self) -> bool {
+        let version = self.negotiated_protocol_version.as_deref();
+        version.is_some_and(is_modern)
     }
 
     fn compile_tool_validators(&self) -> HashMap<String, CachedToolSchemaValidator> {
@@ -282,6 +305,7 @@ impl McpServerState {
                 McpList::Tools => {
                     self.cached_tools = from.cached_tools.take();
                     self.cached_tool_validators = std::mem::take(&mut from.cached_tool_validators);
+                    self.tool_headers = std::mem::take(&mut from.tool_headers);
                 }
                 McpList::Resources => {
                     self.cached_resources = from.cached_resources.take();
@@ -325,6 +349,7 @@ impl McpServerState {
         self.last_error = None;
         self.cached_tools = None;
         self.cached_tool_validators.clear();
+        self.tool_headers = Arc::default();
         self.cached_resources = None;
         self.cached_resource_templates = None;
         self.cached_prompts = None;
@@ -787,8 +812,8 @@ impl McpClientManager {
                 let Some(events) = self.server(id).map(|server| self.event_sink(server)) else {
                     return;
                 };
-                let client = match StdioClient::connect(&config, events).await {
-                    Ok(client) => client,
+                let (client, details) = match transport_stdio::connect(&config, events).await {
+                    Ok(connected) => connected,
                     Err(err) => {
                         if let Some(server) = self.server_mut(id) {
                             server.last_error = Some(err);
@@ -799,28 +824,11 @@ impl McpClientManager {
                     }
                 };
 
-                let client_details = client_details_for(&config);
-                match client.initialize(client_details).await {
-                    Ok(details) => {
-                        if let Some(server) = self.server_mut(id) {
-                            server.negotiated_protocol_version =
-                                Some(details.protocol_version.clone());
-                            server.server_details = Some(details);
-                        }
-                    }
-                    Err(err) => {
-                        if let Some(server) = self.server_mut(id) {
-                            server.last_error = Some(err);
-                            server.connected = false;
-                            server.client = None;
-                        }
-                        return;
-                    }
-                }
-
                 if let Some(server) = self.server_mut(id) {
+                    server.negotiated_protocol_version = Some(details.protocol_version.clone());
+                    server.server_details = Some(details);
                     server.connected = true;
-                    server.client = Some(client.clone());
+                    server.client = Some(client);
                     server.last_error = None;
                 }
             }
@@ -831,7 +839,7 @@ impl McpClientManager {
         let Some(server) = self.server(id) else {
             return;
         };
-        if self.event_tx.is_none() || server.http_listener.is_some() {
+        if self.event_tx.is_none() || server.http_listener.is_some() || server.is_modern() {
             return;
         }
         let (Some(client), Some(url)) =
@@ -891,7 +899,10 @@ impl McpClientManager {
     }
 
     pub async fn refresh_resources(&mut self, id: &str) {
-        let fetch = self.fetch_resources_listing(id).await;
+        let request = RequestFromClient::ListResourcesRequest(None);
+        let fetch = self
+            .fetch_listing(id, request, protocol::parse_list_resources)
+            .await;
         self.refresh_listing(
             id,
             |server| server.supports_resources(),
@@ -904,7 +915,10 @@ impl McpClientManager {
     }
 
     pub async fn refresh_resource_templates(&mut self, id: &str) {
-        let fetch = self.fetch_resource_templates_listing(id).await;
+        let request = RequestFromClient::ListResourceTemplatesRequest(None);
+        let fetch = self
+            .fetch_listing(id, request, protocol::parse_list_resource_templates)
+            .await;
         self.refresh_listing(
             id,
             |server| server.supports_resources(),
@@ -917,7 +931,10 @@ impl McpClientManager {
     }
 
     pub async fn refresh_prompts(&mut self, id: &str) {
-        let fetch = self.fetch_prompts_listing(id).await;
+        let request = RequestFromClient::ListPromptsRequest(None);
+        let fetch = self
+            .fetch_listing(id, request, protocol::parse_list_prompts)
+            .await;
         self.refresh_listing(
             id,
             |server| server.supports_prompts(),
@@ -958,125 +975,33 @@ impl McpClientManager {
     }
 
     async fn fetch_tools_listing(&mut self, id: &str) -> ListFetch<McpToolList> {
-        if self.uses_http(id) {
-            if let Err(err) = self.ensure_streamable_http_session(id).await {
-                return ListFetch::Err(err);
-            }
-            let list = paginate_tools_list_with!(fetch_tools_page_http, (self, id));
-            return match list {
-                Ok(Some(list)) => ListFetch::Ok(list, None),
-                Ok(None) => ListFetch::MethodNotFound(None),
-                Err(message) => ListFetch::Err(message),
-            };
-        }
-
-        let Some(client) = self
-            .servers
-            .get(&id.to_ascii_lowercase())
-            .and_then(|server| server.client.clone())
-        else {
-            return ListFetch::Err("MCP client not connected.".to_string());
-        };
-
-        let list = paginate_tools_list_with!(fetch_tools_page_stdio, (&client));
-        match list {
+        match paginate_tools_list_with!(fetch_tools_page, (self, id)) {
             Ok(Some(list)) => ListFetch::Ok(list, None),
             Ok(None) => ListFetch::MethodNotFound(None),
             Err(message) => ListFetch::Err(message),
         }
     }
 
-    async fn fetch_resources_listing(&mut self, id: &str) -> ListFetch<ListResourcesResult> {
-        if self.uses_http(id) {
-            if let Err(err) = self.ensure_streamable_http_session(id).await {
-                return ListFetch::Err(err);
-            }
-
-            let response = self
-                .send_streamable_http_request(id, RequestFromClient::ListResourcesRequest(None))
-                .await;
-            return transport::streamable_http::fetch_list(
-                response,
-                protocol::parse_list_resources,
-            );
-        }
-
-        let Some(client) = self
-            .servers
-            .get(&id.to_ascii_lowercase())
-            .and_then(|server| server.client.clone())
-        else {
-            return ListFetch::Err("MCP client not connected.".to_string());
-        };
-
-        transport::stdio::fetch_list(
-            client.send_request(RequestFromClient::ListResourcesRequest(None)),
-            protocol::parse_list_resources,
-        )
-        .await
-    }
-
-    async fn fetch_resource_templates_listing(
+    async fn fetch_listing<T>(
         &mut self,
         id: &str,
-    ) -> ListFetch<ListResourceTemplatesResult> {
-        if self.uses_http(id) {
-            if let Err(err) = self.ensure_streamable_http_session(id).await {
-                return ListFetch::Err(err);
-            }
-
-            let response = self
-                .send_streamable_http_request(
-                    id,
-                    RequestFromClient::ListResourceTemplatesRequest(None),
-                )
-                .await;
-            return transport::streamable_http::fetch_list(
-                response,
-                protocol::parse_list_resource_templates,
-            );
-        }
-
-        let Some(client) = self
-            .servers
-            .get(&id.to_ascii_lowercase())
-            .and_then(|server| server.client.clone())
-        else {
-            return ListFetch::Err("MCP client not connected.".to_string());
-        };
-
-        transport::stdio::fetch_list(
-            client.send_request(RequestFromClient::ListResourceTemplatesRequest(None)),
-            protocol::parse_list_resource_templates,
-        )
-        .await
+        request: RequestFromClient,
+        parse: fn(ServerMessage) -> Result<T, String>,
+    ) -> ListFetch<T> {
+        transport::list_fetch_from_response(self.send_request(id, request).await, parse)
     }
 
-    async fn fetch_prompts_listing(&mut self, id: &str) -> ListFetch<ListPromptsResult> {
+    async fn send_request(
+        &mut self,
+        id: &str,
+        request: RequestFromClient,
+    ) -> Result<ServerMessage, String> {
         if self.uses_http(id) {
-            if let Err(err) = self.ensure_streamable_http_session(id).await {
-                return ListFetch::Err(err);
-            }
-
-            let response = self
-                .send_streamable_http_request(id, RequestFromClient::ListPromptsRequest(None))
-                .await;
-            return transport::streamable_http::fetch_list(response, protocol::parse_list_prompts);
+            self.ensure_streamable_http_session(id).await?;
+            return self.send_streamable_http_request(id, request).await;
         }
-
-        let Some(client) = self
-            .servers
-            .get(&id.to_ascii_lowercase())
-            .and_then(|server| server.client.clone())
-        else {
-            return ListFetch::Err("MCP client not connected.".to_string());
-        };
-
-        transport::stdio::fetch_list(
-            client.send_request(RequestFromClient::ListPromptsRequest(None)),
-            protocol::parse_list_prompts,
-        )
-        .await
+        let client = self.server(id).and_then(|server| server.client.clone());
+        transport_stdio::send_request(client, request).await
     }
 
     fn uses_http(&self, id: &str) -> bool {
@@ -1095,9 +1020,12 @@ impl McpClientManager {
             return Err("Unknown MCP server".to_string());
         };
 
-        transport_http::ensure_session_context(&mut context).await?;
+        let details = transport_http::ensure_session_context(&mut context).await?;
         self.update_tool_call_session(id, context.session_id.clone(), None);
         if let Some(server) = self.server_mut(id) {
+            if details.is_some() {
+                server.server_details = details;
+            }
             server.negotiated_protocol_version = context.negotiated_protocol_version.clone();
         }
         Ok(())
@@ -1114,7 +1042,8 @@ impl McpClientManager {
             return Err("Unknown MCP server".to_string());
         };
 
-        let response = transport_http::send_request_with_context(&mut context, request).await?;
+        let response =
+            transport_http::send_request_with_context(&mut context, &request.into()).await?;
         self.update_tool_call_session(id, context.session_id.clone(), None);
         if let Some(server) = self.server_mut(id) {
             server.negotiated_protocol_version = context.negotiated_protocol_version.clone();
@@ -1135,6 +1064,7 @@ pub struct McpToolCallContext {
     http_request_ids: Arc<AtomicI64>,
     events: McpEventSink,
     negotiated_protocol_version: Option<String>,
+    tool_headers: Arc<ToolHeaders>,
 }
 
 pub struct McpPromptContext {
@@ -1301,6 +1231,7 @@ impl McpClientManager {
             http_request_ids: server.http_request_ids.clone(),
             events: self.event_sink(server),
             negotiated_protocol_version: server.negotiated_protocol_version.clone(),
+            tool_headers: server.tool_headers.clone(),
         })
     }
 
@@ -1393,16 +1324,20 @@ fn client_details_for(config: &McpServerConfig) -> InitializeRequestParams {
     };
     InitializeRequestParams {
         capabilities,
-        client_info: Implementation {
-            name: "chabeau".to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            title: Some("Chabeau MCP Client".to_string()),
-            description: Some("Chabeau MCP client runtime".to_string()),
-            icons: Vec::new(),
-            website_url: Some("https://github.com/permacommons/chabeau".to_string()),
-        },
+        client_info: client_info(),
         meta: None,
         protocol_version,
+    }
+}
+
+fn client_info() -> Implementation {
+    Implementation {
+        name: "chabeau".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        title: Some("Chabeau MCP Client".to_string()),
+        description: Some("Chabeau MCP client runtime".to_string()),
+        icons: Vec::new(),
+        website_url: Some("https://github.com/permacommons/chabeau".to_string()),
     }
 }
 
@@ -1413,38 +1348,17 @@ fn paginated_params(cursor: Option<String>) -> Option<PaginatedRequestParams> {
     })
 }
 
-async fn fetch_tools_page_stdio(
-    client: &Arc<StdioClient>,
-    cursor: Option<String>,
-) -> Result<Option<McpToolList>, String> {
-    let params = paginated_params(cursor);
-    let response = client
-        .send_request(RequestFromClient::ListToolsRequest(params))
-        .await;
-    match response {
-        Ok(message) if transport::is_method_not_found(&message) => Ok(None),
-        Ok(message) => protocol::parse_list_tools(message)
-            .map(Some)
-            .map_err(|err| err.to_string()),
-        Err(err) => Err(err),
-    }
-}
-
-async fn fetch_tools_page_http(
+async fn fetch_tools_page(
     manager: &mut McpClientManager,
     id: &str,
     cursor: Option<String>,
 ) -> Result<Option<McpToolList>, String> {
-    let params = paginated_params(cursor);
-    let response = manager
-        .send_streamable_http_request(id, RequestFromClient::ListToolsRequest(params))
-        .await;
-    let fetch = transport::streamable_http::fetch_list(response, protocol::parse_list_tools);
-    match fetch {
-        ListFetch::Ok(list, _) => Ok(Some(list)),
-        ListFetch::MethodNotFound(_) => Ok(None),
-        ListFetch::Err(message) => Err(message),
+    let request = RequestFromClient::ListToolsRequest(paginated_params(cursor));
+    let message = manager.send_request(id, request).await?;
+    if transport::is_method_not_found(&message) {
+        return Ok(None);
     }
+    protocol::parse_list_tools(message).map(Some)
 }
 
 fn empty_list_tools() -> McpToolList {

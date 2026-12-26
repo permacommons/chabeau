@@ -707,9 +707,20 @@ The MCP client implementation is organized under `src/mcp/client/`:
   `execute_tool_call`, `execute_resource_read`, `execute_prompt`, and helpers for
   client result/error responses.
 - `src/mcp/client/protocol.rs` – request/response parsing/normalization helpers.
+- `src/mcp/client/request.rs` – requests, their metadata and the HTTP headers that repeat it.
+- `src/mcp/client/tool_headers.rs` – tool arguments that a server wants to see in headers.
 - `src/mcp/client/transport_http.rs` and `src/mcp/client/transport_stdio.rs` –
   transport-specific client behavior.
 - `src/mcp/client/tests.rs` – focused manager/transport tests.
+
+Version 2026-07-28 of the protocol replaced the handshake and sessions with metadata in every
+request. `McpServerState::negotiated_protocol_version` says how to talk to a server, and
+`request::is_modern` tells the two kinds apart. When it connects, Chabeau sends
+`server/discover`. Older servers don't know this request, so any answer that isn't a valid
+one leads to `initialize`. A stdio server that stays silent gets `initialize` as well after
+two seconds, and the first useful answer counts, since it may only be slow to start. If it
+quits, it is started again for the handshake. A `protocol_version` in the settings skips all
+this. Requests are built as JSON, because the types of `rust-mcp-schema` stop at 2025-11-25.
 
 Messages from servers are decoded in `src/mcp/message.rs`, which keeps results as raw JSON.
 The types of `rust-mcp-schema` drop unknown fields, such as the `$defs` that tool schemas
@@ -718,7 +729,8 @@ refer to, so tools have a type of their own in `src/mcp/tools.rs`.
 is used both to build requests and to find the server that a call is for.
 
 The connections answer pings without the app, and send `notifications/cancelled` when a
-request that has been sent is dropped or times out.
+request that has been sent is dropped or times out. Over HTTP, servers without a handshake
+notice that the connection is closed instead.
 
 `src/mcp/events.rs` handles what servers send on their own initiative. Each connection
 reports to an `McpEventSink`, which passes on requests such as sampling. When a server says
@@ -741,7 +753,6 @@ server's state is gone.
 Transport primitives are shared through `src/mcp/transport/`:
 
 - `streamable_http.rs`
-- `stdio.rs`
 - `mod.rs`
 
 Permission memory lives in `src/mcp/permissions.rs`.

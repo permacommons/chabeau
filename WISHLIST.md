@@ -14,7 +14,6 @@ Items are removed when completed.
 - MCP: support OAuth clients that have a secret — [OPEN]
 - MCP: resume response streams that a 2025-11-25 server closes early (`Last-Event-ID`) — [OPEN]
 - MCP: support protocol version 2026-07-28 next to 2025-11-25 — [OPEN]
-  - Requests without handshake and sessions, with a fallback for older servers — [OPEN]
   - "Input required" results, including for sampling — [OPEN]
   - `subscriptions/listen` and `ttlMs` for changed lists — [OPEN]
 - MCP: let servers ask the user questions (`elicitation/create`) — [OPEN]

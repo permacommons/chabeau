@@ -1,22 +1,29 @@
 use super::protocol::{
-    parse_call_tool, parse_get_prompt, parse_list_resource_templates, parse_list_resources,
-    parse_read_resource,
+    is_header_mismatch, parse_call_tool, parse_get_prompt, parse_list_resource_templates,
+    parse_list_resources, parse_list_tools, parse_read_resource,
 };
+use super::request::Request;
+use super::tool_headers::ToolHeaders;
 use super::transport_http;
 use super::transport_stdio;
-use super::{McpPromptContext, McpServerRequestContext, McpToolCallContext};
+use super::{paginated_params, McpPromptContext, McpServerRequestContext, McpToolCallContext};
 use crate::core::tool_call::{McpPromptRequest, ToolCallRequest};
+use crate::mcp::events::McpList;
 use crate::mcp::message::ServerMessage;
+use crate::mcp::tools::McpToolResult;
 use crate::mcp::transport::McpTransportKind;
 use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, RequestFromClient, ResultFromClient,
 };
 use rust_mcp_schema::{
-    CallToolRequestParams, CallToolResult, GetPromptRequestParams, GetPromptResult,
-    ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
-    ReadResourceRequestParams, ReadResourceResult, RequestId, RpcError,
+    CallToolRequestParams, GetPromptRequestParams, GetPromptResult, ListResourceTemplatesResult,
+    ListResourcesResult, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResult,
+    RequestId, RpcError,
 };
 use tracing::debug;
+
+/// A limit for servers that never finish their list of tools.
+const MAX_TOOL_PAGES: usize = 50;
 
 async fn execute_transport_request<T, C>(
     context: &mut C,
@@ -26,14 +33,43 @@ async fn execute_transport_request<T, C>(
 where
     C: OperationContext,
 {
-    let response = match context.transport_kind() {
-        McpTransportKind::Stdio => transport_stdio::send_request(context.client(), request).await?,
+    parse(send_request(context, &request.into()).await?)
+}
+
+async fn send_request<C: OperationContext>(
+    context: &mut C,
+    request: &Request,
+) -> Result<ServerMessage, String> {
+    match context.transport_kind() {
+        McpTransportKind::Stdio => {
+            transport_stdio::send_request(context.client(), request.clone()).await
+        }
         McpTransportKind::StreamableHttp => {
             transport_http::ensure_session_context(context).await?;
-            transport_http::send_request_with_context(context, request).await?
+            transport_http::send_request_with_context(context, request).await
         }
-    };
-    parse(response)
+    }
+}
+
+/// Loads the headers for a tool call again, if its parameters changed since the tools were
+/// loaded.
+async fn reload_tool_headers(
+    context: &mut McpToolCallContext,
+    call: &ToolCallRequest,
+) -> Option<Vec<(String, String)>> {
+    context.events.report_changes(&[McpList::Tools]);
+    let mut cursor = None;
+    for _ in 0..MAX_TOOL_PAGES {
+        let params = paginated_params(cursor);
+        let request = RequestFromClient::ListToolsRequest(params).into();
+        let mut list = parse_list_tools(send_request(context, &request).await.ok()?).ok()?;
+        let tool_headers = ToolHeaders::from_list(&mut list);
+        if list.tools.iter().any(|tool| tool.name == call.tool_name) {
+            return Some(tool_headers.headers(&call.tool_name, call.arguments.as_ref()));
+        }
+        cursor = Some(list.next_cursor?);
+    }
+    None
 }
 
 trait OperationContext: transport_http::StreamableHttpContext {
@@ -64,17 +100,24 @@ impl OperationContext for McpPromptContext {
 pub async fn execute_tool_call(
     context: &mut McpToolCallContext,
     request: &ToolCallRequest,
-) -> Result<CallToolResult, String> {
+) -> Result<McpToolResult, String> {
     let mut params = CallToolRequestParams::new(&request.tool_name);
     if let Some(arguments) = request.arguments.clone() {
         params = params.with_arguments(arguments);
     }
-    execute_transport_request(
-        context,
-        RequestFromClient::CallToolRequest(params),
-        parse_call_tool,
-    )
-    .await
+    let mut call = Request::from(RequestFromClient::CallToolRequest(params));
+    let (name, arguments) = (&request.tool_name, request.arguments.as_ref());
+    call.tool_headers = context.tool_headers.headers(name, arguments);
+    let mut response = send_request(context, &call).await?;
+    if is_header_mismatch(&response) {
+        if let Some(headers) = reload_tool_headers(context, request).await {
+            if headers != call.tool_headers {
+                call.tool_headers = headers;
+                response = send_request(context, &call).await?;
+            }
+        }
+    }
+    parse_call_tool(response)
 }
 
 pub async fn execute_resource_read(

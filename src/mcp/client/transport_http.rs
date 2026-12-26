@@ -4,7 +4,8 @@
 //! - Requests are sent as JSON `POST` payloads.
 //! - The client advertises `Accept: application/json, text/event-stream` because
 //!   servers may answer with one-shot JSON or SSE frames.
-//! - Protocol negotiation is carried by `MCP-Protocol-Version` after initialize.
+//! - `MCP-Protocol-Version` has the version of the protocol. Servers that work without a
+//!   handshake answer `server/discover`; others are initialized.
 //! - Auth/session headers are applied in this order: configured custom headers,
 //!   then `Authorization`, then `mcp-session-id` if available.
 //!
@@ -12,15 +13,18 @@
 //! - Missing base URL or client wiring returns a typed `Err(String)`.
 //! - A 401 renews the access token and repeats the request, which the server did
 //!   not run. If that isn't possible, the error says how to sign in.
-//! - Other non-2xx status codes surface as `HTTP error: <status>`.
+//! - Other non-2xx status codes surface as `HTTP error: <status>`, unless the server
+//!   explains the error in a message.
 //! - Invalid/missing SSE terminal messages are treated as transport failures.
 //! - The listener reconnects by itself and never reports errors. Lists that may have
 //!   changed while it was disconnected are loaded again.
 
 use super::auth::McpHttpAuth;
+use super::protocol::{self, Discovery};
+use super::request::{is_modern, Request};
 use super::{
     apply_streamable_http_client_post_headers, apply_streamable_http_protocol_version_header,
-    client_details_for, protocol, require_http_base_url, McpServerRequestContext,
+    client_details_for, require_http_base_url, McpServerRequestContext,
     MCP_HTTP_REQUEST_TIMEOUT_SECONDS, SAMPLING_TIMEOUT_MULTIPLIER,
 };
 use crate::core::config::data::McpServerConfig;
@@ -34,7 +38,7 @@ use futures_util::StreamExt;
 use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, NotificationFromClient, RequestFromClient,
 };
-use rust_mcp_schema::RequestId;
+use rust_mcp_schema::{InitializeResult, RequestId};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -46,6 +50,9 @@ const LISTENER_MAX_PAUSE: Duration = Duration::from_secs(300);
 /// The listener stays open for as long as the server wants. TCP notices if the
 /// connection is lost.
 const LISTENER_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// How long a server may take to show that it works without a handshake.
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const TIMED_OUT: &str = "Timed out waiting for MCP HTTP response.";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(MCP_HTTP_REQUEST_TIMEOUT_SECONDS);
@@ -102,6 +109,10 @@ impl HttpEndpoint {
         request
     }
 
+    fn is_modern(&self) -> bool {
+        is_modern(&self.protocol_version)
+    }
+
     fn post(&self, payload: &str, token: Option<&str>) -> reqwest::RequestBuilder {
         let request = apply_streamable_http_client_post_headers(self.client.post(&self.url));
         self.add_headers(request, token).body(payload.to_string())
@@ -126,7 +137,8 @@ impl HttpEndpoint {
     }
 }
 
-/// Tells the server if a request is no longer waited for.
+/// Tells servers with sessions if a request is no longer waited for. Others notice that the
+/// connection is closed.
 struct CancelGuard(Option<(HttpEndpoint, RequestId)>);
 
 impl CancelGuard {
@@ -165,24 +177,105 @@ pub(crate) trait StreamableHttpContext {
     }
 }
 
-/// Ensures initialize/initialized handshake has completed for HTTP sessions.
+/// Why a request has no answer.
+enum Failure {
+    /// The server answered with something else, as it may not know the request.
+    NotUnderstood(String),
+    Other(String),
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::NotUnderstood(message) | Failure::Other(message) => message,
+        }
+    }
+}
+
+impl From<reqwest::Error> for Failure {
+    fn from(err: reqwest::Error) -> Self {
+        if err.is_connect() {
+            Self::Other(err.to_string())
+        } else {
+            Self::NotUnderstood(err.to_string())
+        }
+    }
+}
+
+/// Finds out how to talk to the server, unless that is known already.
 ///
-/// If a session id already exists this is a no-op; otherwise it runs initialize
-/// and stores negotiated protocol/session details in the provided context.
+/// Returns what the server says about itself if it works without a handshake. Otherwise
+/// the context has the ID of a session afterwards, if the server uses them.
 pub(crate) async fn ensure_session_context<C: StreamableHttpContext>(
     context: &mut C,
-) -> Result<(), String> {
-    if context.session_id().is_some() {
-        return Ok(());
+) -> Result<Option<InitializeResult>, String> {
+    let known_version = context.negotiated_protocol_version();
+    if context.session_id().is_some() || known_version.is_some_and(is_modern) {
+        return Ok(None);
     }
+    let version = protocol::version_to_discover(context.config()).map(str::to_owned);
+    let (None, Some(version)) = (known_version, version) else {
+        return initialize(context).await.map(|()| None);
+    };
 
+    let discovery = if context.config().protocol_version.is_some() {
+        match discover(context, &version).await? {
+            Discovery::Legacy => return Err(protocol::unsupported_version(&version)),
+            discovery => discovery,
+        }
+    } else {
+        let discovery = discover(context, &version);
+        match tokio::time::timeout(DISCOVERY_TIMEOUT, discovery).await {
+            Ok(discovery) => discovery?,
+            // It may ignore the question, or be slow to start.
+            Err(_) => match initialize(context).await {
+                Ok(()) => return Ok(None),
+                Err(err) => match discover(context, &version).await {
+                    Ok(Discovery::Modern(details)) => Discovery::Modern(details),
+                    _ => return Err(err),
+                },
+            },
+        }
+    };
+    match discovery {
+        Discovery::Modern(details) => {
+            context.set_negotiated_protocol_version(Some(version));
+            Ok(Some(*details))
+        }
+        Discovery::Legacy => initialize(context).await.map(|()| None),
+    }
+}
+
+async fn discover<C: StreamableHttpContext>(
+    context: &C,
+    version: &str,
+) -> Result<Discovery, String> {
+    let endpoint = HttpEndpoint {
+        protocol_version: version.to_owned(),
+        ..HttpEndpoint::from_context(context)?
+    };
+    for _ in 0..protocol::MAX_DISCOVERY_ATTEMPTS {
+        match send_request(context, &endpoint, &Request::discover()).await {
+            Ok((message, _)) => {
+                if let Some(discovery) = protocol::parse_discovery(message, version)? {
+                    return Ok(discovery);
+                }
+            }
+            Err(Failure::NotUnderstood(err)) => {
+                debug!(server_id = %context.config().id, %err, "MCP server needs a handshake");
+                return Ok(Discovery::Legacy);
+            }
+            Err(Failure::Other(err)) => return Err(err),
+        }
+    }
+    Err(protocol::unsupported_version(version))
+}
+
+async fn initialize<C: StreamableHttpContext>(context: &mut C) -> Result<(), String> {
     let client_details = client_details_for(context.config());
-    let response = send_request_with_context(
-        context,
-        RequestFromClient::InitializeRequest(client_details),
-    )
-    .await?;
-    let initialize = super::protocol::parse_initialize_result(response)?;
+    let request = RequestFromClient::InitializeRequest(client_details).into();
+    let response = send_request_with_context(context, &request).await?;
+    let initialize = protocol::parse_initialize_result(response)?;
     context.set_negotiated_protocol_version(Some(initialize.protocol_version));
 
     send_notification(
@@ -194,23 +287,42 @@ pub(crate) async fn ensure_session_context<C: StreamableHttpContext>(
 
 pub(crate) async fn send_request_with_context<C: StreamableHttpContext>(
     context: &mut C,
-    request: RequestFromClient,
+    request: &Request,
 ) -> Result<ServerMessage, String> {
-    let request_id = RequestId::Integer(context.next_request_id());
-    // The protocol doesn't allow to cancel this one.
-    let can_cancel = !matches!(request, RequestFromClient::InitializeRequest(_));
-    let message = ClientMessage::from_message(
-        MessageFromClient::RequestFromClient(request),
-        Some(request_id.clone()),
-    )
-    .map_err(|err| err.to_string())?;
     let endpoint = HttpEndpoint::from_context(context)?;
+    let (message, session_id) = send_request(context, &endpoint, request).await?;
+    if session_id.is_some() && !endpoint.is_modern() {
+        context.set_session_id(session_id);
+    }
+    Ok(message)
+}
+
+/// Returns the response with the session ID, if it has one.
+async fn send_request<C: StreamableHttpContext>(
+    context: &C,
+    endpoint: &HttpEndpoint,
+    request: &Request,
+) -> Result<(ServerMessage, Option<String>), Failure> {
+    let request_id = RequestId::Integer(context.next_request_id());
+    let message = request.to_message(&request_id, &endpoint.protocol_version);
+    // The protocol doesn't allow to cancel the handshake.
+    let can_cancel = !endpoint.is_modern() && request.method != "initialize";
     let mut guard = CancelGuard(can_cancel.then(|| (endpoint.clone(), request_id)));
-    let result = send_message(context, &endpoint, message).await;
-    if !matches!(&result, Err(err) if err == TIMED_OUT) {
+    let post = Post {
+        payload: message.to_string(),
+        headers: request.headers(&endpoint.protocol_version),
+    };
+    let result = exchange_in_time(context, endpoint, &post).await;
+    if !matches!(&result, Err(Failure::Other(err)) if err == TIMED_OUT) {
         guard.disarm();
     }
     result
+}
+
+/// A message on its way to the server.
+struct Post {
+    payload: String,
+    headers: Vec<(String, String)>,
 }
 
 pub(crate) async fn send_server_result_message(
@@ -376,17 +488,20 @@ async fn send_notification<C: StreamableHttpContext>(
     send_client_message_with_context(context, message).await
 }
 
-/// Posts a message, with a new access token if the server rejects the current one.
+/// Posts a message, with a new access token if the server rejects the current one. The
+/// response can have an error status.
 async fn post(
     endpoint: &HttpEndpoint,
     server_id: &str,
-    message: &ClientMessage,
+    message: &Post,
     timeout: Duration,
-) -> Result<reqwest::Response, String> {
-    let payload = serde_json::to_string(message).map_err(|err| err.to_string())?;
+) -> Result<reqwest::Response, Failure> {
     let send = |token: Option<String>| {
-        let request = endpoint.post(&payload, token.as_deref()).timeout(timeout);
-        async { request.send().await.map_err(|err| err.to_string()) }
+        let mut request = endpoint.post(&message.payload, token.as_deref());
+        for (name, value) in &message.headers {
+            request = request.header(name, value);
+        }
+        request.timeout(timeout).send()
     };
     let mut token = endpoint.token();
     let mut response = send(token.clone()).await?;
@@ -425,18 +540,16 @@ async fn post(
     if status == reqwest::StatusCode::FORBIDDEN
         && challenge.error.as_deref() == Some("insufficient_scope")
     {
-        return Err(insufficient_scope_message(server_id, challenge.scope));
+        let message = insufficient_scope_message(server_id, challenge.scope);
+        return Err(Failure::Other(message));
     }
     if status == reqwest::StatusCode::UNAUTHORIZED {
         let id = server_id;
         let problem = problem.map(|err| format!(" The access token couldn't be renewed: {err}"));
-        return Err(format!(
+        return Err(Failure::Other(format!(
             "Sign in with `chabeau mcp oauth add {id}`, or store a new token with `chabeau mcp token add {id}`. HTTP error: {status}.{}",
             problem.unwrap_or_default()
-        ));
-    }
-    if !status.is_success() {
-        return Err(format!("HTTP error: {status}"));
+        )));
     }
     Ok(response)
 }
@@ -459,7 +572,14 @@ async fn send_client_message_with_context<C: StreamableHttpContext>(
     message: ClientMessage,
 ) -> Result<(), String> {
     let endpoint = HttpEndpoint::from_context(context)?;
+    let message = Post {
+        payload: serde_json::to_string(&message).map_err(|err| err.to_string())?,
+        headers: Vec::new(),
+    };
     let response = post(&endpoint, &context.config().id, &message, REQUEST_TIMEOUT).await?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP error: {}", response.status()));
+    }
     if let Some(session_id) = response
         .headers()
         .get("mcp-session-id")
@@ -472,30 +592,24 @@ async fn send_client_message_with_context<C: StreamableHttpContext>(
     Ok(())
 }
 
-async fn send_message<C: StreamableHttpContext>(
-    context: &mut C,
+async fn exchange_in_time<C: StreamableHttpContext>(
+    context: &C,
     endpoint: &HttpEndpoint,
-    message: ClientMessage,
-) -> Result<ServerMessage, String> {
+    message: &Post,
+) -> Result<(ServerMessage, Option<String>), Failure> {
     debug!(server_id = %context.config().id, "Sending MCP HTTP request");
     let started = Instant::now();
     let was_asked = AtomicBool::new(false);
-    let result = {
-        let exchange = exchange_message(context, endpoint, &message, &was_asked);
-        tokio::pin!(exchange);
-        match tokio::time::timeout_at(started + REQUEST_TIMEOUT, &mut exchange).await {
-            // The user may have to approve what the server asks for.
-            Err(_) if was_asked.load(Ordering::Relaxed) => {
-                tokio::time::timeout_at(started + EXTENDED_REQUEST_TIMEOUT, exchange).await
-            }
-            result => result,
+    let exchange = exchange_message(context, endpoint, message, &was_asked);
+    tokio::pin!(exchange);
+    let result = match tokio::time::timeout_at(started + REQUEST_TIMEOUT, &mut exchange).await {
+        // The user may have to approve what the server asks for.
+        Err(_) if was_asked.load(Ordering::Relaxed) => {
+            tokio::time::timeout_at(started + EXTENDED_REQUEST_TIMEOUT, exchange).await
         }
+        result => result,
     };
-    let (server_message, session_id) = result.map_err(|_| TIMED_OUT.to_string())??;
-    if let Some(session_id) = session_id {
-        context.set_session_id(Some(session_id));
-    }
-    Ok(server_message)
+    result.map_err(|_| Failure::Other(TIMED_OUT.to_string()))?
 }
 
 /// Posts a message and returns the response with the session ID, if it has one.
@@ -503,11 +617,21 @@ async fn send_message<C: StreamableHttpContext>(
 async fn exchange_message<C: StreamableHttpContext>(
     context: &C,
     endpoint: &HttpEndpoint,
-    message: &ClientMessage,
+    message: &Post,
     was_asked: &AtomicBool,
-) -> Result<(ServerMessage, Option<String>), String> {
+) -> Result<(ServerMessage, Option<String>), Failure> {
     let server_id = &context.config().id;
     let response = post(endpoint, server_id, message, EXTENDED_REQUEST_TIMEOUT).await?;
+    let status = response.status();
+    if !status.is_success() {
+        if endpoint.is_modern() {
+            let body = response.bytes().await?;
+            if let Ok(message @ ServerMessage::Error(_)) = serde_json::from_slice(&body) {
+                return Ok((message, None));
+            }
+        }
+        return Err(Failure::NotUnderstood(format!("HTTP error: {status}")));
+    }
 
     let session_id = response
         .headers()
@@ -523,6 +647,10 @@ async fn exchange_message<C: StreamableHttpContext>(
 
     let server_message = if is_event_stream_content_type(&content_type) {
         next_sse_server_message(response, |message| {
+            if endpoint.is_modern() && matches!(message, ServerMessage::Request(_)) {
+                debug!(%server_id, "Ignoring a request that MCP servers may no longer send");
+                return;
+            }
             endpoint.answer_ping(message);
             if matches!(message, ServerMessage::Request(_)) && message.ping_id().is_none() {
                 was_asked.store(true, Ordering::Relaxed);
@@ -531,10 +659,12 @@ async fn exchange_message<C: StreamableHttpContext>(
                 events.handle(message);
             }
         })
-        .await?
+        .await
+        .map_err(Failure::NotUnderstood)?
     } else {
-        let body = response.bytes().await.map_err(|err| err.to_string())?;
-        serde_json::from_slice::<ServerMessage>(&body).map_err(|err| err.to_string())?
+        let body = response.bytes().await?;
+        let message = serde_json::from_slice::<ServerMessage>(&body);
+        message.map_err(|err| Failure::NotUnderstood(err.to_string()))?
     };
     Ok((server_message, session_id))
 }

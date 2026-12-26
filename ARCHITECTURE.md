@@ -458,8 +458,23 @@ terminals send for an image, does the same but ignores text.
 
 Images are scaled when they are attached and stored in `Message.images`. Text files are
 stored in `Message.files` and appended to the message in requests. Every request
-includes all of them. `core/image_input.rs` leaves out images beyond the model's
-reported limit just before sending, and puts a note for the model in their place.
+includes all of them. PDFs, audio and video are stored in `Message.media`, and each
+adapter sends them in its API's format. Poe needs audio and video as generic files
+(`ChatRequest::media_as_files`), or it drops audio without an error.
+
+Just before sending, `core/input_support.rs` leaves out attachments that the model is
+reported not to accept, and puts a note for the model in their place. Files with unknown
+support are sent, so that the provider can reject them.
+
+**Decision: no text extraction.** Chabeau either supports a file type properly or not at
+all. A supported file goes to the model in its original format, through an API that
+accepts that format. Chabeau doesn't extract text from PDFs, Office documents or other
+formats as a substitute, because that silently loses layout, images and charts, and the
+user can't tell what the model actually saw. If a file can't be sent properly, Chabeau
+says so. This also applies to providers that extract the text themselves, such as Venice
+for all files and OpenAI for Office documents. Files that are already plain text are
+included as they are. Scaling an image down is fine, since the model still sees the
+image.
 
 ### Message types
 A message has a different type in each place it lives, because each holds things the
@@ -1093,7 +1108,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
   - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, scaling, data-URI parsing, and MCP image extraction helpers
   - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
-  - `image_input.rs` – Leaves out images that the current model doesn't accept
+  - `input_support.rs` – Leaves out attachments that the current model doesn't accept
   - `config/` – Configuration data, defaults, caching, and persistence
     - `data.rs` – Configuration data types and pure helpers
     - `defaults.rs` – Default selection helpers and `Config` implementations

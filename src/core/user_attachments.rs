@@ -1,7 +1,9 @@
 //! Files that the user attaches to a message, and the placeholders that stand for
 //! them in its text.
 
-use crate::core::image::{detect_image_format, fit_image_for_model, ImageAttachment};
+use crate::core::image::{
+    detect_image_format, fit_image_for_model, is_gif, still_gif_to_png, ImageAttachment,
+};
 use crate::core::image::{ImageError, MAX_IMAGE_BYTES};
 use base64::Engine as _;
 use std::ops::Range;
@@ -10,7 +12,14 @@ use std::sync::Arc;
 
 /// Largest text file that can be attached. It is sent with every request.
 const MAX_TEXT_BYTES: usize = 256 * 1024;
+/// Largest PDF, recording or video. OpenAI accepts 50 MB of encoded files per
+/// request, and encoding adds a third.
+const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
+/// Files from this size on are worth a remark, as every request includes them.
+const LARGE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 40;
+const UNSUPPORTED: &str = "only text files, images (PNG, JPEG, WebP, GIF), PDFs, audio (MP3, WAV) \
+     and video (MP4, MOV, WebM, MPEG) work";
 
 /// A text file that is part of a user message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,9 +29,116 @@ pub struct TextFile {
     pub text: Arc<str>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Pdf,
+    Audio,
+    Video,
+}
+
+impl MediaKind {
+    /// The first word of a placeholder.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Pdf => "PDF",
+            Self::Audio => "Audio",
+            Self::Video => "Video",
+        }
+    }
+}
+
+/// A file that models get in its original format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaFile {
+    /// The placeholder in the message.
+    pub label: String,
+    pub name: String,
+    pub kind: MediaKind,
+    pub mime_type: &'static str,
+    /// In base64.
+    pub data: Arc<str>,
+}
+
+impl MediaFile {
+    /// A file without a placeholder, or `None` if it has none of the formats that
+    /// models commonly accept.
+    pub fn from_bytes(bytes: &[u8], name: String) -> Option<Self> {
+        let (kind, mime_type) = detect_media(bytes)?;
+        Some(Self {
+            label: String::new(),
+            name,
+            kind,
+            mime_type,
+            data: base64::prelude::BASE64_STANDARD.encode(bytes).into(),
+        })
+    }
+
+    pub fn to_data_uri(&self) -> String {
+        format!("data:{};base64,{}", self.mime_type, self.data)
+    }
+
+    /// Size to mention to the user, if it is large.
+    pub fn notable_size(&self) -> Option<String> {
+        let size = self.data.len() / 4 * 3;
+        (size >= LARGE_BYTES).then(|| crate::core::attachments::format_size(size as u64))
+    }
+}
+
+fn detect_media(bytes: &[u8]) -> Option<(MediaKind, &'static str)> {
+    let at = |offset: usize, expected: &[u8]| {
+        bytes
+            .get(offset..)
+            .is_some_and(|rest| rest.starts_with(expected))
+    };
+    if at(0, b"%PDF-") {
+        return Some((MediaKind::Pdf, "application/pdf"));
+    }
+    if at(0, b"RIFF") && at(8, b"WAVE") {
+        return Some((MediaKind::Audio, "audio/wav"));
+    }
+    // The layer bits tell a frame of MP3 from one of AAC.
+    let mp3_frame = matches!(bytes, [0xFF, second, ..] if second & 0xE6 == 0xE2);
+    if at(0, b"ID3") || mp3_frame {
+        return Some((MediaKind::Audio, "audio/mpeg"));
+    }
+    if at(4, b"ftyp") {
+        let brand = bytes.get(8..12)?;
+        return match brand {
+            b"qt  " => Some((MediaKind::Video, "video/mov")),
+            b"isom" | b"iso2" | b"iso4" | b"iso5" | b"iso6" | b"avc1" | b"mp41" | b"mp42"
+            | b"M4V " | b"dash" | b"MSNV" => Some((MediaKind::Video, "video/mp4")),
+            _ => None,
+        };
+    }
+    let start = &bytes[..bytes.len().min(64)];
+    if at(0, &[0x1A, 0x45, 0xDF, 0xA3]) && start.windows(4).any(|part| part == b"webm") {
+        return Some((MediaKind::Video, "video/webm"));
+    }
+    if at(0, &[0, 0, 1, 0xBA]) {
+        return Some((MediaKind::Video, "video/mpeg"));
+    }
+    None
+}
+
+/// Office documents: ZIP archives with known parts, or the older binary format.
+fn is_office_document(bytes: &[u8], path: &Path) -> bool {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    let office = [
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
+    ];
+    let container = bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"\xD0\xCF\x11\xE0");
+    container
+        && extension.is_some_and(|extension| {
+            office
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UserAttachment {
     Image(ImageAttachment),
+    Media(MediaFile),
     Text(TextFile),
 }
 
@@ -30,7 +146,12 @@ pub enum UserAttachment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadedFile {
     Image(ImageAttachment),
-    Text { name: String, text: Arc<str> },
+    /// Has no placeholder yet.
+    Media(MediaFile),
+    Text {
+        name: String,
+        text: Arc<str>,
+    },
 }
 
 impl UserAttachment {
@@ -39,13 +160,14 @@ impl UserAttachment {
     pub fn label(&self) -> &str {
         match self {
             Self::Image(image) => image.label.as_deref().unwrap_or_default(),
+            Self::Media(file) => &file.label,
             Self::Text(file) => &file.label,
         }
     }
 }
 
 impl LoadedFile {
-    /// Reads an image or a text file.
+    /// Reads a file in one of the formats that can be attached.
     pub fn read(path: &Path) -> Result<Self, String> {
         let metadata = std::fs::metadata(path).map_err(|err| err.to_string())?;
         if metadata.is_dir() {
@@ -54,23 +176,31 @@ impl LoadedFile {
         if !metadata.is_file() {
             return Err("it is not a regular file".to_string());
         }
-        if metadata.len() > MAX_IMAGE_BYTES as u64 {
-            return Err(too_large(MAX_IMAGE_BYTES));
+        if metadata.len() > MAX_MEDIA_BYTES as u64 {
+            return Err(too_large(MAX_MEDIA_BYTES));
         }
         let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
         let name = path
             .file_name()
             .map(|name| display_name(&name.to_string_lossy()))
             .unwrap_or_default();
+        if is_gif(&bytes) {
+            return Self::image(&still_gif_to_png(&bytes)?, Some(name));
+        }
         if detect_image_format(&bytes).is_some() {
             return Self::image(&bytes, Some(name));
         }
-        if bytes.starts_with(b"%PDF-") {
-            return Err("PDFs can't be attached yet".to_string());
+        if let Some(file) = MediaFile::from_bytes(&bytes, name.clone()) {
+            return Ok(Self::Media(file));
+        }
+        if is_office_document(&bytes, path) {
+            return Err(
+                "Office documents aren't supported; you can export it as a PDF".to_string(),
+            );
         }
         let text = match String::from_utf8(bytes) {
             Ok(text) if !text.contains('\0') => text,
-            _ => return Err("only text files and PNG, JPEG or WebP images work".to_string()),
+            _ => return Err(UNSUPPORTED.to_string()),
         };
         if text.len() > MAX_TEXT_BYTES {
             return Err(format!("{} for a text file", too_large(MAX_TEXT_BYTES)));
@@ -87,6 +217,9 @@ impl LoadedFile {
 
     /// An image, scaled down to a size that models accept.
     pub fn image(bytes: &[u8], name: Option<String>) -> Result<Self, String> {
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err(format!("{} for an image", too_large(MAX_IMAGE_BYTES)));
+        }
         let format = detect_image_format(bytes)
             .ok_or_else(|| ImageError::InvalidImage.to_string())?
             .mime_type();
@@ -99,8 +232,9 @@ impl LoadedFile {
 
     /// Gives it a placeholder with a number that `existing` labels don't use.
     pub fn into_attachment<'a>(self, existing: impl Iterator<Item = &'a str>) -> UserAttachment {
-        let kind = match self {
+        let kind = match &self {
             Self::Image(_) => "Image",
+            Self::Media(file) => file.kind.word(),
             Self::Text { .. } => "File",
         };
         let number = existing
@@ -112,6 +246,10 @@ impl LoadedFile {
             Self::Image(mut image) => {
                 image.label = Some(format!("[Image #{number}]"));
                 UserAttachment::Image(image)
+            }
+            Self::Media(mut file) => {
+                file.label = format!("[{kind} #{number}: {}]", file.name);
+                UserAttachment::Media(file)
             }
             Self::Text { name, text } => UserAttachment::Text(TextFile {
                 label: format!("[File #{number}: {name}]"),
@@ -231,8 +369,9 @@ mod tests {
             })
         );
         for (name, bytes, expected) in [
-            ("a.pdf", &b"%PDF-1.7"[..], "PDFs"),
-            ("a.gif", &b"GIF89a\x00\xff"[..], "only text files"),
+            ("a.gif", &b"GIF89a\x00\xff"[..], "GIF"),
+            ("a.docx", &b"PK\x03\x04\xff"[..], "export it as a PDF"),
+            ("a.zip", &b"PK\x03\x04\xff"[..], "only text files"),
             ("zero", &b"a\0b"[..], "only text files"),
             ("empty", &b" \n"[..], "empty"),
             ("big", &vec![b'a'; MAX_TEXT_BYTES + 1][..], "larger than"),
@@ -243,6 +382,43 @@ mod tests {
         assert!(LoadedFile::read(dir.path())
             .unwrap_err()
             .contains("directory"));
+    }
+
+    #[test]
+    fn media_is_recognized_by_content() {
+        for (bytes, expected) in [
+            (&b"%PDF-1.7"[..], Some((MediaKind::Pdf, "application/pdf"))),
+            (
+                b"RIFF\x24\0\0\0WAVEfmt ",
+                Some((MediaKind::Audio, "audio/wav")),
+            ),
+            (b"ID3\x04", Some((MediaKind::Audio, "audio/mpeg"))),
+            (b"\xFF\xFB\x90\x00", Some((MediaKind::Audio, "audio/mpeg"))),
+            // AAC and JPEG start with the same byte.
+            (b"\xFF\xF1\x50\x80", None),
+            (b"\xFF\xD8\xFF\xE0", None),
+            (b"\0\0\0\x20ftypisom", Some((MediaKind::Video, "video/mp4"))),
+            (b"\0\0\0\x14ftypqt  ", Some((MediaKind::Video, "video/mov"))),
+            (b"\0\0\0\x20ftypM4A ", None),
+            (b"\0\0\0\x20ftypheic", None),
+            (
+                b"\x1A\x45\xDF\xA3\x9F\x42\x82\x84webm",
+                Some((MediaKind::Video, "video/webm")),
+            ),
+            (b"\x1A\x45\xDF\xA3\x42\x82\x88matroska", None),
+            (b"\0\0\x01\xBA", Some((MediaKind::Video, "video/mpeg"))),
+            (b"text", None),
+        ] {
+            assert_eq!(detect_media(bytes), expected, "{bytes:?}");
+        }
+        let file = MediaFile::from_bytes(b"%PDF-1.7", "a.pdf".into()).unwrap();
+        assert_eq!(
+            file.to_data_uri(),
+            "data:application/pdf;base64,JVBERi0xLjc="
+        );
+        let labels = ["[PDF #1: b.pdf]", "[Audio #4: c.mp3]"];
+        let attached = LoadedFile::Media(file).into_attachment(labels.into_iter());
+        assert_eq!(attached.label(), "[PDF #2: a.pdf]");
     }
 
     #[test]

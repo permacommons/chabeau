@@ -513,6 +513,39 @@ async fn editing_a_message_keeps_only_the_remaining_attachments() {
 }
 
 #[tokio::test]
+async fn media_is_attached_and_sent_in_its_original_format() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut large = b"%PDF-1.7".to_vec();
+    large.resize(6 * 1024 * 1024, 0);
+    std::fs::write(dir.path().join("a.pdf"), large).expect("write");
+    std::fs::write(dir.path().join("b.mp3"), b"ID3\x04").expect("write");
+    let path = dir.path().to_str().expect("path");
+
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text(&format!("/attach {path}/a.pdf {path}/b.mp3"))
+        .await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(
+        input_text(&flow).await,
+        "[PDF #1: a.pdf] [Audio #1: b.mp3] "
+    );
+    let status = flow.status().await.expect("status");
+    assert!(status.contains("sent again with each message"), "{status}");
+
+    flow.type_text("compare").await;
+    flow.press(KeyCode::Enter).await;
+    flow.app
+        .update(|app| {
+            let messages = app.conversation().api_messages_from_history();
+            let message = messages.last().expect("message");
+            let types: Vec<_> = message.media.iter().map(|file| file.mime_type).collect();
+            assert_eq!(types, ["application/pdf", "audio/mpeg"]);
+            assert_eq!(message.content, "[PDF #1: a.pdf] [Audio #1: b.mp3] compare");
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn unreadable_files_are_reported() {
     let mut flow = KeyFlow::with_default_app();
     flow.type_text("/attach /no/such/file.png").await;

@@ -20,7 +20,7 @@ use crate::core::providers::ProviderProtocol;
 use crate::core::tool_history::{
     ToolCallRecord, ToolEntry, ToolFailureKind, ToolResultRecord, ToolResultStatus,
 };
-use crate::core::user_attachments::TextFile;
+use crate::core::user_attachments::{MediaFile, TextFile};
 use crate::utils::text::truncate_chars;
 use base64::Engine as _;
 use chrono::Utc;
@@ -368,6 +368,8 @@ struct StoredMessage {
     images: Vec<StoredImage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<StoredTextFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    media: Vec<StoredMedia>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool: Option<StoredTool>,
 }
@@ -381,6 +383,15 @@ struct StoredImage {
     alt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+}
+
+/// A PDF, recording or video.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredMedia {
+    /// Name in the attachments directory.
+    file: String,
+    name: String,
+    label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -490,6 +501,19 @@ impl StoredMessage {
                 label: file.label.clone(),
             });
         }
+        let mut media = Vec::with_capacity(message.media.len());
+        for file in &message.media {
+            let bytes = base64::prelude::BASE64_STANDARD
+                .decode(file.data.as_bytes())
+                .unwrap_or_default();
+            let stored = stored_name(content_hash(&bytes), file.mime_type);
+            attachments.write(&stored, &bytes)?;
+            media.push(StoredMedia {
+                file: stored,
+                name: file.name.clone(),
+                label: file.label.clone(),
+            });
+        }
         let tool = match message.tool.as_deref() {
             Some(ToolEntry::Call(call)) => Some(StoredTool::Call(call.clone())),
             Some(ToolEntry::Result(result)) => Some(StoredTool::Result(
@@ -502,6 +526,7 @@ impl StoredMessage {
             content: message.content.clone(),
             images,
             files,
+            media,
             tool,
         })
     }
@@ -512,21 +537,35 @@ impl StoredMessage {
             .into_iter()
             .map(|image| image.into_attachment(attachments))
             .collect();
-        let files = self
+        let missing = "[file missing from the saved session]";
+        let mut files: Vec<TextFile> = self
             .files
             .into_iter()
             .map(|file| TextFile {
                 text: attachments
                     .read(&file.file)
                     .and_then(|bytes| String::from_utf8(bytes).ok())
-                    .unwrap_or_else(|| "[file missing from the saved session]".to_string())
-                    .into(),
+                    .map_or_else(|| missing.into(), Into::into),
                 label: file.label,
             })
             .collect();
-        let message = Message::new(self.role, self.content)
-            .with_images(images)
-            .with_files(files);
+        let mut media = Vec::new();
+        for stored in self.media {
+            let bytes = attachments.read(&stored.file).unwrap_or_default();
+            match MediaFile::from_bytes(&bytes, stored.name) {
+                Some(file) => media.push(MediaFile {
+                    label: stored.label,
+                    ..file
+                }),
+                None => files.push(TextFile {
+                    label: stored.label,
+                    text: missing.into(),
+                }),
+            }
+        }
+        let mut message = Message::new(self.role, self.content).with_images(images);
+        message.files = files;
+        message.media = media;
         match self.tool {
             Some(StoredTool::Call(call)) => message.with_tool(ToolEntry::Call(call)),
             Some(StoredTool::Result(result)) => {
@@ -919,6 +958,7 @@ pub fn delete_session(id: &str) -> Result<(), SessionError> {
 mod tests {
     use super::*;
     use crate::core::message::{Message, TranscriptRole};
+    use crate::core::user_attachments::UserAttachment;
     use crate::utils::test_utils::TestEnvVarGuard;
 
     fn with_data_dir<F, R>(dir: &Path, f: F) -> R
@@ -1032,9 +1072,14 @@ mod tests {
             label: "[File #1: a.txt]".into(),
             text: "contents\n".into(),
         };
+        let mut pdf = MediaFile::from_bytes(b"%PDF-1.7", "a.pdf".into()).expect("pdf");
+        pdf.label = "[PDF #1: a.pdf]".into();
         let message = Message::new(TranscriptRole::User, "[Image #1] [File #1: a.txt]")
-            .with_images(vec![image])
-            .with_files(vec![file]);
+            .with_attachments(vec![
+                UserAttachment::Image(image),
+                UserAttachment::Text(file),
+                UserAttachment::Media(pdf),
+            ]);
         let dir = tempfile::tempdir().expect("tempdir");
         let loaded = with_data_dir(dir.path(), || {
             save_session(SessionSaveData {
@@ -1046,7 +1091,7 @@ mod tests {
             load_session("attached").expect("load").messages.remove(0)
         });
         let attachments: Vec<_> = message.attachments().collect();
-        assert_eq!(attachments.len(), 2);
+        assert_eq!(attachments.len(), 3);
         assert_eq!(loaded.attachments().collect::<Vec<_>>(), attachments);
     }
 

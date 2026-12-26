@@ -6,11 +6,8 @@
 //! undo and paste can bring it back. The text decides which ones are sent.
 
 use super::ui_state::{UiMode, UiState};
-use crate::core::image::ImageAttachment;
 use crate::core::message::Message;
-use crate::core::user_attachments::{
-    placeholder_ranges, used_in, LoadedFile, TextFile, UserAttachment,
-};
+use crate::core::user_attachments::{placeholder_ranges, used_in, LoadedFile, UserAttachment};
 use ratatui_textarea::TextArea;
 use std::ops::Range;
 
@@ -64,19 +61,11 @@ impl UiState {
     }
 
     /// Takes the attachments whose placeholders are in a text that is sent.
-    pub fn take_attachments(&mut self, text: &str) -> (Vec<ImageAttachment>, Vec<TextFile>) {
+    pub fn take_attachments(&mut self, text: &str) -> Vec<UserAttachment> {
         let used = used_in(text, &self.attachments);
         self.attachments
             .retain(|attachment| !text.contains(attachment.label()));
-        let mut images = Vec::new();
-        let mut files = Vec::new();
-        for attachment in used {
-            match attachment {
-                UserAttachment::Image(image) => images.push(image),
-                UserAttachment::Text(file) => files.push(file),
-            }
-        }
-        (images, files)
+        used
     }
 
     /// Length in bytes of the placeholders that a text starts with, including the
@@ -175,7 +164,9 @@ fn message_labels(message: &Message) -> impl Iterator<Item = &str> {
         .images
         .iter()
         .filter_map(|image| image.label.as_deref());
-    images.chain(message.files.iter().map(|file| file.label.as_str()))
+    images
+        .chain(message.files.iter().map(|file| file.label.as_str()))
+        .chain(message.media.iter().map(|file| file.label.as_str()))
 }
 
 fn byte_offset(text: &str, position: usize) -> usize {
@@ -301,7 +292,7 @@ mod tests {
             ui.set_cursor_position(from);
             ui.apply_input_edit(edit, WIDTH);
             assert_eq!(ui.get_input_text(), expected, "{edit:?} from {from}");
-            assert!(ui.take_attachments(expected).0.is_empty());
+            assert!(ui.take_attachments(expected).is_empty());
 
             ui.apply_input_edit(InputEdit::Undo, WIDTH);
             assert_eq!(ui.get_input_text(), "see [Image #1]  now", "{edit:?}");
@@ -324,12 +315,11 @@ mod tests {
         ui.attach(file());
         assert_eq!(ui.get_input_text(), "[Image #1] [File #1: notes.txt] ");
         let text = ui.get_input_text().to_string();
-        let (images, files) = ui.take_attachments(&text);
-        assert_eq!((images.len(), files.len()), (1, 1));
+        let attachments = ui.take_attachments(&text);
+        assert_eq!(attachments.len(), 2);
         assert!(ui.input_placeholder_bytes().is_empty());
 
-        let mut message = Message::new(TranscriptRole::User, text).with_images(images);
-        message.files = files;
+        let message = Message::new(TranscriptRole::User, text).with_attachments(attachments);
         ui.messages.push_back(message.clone());
         ui.clear_input();
         assert_eq!(ui.attach(image()), "[Image #2]");

@@ -17,7 +17,7 @@ use crate::api::adapters::{AdapterKind, StreamDecoder};
 use crate::api::neutral::{ChatCompletionResult, Effort, FinishReason, Replay, StreamEvent, Usage};
 use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
-use crate::core::image_input::drop_unsupported_images;
+use crate::core::input_support::{drop_unsupported_attachments, needs_media_as_files};
 use crate::core::output_limit::fill_required_limit;
 use crate::utils::text::collapse_whitespace;
 use crate::utils::url::construct_api_url;
@@ -564,6 +564,7 @@ impl ChatStreamService {
             let mut request = ChatRequest {
                 cache_prompt: reuse_prompt && needs_cache_request(adapter, &base_url, &model),
                 include_usage: needs_usage_request(&base_url),
+                media_as_files: needs_media_as_files(&base_url),
                 model,
                 messages: api_messages,
                 stream: true,
@@ -576,11 +577,12 @@ impl ChatStreamService {
 
             tokio::select! {
                 _ = async {
-                    if let Some(notice) = drop_unsupported_images(
+                    if let Some(notice) = drop_unsupported_attachments(
                         &client,
                         &base_url,
                         &api_key,
                         &auth_mode,
+                        adapter,
                         &request.model,
                         &mut request.messages,
                     )
@@ -1021,6 +1023,7 @@ mod tests {
                 stop: Some(vec!["END".into()]),
                 cache_prompt: false,
                 include_usage: false,
+                media_as_files: false,
                 effort: None,
             },
         )

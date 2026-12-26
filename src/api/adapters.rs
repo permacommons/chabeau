@@ -2,6 +2,7 @@
 
 mod responses;
 
+use crate::core::user_attachments::{MediaFile, MediaKind};
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -377,6 +378,40 @@ fn anthropic_images(images: &[ImageAttachment]) -> impl Iterator<Item = Value> +
     })
 }
 
+fn openai_media(file: &MediaFile, as_file: bool) -> Value {
+    match file.kind {
+        MediaKind::Audio if !as_file => {
+            let format = if file.mime_type == "audio/wav" {
+                "wav"
+            } else {
+                "mp3"
+            };
+            json!({"type":"input_audio","input_audio":{"data":&*file.data,"format":format}})
+        }
+        MediaKind::Video if !as_file => {
+            json!({"type":"video_url","video_url":{"url":file.to_data_uri()}})
+        }
+        _ => json!({
+            "type":"file",
+            "file":{"filename":file.name,"file_data":file.to_data_uri()},
+        }),
+    }
+}
+
+/// Anthropic models accept PDFs, but not audio or video.
+fn anthropic_media(files: &[MediaFile]) -> impl Iterator<Item = Value> + '_ {
+    let pdfs = files.iter().filter(|file| file.kind == MediaKind::Pdf);
+    pdfs.flat_map(|file| {
+        [
+            json!({"type":"text","text":format!("{}:", file.label)}),
+            json!({
+                "type":"document",
+                "source":{"type":"base64","media_type":file.mime_type,"data":&*file.data},
+            }),
+        ]
+    })
+}
+
 fn openai_tool_images_message(images: &[ImageAttachment]) -> Value {
     let mut content = vec![
         json!({"type":"text","text":"[System-added: images returned by the tool calls above.]"}),
@@ -395,6 +430,7 @@ fn anthropic_content(message: &ChatMessage) -> Vec<Value> {
         })];
     }
     let mut content: Vec<Value> = anthropic_images(&message.images).collect();
+    content.extend(anthropic_media(&message.media));
     if !message.content.is_empty() {
         content.push(json!({"type":"text","text":message.content}));
     }
@@ -501,8 +537,12 @@ impl ProviderAdapter for OpenAiAdapter {
             if let Some(id) = &m.tool_call_id {
                 value["tool_call_id"] = json!(id);
                 tool_images.extend_from_slice(&m.images);
-            } else if !m.images.is_empty() {
+            } else if !m.images.is_empty() || !m.media.is_empty() {
                 let mut content: Vec<Value> = openai_images(&m.images).collect();
+                for file in &m.media {
+                    content.push(json!({"type":"text","text":format!("{}:", file.label)}));
+                    content.push(openai_media(file, request.media_as_files));
+                }
                 content.push(json!({"type":"text","text":m.content}));
                 value["content"] = json!(content);
             }
@@ -1312,6 +1352,74 @@ mod tests {
     }
 
     #[test]
+    fn media_uses_each_providers_format() {
+        let file = |bytes: &[u8], name: &str| {
+            let mut file = MediaFile::from_bytes(bytes, name.into()).expect("media");
+            file.label = format!("[{name}]");
+            file
+        };
+        let mut message = ChatMessage::user("Compare");
+        message.media = vec![
+            file(b"%PDF-", "a.pdf"),
+            file(b"ID3", "b.mp3"),
+            file(b"\0\0\x01\xBA", "c.mpg"),
+        ];
+        let mut request = request(vec![message]);
+        let parts = |kind: AdapterKind, request: &ChatRequest| {
+            let body = kind.adapter().encode_request(request);
+            let message = body.get("messages").or(body.get("input")).unwrap()[0].clone();
+            message["content"].as_array().unwrap().clone()
+        };
+        let pdf = "data:application/pdf;base64,JVBERi0=";
+        let video = "data:video/mpeg;base64,AAABug==";
+        let as_file = |name: &str, data: &str| json!({"type":"file","file":{"filename":name,"file_data":data}});
+
+        let chat = parts(AdapterKind::OpenaiChatCompletions, &request);
+        assert_eq!(chat[0], json!({"type":"text","text":"[a.pdf]:"}));
+        assert_eq!(chat[1], as_file("a.pdf", pdf));
+        assert_eq!(
+            chat[3],
+            json!({"type":"input_audio","input_audio":{"data":"SUQz","format":"mp3"}})
+        );
+        assert_eq!(
+            chat[5],
+            json!({"type":"video_url","video_url":{"url":video}})
+        );
+        assert_eq!(chat[6], json!({"type":"text","text":"Compare"}));
+
+        let responses = parts(AdapterKind::OpenaiResponses, &request);
+        assert_eq!(
+            responses[1],
+            json!({"type":"input_file","filename":"a.pdf","file_data":pdf})
+        );
+        assert_eq!(
+            responses[3],
+            json!({"type":"input_audio","audio_url":"data:audio/mpeg;base64,SUQz"})
+        );
+        assert_eq!(
+            responses[5],
+            json!({"type":"input_video","video_url":video})
+        );
+        assert_eq!(responses.len(), 7);
+
+        assert_eq!(
+            parts(AdapterKind::AnthropicMessages, &request),
+            [
+                json!({"type":"text","text":"[a.pdf]:"}),
+                json!({"type":"document","source":{
+                    "type":"base64","media_type":"application/pdf","data":"JVBERi0="
+                }}),
+                json!({"type":"text","text":"Compare"}),
+            ]
+        );
+
+        request.media_as_files = true;
+        let files = parts(AdapterKind::OpenaiChatCompletions, &request);
+        assert_eq!(files[3], as_file("b.mp3", "data:audio/mpeg;base64,SUQz"));
+        assert_eq!(files[5], as_file("c.mpg", video));
+    }
+
+    #[test]
     fn tool_result_images_use_each_providers_placement() {
         let tool = |id: &str, images: Vec<ImageAttachment>| {
             ChatMessage::tool_result(Some(id.into()), id, false).with_images(images)
@@ -1511,6 +1619,7 @@ mod tests {
             stop: None,
             cache_prompt: false,
             include_usage: false,
+            media_as_files: false,
             effort: None,
         }
     }

@@ -239,7 +239,9 @@ impl<'a> ConversationController<'a> {
                 } else {
                     Vec::new()
                 };
-                api_messages.push(crate::api::ChatMessage::new(role, content).with_images(images));
+                let mut message = crate::api::ChatMessage::new(role, content).with_images(images);
+                message.media.clone_from(&msg.media);
+                api_messages.push(message);
             }
         }
         tool_rounds.finish(&mut api_messages);
@@ -268,10 +270,9 @@ impl<'a> ConversationController<'a> {
 
         self.remove_trailing_empty_assistant_messages();
 
-        let (images, files) = self.ui.take_attachments(&content);
-        let user_message = Message::new(TranscriptRole::User, content.clone())
-            .with_images(images)
-            .with_files(files);
+        let attachments = self.ui.take_attachments(&content);
+        let user_message =
+            Message::new(TranscriptRole::User, content.clone()).with_attachments(attachments);
 
         let user_display_name = self.persona_manager.get_display_name();
         if let Err(e) = self

@@ -50,7 +50,17 @@ pub(crate) fn attach_files(app: &mut App, files: Vec<Result<LoadedFile, String>>
     let mut errors = Vec::new();
     for file in files {
         match file {
-            Ok(file) => attached.push(app.ui.attach(file)),
+            Ok(file) => {
+                let size = match &file {
+                    LoadedFile::Media(file) => file.notable_size(),
+                    _ => None,
+                };
+                let label = app.ui.attach(file);
+                attached.push(match size {
+                    Some(size) => format!("{label} ({size}, sent again with each message)"),
+                    None => label,
+                });
+            }
             Err(error) => errors.push(error),
         }
     }

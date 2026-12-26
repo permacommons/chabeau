@@ -840,6 +840,13 @@ It expects chabeau-server in `../chabeau-server`; set `CHABEAU_SERVER_DIR` if it
 elsewhere. It only runs on Linux, and needs tmux, Node.js, `dbus-run-session`, `gdbus` and
 `gnome-keyring-daemon`. See `scripts/tui --help` for all commands.
 
+Two official test tools for MCP are downloaded into `target/mcp` when they are first used:
+
+- `scripts/tui start --mcp stdio` (or `http`) connects Chabeau to a test server that has all
+  features of the protocol.
+- `scripts/mcp-conformance` checks Chabeau against the MCP specification. It fails if a test
+  fails that isn't listed in `scripts/mcp/known-gaps-*.yml`.
+
 ### Local Quality Checks
 ```bash
 cargo check

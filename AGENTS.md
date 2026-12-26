@@ -19,6 +19,7 @@ This repository contains Chabeau, an open source (CC-0) chatbot TUI for remote A
 - For changes to the interface or to requests, also try them in the app with `scripts/tui`, which runs Chabeau in an invisible terminal and lets you type, wait for text and read the screen. Run `scripts/tui --help` for the commands.
 - It needs a checkout of https://github.com/permacommons/chabeau-server in `../chabeau-server`, or in the folder that `CHABEAU_SERVER_DIR` names. Its README lists the messages that trigger tool calls, thinking, errors and more.
 - Use `scripts/tui wait` instead of `sleep`, and `scripts/tui stop` when you are done. For several sessions at once, use `--name`.
+- For changes to MCP, `scripts/tui start --mcp stdio` or `--mcp http` connects Chabeau to the official MCP test server. Also run `scripts/mcp-conformance`, which checks our client against the specification. When a gap is closed, remove it from `scripts/mcp/known-gaps-*.yml`. Both need Node.js and download pinned packages into `target/mcp` once.
 - It doesn't replace unit tests: cover what you find with a test. It also can't tell you how real providers or other terminals behave.
 
 ## Commit summaries

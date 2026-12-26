@@ -301,6 +301,7 @@ impl SseFramer for SimpleSseFramer {
 }
 
 fn extract_error_summary(value: &serde_json::Value) -> Option<String> {
+    let value = crate::api::adapters::error_object(value);
     let summary = value
         .pointer("/error/message")
         .and_then(|v| v.as_str())
@@ -986,6 +987,7 @@ mod tests {
         for line in [
             r#"{"message":"gateway unavailable","code":"upstream"}"#,
             r#"{"error":"gateway unavailable","code":"upstream"}"#,
+            r#"[{"error":{"message":"gateway unavailable","status":"upstream"}}]"#,
         ] {
             let (service, mut rx) = ChatStreamService::new();
             let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();

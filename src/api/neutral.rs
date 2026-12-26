@@ -177,6 +177,13 @@ pub enum Replay {
     ReasoningText(String),
     /// Mistral's `thinking` chunks, which come before the text of the message.
     ThinkingChunks(Vec<Value>),
+    /// The `id` and `extra_content` of tool calls. Gemini signs its calls there.
+    CallExtras(Vec<Value>),
+}
+
+/// The id for a tool call that came without one.
+pub fn fallback_call_id(index: u32) -> String {
+    format!("tool-call-{index}")
 }
 
 impl Replay {
@@ -184,7 +191,10 @@ impl Replay {
     pub fn is_bound_to_request(&self) -> bool {
         matches!(
             self,
-            Self::AnthropicBlocks(_) | Self::ResponseItems(_) | Self::ReasoningDetails(_)
+            Self::AnthropicBlocks(_)
+                | Self::ResponseItems(_)
+                | Self::ReasoningDetails(_)
+                | Self::CallExtras(_)
         )
     }
 
@@ -192,7 +202,7 @@ impl Replay {
     /// contain.
     pub fn rename_call(&mut self, from: &str, to: &str) {
         let (parts, field) = match self {
-            Self::ReasoningDetails(details) => (details, "id"),
+            Self::ReasoningDetails(parts) | Self::CallExtras(parts) => (parts, "id"),
             Self::ResponseItems(items) => (items, "call_id"),
             _ => return,
         };

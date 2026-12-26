@@ -29,6 +29,12 @@ auth_mode = "anthropic"
 api_protocol = "anthropic-messages"
 
 [[providers]]
+id = "gemini"
+display_name = "Google Gemini"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_protocol = "openai-chat-completions"
+
+[[providers]]
 id = "venice"
 display_name = "Venice AI"
 base_url = "https://api.venice.ai/api/v1"

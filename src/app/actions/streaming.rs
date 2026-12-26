@@ -466,7 +466,9 @@ fn prepare_tool_flow(
         let has_name = pending.name.is_some();
         let call = RawToolCall {
             tool_name: pending.name.unwrap_or_else(|| "unknown".to_string()),
-            tool_call_id: pending.id.unwrap_or_else(|| format!("tool-call-{index}")),
+            tool_call_id: pending
+                .id
+                .unwrap_or_else(|| crate::api::neutral::fallback_call_id(index)),
             raw_arguments: pending.arguments.trim().to_string(),
         };
         tool_call_records.push(ToolCall {

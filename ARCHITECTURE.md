@@ -685,6 +685,10 @@ which scopes it wants. Metadata is only used if it is about the MCP server or th
 that it was requested for, and if it states support for PKCE. All token requests name the
 MCP server as their `resource`, and callbacks must come from the expected issuer (`iss`).
 
+`scripts/mcp-conformance` checks the MCP client, including the sign-in, with the official
+conformance suite. The suite starts `examples/mcp_conformance_client.rs` for each test,
+which uses the same code as the app and stands in for the user and the browser.
+
 `McpHttpAuth` (`src/mcp/client/auth.rs`) holds the access token of a connected server.
 Every copy of the server's state and every pending request shares it. If the server
 answers 401, `transport_http` asks it for another token and repeats the request. It

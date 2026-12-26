@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Checks Chabeau's MCP client with the official conformance suite.
+
+Runs examples/mcp_conformance_client.rs against the test servers of the suite, for each
+version of the protocol. scripts/mcp/known-gaps-VERSION.yml lists the tests that are
+expected to fail. The exit code says whether anything else failed, or a listed test passes
+by now. Needs Node.js.
+
+Examples:
+  scripts/mcp-conformance
+  scripts/mcp-conformance --version 2025-11-25
+  scripts/mcp-conformance --version 2025-11-25 --test auth/scope-step-up
+"""
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+
+import mcp_tools
+from mcp_tools import INSTALLED, PINNED, REPO
+
+VERSIONS = ("2025-11-25", "2026-07-28")
+
+
+def build_client():
+    build = ["cargo", "build", "--quiet", "--example", "mcp_conformance_client"]
+    if subprocess.run(build, cwd=REPO).returncode != 0:
+        sys.exit("the build failed")
+    metadata = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version=1"],
+        cwd=REPO, capture_output=True, text=True, check=True,
+    )
+    return f"{json.loads(metadata.stdout)['target_directory']}/debug/examples/mcp_conformance_client"
+
+
+def start(client, version, test):
+    results = INSTALLED / "results" / version
+    shutil.rmtree(results, ignore_errors=True)
+    results.mkdir(parents=True)
+    selection = (
+        ["--spec-version", version, "--scenario", test] if test
+        else ["--requirements", version, "--expected-failures",
+              str(PINNED / f"known-gaps-{version}.yml")]
+    )
+    command = [
+        "node", str(mcp_tools.CONFORMANCE), "client", "--command", client,
+        "--output-dir", str(results), *selection,
+    ]
+    return results, subprocess.Popen(
+        command, cwd=INSTALLED, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+
+
+def print_problems(results):
+    """Prints the failed checks, and what the client printed."""
+    for path in sorted(results.rglob("checks.json")):
+        for check in json.loads(path.read_text()):
+            if check["status"] in ("FAILURE", "WARNING"):
+                print(f"{check['status']} {check['id']}: {check.get('description')}")
+                for detail in (check.get("errorMessage"), check.get("details")):
+                    if detail:
+                        print(f"  {detail}")
+        for name in ("stdout.txt", "stderr.txt"):
+            output = path.parent / name
+            if output.exists() and (text := output.read_text().strip()):
+                print(f"\n{name}:\n{text}")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="scripts/mcp-conformance", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", choices=VERSIONS, help="only check this version of MCP")
+    parser.add_argument("--test", metavar="NAME", help="only run this test, and explain failures")
+    args = parser.parse_args()
+
+    mcp_tools.install()
+    client = build_client()
+    versions = [args.version] if args.version else VERSIONS
+    runs = [(version, *start(client, version, args.test)) for version in versions]
+    failed = False
+    for version, results, process in runs:
+        output, _ = process.communicate()
+        failed |= process.returncode != 0
+        print(f"\n=== MCP {version} ===")
+        if args.test:
+            print_problems(results)
+            print("failed" if process.returncode else "passed")
+        else:
+            print(output.partition("=== SUITE SUMMARY ===")[2].strip() or output)
+            print(f"Details are in {results.relative_to(REPO)}")
+    sys.exit(failed)
+
+
+if __name__ == "__main__":
+    main()

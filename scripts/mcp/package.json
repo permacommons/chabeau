@@ -1,0 +1,9 @@
+{
+  "name": "chabeau-mcp-test-tools",
+  "private": true,
+  "description": "Pinned versions of the official MCP test tools, used by scripts/tui and scripts/mcp-conformance",
+  "dependencies": {
+    "@modelcontextprotocol/conformance": "0.2.0",
+    "@modelcontextprotocol/server-everything": "2.5.1"
+  }
+}

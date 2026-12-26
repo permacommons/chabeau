@@ -11,6 +11,8 @@ Items are removed when completed.
 - Lorebook/world info support for character cards — [OPEN]
 - Microphone/speaker support? — [OPEN]
 - MCP: host a client ID metadata document, since automatic client registration is deprecated — [OPEN]
+- MCP: support OAuth clients that have a secret — [OPEN]
+- MCP: resume response streams that a 2025-11-25 server closes early (`Last-Event-ID`) — [OPEN]
 - MCP: support protocol version 2026-07-28 next to 2025-11-25 — [OPEN]
   - Requests without handshake and sessions, with a fallback for older servers — [OPEN]
   - "Input required" results, including for sampling — [OPEN]

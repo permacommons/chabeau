@@ -1,0 +1,13 @@
+# Tests that Chabeau is expected to fail. scripts/mcp-conformance fails if one of them
+# passes, so remove it then.
+client:
+  # Servers can't ask the user questions
+  - elicitation-sep1034-client-defaults
+  # Responses are lost if the server closes their stream early to be asked again
+  - sse-retry
+  # Needs a publicly hosted file that describes Chabeau
+  - auth/basic-cimd
+  # Clients with a secret aren't supported
+  - auth/token-endpoint-auth-basic
+  - auth/token-endpoint-auth-post
+  - auth/pre-registration

@@ -29,14 +29,12 @@ pub struct McpOAuthGrant {
     pub resource: Option<String>,
 }
 
-#[cfg(test)]
 type TokenMemory = std::sync::Mutex<std::collections::HashMap<(String, String), String>>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct McpTokenStore {
     use_keyring: bool,
-    /// Stands in for the keyring, which keeps nothing in tests.
-    #[cfg(test)]
+    /// Stands in for the keyring if set.
     memory: Option<&'static TokenMemory>,
 }
 
@@ -54,12 +52,11 @@ impl McpTokenStore {
     pub fn new_with_keyring(use_keyring: bool) -> Self {
         Self {
             use_keyring,
-            #[cfg(test)]
             memory: None,
         }
     }
 
-    #[cfg(test)]
+    /// Keeps tokens until the program exits, for tests.
     pub fn new_in_memory() -> Self {
         Self {
             use_keyring: true,
@@ -71,7 +68,6 @@ impl McpTokenStore {
         if !self.use_keyring {
             return Ok(None);
         }
-        #[cfg(test)]
         if let Some(memory) = self.memory {
             let key = (service.to_string(), server_id.to_string());
             return Ok(memory.lock().unwrap().get(&key).cloned());
@@ -87,7 +83,6 @@ impl McpTokenStore {
         if !self.use_keyring {
             return Ok(());
         }
-        #[cfg(test)]
         if let Some(memory) = self.memory {
             let key = (service.to_string(), server_id.to_string());
             memory.lock().unwrap().insert(key, value.to_string());
@@ -101,6 +96,10 @@ impl McpTokenStore {
     fn remove(&self, service: &str, server_id: &str) -> Result<bool, Box<dyn Error>> {
         if !self.use_keyring {
             return Ok(false);
+        }
+        if let Some(memory) = self.memory {
+            let key = (service.to_string(), server_id.to_string());
+            return Ok(memory.lock().unwrap().remove(&key).is_some());
         }
         match open_entry(service, server_id)?.delete_credential() {
             Ok(()) => Ok(true),

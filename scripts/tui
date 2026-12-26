@@ -13,6 +13,10 @@ Example:
   scripts/tui screen
   scripts/tui requests --last 1
   scripts/tui stop
+
+With --mcp, Chabeau is connected to the official test server for MCP clients. Its tools can
+be called with messages such as: call echo {"message": "hello"}
+Then press A to allow the call.
 """
 
 import argparse
@@ -27,6 +31,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+import mcp_tools
 
 REPO = Path(__file__).resolve().parent.parent
 SESSIONS = REPO / "target" / "tui"
@@ -136,13 +142,25 @@ def is_supervisor(pid, directory):
     return b"_supervise" in arguments and os.fsencode(directory) in arguments
 
 
-def write_config(session, port, args):
+def write_config(session, port, mcp_port, args):
     lines = [
         f'default_provider = "test-{args.api}"',
         *(["thinking_panel = true"] if args.thinking else []),
     ]
     if args.config:
         lines.append(Path(args.config).read_text())
+    if args.mcp:
+        lines += [
+            "[[mcp_servers]]",
+            'id = "everything"',
+            'display_name = "Everything"',
+            *([f'protocol_version = "{args.mcp_version}"'] if args.mcp_version else []),
+        ]
+    if args.mcp == "stdio":
+        command = json.dumps([str(mcp_tools.EVERYTHING), "stdio"])
+        lines += ['transport = "stdio"', 'command = "node"', f"args = {command}"]
+    elif args.mcp == "http":
+        lines.append(f'base_url = "http://127.0.0.1:{mcp_port}/mcp"')
     for api, (path, protocol) in APIS.items():
         lines += [
             "[[custom_providers]]",
@@ -155,7 +173,7 @@ def write_config(session, port, args):
     (session.dir / "config" / "config.toml").write_text("\n".join(lines) + "\n")
 
 
-def get_environment(session, port):
+def get_environment(session, port, mcp_port):
     environment = {
         name: value for name, value in os.environ.items() if not DROPPED_VARIABLES.match(name)
     }
@@ -171,6 +189,7 @@ def get_environment(session, port):
         "TERM": "xterm-256color",
         "TUI_LOG": str(session.dir / "requests.log"),
         "TUI_PORT": str(port),
+        "TUI_MCP_PORT": str(mcp_port or ""),
     }
     # Nothing listens there, so requests to anything but this computer fail
     for name in ("http_proxy", "https_proxy", "all_proxy"):
@@ -212,6 +231,8 @@ def start(session, args):
     if session.dir.exists():
         fail(f"session '{session.name}' exists already. Use `scripts/tui stop` first, or another --name.")
     binary = find_binary(args)
+    if args.mcp:
+        mcp_tools.install()
     for folder in ("home", "data"):
         (session.dir / folder).mkdir(parents=True)
     # Paths of sockets have to be short
@@ -224,12 +245,19 @@ def start(session, args):
     print(session.screen())
 
 
+def find_ports():
+    with socket.socket() as first, socket.socket() as second:
+        for probe in (first, second):
+            probe.bind(("127.0.0.1", 0))
+        return first.getsockname()[1], second.getsockname()[1]
+
+
 def launch(session, binary, args):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    write_config(session, port, args)
-    environment = get_environment(session, port)
+    port, mcp_port = find_ports()
+    if args.mcp != "http":
+        mcp_port = None
+    write_config(session, port, mcp_port, args)
+    environment = get_environment(session, port, mcp_port)
     log_path = session.dir / "supervisor.log"
     with open(log_path, "w") as log:
         supervisor = subprocess.Popen(
@@ -243,7 +271,8 @@ def launch(session, binary, args):
     }))
     ready = session.runtime / "ready"
     deadline = time.monotonic() + 15
-    while not (ready.exists() and accepts_connections(port)):
+    ports = [port, mcp_port] if mcp_port else [port]
+    while not (ready.exists() and all(map(accepts_connections, ports))):
         if supervisor.poll() is not None or time.monotonic() > deadline:
             fail(f"the test server or the keyring didn't start:\n{log_path.read_text()}")
         time.sleep(POLL_SECONDS)
@@ -297,6 +326,11 @@ def supervise(runtime):
             ["node", "--input-type=module", "--eval", SERVER_CODE], cwd=SERVER_DIR,
         )
         children.append(server)
+        if os.environ["TUI_MCP_PORT"]:
+            children.append(subprocess.Popen(
+                ["node", str(mcp_tools.EVERYTHING), "streamableHttp"],
+                env=os.environ | {"PORT": os.environ["TUI_MCP_PORT"]},
+            ))
         subprocess.run(
             [*tmux, "start-server", ";", "set", "-g", "exit-empty", "off", ";",
              "set", "-g", "remain-on-exit", "on", ";", "set", "-g", "status", "off"],
@@ -369,6 +403,8 @@ def parse_arguments():
     command.add_argument("--size", default="120x30", help="columns and rows (default: 120x30)")
     command.add_argument("--thinking", action="store_true", help="open the thinking panel")
     command.add_argument("--config", metavar="FILE", help="TOML to add to config.toml")
+    command.add_argument("--mcp", choices=("stdio", "http"), help="connect to an MCP server this way")
+    command.add_argument("--mcp-version", metavar="VERSION", help="MCP version to use, such as 2025-11-25")
     command.add_argument("--bin", metavar="FILE", help="use this binary instead of building one")
     command.add_argument("arguments", nargs="*", metavar="-- ARGUMENTS", help="more arguments for Chabeau")
 

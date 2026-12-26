@@ -1,0 +1,19 @@
+# Tests that Chabeau is expected to fail. scripts/mcp-conformance fails if one of them
+# passes, so remove it then.
+client:
+  # This version of the protocol isn't supported
+  - tools_call
+  - request-metadata
+  - sep-2322-client-request-state
+  - http-standard-headers
+  - http-custom-headers
+  - http-invalid-tool-headers
+  - auth/scope-step-up
+  - auth/scope-retry-limit
+  - auth/authorization-server-migration
+  # Needs a publicly hosted file that describes Chabeau
+  - auth/basic-cimd
+  # Clients with a secret aren't supported
+  - auth/token-endpoint-auth-basic
+  - auth/token-endpoint-auth-post
+  - auth/pre-registration

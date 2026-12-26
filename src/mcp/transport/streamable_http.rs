@@ -1,22 +1,9 @@
 //! Streamable HTTP transport utilities.
 //!
-//! These helpers parse either JSON responses or SSE `data:` frames and expose a
-//! common `ListFetch` shape used by metadata caching code.
+//! These helpers parse SSE `data:` frames.
 
 use crate::mcp::message::ServerMessage;
 use futures_util::StreamExt;
-
-use super::{list_fetch_from_response, ListFetch};
-
-/// Maps an HTTP transport list response into normalized list semantics.
-///
-/// Method-not-found is treated as capability absence, not a hard failure.
-pub fn fetch_list<T>(
-    response: Result<ServerMessage, String>,
-    parse: impl FnOnce(ServerMessage) -> Result<T, String>,
-) -> ListFetch<T> {
-    list_fetch_from_response(response, parse)
-}
 
 /// Incremental SSE line buffer resilient to chunked network boundaries.
 #[derive(Default)]

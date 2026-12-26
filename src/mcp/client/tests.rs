@@ -416,25 +416,25 @@ async fn streamable_http_end_to_end_handles_json_and_sse_responses() {
                 })
                 .to_string();
                 format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nmcp-session-id: test-session\r\ncontent-length: {}\r\n\r\n{}",
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nmcp-session-id: test-session\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{}",
                         body.len(), body
                     )
             } else if method == "notifications/initialized" {
                 let body = "{}";
                 format!(
-                        "HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                        "HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{}",
                         body.len(), body
                     )
             } else if method == "resources/list" {
                 let event = "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n";
                 format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: Text/Event-Stream; Charset=UTF-8\r\nmcp-session-id: test-session-2\r\ncontent-length: {}\r\n\r\n{}",
+                        "HTTP/1.1 200 OK\r\ncontent-type: Text/Event-Stream; Charset=UTF-8\r\nmcp-session-id: test-session-2\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{}",
                         event.len(), event
                     )
             } else {
                 let event = "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true}}\n\n";
                 format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: Text/Event-Stream; Charset=UTF-8\r\ncontent-length: {}\r\n\r\n{}",
+                        "HTTP/1.1 200 OK\r\ncontent-type: Text/Event-Stream; Charset=UTF-8\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{}",
                         event.len(), event
                     )
             };
@@ -474,7 +474,7 @@ async fn streamable_http_end_to_end_handles_json_and_sse_responses() {
             ),
             transport: Some("streamable-http".to_string()),
             allowed_tools: None,
-            protocol_version: None,
+            protocol_version: Some(LATEST_PROTOCOL_VERSION.to_string()),
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
@@ -650,13 +650,7 @@ async fn http_tool_calls_pass_on_changed_lists_and_sampling_requests() {
     let (mut manager, mut events) = server.connect().await;
     manager.refresh_tools("alpha").await;
 
-    let request = crate::core::tool_call::ToolCallRequest {
-        server_id: "alpha".into(),
-        tool_name: "tool-0".into(),
-        arguments: None,
-        raw_arguments: String::new(),
-        tool_call_id: None,
-    };
+    let request = tool_call("tool-0");
     let mut call = manager.tool_call_context("alpha").unwrap();
     execute_tool_call(&mut call, &request).await.unwrap();
     let changed = next_event(&mut events).await;
@@ -713,13 +707,7 @@ async fn http_pings_are_answered_and_cancelled_calls_reported() {
         ToolServer::start("data: {\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}\n\n").await;
     let (manager, mut events) = server.connect().await;
     let mut call = manager.tool_call_context("alpha").unwrap();
-    let request = crate::core::tool_call::ToolCallRequest {
-        server_id: "alpha".into(),
-        tool_name: "slow".into(),
-        arguments: None,
-        raw_arguments: String::new(),
-        tool_call_id: None,
-    };
+    let request = tool_call("slow");
     let call = execute_tool_call(&mut call, &request);
     let call = tokio::time::timeout(Duration::from_millis(200), call);
     assert!(call.await.is_err());
@@ -736,7 +724,7 @@ async fn http_pings_are_answered_and_cancelled_calls_reported() {
     assert_eq!(server.requests("result")[0], "result \"p\"");
     assert_eq!(
         server.requests("notifications/cancelled"),
-        ["notifications/cancelled 1"]
+        ["notifications/cancelled 2"]
     );
     assert!(events.try_recv().is_err(), "the app has nothing to do");
 }
@@ -775,4 +763,438 @@ fn unchanged_tools_are_kept() {
     assert_eq!(tools_address(&state), address);
     state.set_cached_tools(list("New"));
     assert_ne!(tools_address(&state), address);
+}
+
+/// Answers with what `answer` returns for the headers and the message, as status and body.
+/// Text is sent as an event stream. Without an answer, it closes the connection.
+async fn answering_server(
+    answer: impl Fn(&HashMap<String, String>, &Value) -> Option<(u16, Value)> + Send + 'static,
+) -> McpServerConfig {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = sample_config();
+    config.base_url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let Ok((_, headers, body)) = read_http_request(&mut stream).await else {
+                continue;
+            };
+            let headers = headers
+                .into_iter()
+                .map(|(n, v)| (n.to_ascii_lowercase(), v));
+            let message: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let Some((status, mut body)) = answer(&headers.collect(), &message) else {
+                continue;
+            };
+            if body.is_object() {
+                body["jsonrpc"] = "2.0".into();
+                body["id"] = message["id"].clone();
+            }
+            let (kind, body) = match body {
+                Value::String(events) => ("text/event-stream", events),
+                body => ("application/json", body.to_string()),
+            };
+            let response = format!(
+                "HTTP/1.1 {status} Status\r\ncontent-type: {kind}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    config
+}
+
+async fn connect(config: McpServerConfig) -> McpClientManager {
+    connect_with_events(config).await.0
+}
+
+async fn connect_with_events(
+    config: McpServerConfig,
+) -> (McpClientManager, mpsc::UnboundedReceiver<McpServerEvent>) {
+    let mut manager = McpClientManager::from_config(&Config {
+        mcp_servers: vec![config],
+        ..Config::default()
+    });
+    let (event_tx, events) = mpsc::unbounded_channel();
+    manager.set_event_sender(event_tx);
+    let token_store = McpTokenStore::new_with_keyring(false);
+    manager.connect_server("alpha", &token_store).await;
+    (manager, events)
+}
+
+fn handshake() -> Value {
+    serde_json::json!({"result": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "serverInfo": {"name": "mock", "version": "1"}
+    }})
+}
+
+fn discovery() -> Value {
+    serde_json::json!({"result": {
+        "supportedVersions": ["2026-07-28"],
+        "capabilities": {"tools": {"listChanged": true}, "prompts": {}},
+    }})
+}
+
+#[tokio::test]
+async fn http_servers_get_a_handshake_if_they_do_not_know_discovery() {
+    let error = |code: i64| serde_json::json!({"error": {"code": code, "message": "?"}});
+    for answer in [
+        Some((400, error(-32000))),
+        Some((404, error(-32601))),
+        Some((200, error(-32602))),
+        Some((405, Value::Null)),
+        Some((500, Value::Null)),
+        Some((202, Value::Null)),
+        None,
+    ] {
+        let expected = format!("{answer:?}");
+        let config = answering_server(move |_, message| match message["method"].as_str() {
+            Some("server/discover") => answer.clone(),
+            Some("initialize") => Some((200, handshake())),
+            _ => Some((202, Value::Null)),
+        });
+        let manager = connect(config.await).await;
+        let server = manager.server("alpha").unwrap();
+        assert!(server.connected, "{expected}: {:?}", server.last_error);
+        assert!(!server.is_modern());
+    }
+}
+
+#[tokio::test]
+async fn http_servers_are_not_asked_for_a_handshake_without_need() {
+    let unauthorized = answering_server(|_, message| {
+        assert_eq!(message["method"], "server/discover");
+        Some((401, Value::Null))
+    });
+    let manager = connect(unauthorized.await).await;
+    let error = manager.server("alpha").unwrap().last_error.clone();
+    assert!(error.unwrap().starts_with("Sign in with"));
+
+    let mut pinned = answering_server(|_, message| {
+        assert_eq!(message["method"], "server/discover");
+        Some((400, Value::Null))
+    })
+    .await;
+    pinned.protocol_version = Some("2026-07-28".into());
+    let manager = connect(pinned).await;
+    let error = manager.server("alpha").unwrap().last_error.clone();
+    assert!(error.unwrap().contains("doesn't accept version 2026-07-28"));
+}
+
+#[tokio::test]
+async fn http_tool_calls_repeat_arguments_in_headers() {
+    let lists = Arc::new(AtomicI64::new(0));
+    let server_lists = lists.clone();
+    let config = answering_server(move |headers, message| {
+        assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
+        assert_eq!(headers["mcp-method"], message["method"].as_str().unwrap());
+        assert!(!headers.contains_key("mcp-session-id"));
+        let meta = &message["params"]["_meta"];
+        assert_eq!(
+            meta["io.modelcontextprotocol/protocolVersion"],
+            "2026-07-28"
+        );
+        Some(match message["method"].as_str().unwrap() {
+            "server/discover" => (200, discovery()),
+            "subscriptions/listen" => (404, Value::Null),
+            "tools/list" => {
+                // The header has a new name after the tools were loaded.
+                let name = match server_lists.fetch_add(1, Ordering::SeqCst) {
+                    0 => "Old",
+                    _ => "New",
+                };
+                let place = serde_json::json!({"type": "string", "x-mcp-header": name});
+                let schema = serde_json::json!({"type": "object", "properties": {"place": place}});
+                let tools = serde_json::json!([{"name": "weather", "inputSchema": schema}]);
+                (200, serde_json::json!({"result": {"tools": tools}}))
+            }
+            _ if headers.get("mcp-param-new").map(String::as_str) != Some("Rome") => {
+                let error = serde_json::json!({"code": -32020, "message": "Header mismatch"});
+                (400, serde_json::json!({"error": error}))
+            }
+            _ => {
+                assert_eq!(headers["mcp-name"], "weather");
+                let result = serde_json::json!({
+                    "resultType": "complete", "content": [], "structuredContent": [21, 22]
+                });
+                (200, serde_json::json!({"result": result}))
+            }
+        })
+    });
+    let mut manager = connect(config.await).await;
+    manager.refresh_tools("alpha").await;
+    assert_eq!(manager.server("alpha").unwrap().last_error, None);
+
+    let arguments = serde_json::json!({"place": "Rome"});
+    let request = crate::core::tool_call::ToolCallRequest {
+        server_id: "alpha".into(),
+        tool_name: "weather".into(),
+        raw_arguments: arguments.to_string(),
+        arguments: arguments.as_object().cloned(),
+        tool_call_id: None,
+    };
+    let mut call = manager.tool_call_context("alpha").unwrap();
+    let result = execute_tool_call(&mut call, &request).await.unwrap();
+    assert_eq!(result.structured_content, Some(serde_json::json!([21, 22])));
+    assert_eq!(lists.load(Ordering::SeqCst), 2);
+    let stale = &manager.server("alpha").unwrap().stale_lists;
+    assert_eq!(stale.take(), BTreeSet::from([McpList::Tools]));
+}
+
+const TOOLS_CHANGED: &str = r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#;
+
+#[tokio::test]
+async fn http_servers_without_sessions_report_changes_of_the_lists_asked_for() {
+    let listens = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let server_listens = listens.clone();
+    let config = answering_server(move |headers, message| {
+        assert!(!headers.contains_key("last-event-id"));
+        match message["method"].as_str() {
+            Some("server/discover") => return Some((200, discovery())),
+            Some("subscriptions/listen") => {}
+            method => panic!("unexpected {method:?}"),
+        }
+        assert_eq!(headers["mcp-method"], "subscriptions/listen");
+        let wanted = serde_json::json!({"toolsListChanged": true});
+        assert_eq!(message["params"]["notifications"], wanted);
+        let mut listens = server_listens.lock().unwrap();
+        listens.push(message["id"].clone());
+        let end = match listens.len() {
+            1 => r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            _ => r#"{"jsonrpc":"2.0","id":2,"error":{"code":-1,"message":"no more"}}"#,
+        };
+        let events = format!("id: 7\ndata: {TOOLS_CHANGED}\n\ndata: {end}\n\n");
+        Some((200, events.into()))
+    });
+    let (manager, mut events) = connect_with_events(config.await).await;
+    let stale = &manager.server("alpha").unwrap().stale_lists;
+    // One for each notification, and one for what was missed in between
+    for _ in 0..3 {
+        let event = next_event(&mut events).await;
+        assert!(matches!(event, McpServerEvent::ListsChanged { .. }));
+    }
+    assert_eq!(stale.take(), BTreeSet::from([McpList::Tools]));
+    let more = tokio::time::timeout(Duration::from_millis(2500), events.recv());
+    assert!(more.await.is_err(), "an error ends the subscription");
+    assert_eq!(*listens.lock().unwrap(), [1, 2]);
+}
+
+#[tokio::test]
+async fn lists_expire_unless_the_server_reports_changes() {
+    let config = answering_server(|_, message| {
+        Some(match message["method"].as_str().unwrap() {
+            "server/discover" => (200, discovery()),
+            "subscriptions/listen" => (404, Value::Null),
+            _ => {
+                let result = serde_json::json!({"tools": [], "prompts": [], "ttlMs": 90_000});
+                (200, serde_json::json!({"result": result}))
+            }
+        })
+    });
+    let (mut manager, mut events) = connect_with_events(config.await).await;
+    manager.refresh_tools("alpha").await;
+    manager.refresh_prompts("alpha").await;
+    let state = manager.server("alpha").unwrap();
+    assert_eq!(state.last_error, None);
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(80)).await;
+    manager.reload_expired_lists();
+    assert!(events.try_recv().is_err());
+    tokio::time::advance(Duration::from_secs(20)).await;
+    manager.reload_expired_lists();
+    assert!(events.try_recv().is_ok());
+    assert_eq!(state.stale_lists.take(), BTreeSet::from([McpList::Prompts]));
+}
+
+/// Starts a shell script as the server. `$line` is the last message that it read.
+#[cfg(unix)]
+async fn connect_to_script(
+    script: &str,
+) -> (McpServerState, mpsc::UnboundedReceiver<McpServerEvent>) {
+    // Without the outer braces, as the script adds more fields
+    let fields = |answer: Value| {
+        let answer = answer.to_string();
+        answer[1..answer.len() - 1].to_owned()
+    };
+    let answers = format!(
+        "answer() {{ id=${{line#*'\"id\":'}}; id=${{id%%[!0-9]*}}; printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,%s}}\\n' \"$id\" \"$1\"; }}\nhandshake='{}'\ndiscovery='{}'\n",
+        fields(handshake()),
+        fields(discovery()),
+    );
+    let mut config = sample_config();
+    config.transport = Some("stdio".into());
+    config.command = Some("sh".into());
+    config.args = Some(vec!["-c".into(), answers + script]);
+    let started = std::time::Instant::now();
+    let (manager, events) = connect_with_events(config).await;
+    assert!(started.elapsed() < Duration::from_secs(20));
+    (manager.server("alpha").unwrap().clone(), events)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_servers_get_the_version_they_speak() {
+    let error = r#"answer '"error":{"code":-32601,"message":"?"}'"#;
+    let for_methods = |discover: &str, initialize: &str| {
+        format!(
+            "while read -r line; do case $line in *server/discover*) {discover};; *'\"initialize\"'*) {initialize};; esac; done"
+        )
+    };
+    let handshake = "answer \"$handshake\"";
+    let discovery = "answer \"$discovery\"";
+    let quit = "exit 1";
+    let (modern, legacy) = (true, false);
+    let cases = [
+        (for_methods(discovery, quit), modern),
+        (for_methods(error, handshake), legacy),
+        (for_methods(":", handshake), legacy),
+        (for_methods(quit, handshake), legacy),
+        (for_methods(&format!("{error}; {quit}"), handshake), legacy),
+        // Slow to start, so that both questions wait for an answer
+        (
+            format!("sleep 3; {}", for_methods(discovery, error)),
+            modern,
+        ),
+        (
+            format!("sleep 3; {}", for_methods(error, handshake)),
+            legacy,
+        ),
+    ];
+    let checks = cases.map(|(script, expected)| async move {
+        let (server, _) = connect_to_script(&script).await;
+        assert!(server.connected, "{script}: {:?}", server.last_error);
+        assert_eq!(server.is_modern(), expected, "{script}");
+        assert!(server.server_details.is_some());
+    });
+    futures_util::future::join_all(checks).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_servers_report_changes_until_the_client_is_gone() {
+    let script = format!(
+        r#"listens=0
+while read -r line; do case $line in
+*server/discover*) answer "$discovery";;
+*subscriptions/listen*)
+    listens=$((listens + 1))
+    echo '{TOOLS_CHANGED}'
+    if [ $listens = 1 ]; then
+        echo '{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":1}}}}'
+    fi;;
+esac; done"#
+    );
+    let (server, mut events) = connect_to_script(&script).await;
+    for _ in 0..3 {
+        next_event(&mut events).await;
+    }
+    assert_eq!(server.stale_lists.take(), BTreeSet::from([McpList::Tools]));
+    drop(server);
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        while events.recv().await.is_some() {}
+    });
+    closed.await.expect("the server should be stopped");
+}
+
+fn tool_call(tool_name: &str) -> crate::core::tool_call::ToolCallRequest {
+    crate::core::tool_call::ToolCallRequest {
+        server_id: "alpha".into(),
+        tool_name: tool_name.into(),
+        arguments: None,
+        raw_arguments: String::new(),
+        tool_call_id: None,
+    }
+}
+
+/// A server that needs input before it finishes a tool call.
+async fn asking_server() -> McpServerConfig {
+    use serde_json::json;
+    let ids = std::sync::Mutex::new(BTreeSet::new());
+    let config = answering_server(move |_, message| {
+        let params = &message["params"];
+        let is_new = ids.lock().unwrap().insert(message["id"].as_i64());
+        assert!(is_new, "request IDs should be unique");
+        let answers = &params["inputResponses"];
+        let ask = |method: &str, state: &str| {
+            let question = json!({"method": method, "params": {"messages": [], "maxTokens": 5}});
+            json!({"resultType": "input_required", "inputRequests": {"q": question}, "requestState": state})
+        };
+        let result = match (params["name"].as_str(), params["requestState"].as_str()) {
+            (None, _) => return Some((200, discovery())),
+            (Some("sample"), None) => {
+                assert!(answers.is_null());
+                ask("sampling/createMessage", "one")
+            }
+            (Some("sample"), Some("one")) => {
+                assert_eq!(answers["q"]["content"]["text"], "Hi");
+                json!({"resultType": "input_required", "requestState": "two"})
+            }
+            (Some("sample"), Some("two")) => {
+                assert!(answers.is_null(), "answers are only for one repetition");
+                json!({"resultType": "complete", "content": []})
+            }
+            (Some("elicit"), _) => ask("elicitation/create", "one"),
+            _ => json!({"resultType": "input_required", "requestState": "again"}),
+        };
+        Some((200, json!({"result": result})))
+    });
+    config.await
+}
+
+#[tokio::test]
+async fn requests_are_repeated_with_the_input_that_servers_need() {
+    use rust_mcp_schema::schema_utils::ResultFromClient;
+    let (manager, mut events) = connect_with_events(asking_server().await).await;
+    let mut call = manager.tool_call_context("alpha").unwrap();
+    let mut answer = manager.server_request_context("alpha").unwrap();
+    for is_allowed in [true, false] {
+        let request = tool_call("sample");
+        let call = execute_tool_call(&mut call, &request);
+        let user = async {
+            let McpServerEvent::Request(asked) = next_event(&mut events).await else {
+                panic!("expected a request");
+            };
+            assert_eq!(asked.request.method(), "sampling/createMessage");
+            let id = asked.request.request_id().clone();
+            if is_allowed {
+                let message = serde_json::json!({
+                    "role": "assistant", "model": "m", "content": {"type": "text", "text": "Hi"}
+                });
+                let message =
+                    ResultFromClient::CreateMessageResult(serde_json::from_value(message).unwrap());
+                send_client_result(&mut answer, id, message).await.unwrap();
+            } else {
+                let error = RpcError {
+                    code: crate::mcp::MCP_DECLINED_BY_USER,
+                    message: "Denied".into(),
+                    data: None,
+                };
+                send_client_error(&mut answer, id, error).await.unwrap();
+            }
+        };
+        let (result, ()) = tokio::join!(call, user);
+        let result = result.unwrap();
+        assert_eq!(result.is_error, (!is_allowed).then_some(true));
+        assert_eq!(result.content.is_empty(), is_allowed);
+    }
+}
+
+#[tokio::test]
+async fn unusable_questions_end_the_request() {
+    let (manager, events) = connect_with_events(asking_server().await).await;
+    let mut call = manager.tool_call_context("alpha").unwrap();
+    for (tool, expected) in [
+        ("elicit", "can't give: elicitation/create"),
+        ("endless", "keeps asking for input"),
+    ] {
+        let result = execute_tool_call(&mut call, &tool_call(tool)).await;
+        let err = result.unwrap_err();
+        assert!(err.contains(expected), "{err}");
+    }
+    drop(events);
+    let result = execute_tool_call(&mut call, &tool_call("sample")).await;
+    assert!(result.unwrap_err().contains("nothing can answer"));
 }

@@ -485,6 +485,9 @@ pub(crate) fn build_mcp_server_output(
         "Connected: {}\n",
         if server.connected { "yes" } else { "no" }
     ));
+    if let Some(version) = &server.negotiated_protocol_version {
+        output.push_str(&format!("MCP version: {version}\n"));
+    }
     match crate::mcp::client::McpTransportKind::from_config(&server.config) {
         Ok(crate::mcp::client::McpTransportKind::Stdio) => {
             output.push_str("Token: not used (stdio)\n");

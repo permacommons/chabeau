@@ -99,7 +99,7 @@ pub(super) fn handle_sampling_permission_decision(
             server_id: request.server_id,
             request_id: request.request.id.clone(),
             error: RpcError {
-                code: -1,
+                code: crate::mcp::MCP_DECLINED_BY_USER,
                 message: message.to_string(),
                 data: None,
             },

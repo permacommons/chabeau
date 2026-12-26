@@ -6,8 +6,10 @@
 use super::{validate_oauth_endpoint_url, OAuthMetadata};
 use crate::core::config::data::McpServerConfig;
 use crate::core::mcp_auth::McpOAuthGrant;
+use crate::mcp::client::request::{is_modern, Request, MODERN_PROTOCOL_VERSION};
 use reqwest::header::{HeaderMap, WWW_AUTHENTICATE};
 use reqwest::Url;
+use rust_mcp_schema::RequestId;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::error::Error;
@@ -176,31 +178,40 @@ pub async fn discover_oauth(
 }
 
 /// Sends requests without a token, since the answer can say which one is needed. Some
-/// servers only want a token after the handshake.
+/// servers only want a token after the handshake, and some don't have one.
 async fn request_challenge(
     client: &reqwest::Client,
     server: &McpServerConfig,
     url: &Url,
 ) -> BearerChallenge {
-    let version = server.protocol_version.as_deref().unwrap_or("2025-11-25");
-    let handshake = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": 0,
-        "method": "initialize",
-        "params": {
+    let version = server.protocol_version.as_deref();
+    let mut messages = Vec::new();
+    if version.is_none_or(|version| !is_modern(version)) {
+        let version = version.unwrap_or("2025-11-25");
+        let handshake = serde_json::json!({
             "protocolVersion": version,
             "capabilities": {},
             "clientInfo": {"name": "chabeau", "version": env!("CARGO_PKG_VERSION")},
-        },
-    });
-    let list = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        });
+        let handshake = handshake.as_object().cloned().unwrap_or_default();
+        messages.push((version, Request::new("initialize", handshake)));
+        messages.push((version, Request::new("tools/list", Default::default())));
+    }
+    let version = version.unwrap_or(MODERN_PROTOCOL_VERSION);
+    if is_modern(version) {
+        messages.push((version, Request::new("tools/list", Default::default())));
+    }
 
     let mut session_id = None;
-    for message in [handshake, list] {
+    for (id, (version, message)) in (0..).zip(messages) {
         let mut request = client
             .post(url.clone())
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", version);
+        for (name, value) in message.headers(version) {
+            request = request.header(name, value);
+        }
+        let message = message.to_message(&RequestId::Integer(id), version);
         for (name, value) in server.headers.iter().flatten() {
             if !name.eq_ignore_ascii_case("authorization") {
                 request = request.header(name, value);
@@ -468,7 +479,7 @@ mod tests {
         let mock = MockServer::start().await;
         assert!(discover_oauth(&mock.config()).await.unwrap().is_none());
         assert_eq!(
-            mock.paths()[2..4],
+            mock.paths()[3..5],
             [
                 "/.well-known/oauth-protected-resource/mcp",
                 "/.well-known/oauth-protected-resource",
@@ -489,6 +500,36 @@ mod tests {
         let found = discover_oauth(&mock.config()).await.unwrap().unwrap();
         assert_eq!(found.resource, mock.url);
         assert_eq!(found.scopes, ["read"]);
+    }
+
+    #[tokio::test]
+    async fn servers_are_asked_in_the_versions_they_may_speak() {
+        let methods = |mock: &MockServer| {
+            let bodies = mock.bodies().into_iter();
+            let requests =
+                bodies.filter_map(|b| serde_json::from_str::<serde_json::Value>(&b).ok());
+            let describe = |request: serde_json::Value| {
+                let is_modern = request["params"]["_meta"].is_object();
+                (request["method"].as_str().unwrap().to_owned(), is_modern)
+            };
+            requests.map(describe).collect::<Vec<_>>()
+        };
+        let old = [
+            ("initialize".to_owned(), false),
+            ("tools/list".to_owned(), false),
+        ];
+        let new = [("tools/list".to_owned(), true)];
+        for (version, expected) in [
+            (None, [&old[..], &new[..]].concat()),
+            (Some("2025-06-18"), old.to_vec()),
+            (Some("2026-07-28"), new.to_vec()),
+        ] {
+            let mock = MockServer::start().await;
+            let mut config = mock.config();
+            config.protocol_version = version.map(str::to_owned);
+            discover_oauth(&config).await.unwrap();
+            assert_eq!(methods(&mock), expected);
+        }
     }
 
     #[tokio::test]

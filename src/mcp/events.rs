@@ -2,7 +2,7 @@
 
 use super::message::ServerMessage;
 use rust_mcp_schema::schema_utils::{ServerJsonrpcNotification, ServerJsonrpcRequest};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
@@ -12,6 +12,9 @@ use tokio::time::Instant;
 const RELOAD_DELAY: Duration = Duration::from_millis(100);
 /// Slows down servers that report a change whenever their lists are read.
 const REPEATED_RELOAD_DELAY: Duration = Duration::from_secs(1);
+/// How long lists are kept at least if a server says that they are only valid for a while.
+const MIN_LIFETIME: Duration = Duration::from_secs(60);
+const MAX_LIFETIME: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 #[derive(Debug, Clone)]
 pub struct McpServerRequest {
@@ -38,6 +41,16 @@ pub enum McpList {
 
 impl McpList {
     pub(crate) const ALL: [Self; 3] = [Self::Tools, Self::Resources, Self::Prompts];
+
+    /// The list that this request loads.
+    pub(crate) fn of_request(method: &str) -> Option<Self> {
+        match method {
+            "tools/list" => Some(Self::Tools),
+            "resources/list" | "resources/templates/list" => Some(Self::Resources),
+            "prompts/list" => Some(Self::Prompts),
+            _ => None,
+        }
+    }
 }
 
 /// Tracks which lists of a connected server have to be loaded again. The connection
@@ -51,7 +64,10 @@ pub struct StaleLists {
 #[derive(Debug, Default)]
 struct StaleState {
     lists: BTreeSet<McpList>,
-    /// Those that the current reload loads.
+    /// Lists that may be out of date because of their age. Nothing waits for them.
+    expired: BTreeSet<McpList>,
+    expiry: BTreeMap<McpList, Instant>,
+    /// Those reported as changed that the current reload loads.
     loading: BTreeSet<McpList>,
     is_reloading: bool,
     last_reload: Option<Instant>,
@@ -66,11 +82,34 @@ impl StaleLists {
         self.lock().lists.extend(lists);
     }
 
+    /// Remembers for how long the server considers a list to be valid.
+    pub(crate) fn set_lifetime(&self, list: McpList, lifetime: Duration) {
+        let lifetime = lifetime.clamp(MIN_LIFETIME, MAX_LIFETIME);
+        self.lock().expiry.insert(list, Instant::now() + lifetime);
+    }
+
+    /// Marks those lists that have become too old, and returns whether there are any.
+    pub(crate) fn mark_expired(&self, lists: &[McpList]) -> bool {
+        let mut state = self.lock();
+        let now = Instant::now();
+        let mut found = false;
+        for list in lists {
+            let is_expired = state.expiry.get(list).is_some_and(|expiry| *expiry <= now);
+            if is_expired {
+                // For the next attempt if loading the list fails.
+                state.expiry.insert(*list, now + MIN_LIFETIME);
+                state.expired.insert(*list);
+                found = true;
+            }
+        }
+        found
+    }
+
     /// Returns how long to wait before a reload, or `None` if there is nothing to
     /// reload or a reload is already under way.
     pub(crate) fn begin_reload(&self) -> Option<Duration> {
         let mut state = self.lock();
-        if state.is_reloading || state.lists.is_empty() {
+        if state.is_reloading || (state.lists.is_empty() && state.expired.is_empty()) {
             return None;
         }
         state.is_reloading = true;
@@ -88,7 +127,9 @@ impl StaleLists {
     pub(crate) fn take(&self) -> BTreeSet<McpList> {
         let mut state = self.lock();
         state.loading = std::mem::take(&mut state.lists);
-        state.loading.clone()
+        let mut lists = std::mem::take(&mut state.expired);
+        lists.extend(&state.loading);
+        lists
     }
 
     pub(crate) fn finish_reload(&self) {
@@ -153,13 +194,24 @@ impl McpEventSink {
         self.report_changes(&[list]);
     }
 
-    /// Notifications may have been missed, so nothing is known to be up to date.
-    pub(crate) fn report_missed_messages(&self) {
-        self.report_changes(&McpList::ALL);
+    /// Whether the app receives what is reported here.
+    pub(crate) fn is_connected(&self) -> bool {
+        self.event_tx.as_ref().is_some_and(|tx| !tx.is_closed())
     }
 
-    fn report_changes(&self, lists: &[McpList]) {
+    pub(crate) fn report_changes(&self, lists: &[McpList]) {
         self.stale_lists.mark(lists);
+        self.send_lists_changed();
+    }
+
+    /// Loads those of the lists again that have become too old.
+    pub(crate) fn reload_expired(&self, lists: &[McpList]) {
+        if self.stale_lists.mark_expired(lists) {
+            self.send_lists_changed();
+        }
+    }
+
+    fn send_lists_changed(&self) {
         self.send(McpServerEvent::ListsChanged {
             server_id: self.server_id.clone(),
         });
@@ -221,6 +273,26 @@ mod tests {
         assert_eq!(stale.begin_reload(), None);
         stale.finish_reload();
         assert_eq!(stale.begin_reload(), Some(REPEATED_RELOAD_DELAY));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn old_lists_are_reloaded_without_waiting() {
+        let stale = StaleLists::default();
+        let tools = [McpList::Tools];
+        assert!(!stale.mark_expired(&tools), "the server set no limit");
+        stale.set_lifetime(McpList::Tools, Duration::ZERO);
+        stale.set_lifetime(McpList::Prompts, Duration::MAX);
+        assert!(!stale.mark_expired(&McpList::ALL));
+        tokio::time::advance(MIN_LIFETIME).await;
+        assert!(stale.mark_expired(&McpList::ALL));
+        assert!(!stale.mark_expired(&McpList::ALL));
+
+        assert!(stale.begin_reload().is_some());
+        stale.wait_for_tools().await;
+        assert_eq!(stale.take(), BTreeSet::from(tools));
+        stale.wait_for_tools().await;
+        stale.finish_reload();
+        assert_eq!(stale.begin_reload(), None);
     }
 
     #[tokio::test(start_paused = true)]

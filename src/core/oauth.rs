@@ -952,6 +952,12 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        pub fn bodies(&self) -> Vec<String> {
+            let state = self.state.lock().unwrap();
+            let requests = state.requests.iter();
+            requests.map(|(_, body)| body.clone()).collect()
+        }
+
         fn last_form(&self) -> std::collections::HashMap<String, String> {
             let state = self.state.lock().unwrap();
             let (_, body) = state.requests.last().unwrap();

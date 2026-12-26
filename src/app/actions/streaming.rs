@@ -670,7 +670,7 @@ fn advance_sampling_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCom
                 server_id: request.server_id,
                 request_id: request.request.id.clone(),
                 error: RpcError {
-                    code: -1,
+                    code: crate::mcp::MCP_DECLINED_BY_USER,
                     message: "Sampling blocked by user.".to_string(),
                     data: None,
                 },
@@ -1059,6 +1059,7 @@ fn prepare_stream_params_for_message(
     let term_height = ctx.term_height.max(1);
     app.enable_auto_scroll();
     app.usage_log.start_turn();
+    app.mcp.reload_expired_lists();
     let (cancel_token, stream_id, api_messages) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();

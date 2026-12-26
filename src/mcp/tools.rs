@@ -2,8 +2,8 @@
 
 use super::client::{McpClientManager, McpServerState};
 use crate::core::builtin_tools;
-use rust_mcp_schema::ListToolsResult;
-use serde::Deserialize;
+use rust_mcp_schema::{ContentBlock, ListToolsResult};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use tracing::debug;
@@ -56,6 +56,31 @@ impl From<ListToolsResult> for McpToolList {
             .map_err(|err| err.to_string())
             .and_then(|result| Self::parse(&result))
             .unwrap_or_default()
+    }
+}
+
+/// What a tool call returned.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolResult {
+    pub content: Vec<ContentBlock>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Map<String, Value>>,
+    /// Not only objects, since version 2026-07-28 of the protocol.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<Value>,
+}
+
+impl McpToolResult {
+    pub(crate) fn error(message: String) -> Self {
+        Self {
+            content: vec![ContentBlock::text_content(message)],
+            is_error: Some(true),
+            meta: None,
+            structured_content: None,
+        }
     }
 }
 

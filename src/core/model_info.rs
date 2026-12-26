@@ -11,6 +11,7 @@ use reqwest::{Method, RequestBuilder};
 use crate::api::adapters::{AdapterKind, FALLBACK_MAX_TOKENS};
 use crate::api::models::fetch_models_for_provider;
 use crate::api::{ChatRequest, ModelInfo};
+use crate::core::provider_quirks::documents_usage_requests;
 use crate::utils::auth::provider_request;
 use crate::utils::url::construct_api_url;
 
@@ -32,8 +33,8 @@ struct Findings {
     output_limits: HashMap<Key, i64>,
     /// Models whose thinking the provider refused to show.
     hidden_thinking: HashSet<Key>,
-    /// Base URLs of providers that rejected requests for the usage of a stream.
-    rejected_usage: HashSet<String>,
+    /// Whether providers accept requests for the usage of a stream, by base URL.
+    usage_requests: HashMap<String, bool>,
 }
 
 static FINDINGS: LazyLock<Mutex<Findings>> = LazyLock::new(Default::default);
@@ -58,12 +59,16 @@ pub(crate) fn remember_models(base_url: &str, models: &[ModelInfo]) {
     }
 }
 
-pub(crate) fn rejects_usage_requests(base_url: &str) -> bool {
-    findings().rejected_usage.contains(base_url)
+/// Whether the provider accepts requests for the usage of a stream, if known.
+pub(crate) fn accepts_usage_requests(base_url: &str) -> Option<bool> {
+    let known = findings().usage_requests.get(base_url).copied();
+    known.or_else(|| documents_usage_requests(base_url).then_some(true))
 }
 
-pub(crate) fn remember_rejected_usage(base_url: &str) {
-    findings().rejected_usage.insert(base_url.to_owned());
+pub(crate) fn remember_usage_requests(base_url: &str, are_accepted: bool) {
+    let mut findings = findings();
+    let requests = &mut findings.usage_requests;
+    requests.insert(base_url.to_owned(), are_accepted);
 }
 
 /// A model, and how to reach its provider.

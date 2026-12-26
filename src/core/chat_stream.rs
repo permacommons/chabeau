@@ -121,10 +121,6 @@ struct StreamOutput<'a> {
     failure: Option<Failure>,
     /// Whether an error was passed on.
     failed: bool,
-    /// Whether the request asked for thinking, which can be left out.
-    asked_for_thinking: bool,
-    /// Whether the request asked for usage, which the provider may not know.
-    asked_for_usage: bool,
     /// Sent with the first message, unless the attempt fails.
     notice: Option<String>,
     usage: RequestUsage,
@@ -138,8 +134,6 @@ impl<'a> StreamOutput<'a> {
             started: false,
             failure: None,
             failed: false,
-            asked_for_thinking: false,
-            asked_for_usage: false,
             notice: None,
             usage: RequestUsage::default(),
         }
@@ -158,10 +152,8 @@ impl<'a> StreamOutput<'a> {
     }
 
     fn fail(&mut self, failure: Failure) {
-        let can_retry = failure.is_temporary()
-            || (self.asked_for_thinking && failure.refuses_thinking)
-            || (self.asked_for_usage && failure.is_rejection);
-        if can_retry && !self.started {
+        let may_be_avoidable = failure.is_temporary() || failure.is_rejection;
+        if may_be_avoidable && !self.started {
             self.failure = Some(failure);
         } else {
             self.send_error(&failure.error);
@@ -472,6 +464,154 @@ fn drop_unsupported_replay(base_url: &str, messages: &mut [ChatMessage]) {
     }
 }
 
+/// A chat request, which is sent again as long as that may help.
+struct StreamRequest {
+    tx: mpsc::UnboundedSender<(StreamMessage, u64)>,
+    stream_id: u64,
+    provider_name: String,
+    usage_log: UsageLog,
+    target: ModelTarget,
+    request: ChatRequest,
+    /// Tells the user why the request stopped asking for thinking, if it did.
+    thinking_refusal: Option<String>,
+    /// Whether the request stopped asking for usage.
+    usage_was_rejected: bool,
+}
+
+impl StreamRequest {
+    fn new(params: StreamParams, tx: mpsc::UnboundedSender<(StreamMessage, u64)>) -> Self {
+        let target = ModelTarget {
+            client: params.client,
+            base_url: params.base_url,
+            api_key: params.api_key,
+            auth_mode: params.auth_mode,
+            adapter: params.adapter,
+            model: params.model,
+        };
+        let (adapter, base_url, model) = (target.adapter, &target.base_url, &target.model);
+        let mut messages = params.api_messages;
+        drop_unsupported_replay(base_url, &mut messages);
+        let request = ChatRequest {
+            model: model.clone(),
+            messages,
+            stream: true,
+            tools: params.tools,
+            max_tokens: params.max_tokens,
+            effort: params.effort,
+            cache_prompt: params.reuse_prompt && needs_cache_request(adapter, base_url, model),
+            include_usage: needs_usage_request(adapter, base_url)
+                && model_info::accepts_usage_requests(base_url) != Some(false),
+            media_as_files: needs_media_as_files(base_url),
+            show_thinking: params.show_thinking
+                && params.effort != Some(Effort::Off)
+                && needs_thinking_request(adapter, base_url, model)
+                && !target.hides_thinking(),
+            ..Default::default()
+        };
+        Self {
+            tx,
+            stream_id: params.stream_id,
+            provider_name: params.provider_name,
+            usage_log: params.usage_log,
+            target,
+            request,
+            thinking_refusal: None,
+            usage_was_rejected: false,
+        }
+    }
+
+    async fn run(mut self) {
+        let messages = &mut self.request.messages;
+        if let Some(notice) = drop_unsupported_attachments(&self.target, messages).await {
+            self.send(StreamMessage::Notice(notice));
+        }
+        self.target.fill_required_limit(&mut self.request).await;
+
+        let mut retries = 0;
+        loop {
+            let mut output = self.attempt().await;
+            let Some(failure) = output.failure.take() else {
+                if !output.failed {
+                    self.remember_options();
+                }
+                return;
+            };
+            drop(output);
+            if self.leave_out_option(&failure) {
+                continue;
+            }
+            let Some(retry) = failure.next_retry(retries) else {
+                let mut output = StreamOutput::new(&self.tx, self.stream_id);
+                return output.send_error(&failure.error);
+            };
+            retries += 1;
+            tracing::warn!(error = %failure.error, "{}", retry.status);
+            self.send(StreamMessage::Retrying(Some(retry.status)));
+            tokio::time::sleep(retry.pause).await;
+            self.send(StreamMessage::Retrying(None));
+        }
+    }
+
+    fn send(&self, message: StreamMessage) {
+        let _ = self.tx.send((message, self.stream_id));
+    }
+
+    /// Sends the request once and passes on the response.
+    async fn attempt(&self) -> StreamOutput<'_> {
+        let mut output = StreamOutput::new(&self.tx, self.stream_id);
+        output.notice = self.thinking_refusal.clone();
+        output.usage = self
+            .usage_log
+            .track(&self.provider_name, &self.request.model);
+        let mut decoder = self.target.adapter.stream_decoder();
+        if self.request.show_thinking && sends_thought_tags(&self.target.base_url) {
+            decoder.separate_thought_tags();
+        }
+        let adapter = self.target.adapter.adapter();
+        let url = construct_api_url(&self.target.base_url, adapter.endpoint());
+        match self.target.request(reqwest::Method::POST, url) {
+            Ok(request) => {
+                let request = request.json(&adapter.encode_request(&self.request));
+                stream_response(request, decoder, &mut output).await;
+            }
+            Err(error) => output.fail(Failure::permanent(error)),
+        }
+        output
+    }
+
+    /// Stops asking for something that the provider seems to reject. Returns
+    /// whether that changed the request.
+    fn leave_out_option(&mut self, failure: &Failure) -> bool {
+        let base_url = &self.target.base_url;
+        if self.request.show_thinking && failure.refuses_thinking {
+            tracing::warn!(error = %failure.error, "Asking again without thinking");
+            self.thinking_refusal = Some(thinking_refusal_notice(&failure.error));
+            self.request.show_thinking = false;
+        } else if self.request.include_usage
+            && failure.is_rejection
+            && model_info::accepts_usage_requests(base_url) != Some(true)
+        {
+            tracing::warn!(error = %failure.error, "Asking again without usage");
+            self.usage_was_rejected = true;
+            self.request.include_usage = false;
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Keeps what a successful request shows about the provider.
+    fn remember_options(&self) {
+        if self.thinking_refusal.is_some() {
+            self.target.remember_hidden_thinking();
+        }
+        if self.request.include_usage || self.usage_was_rejected {
+            let is_accepted = self.request.include_usage;
+            model_info::remember_usage_requests(&self.target.base_url, is_accepted);
+        }
+    }
+}
+
 /// Parameters for initiating a chat completion stream.
 ///
 /// This struct packages all the necessary information to start a streaming
@@ -634,116 +774,11 @@ impl ChatStreamService {
     /// # }
     /// ```
     pub fn spawn_stream(&self, params: StreamParams) {
-        let tx_clone = self.tx.clone();
+        let cancel_token = params.cancel_token.clone();
+        let request = StreamRequest::new(params, self.tx.clone());
         tokio::spawn(async move {
-            let StreamParams {
-                client,
-                base_url,
-                api_key,
-                provider_name,
-                auth_mode,
-                adapter,
-                model,
-                mut api_messages,
-                tools,
-                max_tokens,
-                effort,
-                show_thinking,
-                reuse_prompt,
-                usage_log,
-                cancel_token,
-                stream_id,
-            } = params;
-
-            let target = ModelTarget {
-                client,
-                base_url: base_url.clone(),
-                api_key,
-                auth_mode,
-                adapter,
-                model: model.clone(),
-            };
-            drop_unsupported_replay(&base_url, &mut api_messages);
-            let mut request = ChatRequest {
-                cache_prompt: reuse_prompt && needs_cache_request(adapter, &base_url, &model),
-                include_usage: needs_usage_request(adapter, &base_url)
-                    && !model_info::rejects_usage_requests(&base_url),
-                media_as_files: needs_media_as_files(&base_url),
-                show_thinking: show_thinking
-                    && effort != Some(Effort::Off)
-                    && needs_thinking_request(adapter, &base_url, &model)
-                    && !target.hides_thinking(),
-                model,
-                messages: api_messages,
-                stream: true,
-                tools,
-                max_tokens,
-                effort,
-                temperature: None,
-                stop: None,
-            };
-
             tokio::select! {
-                _ = async {
-                    let dropped = drop_unsupported_attachments(&target, &mut request.messages);
-                    if let Some(notice) = dropped.await {
-                        let _ = tx_clone.send((StreamMessage::Notice(notice), stream_id));
-                    }
-                    target.fill_required_limit(&mut request).await;
-                    let chat_url = construct_api_url(&base_url, adapter.adapter().endpoint());
-                    let mut body = adapter.adapter().encode_request(&request);
-                    let mut retries = 0;
-                    let mut refusal = None;
-                    let mut usage_was_rejected = false;
-                    loop {
-                        let mut output = StreamOutput::new(&tx_clone, stream_id);
-                        output.asked_for_thinking = request.show_thinking;
-                        output.asked_for_usage = request.include_usage;
-                        output.notice = refusal.clone();
-                        output.usage = usage_log.track(&provider_name, &request.model);
-                        let mut decoder = adapter.stream_decoder();
-                        if request.show_thinking && sends_thought_tags(&base_url) {
-                            decoder.separate_thought_tags();
-                        }
-                        match target.request(reqwest::Method::POST, chat_url.clone()) {
-                            Ok(request) => {
-                                stream_response(request.json(&body), decoder, &mut output).await;
-                            }
-                            Err(error) => output.fail(Failure::permanent(error)),
-                        }
-                        let Some(failure) = output.failure.take() else {
-                            // The notice was sent if the provider accepted the request.
-                            if refusal.is_some() && output.notice.is_none() && !output.failed {
-                                target.remember_hidden_thinking();
-                            }
-                            if usage_was_rejected && !output.failed {
-                                model_info::remember_rejected_usage(&base_url);
-                            }
-                            return;
-                        };
-                        if request.show_thinking && failure.refuses_thinking {
-                            tracing::warn!(error = %failure.error, "Asking again without thinking");
-                            refusal = Some(thinking_refusal_notice(&failure.error));
-                            request.show_thinking = false;
-                            body = adapter.adapter().encode_request(&request);
-                            continue;
-                        }
-                        if request.include_usage && failure.is_rejection {
-                            request.include_usage = false;
-                            usage_was_rejected = true;
-                            body = adapter.adapter().encode_request(&request);
-                            continue;
-                        }
-                        let Some(retry) = failure.next_retry(retries) else {
-                            return output.send_error(&failure.error);
-                        };
-                        retries += 1;
-                        tracing::warn!(error = %failure.error, "{}", retry.status);
-                        output.send(StreamMessage::Retrying(Some(retry.status)));
-                        tokio::time::sleep(retry.pause).await;
-                        output.send(StreamMessage::Retrying(None));
-                    }
-                } => {}
+                _ = request.run() => {}
                 _ = cancel_token.cancelled() => {}
             }
         });
@@ -1255,6 +1290,15 @@ mod tests {
         replies: Vec<String>,
         adapter: AdapterKind,
     ) -> (Vec<StreamMessage>, usize) {
+        mock_turns(replies, adapter, 1).await
+    }
+
+    /// Sends several chat requests to one provider, each after the last has ended.
+    async fn mock_turns(
+        replies: Vec<String>,
+        adapter: AdapterKind,
+        turns: usize,
+    ) -> (Vec<StreamMessage>, usize) {
         use crate::utils::test_utils::reply_to_mock_http_get;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -1268,23 +1312,27 @@ mod tests {
         });
         let mut app = crate::utils::test_utils::create_test_app();
         app.session.base_url = base_url;
-        let mut params =
-            app.build_stream_params(vec![ChatMessage::user("Hi")], CancellationToken::new(), 1);
-        params.adapter = adapter;
-        params.show_thinking = true;
-        params.max_tokens = Some(64);
         let (service, mut rx) = ChatStreamService::new();
-        service.spawn_stream(params);
         let mut messages = Vec::new();
-        loop {
-            let (message, _) = rx.recv().await.unwrap();
-            let ended = matches!(message, StreamMessage::End);
-            messages.push(message);
-            if ended {
-                server.abort();
-                return (messages, requests.load(std::sync::atomic::Ordering::SeqCst));
+        for _ in 0..turns {
+            let prompt = vec![ChatMessage::user("Hi")];
+            let mut params = app.build_stream_params(prompt, CancellationToken::new(), 1);
+            params.adapter = adapter;
+            params.show_thinking = true;
+            params.max_tokens = Some(64);
+            service.spawn_stream(params);
+            loop {
+                let (message, _) = rx.recv().await.unwrap();
+                let ended = matches!(message, StreamMessage::End);
+                messages.push(message);
+                if ended {
+                    break;
+                }
             }
         }
+        server.abort();
+        let requests = requests.load(std::sync::atomic::Ordering::SeqCst);
+        (messages, requests)
     }
 
     fn mock_error(status: u16, headers: &str) -> String {
@@ -1380,6 +1428,34 @@ mod tests {
             matches!(&messages[..], [StreamMessage::Chunk(text), StreamMessage::End] if text == "Hello"),
             "{messages:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn answers_about_usage_are_remembered() {
+        let chat = AdapterKind::OpenaiChatCompletions;
+        let refusal = || mock_refusal("Too long");
+        for (replies, expected) in [
+            (vec![mock_stream(HELLO), refusal(), mock_stream(HELLO)], 2),
+            (
+                vec![refusal(), mock_stream(HELLO), refusal(), mock_stream(HELLO)],
+                3,
+            ),
+        ] {
+            let (messages, requests) = mock_turns(replies, chat, 2).await;
+            assert_eq!(requests, expected);
+            assert!(
+                matches!(
+                    &messages[..],
+                    [
+                        StreamMessage::Chunk(_),
+                        StreamMessage::End,
+                        StreamMessage::Error(_),
+                        StreamMessage::End,
+                    ]
+                ),
+                "{messages:?}"
+            );
+        }
     }
 
     #[tokio::test]

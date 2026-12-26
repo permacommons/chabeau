@@ -431,7 +431,7 @@ text arrives.
 Some providers only send the text on request. `needs_thinking_request` decides who is
 asked while the panel is open. Asking must not change how a model answers, so Claude
 models that don't think by default are left alone. If a provider rejects the request with
-an error about thinking, `spawn_stream` sends it again without asking and remembers this
+an error about thinking, `StreamRequest` sends it again without asking and remembers this
 for the model until Chabeau exits. Gemini's compatible API puts thoughts into the answer,
 in `<thought>` tags at its start, which `ThoughtTags` takes out. It also can't combine its
 thinking settings with `reasoning_effort`, so `gemini_thinking_config` translates the effort.
@@ -480,7 +480,8 @@ chat request gets a `RequestUsage`, which adds itself to the totals when it is d
 interrupted requests count too. `SessionContext::usage` only holds the latest request, and
 shows how full the context is. The context size comes from the provider's model list. Chat Completions streams only report usage if asked with
 `stream_options`, which some providers reject. They then get the request again without it,
-and aren't asked again until Chabeau exits. If the current model's size is missing once its
+and aren't asked again until Chabeau exits. Once a provider has accepted the field, a
+rejected request is not repeated. If the current model's size is missing once its
 usage is known, the main loop looks it up in the background, once.
 
 ### Differences between providers

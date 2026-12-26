@@ -44,6 +44,12 @@ pub(crate) fn needs_usage_request(adapter: AdapterKind, base_url: &str) -> bool 
         && !host_is(base_url, "api.mistral.ai")
 }
 
+/// Whether the provider is known to accept requests for usage. A request that it
+/// rejects has another problem.
+pub(crate) fn documents_usage_requests(base_url: &str) -> bool {
+    host_is(base_url, "api.openai.com") || host_is(base_url, "api.venice.ai")
+}
+
 /// Whether the provider takes back reasoning that is plain text. Others may not
 /// accept it.
 pub(crate) fn accepts_reasoning_text(base_url: &str) -> bool {

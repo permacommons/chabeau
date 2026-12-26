@@ -406,6 +406,15 @@ const COMMANDS: &[Command] = &[
         handler: super::handlers::config::handle_syntax,
     },
     Command {
+        name: "thinking",
+        usages: &[CommandUsage {
+            syntax: "/thinking [on|off|toggle]",
+            description: "Toggle the panel with the model's thinking and persist the preference to config.",
+        }],
+        extra_help: &[],
+        handler: super::handlers::config::handle_thinking,
+    },
+    Command {
         name: "character",
         usages: &[
             CommandUsage {

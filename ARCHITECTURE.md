@@ -418,14 +418,25 @@ tools and image list.
 Gemini streams tool calls whole and without an `index`, so `OpenAiCalls` tells calls apart
 by their ids, or by their names if those are missing too.
 
-Reasoning text is not shown, but `StreamDecoder::starts_reasoning` finds where each
-stretch of it begins. The transport then sends `StreamMessage::Thinking`, and the
+`StreamDecoder::starts_reasoning` finds where each stretch of reasoning begins. The transport then sends `StreamMessage::Thinking`, and the
 activity indicator is labeled `[thinking]` until the next text, image or tool call.
 Providers that don't stream any sign of reasoning get the plain indicator.
 
+### Thinking panel
+The text of the reasoning arrives as `StreamMessage::ThinkingText` and is kept in
+`ThinkingPanel` (`src/app/thinking.rs`) for the current turn, even while the panel is
+hidden. It is never part of the messages. Only the last paragraph is wrapped again when
+text arrives.
+
+The rest of the UI treats the space left by the panel as the size of the terminal:
+`UiState::last_term_size` excludes the panel, and the main loop updates it before each
+frame. Use `current_terminal_size` where the real size matters. The input keeps the full
+width, which `UiState::input_width` works out from the width of the chat.
+
+
 Limitation: replay covers the current turn only. It stays in memory
 (`ToolPipelineState`, `StreamContinuation`) and is dropped at the next user message, or
-if the provider connection or model changes. It is not shown, saved or available through
+if the provider connection or model changes. It is not saved or available through
 `chabeau_instant_recall`. Anthropic, Mistral and Cerebras recommend or support keeping it
 for later turns too. For signed reasoning, that would need every earlier part of the
 conversation to stay the same, but the image list moves with each user message.
@@ -1034,6 +1045,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `tests.rs` – App state and request construction tests
   - `ui_helpers.rs` – UI state transition helpers
   - `input_edit.rs` – Editing commands for the text input
+  - `thinking.rs` – Panel with the model's thinking: its text, scrolling, and place on screen
   - `ui_state.rs` – UI state management and text input helpers
   - `unsaved.rs` – Detects conversation changes since the last save or load
 - `auth/` – Authentication and provider management

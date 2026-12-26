@@ -7,7 +7,9 @@
 //! - Complex operations (external editor, message submission)
 //! - Mode-specific handlers (picker, edit select, block select)
 
+use crate::app::thinking::ThinkingPanel;
 use crate::app::ui_state::EditSelectTarget;
+use crate::app::ui_state::UiFocus;
 use crate::app::{
     App, AppAction, AppActionContext, AppActionDispatcher, CommandAction, ComposeAction,
     ExitPrompt, InputAction, InspectAction, InspectMode, PickerAction, StatusAction,
@@ -354,6 +356,18 @@ impl KeyHandler for NavigationHandler {
             return KeyResult::NotHandled;
         }
 
+        if app.read(|app| app.ui.focus == UiFocus::Thinking).await {
+            let scroll: fn(&mut ThinkingPanel) = match key.code {
+                KeyCode::Home => ThinkingPanel::scroll_to_start,
+                KeyCode::End => ThinkingPanel::scroll_to_end,
+                KeyCode::PageUp => |panel| panel.scroll_by_page(-1),
+                KeyCode::PageDown => |panel| panel.scroll_by_page(1),
+                _ => return KeyResult::NotHandled,
+            };
+            app.update(|app| scroll(&mut app.ui.thinking)).await;
+            return KeyResult::Handled;
+        }
+
         app.update(|app| match key.code {
             KeyCode::Home => {
                 app.ui.scroll_to_top();
@@ -433,6 +447,15 @@ impl KeyHandler for ArrowKeyHandler {
 
         if input_takes_navigation(app).await {
             return KeyResult::NotHandled;
+        }
+
+        if app.read(|app| app.ui.focus == UiFocus::Thinking).await {
+            match key.code {
+                KeyCode::Up => app.update(|app| app.ui.thinking.scroll_by(-1)).await,
+                KeyCode::Down => app.update(|app| app.ui.thinking.scroll_by(1)).await,
+                _ => {}
+            }
+            return KeyResult::Handled;
         }
 
         app.update(|app| match key.code {

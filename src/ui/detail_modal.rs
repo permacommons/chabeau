@@ -147,10 +147,11 @@ pub(crate) fn detail_modal_layout(screen: Rect) -> DetailModalLayout {
 
 pub(crate) fn render_detail_modal_frame(
     frame: &mut Frame,
+    space: Rect,
     title: &str,
     theme: &Theme,
 ) -> DetailModalLayout {
-    let layout = detail_modal_layout(frame.area());
+    let layout = detail_modal_layout(space);
     frame.render_widget(Clear, layout.area);
     frame.render_widget(
         Block::default().style(Style::default().bg(theme.background_color)),

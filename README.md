@@ -74,6 +74,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - User message selection (Ctrl+P) to revisit and copy prior prompts
 - Assistant message editing (Ctrl+X) to revise or truncate assistant responses without resending; selected messages containing images can be saved with `s` (single files or numbered multi-image exports)
 - Images, PDFs, audio, video and text files in your messages with `/attach`, and pasted screenshots
+- The model's thinking in a separate panel with `/thinking`, where the provider sends it
 - Reasoning effort per model with `/effort`, for models that support it
 - Token usage of the latest request in the title bar, where the provider reports it and the terminal is wide enough
 - Automatic retries when a provider is overloaded, limits your request rate, or can't be reached: up to three, as long as no part of the reply has arrived. The status line says when the next one is due, and `Esc` cancels it
@@ -374,6 +375,21 @@ shows the tokens of the latest request and how much of the input was cached.
 
 Existing configs can still use `mode` and `adapter`. Chabeau writes the new
 names when it saves the config.
+
+### Thinking panel
+
+`/thinking` shows or hides a panel with what the model thinks before and between its
+replies. Chabeau remembers the choice; you can also use
+`chabeau set thinking-panel on`. In terminals with at least 110 columns, the panel is
+next to the chat. In narrower ones, it opens above the input while the model thinks.
+
+Press Tab to move to the panel (or Shift+Tab, which goes the other way round), and scroll with the arrow keys, PgUp/PgDn, Home and
+End. In a narrow terminal, this also reopens it after the reply has started. The panel
+holds the thinking of the current turn, until you send the next message. It is not
+logged or saved with the conversation.
+
+Many models on OpenRouter and other providers send their thinking. Others send a
+summary, or nothing.
 
 ### Reasoning effort
 
@@ -728,10 +744,10 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - Unsent text is kept while you edit an earlier message or answer a filename or MCP prompt. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
 - The input supports common editor keys: Ctrl+Left/Right moves by word, Ctrl+Z/Ctrl+Y undoes and redoes by word, and Shift with a movement key selects text.
 - Ctrl+G starts an input command: press `c` to copy the selection, `x` to cut it, `v` to paste the last copied or cut text, or `a` to select everything. Copied and cut text also goes to the system clipboard when a clipboard tool is available.
-- PgUp/PgDn scroll the focused area — the transcript or the multi-line input — by a page at a time.
+- PgUp/PgDn scroll the focused area — the transcript, the thinking panel, or the multi-line input — by a page at a time.
 - Ctrl+N repeats your most recent `/refine` prompt on the latest assistant reply.
 - Ctrl+X selects assistant messages; when the selected message has images, press `s` to save them.
-- Tab switches focus between the transcript and input unless the current input starts with `/`. When it does, Tab autocompletes slash commands. The active region shows a `›`; the inactive one shows a `·`.
+- Tab switches focus between the transcript, the thinking panel (if it is open and has text), and the input, unless the current input starts with `/`. When it does, Tab autocompletes slash commands. The active region shows a `›`; the inactive one shows a `·`.
 - Ctrl+O opens the inspect view for picker items—providers include their ID, base URL, and auth mode; themes show their ID and every color override; character cards expand to the full v2 definition.
 - Ctrl+D on an empty input prints the transcript and exits, after asking whether to save an unsaved conversation. Ctrl+C exits without saving; if the conversation is unsaved, press it twice.
 

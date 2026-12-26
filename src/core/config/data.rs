@@ -144,6 +144,8 @@ pub struct Config {
     pub markdown: Option<bool>,
     /// Enable syntax highlighting for fenced code blocks when markdown is enabled
     pub syntax: Option<bool>,
+    /// Show the model's thinking in a panel next to the chat
+    pub thinking_panel: Option<bool>,
     /// Default character cards for provider/model combinations
     /// Outer key: provider (e.g., "openai")
     /// Inner key: model (e.g., "gpt-4")

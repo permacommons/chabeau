@@ -42,6 +42,9 @@ pub enum StreamMessage {
     /// The model started to reason. Ends with the next text, image or tool call.
     Thinking,
 
+    /// Reasoning, or a summary of it. Many models don't send any.
+    ThinkingText(String),
+
     /// A tool call delta received from the streaming API response.
     ToolCallDelta(ToolCallDelta),
 
@@ -171,6 +174,7 @@ fn route_normalized_event(event: StreamEvent, output: &mut StreamOutput<'_>) -> 
             output.send(StreamMessage::End);
             return true;
         }
+        StreamEvent::ReasoningDelta(text) if !text.is_empty() => StreamMessage::ThinkingText(text),
         StreamEvent::ReasoningDelta(_) | StreamEvent::Status { .. } => return false,
     };
     output.send(message);
@@ -604,7 +608,7 @@ impl ChatStreamService {
     ///         StreamMessage::Chunk(content) => println!("{}", content),
     ///         StreamMessage::Image(_image) => {}
     ///         StreamMessage::ToolCallDelta(_delta) => {}
-    ///         StreamMessage::Thinking => {}
+    ///         StreamMessage::Thinking | StreamMessage::ThinkingText(_) => {}
     ///         StreamMessage::Usage(_) | StreamMessage::Replay(_) => {}
     ///         StreamMessage::Notice(_notice) => {}
     ///         StreamMessage::Retrying(_status) => {}
@@ -848,6 +852,7 @@ mod tests {
             let messages: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
                 .map(|(message, _)| message)
                 .filter(|message| !matches!(message, StreamMessage::Chunk(text) if text.is_empty()))
+                .filter(|message| !matches!(message, StreamMessage::ThinkingText(_)))
                 .collect();
             assert!(
                 matches!(messages.as_slice(), [StreamMessage::Thinking, StreamMessage::Chunk(text)] if text == "Hi"),

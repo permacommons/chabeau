@@ -370,6 +370,21 @@ async fn route_keyboard_event(
         });
     }
 
+    if key.code == event::KeyCode::BackTab
+        && inspect_mode.is_none()
+        && !matches!(
+            context,
+            KeyContext::Picker | KeyContext::EditSelect | KeyContext::BlockSelect
+        )
+    {
+        app.update(|app| app.ui.focus_previous()).await;
+        return Ok(KeyboardEventOutcome {
+            request_redraw: true,
+            exit_requested: false,
+            launch_external_editor: false,
+        });
+    }
+
     if key.code == event::KeyCode::Tab
         && !matches!(context, KeyContext::Picker)
         && key.modifiers.is_empty()
@@ -504,7 +519,24 @@ fn process_stream_updates(
         }
 
         match message {
-            StreamMessage::Thinking => thinking = true,
+            StreamMessage::Thinking => {
+                thinking = true;
+                followup_actions.push(StreamingAction::StreamThinkingText {
+                    text: String::new(),
+                    new_section: true,
+                    stream_id: msg_stream_id,
+                });
+            }
+            StreamMessage::ThinkingText(text) => match followup_actions.last_mut() {
+                Some(StreamingAction::StreamThinkingText { text: pending, .. }) => {
+                    pending.push_str(&text);
+                }
+                _ => followup_actions.push(StreamingAction::StreamThinkingText {
+                    text,
+                    new_section: false,
+                    stream_id: msg_stream_id,
+                }),
+            },
             StreamMessage::Chunk(content) => {
                 thinking &= content.is_empty();
                 coalesced_chunks.push_str(&content);
@@ -735,7 +767,7 @@ impl TerminalHandoff<'_> {
         };
         let reclaimed = match size {
             Ok(size) => {
-                self.app.update(|app| app.ui.last_term_size = size).await;
+                self.app.update(|app| app.ui.set_terminal_size(size)).await;
                 reset
             }
             Err(error) => reset.and(Err(error)),
@@ -989,11 +1021,13 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let mut last_image_generation = image_prepare::generation();
     let mut last_support_generation = input_support::generation();
 
-    let mut term_size = current_terminal_size(&terminal).await;
-    app.update(|app| {
-        app.ui.last_term_size = term_size;
-    })
-    .await;
+    let terminal_size = current_terminal_size(&terminal).await;
+    let mut term_size = app
+        .update(|app| {
+            app.ui.set_terminal_size(terminal_size);
+            app.ui.last_term_size
+        })
+        .await;
 
     let result = 'main_loop: loop {
         if is_exit_requested(&app).await {
@@ -1010,6 +1044,21 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
         let image_generation = image_prepare::generation();
         if image_generation != last_image_generation {
             last_image_generation = image_generation;
+            request_redraw = true;
+        }
+
+        // The thinking panel may have opened or closed.
+        let chat_size = app
+            .update(|app| {
+                if app.ui.update_chat_size() && app.ui.auto_scroll {
+                    let Size { width, height } = app.ui.last_term_size;
+                    app.scroll_to_latest(width, height);
+                }
+                app.ui.last_term_size
+            })
+            .await;
+        if chat_size != term_size {
+            term_size = chat_size;
             request_redraw = true;
         }
 
@@ -1053,11 +1102,10 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
         }
 
         if event_outcome.resized {
-            term_size = current_terminal_size(&terminal).await;
-            app.update(|app| {
-                app.ui.last_term_size = term_size;
-            })
-            .await;
+            let terminal_size = current_terminal_size(&terminal).await;
+            app.update(|app| app.ui.set_terminal_size(terminal_size))
+                .await;
+            term_size = app.read(|app| app.ui.last_term_size).await;
         }
 
         if event_outcome.request_redraw {
@@ -1173,13 +1221,12 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     terminal_session_guard.disarm();
     finish_pending_work(&app, &action_dispatcher, &mut action_rx, &mut action_queue).await;
 
-    let (should_print, last_term_size) = app
-        .read(|app| (app.ui.print_transcript_on_exit, app.ui.last_term_size))
-        .await;
+    let should_print = app.read(|app| app.ui.print_transcript_on_exit).await;
+    let terminal_width = current_terminal_size(&terminal).await.width;
 
     if should_print {
         app.update(|app| {
-            let lines = app.ui.get_prewrapped_lines_cached(last_term_size.width);
+            let lines = app.ui.get_prewrapped_lines_cached(terminal_width);
             for line in lines {
                 println!("{line}");
             }

@@ -27,6 +27,7 @@ pub mod picker;
 mod placeholders;
 pub mod session;
 pub mod settings;
+pub mod thinking;
 pub mod ui_state;
 
 #[allow(clippy::module_inception)]

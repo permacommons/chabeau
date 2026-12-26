@@ -9,6 +9,7 @@ use crate::core::config::data::Config;
 const USAGE_MARKDOWN: &str = "Usage: /markdown [on|off|toggle]";
 const USAGE_TOOLS: &str = "Usage: /tools";
 const USAGE_SYNTAX: &str = "Usage: /syntax [on|off|toggle]";
+const USAGE_THINKING: &str = "Usage: /thinking [on|off|toggle]";
 
 pub(crate) fn handle_tools(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
     if invocation.args_len() != 0 {
@@ -147,6 +148,22 @@ pub(crate) fn handle_syntax(app: &mut App, invocation: CommandInvocation<'_>) ->
         },
         |app, new_state| app.ui.syntax_enabled = new_state,
         |cfg, new_state| cfg.syntax = Some(new_state),
+    )
+}
+
+pub(crate) fn handle_thinking(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
+    handle_toggle_command(
+        app,
+        invocation,
+        app.ui.thinking.enabled,
+        ToggleText {
+            usage: USAGE_THINKING,
+            feature: "Thinking panel",
+            on_word: "on",
+            off_word: "off",
+        },
+        |app, new_state| app.ui.thinking.enabled = new_state,
+        |cfg, new_state| cfg.thinking_panel = Some(new_state),
     )
 }
 

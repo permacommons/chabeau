@@ -187,6 +187,9 @@ pub enum UiFocus {
 
     /// Input area has focus (for typing).
     Input,
+
+    /// The panel with the model's thinking has focus (for scrolling).
+    Thinking,
 }
 
 #[derive(Debug, Clone)]
@@ -245,7 +248,10 @@ pub struct UiState {
     /// Takes the next key while set.
     pub exit_prompt: Option<ExitPrompt>,
     pub compose_mode: bool,
+    /// The terminal without the thinking panel. The input can be wider.
     pub last_term_size: Size,
+    pub(super) terminal_size: Size,
+    pub thinking: super::thinking::ThinkingPanel,
     pub focus: UiFocus,
     pub input_cursor_preferred_column: Option<usize>,
     editing_assistant_message: bool,
@@ -319,11 +325,22 @@ impl UiState {
         self.focus = UiFocus::Input;
     }
 
-    /// Toggles focus between transcript and input panes.
+    /// Moves focus from the transcript to the thinking panel, if it has text, and
+    /// on to the input.
     pub fn toggle_focus(&mut self) {
         self.focus = match self.focus {
-            UiFocus::Transcript => UiFocus::Input,
+            UiFocus::Transcript if self.can_focus_thinking() => UiFocus::Thinking,
+            UiFocus::Transcript | UiFocus::Thinking => UiFocus::Input,
             UiFocus::Input => UiFocus::Transcript,
+        };
+    }
+
+    /// Moves focus the other way round.
+    pub fn focus_previous(&mut self) {
+        self.focus = match self.focus {
+            UiFocus::Input if self.can_focus_thinking() => UiFocus::Thinking,
+            UiFocus::Input | UiFocus::Thinking => UiFocus::Transcript,
+            UiFocus::Transcript => UiFocus::Input,
         };
     }
 
@@ -747,6 +764,8 @@ impl UiState {
             exit_prompt: None,
             compose_mode: false,
             last_term_size: Size::default(),
+            terminal_size: Size::default(),
+            thinking: Default::default(),
             focus: UiFocus::Transcript,
             input_cursor_preferred_column: None,
             editing_assistant_message: false,
@@ -763,12 +782,14 @@ impl UiState {
     }
 
     pub(crate) fn from_config(theme: Theme, config: &Config) -> Self {
-        Self::new_basic(
+        let mut ui = Self::new_basic(
             theme,
             config.markdown.unwrap_or(true),
             config.syntax.unwrap_or(true),
             config.theme.clone(),
-        )
+        );
+        ui.thinking.enabled = config.thinking_panel.unwrap_or(false);
+        ui
     }
 
     pub(crate) fn configure_textarea(&mut self) {

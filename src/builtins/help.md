@@ -18,10 +18,11 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+B: Select code blocks (copy `c`, save `s`)
 - Ctrl+L: Clear status message
 - Ctrl+O: Inspect tool calls/results (Esc=Close, Tab=Toggle request/response, D=Decode, C=Copy payload, S=Save attachments)
-- Tab: Switch focus between transcript and input (`›` marks the active area, `·` the inactive) unless the current input starts with `/`, in which case it autocompletes slash commands and `/attach` file names. Tab stays on the transcript while you're in message-select (Ctrl+P/Ctrl+X) or block-select (Ctrl+B) mode until you exit or finish selecting.
+- Tab: Switch focus between transcript, thinking panel (if it is open) and input (`›` marks the active area, `·` the inactive) unless the current input starts with `/`, in which case it autocompletes slash commands and `/attach` file names. Tab stays on the transcript while you're in message-select (Ctrl+P/Ctrl+X) or block-select (Ctrl+B) mode until you exit or finish selecting.
+- Shift+Tab: Switch focus in the opposite direction
 - Ctrl+T: Open in external editor (requires `$EDITOR` to be set)
 - Esc: Interrupt streaming / cancel modes (commands that write to the chat, such as `/help`, also interrupt)
-- Arrow keys: Move within the focused area; Up/Down scroll when the transcript is focused
+- Arrow keys: Move within the focused area; Up/Down scroll when the transcript or thinking panel is focused
 - PageUp/PageDown: Move one page in the focused area
 - Home/End: Jump to top/bottom of history, or to the start/end of the line in the input
 

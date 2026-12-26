@@ -86,6 +86,13 @@ pub enum StreamingAction {
     StreamThinking {
         stream_id: u64,
     },
+    /// What the model thinks, for the thinking panel.
+    StreamThinkingText {
+        text: String,
+        /// Something else came since the last text.
+        new_section: bool,
+        stream_id: u64,
+    },
     StreamReplay {
         replay: crate::api::neutral::Replay,
         stream_id: u64,

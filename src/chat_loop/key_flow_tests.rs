@@ -1977,3 +1977,63 @@ fn ctrl_d_saves_and_quits_only_if_saving_succeeds() {
         assert!(flow.exit_requested);
     });
 }
+
+#[tokio::test]
+async fn tab_and_shift_tab_reach_the_thinking_panel() {
+    use crate::app::ui_state::UiFocus;
+    let mut app = create_test_app();
+    app.ui.thinking.enabled = true;
+    app.ui.thinking.push(&"Hm\n".repeat(50));
+    app.ui.set_terminal_size(Size::new(TERM_WIDTH, TERM_HEIGHT));
+    app.ui.focus_input();
+    let mut flow = KeyFlow::new(app);
+
+    let shift = KeyModifiers::SHIFT;
+    for (code, modifiers, expected) in [
+        (KeyCode::BackTab, shift, UiFocus::Thinking),
+        (KeyCode::BackTab, shift, UiFocus::Transcript),
+        (KeyCode::BackTab, shift, UiFocus::Input),
+        (KeyCode::Tab, KeyModifiers::NONE, UiFocus::Transcript),
+        (KeyCode::Tab, KeyModifiers::NONE, UiFocus::Thinking),
+    ] {
+        flow.press_with(code, modifiers).await;
+        assert_eq!(flow.read(|app| app.ui.focus).await, expected);
+    }
+
+    assert!(flow.render().await.contains("› Thinking"));
+    flow.press(KeyCode::Up).await;
+    assert!(flow.render().await.contains("(scrolled up)"));
+    flow.press(KeyCode::End).await;
+    assert!(!flow.render().await.contains("(scrolled up)"));
+}
+
+#[tokio::test]
+async fn modals_keep_their_text_inside_with_the_thinking_panel_open() {
+    let mut app = create_test_app();
+    app.ui.thinking.enabled = true;
+    app.ui.set_terminal_size(Size::new(120, 30));
+    app.open_theme_picker();
+    let draw = |app: &mut App| {
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| ui(f, app)).unwrap();
+        terminal.backend().to_string()
+    };
+    let boxed = |screen: &str, text: &str| {
+        let line = screen.lines().find(|line| line.contains(text));
+        let line = line.unwrap_or_else(|| panic!("{text} is missing:\n{screen}"));
+        let (before, _) = line.split_once(text).unwrap();
+        assert!(
+            before.contains('│'),
+            "{text} is outside of the box:\n{screen}"
+        );
+    };
+    let theme = app.picker_state().unwrap().get_selected_item().unwrap();
+    let label = theme.label.clone();
+    let screen = draw(&mut app);
+    boxed(&screen, &label);
+    assert!(screen.contains("Thinking, not saved"));
+
+    app.close_picker();
+    app.open_inspect("Details".to_string(), "Inspected text".to_string());
+    boxed(&draw(&mut app), "Inspected text");
+}

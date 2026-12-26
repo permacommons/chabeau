@@ -5,6 +5,7 @@
 //!
 //! Key submodules include:
 //! - [`client`]: MCP client orchestration and request execution.
+//! - [`message`] and [`tools`]: messages from servers, and the tools they offer.
 //! - [`transport`]: transport/session wiring for MCP traffic.
 //! - [`events`] and [`permissions`]: runtime event propagation and permission
 //!   decisions consumed by chat flows.
@@ -15,7 +16,9 @@
 
 pub mod client;
 pub mod events;
+pub mod message;
 pub mod permissions;
+pub mod tools;
 pub mod transport;
 
 /// Internal tool name used by chat flows to trigger MCP resource reads.

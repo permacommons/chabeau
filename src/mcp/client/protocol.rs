@@ -1,10 +1,14 @@
 use super::{format_rpc_error, format_unexpected_server_message};
 use crate::core::config::data::McpServerConfig;
-use rust_mcp_schema::schema_utils::ServerMessage;
+use crate::mcp::message::ServerMessage;
+use crate::mcp::tools::McpToolList;
+use rust_mcp_schema::schema_utils::{
+    ClientMessage, FromMessage, MessageFromClient, NotificationFromClient, ResultFromClient,
+};
 use rust_mcp_schema::{
-    CallToolResult, GetPromptResult, InitializeResult, ListPromptsResult,
-    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, ReadResourceResult,
-    LATEST_PROTOCOL_VERSION,
+    CallToolResult, CancelledNotificationParams, GetPromptResult, InitializeResult,
+    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ReadResourceResult,
+    RequestId, LATEST_PROTOCOL_VERSION,
 };
 use serde_json::Value;
 
@@ -35,8 +39,8 @@ pub(crate) fn parse_initialize_result(message: ServerMessage) -> Result<Initiali
     Ok(result)
 }
 
-pub(crate) fn parse_list_tools(message: ServerMessage) -> Result<ListToolsResult, String> {
-    parse_response(message)
+pub(crate) fn parse_list_tools(message: ServerMessage) -> Result<McpToolList, String> {
+    McpToolList::parse(&parse_response_value(message)?)
 }
 
 pub(crate) fn parse_list_resources(message: ServerMessage) -> Result<ListResourcesResult, String> {
@@ -72,12 +76,37 @@ fn parse_response<T: serde::de::DeserializeOwned>(message: ServerMessage) -> Res
 
 pub(crate) fn parse_response_value(message: ServerMessage) -> Result<Value, String> {
     match message {
-        ServerMessage::Response(response) => {
-            serde_json::to_value(&response.result).map_err(|err| err.to_string())
-        }
+        ServerMessage::Response(response) => Ok(response.result),
         ServerMessage::Error(error) => Err(format_rpc_error(&error.error)),
         other => Err(format_unexpected_server_message(&other)),
     }
+}
+
+/// Tells the server to stop working on a request.
+pub(crate) fn cancellation(request_id: RequestId) -> Option<ClientMessage> {
+    let params = CancelledNotificationParams {
+        request_id: Some(request_id),
+        reason: Some("The client no longer waits for the result.".to_owned()),
+        meta: None,
+    };
+    let notification = NotificationFromClient::CancelledNotification(params);
+    ClientMessage::from_message(
+        MessageFromClient::NotificationFromClient(notification),
+        None,
+    )
+    .ok()
+}
+
+pub(crate) fn ping_response(request_id: RequestId) -> Option<ClientMessage> {
+    let result = ResultFromClient::Result(rust_mcp_schema::Result {
+        meta: None,
+        extra: None,
+    });
+    ClientMessage::from_message(
+        MessageFromClient::ResultFromClient(result),
+        Some(request_id),
+    )
+    .ok()
 }
 
 #[cfg(test)]

@@ -3,8 +3,8 @@
 //! These helpers parse either JSON responses or SSE `data:` frames and expose a
 //! common `ListFetch` shape used by metadata caching code.
 
+use crate::mcp::message::ServerMessage;
 use futures_util::StreamExt;
-use rust_mcp_schema::schema_utils::ServerMessage;
 
 use super::{list_fetch_from_response, ListFetch};
 

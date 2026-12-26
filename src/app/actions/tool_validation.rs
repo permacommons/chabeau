@@ -12,18 +12,10 @@ fn find_mcp_tool<'a>(
     app: &'a App,
     server_id: &str,
     tool_name: &str,
-) -> Option<&'a rust_mcp_schema::Tool> {
+) -> Option<&'a crate::mcp::tools::McpTool> {
     let server = app.mcp.server(server_id)?;
-    let list = server.cached_tools.as_ref()?;
-    let allowed_tools = server.allowed_tools();
-    list.tools.iter().find(|tool| {
-        tool.name.eq_ignore_ascii_case(tool_name)
-            && allowed_tools.is_none_or(|allowed| {
-                allowed
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&tool.name))
-            })
-    })
+    let mut tools = server.offered_tools();
+    tools.find(|tool| tool.name.eq_ignore_ascii_case(tool_name))
 }
 
 fn find_mcp_tool_validator<'a>(

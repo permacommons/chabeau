@@ -526,6 +526,9 @@ pub(crate) fn build_mcp_server_output(
             for tool in &list.tools {
                 output.push_str(&format!("- {}\n", tool.name));
             }
+            if let Some(warning) = server.too_many_tools_warning() {
+                output.push_str(&format!("\n{warning}\n"));
+            }
         }
     } else {
         output.push_str("**Tools:** no cached listing yet.\n");

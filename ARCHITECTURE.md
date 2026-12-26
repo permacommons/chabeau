@@ -702,6 +702,15 @@ The MCP client implementation is organized under `src/mcp/client/`:
   transport-specific client behavior.
 - `src/mcp/client/tests.rs` – focused manager/transport tests.
 
+Messages from servers are decoded in `src/mcp/message.rs`, which keeps results as raw JSON.
+The types of `rust-mcp-schema` drop unknown fields, such as the `$defs` that tool schemas
+refer to, so tools have a type of their own in `src/mcp/tools.rs`.
+`McpClientManager::offered_tools` decides which tools models get and under which names. It
+is used both to build requests and to find the server that a call is for.
+
+The connections answer pings without the app, and send `notifications/cancelled` when a
+request that has been sent is dropped or times out.
+
 `src/mcp/events.rs` handles what servers send on their own initiative. Each connection
 reports to an `McpEventSink`, which passes on requests such as sampling. When a server says
 that its tools, resources or prompts changed, the sink marks the list in `StaleLists`,
@@ -1261,7 +1270,9 @@ Paths are relative to `src/`. Every source file is listed.
     - `stdio.rs` – Stdio transport list adapters
     - `streamable_http.rs` – Streamable HTTP list adapters plus shared SSE buffering/parsing utilities
   - `mod.rs` – MCP module exports and tool name constants
+  - `message.rs` – Messages from servers
   - `permissions.rs` – Per-tool permission decision store
+  - `tools.rs` – Tools of servers, and the names under which models see them
 - `ui/` – Drawing primitives: themes, Markdown, layout, images, and terminal output
   - `appearance.rs` – Light/dark preference detection from the operating system
   - `builtin_themes.rs` – Built-in theme spec definitions and deserialization

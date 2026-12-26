@@ -6,10 +6,10 @@ use super::transport_http;
 use super::transport_stdio;
 use super::{McpPromptContext, McpServerRequestContext, McpToolCallContext};
 use crate::core::tool_call::{McpPromptRequest, ToolCallRequest};
+use crate::mcp::message::ServerMessage;
 use crate::mcp::transport::McpTransportKind;
 use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, RequestFromClient, ResultFromClient,
-    ServerMessage,
 };
 use rust_mcp_schema::{
     CallToolRequestParams, CallToolResult, GetPromptRequestParams, GetPromptResult,

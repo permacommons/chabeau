@@ -9,7 +9,6 @@ Items are removed when completed.
 - Better handling of repeating messages like "Generating..."
   - Deduplicate/compress repeated status lines — [OPEN]
 - Lorebook/world info support for character cards — [OPEN]
-- Basic "push a file into context" support — [OPEN]
 - Microphone/speaker support? — [OPEN]
 - MCP: handle notifications (listChanged, progress, logging) for streamable HTTP and stdio — [OPEN]
 - MCP: support long-lived SSE response streams within streamable HTTP — [OPEN]

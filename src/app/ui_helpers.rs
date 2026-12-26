@@ -140,9 +140,8 @@ impl App {
         }
 
         if role.is_user() {
-            let (images, files) = self.ui.take_attachments(&new_text);
-            self.ui.messages[actual_index].images = images;
-            self.ui.messages[actual_index].files = files;
+            let attachments = self.ui.take_attachments(&new_text);
+            self.ui.messages[actual_index].set_attachments(attachments);
         }
         self.ui.messages[actual_index].content = new_text;
         self.invalidate_prewrap_cache();

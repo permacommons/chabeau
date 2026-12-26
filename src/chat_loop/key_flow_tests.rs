@@ -513,6 +513,84 @@ async fn editing_a_message_keeps_only_the_remaining_attachments() {
 }
 
 #[tokio::test]
+async fn media_is_attached_and_sent_in_its_original_format() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut large = b"%PDF-1.7".to_vec();
+    large.resize(6 * 1024 * 1024, 0);
+    std::fs::write(dir.path().join("a.pdf"), large).expect("write");
+    std::fs::write(dir.path().join("b.mp3"), b"ID3\x04").expect("write");
+    let path = dir.path().to_str().expect("path");
+
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text(&format!("/attach {path}/a.pdf {path}/b.mp3"))
+        .await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(
+        input_text(&flow).await,
+        "[PDF #1: a.pdf] [Audio #1: b.mp3] "
+    );
+    let status = flow.status().await.expect("status");
+    assert!(status.contains("sent again with each message"), "{status}");
+
+    flow.type_text("compare").await;
+    flow.press(KeyCode::Enter).await;
+    flow.app
+        .update(|app| {
+            let messages = app.conversation().api_messages_from_history();
+            let message = messages.last().expect("message");
+            let types: Vec<_> = message.media.iter().map(|file| file.mime_type).collect();
+            assert_eq!(types, ["application/pdf", "audio/mpeg"]);
+            assert_eq!(message.content, "[PDF #1: a.pdf] [Audio #1: b.mp3] compare");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn attached_status_goes_away_with_the_file() {
+    let (_dir, path) = files_to_attach();
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text(&format!("/attach {path}/notes.txt")).await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("hi").await;
+    let status = flow.status().await;
+    assert_eq!(status.as_deref(), Some("Attached [File #1: notes.txt]"));
+
+    for _ in 0..4 {
+        flow.press(KeyCode::Backspace).await;
+    }
+    assert_eq!(input_text(&flow).await, "");
+    assert_eq!(flow.status().await, None);
+}
+
+#[tokio::test]
+async fn files_the_model_rejects_are_marked_before_sending() {
+    use crate::api::adapters::AdapterKind;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("a.mp3");
+    std::fs::write(&path, b"ID3\x04").expect("write");
+
+    let mut flow = KeyFlow::with_default_app();
+    let set_adapter =
+        |adapter| move |app: &mut App| app.session.provider_protocol.adapter = adapter;
+    flow.update(set_adapter(AdapterKind::AnthropicMessages))
+        .await;
+    flow.type_text(&format!("/attach {}", path.display())).await;
+    flow.press(KeyCode::Enter).await;
+    let warning = "[Audio #1: a.mp3] won't be sent";
+    assert!(flow.render().await.contains(warning));
+
+    flow.update(set_adapter(AdapterKind::OpenaiChatCompletions))
+        .await;
+    assert!(!flow.render().await.contains(warning));
+
+    flow.update(set_adapter(AdapterKind::AnthropicMessages))
+        .await;
+    flow.press(KeyCode::Backspace).await;
+    flow.press(KeyCode::Backspace).await;
+    assert!(!flow.render().await.contains(warning));
+}
+
+#[tokio::test]
 async fn unreadable_files_are_reported() {
     let mut flow = KeyFlow::with_default_app();
     flow.type_text("/attach /no/such/file.png").await;

@@ -333,6 +333,7 @@ fn restore_session(
     app.conversation().forget_response_state();
     app.session.session_id = snapshot.id.clone();
     app.ui.messages = snapshot.messages.into_iter().collect();
+    app.ui.renumber_attachments();
     app.ui.invalidate_prewrap_cache();
 
     app.session.saved_attachments = snapshot.saved_attachments;

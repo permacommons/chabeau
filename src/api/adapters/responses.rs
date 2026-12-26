@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::core::user_attachments::MediaKind;
 use serde_json::{json, Value};
 
 use super::{
@@ -121,7 +122,7 @@ fn input_items(message: &ChatMessage) -> Vec<Value> {
         return vec![json!({
             "type": "function_call_output",
             "call_id": message.tool_call_id.as_deref().unwrap_or_default(),
-            "output": content_with_images(message),
+            "output": content_with_attachments(message),
         })];
     }
     let mut items = Vec::new();
@@ -129,7 +130,7 @@ fn input_items(message: &ChatMessage) -> Vec<Value> {
         items.push(json!({
             "type": "message",
             "role": message.role.as_str(),
-            "content": content_with_images(message),
+            "content": content_with_attachments(message),
         }));
     }
     items.extend(message.tool_calls.iter().map(|call| {
@@ -143,10 +144,10 @@ fn input_items(message: &ChatMessage) -> Vec<Value> {
     items
 }
 
-/// Plain text if there are no images. Images come before the text of a user, and
+/// Plain text if there are no attachments. They come before the text of a user, and
 /// after that of a tool.
-fn content_with_images(message: &ChatMessage) -> Value {
-    if message.images.is_empty() {
+fn content_with_attachments(message: &ChatMessage) -> Value {
+    if message.images.is_empty() && message.media.is_empty() {
         return json!(message.content);
     }
     let text = json!({"type":"input_text","text":message.content});
@@ -157,6 +158,15 @@ fn content_with_images(message: &ChatMessage) -> Value {
     for image in &message.images {
         parts.push(json!({"type":"input_text","text":image_label(image)}));
         parts.push(json!({"type":"input_image","detail":"auto","image_url":image.to_data_uri()}));
+    }
+    for file in &message.media {
+        let data = file.to_data_uri();
+        parts.push(json!({"type":"input_text","text":format!("{}:", file.label)}));
+        parts.push(match file.kind {
+            MediaKind::Pdf => json!({"type":"input_file","filename":file.name,"file_data":data}),
+            MediaKind::Audio => json!({"type":"input_audio","audio_url":data}),
+            MediaKind::Video => json!({"type":"input_video","video_url":data}),
+        });
     }
     if message.role != Role::Tool {
         parts.push(text);
@@ -313,6 +323,7 @@ mod tests {
             stop: None,
             cache_prompt: false,
             include_usage: false,
+            media_as_files: false,
             effort: None,
         }
     }

@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::io::{self, IsTerminal, Read, Write};
+use std::path::PathBuf;
 
 use crate::app::session::{exit_if_env_only_missing_env, exit_with_provider_resolution_error};
 use crate::app::{self};
@@ -235,6 +236,7 @@ fn plain_text_lines(lines: &[Line<'_>]) -> Vec<String> {
 #[derive(Debug, Default)]
 pub struct RunSayOptions {
     pub prompt: Vec<String>,
+    pub attach: Vec<PathBuf>,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub env_only: bool,
@@ -267,6 +269,7 @@ fn resolve_prompt_from_args(
 pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
     let RunSayOptions {
         prompt,
+        attach,
         model,
         provider,
         env_only,
@@ -279,10 +282,12 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
     let prompt = match resolve_prompt_from_args(prompt.join(" "), &mut stdin, stdin_is_terminal)? {
         Some(prompt) => prompt,
         None => {
-            eprintln!("Usage: chabeau say <prompt>");
+            eprintln!("Usage: chabeau say [--attach <file>] <prompt>");
             std::process::exit(1);
         }
     };
+
+    let attachments = super::read_attachments(&attach);
 
     // Configuration and auth need to be loaded before we can send any request.
     let config = Config::load()?;
@@ -336,6 +341,20 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
     if app.session.is_image_mode() {
         return Err("Image models are not supported by `chabeau say` yet. Use the TUI for image generation.".into());
     }
+
+    for file in attachments {
+        app.ui.attach(file);
+    }
+    let drafted = app.drafted_attachments();
+    let rejected = app.attachment_target().rejections(&drafted).await;
+    if !rejected.is_empty() {
+        for (label, reason) in rejected {
+            eprintln!("❌ Can't send {label} to {}: {reason}", app.session.model);
+        }
+        std::process::exit(1);
+    }
+    let prompt = format!("{}{prompt}", app.ui.get_input_text());
+    app.ui.clear_input();
 
     // The first render needs an initial width to prewrap conversation lines.
     let (term_width, _) = terminal::size().unwrap_or((80, 24));
@@ -406,6 +425,7 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
                 output_mode.on_error(trimmed, &mut app, term_width, &mut stdout)?;
                 std::process::exit(1);
             }
+            Some((StreamMessage::Notice(notice), _)) => eprintln!("Warning: {notice}"),
             Some((StreamMessage::Incomplete(reason), _)) => {
                 incomplete_notice = reason.incomplete_notice();
             }

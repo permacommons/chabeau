@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use crate::core::image::ImageAttachment;
+use crate::core::user_attachments::MediaFile;
 
 /// A request to a chat model. Each adapter writes it in its provider's format.
 #[derive(Clone, Debug)]
@@ -21,6 +22,8 @@ pub struct ChatRequest {
     pub cache_prompt: bool,
     /// Ask for token usage at the end of an OpenAI-style stream.
     pub include_usage: bool,
+    /// Send audio and video as generic files in Chat Completions.
+    pub media_as_files: bool,
     /// How much to reason. `None` leaves it to the provider.
     pub effort: Option<Effort>,
 }
@@ -100,6 +103,8 @@ pub struct ChatMessage {
     pub tool_result_is_error: bool,
     /// Images that a user message or tool result contains.
     pub images: Vec<ImageAttachment>,
+    /// Other files that a user message contains.
+    pub media: Vec<MediaFile>,
     /// What an assistant message contained besides text and tool calls, to be
     /// sent back while the turn is in progress.
     pub replay: Option<Replay>,
@@ -117,6 +122,7 @@ impl ChatMessage {
             tool_call_id: None,
             tool_result_is_error: false,
             images: Vec::new(),
+            media: Vec::new(),
             replay: None,
             transient: false,
         }

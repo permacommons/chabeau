@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::image::ImageAttachment;
 use crate::core::tool_history::ToolEntry;
-use crate::core::user_attachments::{append_files, TextFile, UserAttachment};
+use crate::core::user_attachments::{append_files, MediaFile, TextFile, UserAttachment};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -25,6 +25,8 @@ pub struct Message {
     pub images: Vec<ImageAttachment>,
     /// Text files attached by the user.
     pub files: Vec<TextFile>,
+    /// PDFs, recordings and videos attached by the user.
+    pub media: Vec<MediaFile>,
     /// What a tool message stands for. `content` is only its display text.
     pub tool: Option<Box<ToolEntry>>,
 }
@@ -164,6 +166,7 @@ impl Message {
             content: content.into(),
             images: Vec::new(),
             files: Vec::new(),
+            media: Vec::new(),
             tool: None,
         }
     }
@@ -178,16 +181,32 @@ impl Message {
         self
     }
 
-    pub fn with_files(mut self, files: Vec<TextFile>) -> Self {
-        self.files = files;
+    pub fn with_attachments(mut self, attachments: Vec<UserAttachment>) -> Self {
+        self.set_attachments(attachments);
         self
+    }
+
+    /// Replaces everything that the user attached.
+    pub fn set_attachments(&mut self, attachments: Vec<UserAttachment>) {
+        self.images.clear();
+        self.files.clear();
+        self.media.clear();
+        for attachment in attachments {
+            match attachment {
+                UserAttachment::Image(image) => self.images.push(image),
+                UserAttachment::Text(file) => self.files.push(file),
+                UserAttachment::Media(file) => self.media.push(file),
+            }
+        }
     }
 
     /// The files that a user message refers to by placeholder.
     pub fn attachments(&self) -> impl Iterator<Item = UserAttachment> + '_ {
         let images = self.images.iter().filter(|image| image.label.is_some());
         let images = images.cloned().map(UserAttachment::Image);
-        images.chain(self.files.iter().cloned().map(UserAttachment::Text))
+        images
+            .chain(self.files.iter().cloned().map(UserAttachment::Text))
+            .chain(self.media.iter().cloned().map(UserAttachment::Media))
     }
 
     /// The text for a model, including attached text files.

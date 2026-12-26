@@ -77,7 +77,7 @@ fn test_character_flag_parsing() {
 #[test]
 fn resume_accepts_startup_flags_before_it() {
     let args = parse_args(&["chabeau", "--disable-mcp", "resume"]);
-    assert!(matches!(args.command, Some(Commands::Resume)));
+    assert!(matches!(args.command, Some(Commands::Resume { .. })));
     assert!(args.disable_mcp);
 }
 
@@ -534,4 +534,30 @@ fn test_cli_set_default_character_with_cached_service() {
             Some(&"Alice".to_string())
         );
     });
+}
+
+#[test]
+fn files_can_be_attached_to_a_chat_or_a_single_message() {
+    let files = |paths: &[PathBuf]| -> Vec<String> {
+        paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect()
+    };
+    let args = parse_args(&["chabeau", "-a", "a.pdf", "--attach", "b.png"]);
+    assert!(args.command.is_none());
+    assert_eq!(files(&args.attach), ["a.pdf", "b.png"]);
+
+    let args = parse_args(&["chabeau", "resume", "-a", "a.pdf"]);
+    let Some(Commands::Resume { attach }) = args.command else {
+        panic!("expected resume");
+    };
+    assert_eq!(files(&attach), ["a.pdf"]);
+
+    let args = parse_args(&["chabeau", "say", "-a", "a.pdf", "What", "is", "this?"]);
+    let Some(Commands::Say { prompt, attach }) = args.command else {
+        panic!("expected say");
+    };
+    assert_eq!(files(&attach), ["a.pdf"]);
+    assert_eq!(prompt.join(" "), "What is this?");
 }

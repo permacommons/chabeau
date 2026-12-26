@@ -6,13 +6,13 @@
 //! undo and paste can bring it back. The text decides which ones are sent.
 
 use super::ui_state::{UiMode, UiState};
-use crate::core::image::ImageAttachment;
+use super::App;
+use crate::core::input_support::ModelTarget;
 use crate::core::message::Message;
-use crate::core::user_attachments::{
-    placeholder_ranges, used_in, LoadedFile, TextFile, UserAttachment,
-};
+use crate::core::user_attachments::{placeholder_ranges, used_in, LoadedFile, UserAttachment};
 use ratatui_textarea::TextArea;
 use std::ops::Range;
+use std::time::Instant;
 
 impl UiState {
     /// Whether the input holds a user message, which files can be attached to.
@@ -49,6 +49,55 @@ impl UiState {
         label
     }
 
+    /// Reports attached files until one of them is removed from the input.
+    pub fn set_attached_status(&mut self, status: String, labels: Vec<String>) {
+        self.status = Some(status.clone());
+        self.status_set_at = Some(Instant::now());
+        self.attached_status = Some((status, labels));
+    }
+
+    pub(super) fn clear_outdated_attached_status(&mut self) {
+        let outdated = self
+            .attached_status
+            .as_ref()
+            .is_some_and(|(_, labels)| labels.iter().any(|label| !self.input_contains(label)));
+        if !outdated {
+            return;
+        }
+        // Another status may have replaced it.
+        if let Some((status, _)) = self.attached_status.take() {
+            if self.status.as_ref() == Some(&status) {
+                self.status = None;
+                self.status_set_at = None;
+            }
+        }
+    }
+
+    fn input_contains(&self, label: &str) -> bool {
+        self.get_input_text().contains(label)
+    }
+
+    /// Gives unsent attachments new placeholders if the conversation, which was just
+    /// replaced, already uses theirs.
+    pub fn renumber_attachments(&mut self) {
+        for index in 0..self.attachments.len() {
+            let old = self.attachments[index].label().to_string();
+            let sent = || self.messages.iter().flat_map(message_labels);
+            if !sent().any(|label| label == old) {
+                continue;
+            }
+            let unsent = self.attachments.iter().map(UserAttachment::label);
+            let renamed = self.attachments[index]
+                .clone()
+                .relabel(sent().chain(unsent));
+            let input = self.get_input_text().replace(&old, renamed.label());
+            self.attachments[index] = renamed;
+            if input != self.get_input_text() {
+                self.set_input_text(input);
+            }
+        }
+    }
+
     /// Makes the attachments of a message available for editing it.
     pub fn restore_attachments(&mut self, message: &Message) {
         for attachment in message.attachments() {
@@ -64,19 +113,11 @@ impl UiState {
     }
 
     /// Takes the attachments whose placeholders are in a text that is sent.
-    pub fn take_attachments(&mut self, text: &str) -> (Vec<ImageAttachment>, Vec<TextFile>) {
+    pub fn take_attachments(&mut self, text: &str) -> Vec<UserAttachment> {
         let used = used_in(text, &self.attachments);
         self.attachments
             .retain(|attachment| !text.contains(attachment.label()));
-        let mut images = Vec::new();
-        let mut files = Vec::new();
-        for attachment in used {
-            match attachment {
-                UserAttachment::Image(image) => images.push(image),
-                UserAttachment::Text(file) => files.push(file),
-            }
-        }
-        (images, files)
+        used
     }
 
     /// Length in bytes of the placeholders that a text starts with, including the
@@ -170,12 +211,67 @@ impl UiState {
     }
 }
 
+impl App {
+    /// The current model, for finding out which attachments it accepts.
+    pub(crate) fn attachment_target(&self) -> ModelTarget {
+        ModelTarget {
+            client: self.session.client.clone(),
+            base_url: self.session.base_url.clone(),
+            api_key: self.session.api_key.clone(),
+            auth_mode: self.session.provider_protocol.auth_mode.clone(),
+            adapter: self.session.provider_protocol.adapter,
+            model: self.session.model.clone(),
+        }
+    }
+
+    /// Attachments in the input other than text files, which every model accepts.
+    pub(crate) fn drafted_attachments(&self) -> Vec<UserAttachment> {
+        if self.ui.attachments.is_empty()
+            || self.session.model.is_empty()
+            || !self.ui.accepts_attachments()
+        {
+            return Vec::new();
+        }
+        let mut drafted = used_in(self.ui.get_input_text(), &self.ui.attachments);
+        drafted.retain(|attachment| !matches!(attachment, UserAttachment::Text(_)));
+        drafted
+    }
+
+    /// Finds out in the background whether the model accepts what is attached.
+    pub(crate) fn check_drafted_attachments(&self) {
+        if !self.session.is_image_mode() && !self.drafted_attachments().is_empty() {
+            self.attachment_target().look_up_for_draft();
+        }
+    }
+
+    /// Attachments in the input that would not be sent, with the reason.
+    pub(crate) fn rejected_attachments(&self) -> Vec<(String, String)> {
+        let drafted = self.drafted_attachments();
+        if drafted.is_empty() {
+            return Vec::new();
+        }
+        if !self.session.is_image_mode() {
+            return self.attachment_target().known_rejections(&drafted);
+        }
+        drafted
+            .iter()
+            .filter(|attachment| matches!(attachment, UserAttachment::Media(_)))
+            .map(|attachment| {
+                let reason = "image models only accept images".to_string();
+                (attachment.label().to_string(), reason)
+            })
+            .collect()
+    }
+}
+
 fn message_labels(message: &Message) -> impl Iterator<Item = &str> {
     let images = message
         .images
         .iter()
         .filter_map(|image| image.label.as_deref());
-    images.chain(message.files.iter().map(|file| file.label.as_str()))
+    images
+        .chain(message.files.iter().map(|file| file.label.as_str()))
+        .chain(message.media.iter().map(|file| file.label.as_str()))
 }
 
 fn byte_offset(text: &str, position: usize) -> usize {
@@ -301,7 +397,7 @@ mod tests {
             ui.set_cursor_position(from);
             ui.apply_input_edit(edit, WIDTH);
             assert_eq!(ui.get_input_text(), expected, "{edit:?} from {from}");
-            assert!(ui.take_attachments(expected).0.is_empty());
+            assert!(ui.take_attachments(expected).is_empty());
 
             ui.apply_input_edit(InputEdit::Undo, WIDTH);
             assert_eq!(ui.get_input_text(), "see [Image #1]  now", "{edit:?}");
@@ -324,12 +420,11 @@ mod tests {
         ui.attach(file());
         assert_eq!(ui.get_input_text(), "[Image #1] [File #1: notes.txt] ");
         let text = ui.get_input_text().to_string();
-        let (images, files) = ui.take_attachments(&text);
-        assert_eq!((images.len(), files.len()), (1, 1));
+        let attachments = ui.take_attachments(&text);
+        assert_eq!(attachments.len(), 2);
         assert!(ui.input_placeholder_bytes().is_empty());
 
-        let mut message = Message::new(TranscriptRole::User, text).with_images(images);
-        message.files = files;
+        let message = Message::new(TranscriptRole::User, text).with_attachments(attachments);
         ui.messages.push_back(message.clone());
         ui.clear_input();
         assert_eq!(ui.attach(image()), "[Image #2]");
@@ -338,6 +433,27 @@ mod tests {
         ui.restore_attachments(&message);
         ui.set_input_text(message.content.clone());
         assert_eq!(ui.input_placeholders().len(), 2);
+    }
+
+    #[test]
+    fn prepared_attachments_are_renumbered_for_a_loaded_conversation() {
+        let mut other = ui();
+        other.attach(image());
+        other.attach(file());
+        let text = other.get_input_text().to_string();
+        let attachments = other.take_attachments(&text);
+
+        let mut ui = ui();
+        ui.attach(file());
+        ui.attach(image());
+        ui.attach(image());
+        ui.insert_input_text("compare");
+        ui.messages
+            .push_back(Message::new(TranscriptRole::User, text).with_attachments(attachments));
+        ui.renumber_attachments();
+        let input = ui.get_input_text().to_string();
+        assert_eq!(input, "[File #2: notes.txt] [Image #3] [Image #2] compare");
+        assert_eq!(ui.take_attachments(&input).len(), 3);
     }
 
     #[test]

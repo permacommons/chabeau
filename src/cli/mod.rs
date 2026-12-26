@@ -34,6 +34,7 @@ use crate::cli::theme_list::list_themes;
 use crate::core::builtin_providers::find_builtin_provider;
 use crate::core::config::data::Config;
 use crate::core::persona::PersonaManager;
+use crate::core::user_attachments::LoadedFile;
 use tracing_subscriber::EnvFilter;
 
 #[cfg(test)]
@@ -182,6 +183,10 @@ pub struct Args {
     /// Session ID to load on startup
     #[arg(short = 's', long, value_name = "SESSION")]
     pub session: Option<String>,
+
+    /// File to attach to your first message. Repeat it to attach several
+    #[arg(short = 'a', long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
+    pub attach: Vec<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -221,9 +226,16 @@ pub enum Commands {
     Say {
         /// The prompt to send to the model
         prompt: Vec<String>,
+        /// File to attach to the message. Repeat it to attach several
+        #[arg(short = 'a', long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
+        attach: Vec<PathBuf>,
     },
     /// Pick a saved session and continue it
-    Resume,
+    Resume {
+        /// File to attach to your next message. Repeat it to attach several
+        #[arg(short = 'a', long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
+        attach: Vec<PathBuf>,
+    },
     /// Manage MCP servers and authentication
     Mcp {
         #[command(subcommand)]
@@ -423,6 +435,25 @@ fn resolve_provider_id(config: &Config, input: &str) -> Option<String> {
         .map(|provider| provider.id.clone())
 }
 
+/// Reads the files given with `--attach`, or exits if any can't be attached.
+fn read_attachments(paths: &[PathBuf]) -> Vec<LoadedFile> {
+    let mut files = Vec::new();
+    let mut failed = false;
+    for path in paths {
+        match crate::commands::read_file(path) {
+            Ok(file) => files.push(file),
+            Err(error) => {
+                eprintln!("❌ {error}");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        std::process::exit(1);
+    }
+    files
+}
+
 /// Resolve a theme identifier against built-in and custom themes.
 /// Returns the canonical theme ID if found.
 #[cfg(test)]
@@ -531,7 +562,13 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
     }
 
     let mut character_service = CharacterService::new();
-    let resume = matches!(args.command, Some(Commands::Resume));
+    let resume = matches!(args.command, Some(Commands::Resume { .. }));
+    let mut attach = args.attach;
+    if let Some(Commands::Resume { attach: more } | Commands::Say { attach: more, .. }) =
+        &args.command
+    {
+        attach.extend_from_slice(more);
+    }
 
     match args.command {
         Some(Commands::Provider { command }) => handle_provider_command(command).await,
@@ -595,7 +632,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        None | Some(Commands::Resume) => {
+        None | Some(Commands::Resume { .. }) => {
             // Check if -c was provided without a character name (empty string)
             if args.character.as_deref() == Some("") {
                 // -c was provided without a value, list available characters
@@ -643,6 +680,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                             result
                         }
                         Some(model) => {
+                            let attachments = read_attachments(&attach);
                             // -m was provided with a value, use it for chat
                             run_chat(crate::chat_loop::RunChatOptions {
                                 model: model.to_string(),
@@ -659,10 +697,12 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                                     .expect("character service available for run_chat"),
                                 session: args.session.clone(),
                                 resume,
+                                attachments,
                             })
                             .await
                         }
                         None => {
+                            let attachments = read_attachments(&attach);
                             // -m was not provided, use default model for chat
                             run_chat(crate::chat_loop::RunChatOptions {
                                 model: "default".to_string(),
@@ -679,6 +719,7 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                                     .expect("character service available for run_chat"),
                                 session: args.session.clone(),
                                 resume,
+                                attachments,
                             })
                             .await
                         }
@@ -702,9 +743,10 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
                 }
             }
         }
-        Some(Commands::Say { prompt }) => {
+        Some(Commands::Say { prompt, .. }) => {
             say::run_say(say::RunSayOptions {
                 prompt,
+                attach,
                 model: args.model,
                 provider: args.provider,
                 env_only: args.env_only,

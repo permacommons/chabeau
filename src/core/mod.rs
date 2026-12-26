@@ -27,7 +27,7 @@ pub mod config;
 pub mod export;
 pub mod image;
 pub mod image_generation;
-pub mod image_input;
+pub mod input_support;
 pub mod keyring;
 pub mod mcp_auth;
 pub mod mcp_sampling;

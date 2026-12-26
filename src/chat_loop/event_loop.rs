@@ -33,7 +33,9 @@ use crate::app::{
 use crate::character::CharacterService;
 use crate::chat_loop::renderer::ui;
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
+use crate::core::input_support;
 use crate::core::tool_call::ToolCallOutput;
+use crate::core::user_attachments::LoadedFile;
 use crate::ui::image_prepare;
 use crate::utils::editor::{launch_external_editor, ExternalEditorError, ExternalEditorOutcome};
 use crate::utils::interactive_command::run_interactive_command;
@@ -82,6 +84,8 @@ pub struct RunChatOptions {
     pub session: Option<String>,
     /// Open the saved-session picker on startup.
     pub resume: bool,
+    /// Files to put into the input, for the first message.
+    pub attachments: Vec<LoadedFile>,
 }
 
 async fn is_exit_requested(app: &AppHandle) -> bool {
@@ -976,6 +980,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let mut tool_prompt_visible = false;
     let mut last_tool_prompt_frame = Instant::now() - frame_duration;
     let mut last_image_generation = image_prepare::generation();
+    let mut last_support_generation = input_support::generation();
 
     let mut term_size = current_terminal_size(&terminal).await;
     app.update(|app| {
@@ -986,6 +991,13 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let result = 'main_loop: loop {
         if is_exit_requested(&app).await {
             break 'main_loop Ok(());
+        }
+
+        app.read(|app| app.check_drafted_attachments()).await;
+        let support_generation = input_support::generation();
+        if support_generation != last_support_generation {
+            last_support_generation = support_generation;
+            request_redraw = true;
         }
 
         let image_generation = image_prepare::generation();

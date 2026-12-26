@@ -64,6 +64,14 @@ pub(super) fn submit_description(
     let index = app.ui.last_user_message_index()?;
     let message = &app.ui.messages[index];
     let (prompt, input_images) = (message.text_with_files(), message.images.clone());
+    let left_out: Vec<_> = message.media.iter().map(|f| f.label.as_str()).collect();
+    if !left_out.is_empty() {
+        let status = format!(
+            "Image models only accept images: {} left out",
+            left_out.join(", ")
+        );
+        app.conversation().set_status(status);
+    }
 
     Some(generate_image(
         app,

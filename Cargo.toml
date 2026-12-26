@@ -43,6 +43,7 @@ crc32fast = "1.4"
 png = "0.18"
 zune-jpeg = "0.5"
 image-webp = "0.2"
+gif = { version = "0.14", default-features = false, features = ["std"] }
 rust-mcp-schema = { version = "2.0.0", default-features = false, features = ["schema_utils", "2025_11_25"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

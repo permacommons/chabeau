@@ -4,6 +4,7 @@
 //! - [`adapters`]: how each provider's protocol writes and reads them.
 //! - This file: model listings and what they say about a model's abilities.
 
+use crate::core::user_attachments::MediaKind;
 use neutral::Effort;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -85,9 +86,13 @@ pub struct ModelArchitecture {
 impl ModelArchitecture {
     /// Whether the model lists images among its inputs.
     pub fn accepts_images(&self) -> bool {
+        self.accepts("image")
+    }
+
+    fn accepts(&self, input: &str) -> bool {
         self.input_modalities
             .iter()
-            .any(|modality| modality.trim().eq_ignore_ascii_case("image"))
+            .any(|modality| modality.trim().eq_ignore_ascii_case(input))
     }
 }
 
@@ -248,6 +253,39 @@ impl ModelInfo {
         (!supported).then_some(0)
     }
 
+    /// Whether the model accepts a kind of file, if the provider reports it.
+    pub fn accepts_media(&self, kind: MediaKind) -> Option<bool> {
+        if let Some(architecture) = &self.architecture {
+            if !architecture.input_modalities.is_empty() {
+                return Some(architecture.accepts(match kind {
+                    MediaKind::Pdf => "file",
+                    MediaKind::Audio => "audio",
+                    MediaKind::Video => "video",
+                }));
+            }
+        }
+        let venice = self
+            .model_spec
+            .as_ref()
+            .and_then(|spec| spec.capabilities.as_ref());
+        if let Some(capabilities) = venice {
+            return match kind {
+                // Venice takes PDFs, but only gives models their text.
+                MediaKind::Pdf => Some(false),
+                MediaKind::Audio => capabilities["supportsAudioInput"].as_bool(),
+                MediaKind::Video => capabilities["supportsVideoInput"].as_bool(),
+            };
+        }
+        match kind {
+            MediaKind::Pdf => self
+                .capabilities
+                .as_ref()?
+                .pointer("/pdf_input/supported")?
+                .as_bool(),
+            _ => None,
+        }
+    }
+
     pub fn description(&self) -> Option<&str> {
         self.model_spec
             .as_ref()
@@ -357,6 +395,34 @@ mod tests {
             let model: ModelInfo = serde_json::from_value(model).expect("model");
             let expected = expected.map(|(levels, default)| EffortLevels { levels, default });
             assert_eq!(model.effort_levels(), expected, "{metadata}");
+        }
+    }
+
+    #[test]
+    fn accepted_media_is_read_from_each_providers_metadata() {
+        for (metadata, expected) in [
+            (json!({}), [None, None, None]),
+            (
+                json!({"architecture": {"input_modalities": ["text", "file", "audio"]}}),
+                [Some(true), Some(true), Some(false)],
+            ),
+            (
+                json!({"capabilities": {"pdf_input": {"supported": true}}}),
+                [Some(true), None, None],
+            ),
+            (
+                json!({"model_spec": {"capabilities": {
+                    "supportsAudioInput": false, "supportsVideoInput": true
+                }}}),
+                [Some(false), Some(false), Some(true)],
+            ),
+        ] {
+            let mut model = metadata.clone();
+            model["id"] = json!("model");
+            let model: ModelInfo = serde_json::from_value(model).expect("model");
+            let accepted = [MediaKind::Pdf, MediaKind::Audio, MediaKind::Video]
+                .map(|kind| model.accepts_media(kind));
+            assert_eq!(accepted, expected, "{metadata}");
         }
     }
 

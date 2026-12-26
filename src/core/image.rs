@@ -462,6 +462,47 @@ fn decode_jpeg_rgba_scaled(
     })
 }
 
+pub fn is_gif(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")
+}
+
+/// Converts a GIF without animation. The APIs reject animated ones or look only at
+/// their first frame.
+pub fn still_gif_to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let unreadable = |_| "the GIF can't be read".to_string();
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = options.read_info(bytes).map_err(unreadable)?;
+    let (width, height) = (usize::from(decoder.width()), usize::from(decoder.height()));
+    if (width * height) as u64 > MAX_DECODE_PIXELS {
+        return Err(ImageError::TooLarge.to_string());
+    }
+    let mut pixels = vec![0; width * height * 4];
+    let frame = decoder
+        .read_next_frame()
+        .map_err(unreadable)?
+        .ok_or_else(|| "the GIF is empty".to_string())?;
+    // A frame can cover only part of the image.
+    let (left, top) = (usize::from(frame.left), usize::from(frame.top));
+    let row_bytes = usize::from(frame.width).max(1) * 4;
+    let visible = width.saturating_sub(left).min(usize::from(frame.width)) * 4;
+    for (index, row) in frame.buffer.chunks_exact(row_bytes).enumerate() {
+        let start = ((top + index) * width + left) * 4;
+        if top + index < height && visible > 0 {
+            pixels[start..start + visible].copy_from_slice(&row[..visible]);
+        }
+    }
+    if decoder.next_frame_info().map_err(unreadable)?.is_some() {
+        return Err("animated GIFs aren't supported, as models see only one frame".to_string());
+    }
+    encode_png_rgba(&DecodedImage {
+        width: width as u32,
+        height: height as u32,
+        pixels,
+    })
+    .map_err(|err| err.to_string())
+}
+
 fn decode_png_rgba(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(
@@ -1348,5 +1389,31 @@ mod tests {
             base64::prelude::BASE64_STANDARD.encode(vec![0u8; MAX_IMAGE_BYTES + 1]),
         );
         assert_eq!(decode_image_bytes(&oversized), Err(ImageError::TooLarge));
+    }
+
+    #[test]
+    fn only_still_gifs_are_converted() {
+        let gif = |frames: usize| {
+            let mut bytes = Vec::new();
+            let mut encoder = gif::Encoder::new(&mut bytes, 3, 2, &[255, 0, 0]).expect("encoder");
+            for _ in 0..frames {
+                let frame = gif::Frame {
+                    left: 1,
+                    top: 1,
+                    ..gif::Frame::from_indexed_pixels(1, 1, vec![0], None)
+                };
+                encoder.write_frame(&frame).expect("frame");
+            }
+            drop(encoder);
+            bytes
+        };
+        let png = still_gif_to_png(&gif(1)).expect("still");
+        let image = decode_rgba_from_bytes(&png).expect("png");
+        assert_eq!((image.width, image.height), (3, 2));
+        assert_eq!(image.pixels[16..20], [255, 0, 0, 255]);
+        assert_eq!(image.pixels.iter().filter(|value| **value != 0).count(), 2);
+
+        assert!(still_gif_to_png(&gif(2)).unwrap_err().contains("animated"));
+        assert!(still_gif_to_png(b"GIF89a").is_err());
     }
 }

@@ -472,7 +472,7 @@ const COMMANDS: &[Command] = &[
         usages: &[CommandUsage {
             syntax: "/attach <file> [<file>...]",
             description:
-                "Attach images (PNG, JPEG, WebP) or text files to your next message. Tab completes file names.",
+                "Attach images, PDFs, audio, video or text files to your next message. Tab completes file names.",
         }],
         extra_help: &[],
         handler: super::handlers::attach::handle_attach,

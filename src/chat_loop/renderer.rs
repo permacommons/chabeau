@@ -206,19 +206,23 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     } else {
         ""
     };
-    let base_title = input_title_base(app, chunks[1].width);
+    let rejected = app.rejected_attachments();
+    let warning = attachment_warning(app, &rejected, chunks[1].width);
+    let title_style = if warning.is_some() {
+        app.ui.theme.error_text_style
+    } else {
+        app.ui.theme.input_title_style
+    };
+    let base_title = warning.map_or_else(|| input_title_base(app, chunks[1].width), Cow::Owned);
     let indicator_label =
         fitting_label(activity_indicator_label(app), &base_title, chunks[1].width);
 
     // Build a styled title with theme styling on base title and indicator
     let input_title: Line = if indicator.is_empty() {
-        Line::from(Span::styled(
-            base_title.to_string(),
-            app.ui.theme.input_title_style,
-        ))
+        Line::from(Span::styled(base_title.to_string(), title_style))
     } else {
         Line::from(vec![
-            Span::styled(base_title.to_string(), app.ui.theme.input_title_style),
+            Span::styled(base_title.to_string(), title_style),
             Span::raw(" "), // 1 space before indicator
             Span::styled(
                 indicator.to_string(),
@@ -692,6 +696,26 @@ fn exit_prompt_title(prompt: ExitPrompt, input_width: u16) -> &'static str {
     } else {
         short
     }
+}
+
+/// Replaces the title of the input while it has attachments that won't be sent.
+fn attachment_warning(
+    app: &App,
+    rejected: &[(String, String)],
+    input_width: u16,
+) -> Option<String> {
+    let (first, reason) = rejected.first()?;
+    if app.ui.exit_prompt.is_some() || app.ui.input_command_pending || app.active_picker().is_some()
+    {
+        return None;
+    }
+    let what = match rejected.len() {
+        1 => first.clone(),
+        count => format!("{first} and {} more", count - 1),
+    };
+    let warning = format!("⚠ {what} won't be sent: {reason}");
+    let room = usize::from(input_width.saturating_sub(3));
+    Some(crate::utils::text::truncate_chars(&warning, room))
 }
 
 fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {

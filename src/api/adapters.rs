@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use crate::core::image::{parse_data_uri_image, ImageAttachment};
 
 use super::neutral::{
-    ChatCompletionResult, ChatMessage, ChatRequest, FinishReason, ProviderError, Role, StreamEvent,
-    ToolCallDelta, Usage,
+    ChatCompletionResult, ChatMessage, ChatRequest, FinishReason, ProviderError, Replay, Role,
+    StreamEvent, ToolCallDelta, Usage,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,11 +47,7 @@ pub trait ProviderAdapter: Send + Sync {
         false
     }
 
-    fn finish_stream(&self, state: &mut StreamState) -> StreamEvent {
-        StreamEvent::Completed {
-            finish_reason: state.finish_reason.take(),
-        }
-    }
+    fn finish_stream(&self, state: &mut StreamState) -> Vec<StreamEvent>;
 
     fn decode_event(&self, payload: &str) -> Vec<StreamEvent> {
         self.decode_stream_event(payload, &mut StreamState::default())
@@ -68,7 +64,7 @@ impl StreamDecoder {
         self.adapter.decode_stream_event(payload, &mut self.state)
     }
 
-    pub fn finish(mut self) -> StreamEvent {
+    pub fn finish(mut self) -> Vec<StreamEvent> {
         self.adapter.finish_stream(&mut self.state)
     }
 }
@@ -77,8 +73,120 @@ impl StreamDecoder {
 pub struct StreamState {
     selected_choice: Option<u64>,
     finish_reason: Option<FinishReason>,
+    openai_reasoning: OpenAiReasoning,
     anthropic_blocks: BTreeMap<u32, AnthropicBlock>,
     anthropic_unmatched_block: bool,
+}
+
+/// Collects the reasoning of an OpenAI-style stream, which has no standard form.
+#[derive(Default)]
+struct OpenAiReasoning {
+    details: Vec<Value>,
+    text: String,
+    thinking_chunks: Vec<Value>,
+    called_tools: bool,
+}
+
+impl OpenAiReasoning {
+    fn add_delta(&mut self, delta: &Value) {
+        self.called_tools |= delta["tool_calls"]
+            .as_array()
+            .is_some_and(|calls| !calls.is_empty());
+        if let Some(text) = delta["reasoning"].as_str() {
+            self.text.push_str(text);
+        }
+        for detail in delta["reasoning_details"].as_array().into_iter().flatten() {
+            self.add_detail(detail);
+        }
+        for chunk in delta["content"].as_array().into_iter().flatten() {
+            if chunk["type"] == "thinking" {
+                self.add_thinking_chunk(chunk);
+            }
+        }
+    }
+
+    /// Text arrives in fragments, and its signature may follow separately.
+    fn add_detail(&mut self, detail: &Value) {
+        let text_field = match detail["type"].as_str() {
+            Some("reasoning.text") => "text",
+            Some("reasoning.summary") => "summary",
+            _ => {
+                self.details.push(detail.clone());
+                return;
+            }
+        };
+        let fragment = detail[text_field].as_str().unwrap_or_default();
+        let continued = self.details.last_mut().filter(|last| {
+            let agrees = |field: &str| {
+                last[field].is_null() || detail[field].is_null() || last[field] == detail[field]
+            };
+            last["type"] == detail["type"]
+                && agrees("index")
+                && agrees("id")
+                && (fragment.is_empty() || last["signature"].is_null())
+        });
+        let Some(last) = continued else {
+            self.details.push(detail.clone());
+            return;
+        };
+        append_text(&mut last[text_field], fragment);
+        for (field, value) in detail.as_object().into_iter().flatten() {
+            if field != text_field && !value.is_null() {
+                last[field] = value.clone();
+            }
+        }
+    }
+
+    fn add_thinking_chunk(&mut self, chunk: &Value) {
+        let parts = chunk["thinking"].as_array().into_iter().flatten();
+        let last = match self.thinking_chunks.last_mut() {
+            Some(last) if last["signature"].is_null() => last,
+            _ => {
+                self.thinking_chunks
+                    .push(json!({"type":"thinking","thinking":[]}));
+                self.thinking_chunks.last_mut().expect("just added")
+            }
+        };
+        if !chunk["signature"].is_null() {
+            last["signature"] = chunk["signature"].clone();
+        }
+        let Some(merged) = last["thinking"].as_array_mut() else {
+            return;
+        };
+        for part in parts {
+            match (merged.last_mut(), part["text"].as_str()) {
+                (Some(previous), Some(text))
+                    if part["type"] == "text" && previous["type"] == "text" =>
+                {
+                    append_text(&mut previous["text"], text);
+                }
+                _ => merged.push(part.clone()),
+            }
+        }
+    }
+
+    /// The most complete form of the reasoning, if it led to tool calls.
+    fn take_replay(&mut self) -> Option<Replay> {
+        let reasoning = std::mem::take(self);
+        if !reasoning.called_tools {
+            None
+        } else if !reasoning.details.is_empty() {
+            Some(Replay::ReasoningDetails(reasoning.details))
+        } else if !reasoning.thinking_chunks.is_empty() {
+            Some(Replay::ThinkingChunks(reasoning.thinking_chunks))
+        } else if !reasoning.text.is_empty() {
+            Some(Replay::ReasoningText(reasoning.text))
+        } else {
+            None
+        }
+    }
+}
+
+fn append_text(value: &mut Value, fragment: &str) {
+    match value {
+        Value::String(text) => text.push_str(fragment),
+        _ => *value = json!(fragment),
+    }
 }
 
 struct AnthropicBlock {
@@ -314,6 +422,20 @@ impl ProviderAdapter for OpenAiAdapter {
                 });
                 value["tool_calls"] = calls.collect();
             }
+            match &m.replay {
+                Some(Replay::ReasoningDetails(details)) => {
+                    value["reasoning_details"] = json!(details);
+                }
+                Some(Replay::ReasoningText(text)) => value["reasoning"] = json!(text),
+                Some(Replay::ThinkingChunks(chunks)) => {
+                    let mut content = chunks.clone();
+                    if !m.content.is_empty() {
+                        content.push(json!({"type":"text","text":m.content}));
+                    }
+                    value["content"] = json!(content);
+                }
+                Some(Replay::AnthropicBlocks(_)) | None => {}
+            }
             if let Some(id) = &m.tool_call_id {
                 value["tool_call_id"] = json!(id);
                 tool_images.extend(&m.images);
@@ -344,6 +466,16 @@ impl ProviderAdapter for OpenAiAdapter {
         }
         body
     }
+    fn finish_stream(&self, state: &mut StreamState) -> Vec<StreamEvent> {
+        let replay = state.openai_reasoning.take_replay();
+        let finish_reason = state.finish_reason.take();
+        replay
+            .map(StreamEvent::Replay)
+            .into_iter()
+            .chain([StreamEvent::Completed { finish_reason }])
+            .collect()
+    }
+
     fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String> {
         let value: Value = serde_json::from_str(payload).map_err(|err| err.to_string())?;
         let first = value["choices"]
@@ -378,7 +510,7 @@ impl ProviderAdapter for OpenAiAdapter {
             return Vec::new();
         }
         if payload == "[DONE]" {
-            return vec![self.finish_stream(state)];
+            return self.finish_stream(state);
         }
         let Ok(v) = serde_json::from_str::<Value>(payload) else {
             return vec![stream_error(payload)];
@@ -430,6 +562,7 @@ impl ProviderAdapter for OpenAiAdapter {
                 .get("delta")
                 .and_then(|delta| delta.get("reasoning_content"))
                 .and_then(Value::as_str);
+            state.openai_reasoning.add_delta(&choice["delta"]);
             let Ok(choice) = OpenAiChoice::deserialize(choice) else {
                 return vec![stream_error(payload)];
             };
@@ -479,8 +612,8 @@ impl ProviderAdapter for AnthropicAdapter {
         true
     }
 
-    fn finish_stream(&self, _state: &mut StreamState) -> StreamEvent {
-        stream_error("Anthropic stream ended before message_stop.")
+    fn finish_stream(&self, _state: &mut StreamState) -> Vec<StreamEvent> {
+        vec![stream_error("Anthropic stream ended before message_stop.")]
     }
 
     fn encode_request(&self, request: &ChatRequest) -> Value {
@@ -495,9 +628,9 @@ impl ProviderAdapter for AnthropicAdapter {
                     marked_history = true;
                     mark_cache_end(&mut messages);
                 }
-                let content = match &m.anthropic_replay {
-                    Some(blocks) => blocks.clone(),
-                    None => anthropic_content(m),
+                let content = match &m.replay {
+                    Some(Replay::AnthropicBlocks(blocks)) => blocks.clone(),
+                    _ => anthropic_content(m),
                 };
                 match messages.last_mut() {
                     Some((Role::Tool, previous)) if m.role == Role::Tool => {
@@ -754,7 +887,7 @@ impl StreamState {
         if events.is_empty() {
             return Err("Anthropic reported tool_use without any tool calls.");
         }
-        events.push(StreamEvent::AnthropicReplay(content));
+        events.push(StreamEvent::Replay(Replay::AnthropicBlocks(content)));
         Ok(events)
     }
 }
@@ -810,6 +943,105 @@ mod tests {
     const ANTHROPIC_TOOL_FINISH: &str =
         r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#;
 
+    /// Decodes a stream of deltas that ends with a tool call, and encodes the
+    /// message that the next request sends back.
+    fn replay_openai_deltas(deltas: &[Value], text: &str) -> Value {
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        let call = json!({"tool_calls":[{"index":0,"id":"call-1","function":{"name":"lookup","arguments":"{}"}}]});
+        for delta in deltas.iter().chain([&call]) {
+            decoder.decode_event(&json!({"choices":[{"index":0,"delta":delta}]}).to_string());
+        }
+        let events = decoder.decode_event("[DONE]");
+        let [StreamEvent::Replay(replay), StreamEvent::Completed { .. }] = events.as_slice() else {
+            panic!("expected reasoning before the end: {events:?}");
+        };
+        let message = ChatMessage {
+            replay: Some(replay.clone()),
+            ..ChatMessage::assistant(text).with_tool_calls(vec![ToolCall {
+                id: "call-1".into(),
+                name: "lookup".into(),
+                arguments: "{}".into(),
+            }])
+        };
+        let mut body = AdapterKind::OpenaiChatCompletions
+            .adapter()
+            .encode_request(&request(vec![message]));
+        assert_eq!(body["messages"][0]["tool_calls"][0]["id"], "call-1");
+        body["messages"][0].take()
+    }
+
+    #[test]
+    fn openai_reasoning_details_are_joined_and_sent_back() {
+        let message = replay_openai_deltas(
+            &[
+                json!({"reasoning":"Let ","reasoning_details":[{"type":"reasoning.text","text":"Let ","index":0,"format":"f"}]}),
+                json!({"reasoning":"me","reasoning_details":[{"type":"reasoning.text","text":"me","index":0,"signature":null}]}),
+                json!({"reasoning_details":[{"type":"reasoning.text","signature":"signed","index":0}]}),
+                json!({"reasoning_details":[{"type":"reasoning.text","text":"Next","index":0}]}),
+                json!({"reasoning_details":[
+                    {"type":"reasoning.summary","summary":"A","index":1},
+                    {"type":"reasoning.summary","summary":"B","index":2},
+                    {"type":"reasoning.encrypted","data":"x","id":"call-1"},
+                    {"type":"reasoning.encrypted","data":"y","id":"call-1"}
+                ]}),
+            ],
+            "Checking",
+        );
+        assert_eq!(message["content"], "Checking");
+        assert!(message.get("reasoning").is_none());
+        assert_eq!(
+            message["reasoning_details"],
+            json!([
+                {"type":"reasoning.text","text":"Let me","index":0,"format":"f","signature":"signed"},
+                {"type":"reasoning.text","text":"Next","index":0},
+                {"type":"reasoning.summary","summary":"A","index":1},
+                {"type":"reasoning.summary","summary":"B","index":2},
+                {"type":"reasoning.encrypted","data":"x","id":"call-1"},
+                {"type":"reasoning.encrypted","data":"y","id":"call-1"}
+            ])
+        );
+    }
+
+    #[test]
+    fn openai_plain_reasoning_is_sent_back() {
+        let message = replay_openai_deltas(
+            &[json!({"reasoning":"Let "}), json!({"reasoning":"me"})],
+            "",
+        );
+        assert_eq!(message["reasoning"], "Let me");
+        assert_eq!(message["content"], "");
+    }
+
+    #[test]
+    fn mistral_thinking_is_sent_back_before_the_text() {
+        let thinking = |text: &str| json!({"type":"thinking","thinking":[{"type":"text","text":text}],"closed":false});
+        let message = replay_openai_deltas(
+            &[
+                json!({"content":[thinking("Let ")]}),
+                json!({"content":[thinking("me"), {"type":"text","text":"Check"}]}),
+                json!({"content":"ing"}),
+            ],
+            "Checking",
+        );
+        assert_eq!(
+            message["content"],
+            json!([
+                {"type":"thinking","thinking":[{"type":"text","text":"Let me"}]},
+                {"type":"text","text":"Checking"}
+            ])
+        );
+    }
+
+    #[test]
+    fn openai_reasoning_without_tool_calls_is_not_kept() {
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        decoder.decode_event(r#"{"choices":[{"delta":{"reasoning":"Hm","content":"Hi"}}]}"#);
+        assert!(matches!(
+            decoder.finish().as_slice(),
+            [StreamEvent::Completed { .. }]
+        ));
+    }
+
     #[test]
     fn openai_non_string_reasoning_keeps_text_and_tool_deltas() {
         let adapter = AdapterKind::OpenaiChatCompletions.adapter();
@@ -848,7 +1080,7 @@ mod tests {
             if first == "Checking " && second == "now."),
             "{events:?}"
         );
-        assert!(events.iter().any(|e| matches!(e, StreamEvent::AnthropicReplay(blocks) if blocks[0]["text"] == "Checking now.")));
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Replay(Replay::AnthropicBlocks(blocks)) if blocks[0]["text"] == "Checking now.")));
     }
 
     #[test]
@@ -861,7 +1093,7 @@ mod tests {
         ].join("\n");
         let events = decode_fixture(AdapterKind::AnthropicMessages, &fixture);
         assert!(
-            matches!(events.as_slice(), [StreamEvent::ToolCallDelta(call), StreamEvent::AnthropicReplay(blocks), StreamEvent::Completed { .. }]
+            matches!(events.as_slice(), [StreamEvent::ToolCallDelta(call), StreamEvent::Replay(Replay::AnthropicBlocks(blocks)), StreamEvent::Completed { .. }]
             if call.arguments.as_deref() == Some(r#"{"query":"test"}"#) && blocks[0]["input"] == json!({"query":"test"})),
             "{events:?}"
         );
@@ -949,7 +1181,7 @@ mod tests {
             ANTHROPIC_TOOL_START, ANTHROPIC_TOOL_STOP, ANTHROPIC_TOOL_FINISH, r#"{"type":"message_stop"}"#,
         ].join("\n"));
         assert!(events.iter().any(
-            |event| matches!(event, StreamEvent::AnthropicReplay(blocks) if *blocks == [
+            |event| matches!(event, StreamEvent::Replay(Replay::AnthropicBlocks(blocks)) if *blocks == [
                 json!({"type":"text","text":"Checking."}),
                 json!({"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}),
             ])
@@ -1013,7 +1245,9 @@ mod tests {
             arguments: arguments.into(),
         };
         let mut replayed = ChatMessage::assistant("ignored").with_tool_calls(vec![call("b", "{}")]);
-        replayed.anthropic_replay = Some(vec![json!({"type":"thinking","signature":"s"})]);
+        replayed.replay = Some(Replay::AnthropicBlocks(vec![
+            json!({"type":"thinking","signature":"s"}),
+        ]));
         let request = request(vec![
             ChatMessage::system("Be brief."),
             ChatMessage::assistant("Checking.").with_tool_calls(vec![call("a", "{\"q\":1}")]),
@@ -1101,15 +1335,14 @@ mod tests {
                 .flat_map(|frame| decoder.decode_event(frame))
                 .collect::<Vec<_>>();
             assert!(
-                !events.iter().any(|e| matches!(
-                    e,
-                    StreamEvent::ToolCallDelta(_) | StreamEvent::AnthropicReplay(_)
-                )),
+                !events
+                    .iter()
+                    .any(|e| matches!(e, StreamEvent::ToolCallDelta(_) | StreamEvent::Replay(_))),
                 "{ending:?}: {events:?}"
             );
             if !ending.contains(&message_stop) {
                 assert!(
-                    matches!(decoder.finish(), StreamEvent::Failed(error) if error.message.contains("message_stop"))
+                    matches!(decoder.finish().as_slice(), [StreamEvent::Failed(error)] if error.message.contains("message_stop"))
                 );
             }
         }
@@ -1138,7 +1371,7 @@ mod tests {
             assert!(decoder.decode_event(ANTHROPIC_TOOL_FINISH).is_empty());
             assert!(matches!(
                 decoder.decode_event(r#"{"type":"message_stop"}"#).as_slice(),
-                [StreamEvent::ToolCallDelta(call), StreamEvent::AnthropicReplay(_), StreamEvent::Completed { finish_reason: Some(FinishReason::ToolCalls) }]
+                [StreamEvent::ToolCallDelta(call), StreamEvent::Replay(_), StreamEvent::Completed { finish_reason: Some(FinishReason::ToolCalls) }]
                     if call.index == 1 && call.id.as_deref() == Some("toolu_1") && call.name.as_deref() == Some("lookup") && call.arguments.as_deref() == Some(expected)
             ));
         }

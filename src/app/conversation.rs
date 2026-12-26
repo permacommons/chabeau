@@ -21,6 +21,7 @@
 use super::{
     session::PendingToolCall, session::SessionContext, ui_state::ActivityKind, ui_state::UiState,
 };
+use crate::api::neutral::Replay;
 use crate::character::card::CharacterCard;
 use crate::core::config::data::McpToolPayloadRetention;
 use crate::core::image::ImageAttachment;
@@ -345,7 +346,10 @@ impl<'a> ConversationController<'a> {
         let pending_map = std::mem::take(&mut self.session.tool_pipeline.pending_tool_calls);
         let mut pending: Vec<(u32, PendingToolCall)> = pending_map.into_iter().collect();
         // Replayed Anthropic blocks contain the ids, which are unique already.
-        let ids_are_fixed = self.session.tool_pipeline.anthropic_replay.is_some();
+        let ids_are_fixed = matches!(
+            self.session.tool_pipeline.replay,
+            Some(Replay::AnthropicBlocks(_))
+        );
 
         for (index, tool_call) in pending.iter_mut() {
             let mut id = tool_call
@@ -353,7 +357,11 @@ impl<'a> ConversationController<'a> {
                 .take()
                 .unwrap_or_else(|| format!("tool-call-{index}"));
             if !ids_are_fixed {
-                id = unique_call_id(id, &self.ui.messages);
+                let unique = unique_call_id(id.clone(), &self.ui.messages);
+                if let Some(replay) = &mut self.session.tool_pipeline.replay {
+                    replay.rename_call(&id, &unique);
+                }
+                id = unique;
             }
             tool_call.id = Some(id.clone());
             if tool_call

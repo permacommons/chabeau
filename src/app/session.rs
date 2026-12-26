@@ -91,7 +91,10 @@ pub struct ToolPipelineState {
     pub active_sampling_request: Option<McpSamplingRequest>,
     pub tool_call_records: Vec<ToolCall>,
     pub tool_results: Vec<ChatMessage>,
-    pub anthropic_replay: Option<Vec<serde_json::Value>>,
+    /// Text of the response that made the tool calls.
+    pub response_text: String,
+    /// Reasoning of the response that made the tool calls.
+    pub replay: Option<crate::api::neutral::Replay>,
     pub continuation_messages: Option<StreamContinuation>,
 }
 

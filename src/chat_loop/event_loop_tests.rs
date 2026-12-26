@@ -157,6 +157,86 @@ async fn anthropic_continuation_replays_signed_blocks_and_marks_tool_failure() {
 }
 
 #[test]
+fn openai_tool_rounds_keep_reasoning_until_the_next_user_message() {
+    use crate::api::neutral::Replay;
+    use crate::api::ToolCallDelta;
+    use serde_json::json;
+
+    let mut app = setup_app();
+    app.session.mcp_init.complete = true;
+    let submit = |app: &mut App, message: &str| {
+        let action = StreamingAction::SubmitMessage {
+            message: message.into(),
+        };
+        match apply_action(app, action.into(), default_context()) {
+            Some(AppCommand::SpawnStream(params)) => params,
+            _ => panic!("expected a stream"),
+        }
+    };
+    let mut params = submit(&mut app, "Look it up");
+
+    // The provider reuses its call id, so the second one has to be renamed.
+    for round in 1..=2 {
+        let stream_id = params.stream_id;
+        let actions = [
+            StreamingAction::AppendResponseChunk {
+                content: format!("Step {round}"),
+                stream_id,
+            },
+            StreamingAction::StreamToolCallDelta {
+                delta: ToolCallDelta {
+                    index: 0,
+                    id: Some("call_0".into()),
+                    name: Some("missing_tool".into()),
+                    arguments: Some("{}".into()),
+                },
+                stream_id,
+            },
+            StreamingAction::StreamReplay {
+                replay: Replay::ReasoningDetails(vec![
+                    json!({"type":"reasoning.encrypted","data":round,"id":"call_0"}),
+                ]),
+                stream_id,
+            },
+        ];
+        for action in actions {
+            apply_action(&mut app, action.into(), default_context());
+        }
+        let done = StreamingAction::StreamCompleted { stream_id };
+        let Some(AppCommand::SpawnStream(next)) =
+            apply_action(&mut app, done.into(), default_context())
+        else {
+            panic!("expected a continuation")
+        };
+        params = next;
+    }
+
+    let rounds: Vec<_> = params
+        .api_messages
+        .iter()
+        .filter(|message| !message.tool_calls.is_empty())
+        .collect();
+    assert_eq!(rounds.len(), 2);
+    for (index, message) in rounds.into_iter().enumerate() {
+        assert_eq!(message.content, format!("Step {}", index + 1));
+        let id = message.tool_calls[0].id.as_str();
+        assert_eq!(id, ["call_0", "call_0-2"][index]);
+        assert_eq!(
+            message.replay,
+            Some(Replay::ReasoningDetails(vec![
+                json!({"type":"reasoning.encrypted","data":index + 1,"id":id})
+            ]))
+        );
+    }
+
+    let params = submit(&mut app, "Thanks");
+    assert!(params
+        .api_messages
+        .iter()
+        .all(|message| message.replay.is_none()));
+}
+
+#[test]
 fn sanitize_paste_text_removes_control_characters() {
     let input = "Hello\tworld\r\nThis is\x01fine";
     let sanitized = sanitize_pasted_text(input);

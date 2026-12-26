@@ -14,7 +14,7 @@ use memchr::memchr2;
 use tokio::sync::mpsc;
 
 use crate::api::adapters::{AdapterKind, StreamDecoder};
-use crate::api::neutral::{ChatCompletionResult, FinishReason, StreamEvent, Usage};
+use crate::api::neutral::{ChatCompletionResult, FinishReason, Replay, StreamEvent, Usage};
 use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
 use crate::core::output_limit::fill_required_limit;
@@ -41,7 +41,7 @@ pub enum StreamMessage {
     Usage(Usage),
 
     /// Original assistant content needed by Anthropic tool continuations.
-    AnthropicReplay(Vec<serde_json::Value>),
+    Replay(Replay),
 
     /// The response is incomplete. Followed by [`StreamMessage::End`].
     Incomplete(FinishReason),
@@ -103,7 +103,7 @@ fn route_normalized_event(
         StreamEvent::Image(image) => Some(StreamMessage::Image(image)),
         StreamEvent::ToolCallDelta(delta) => Some(StreamMessage::ToolCallDelta(delta)),
         StreamEvent::Usage(usage) => Some(StreamMessage::Usage(usage)),
-        StreamEvent::AnthropicReplay(blocks) => Some(StreamMessage::AnthropicReplay(blocks)),
+        StreamEvent::Replay(replay) => Some(StreamMessage::Replay(replay)),
         StreamEvent::Failed(error) => {
             send_stream_error(
                 error.raw_payload.as_deref().unwrap_or(&error.message),
@@ -363,6 +363,22 @@ fn needs_usage_request(base_url: &str) -> bool {
         .any(|host| host_is(base_url, host))
 }
 
+/// Leaves out reasoning that the provider may not accept. The other forms are
+/// only used by providers that take them back.
+fn drop_unsupported_replay(base_url: &str, messages: &mut [ChatMessage]) {
+    if ["openrouter.ai", "api.cerebras.ai"]
+        .iter()
+        .any(|host| host_is(base_url, host))
+    {
+        return;
+    }
+    for message in messages {
+        if matches!(message.replay, Some(Replay::ReasoningText(_))) {
+            message.replay = None;
+        }
+    }
+}
+
 /// Parameters for initiating a chat completion stream.
 ///
 /// This struct packages all the necessary information to start a streaming
@@ -501,7 +517,7 @@ impl ChatStreamService {
     ///         StreamMessage::Chunk(content) => println!("{}", content),
     ///         StreamMessage::Image(_image) => {}
     ///         StreamMessage::ToolCallDelta(_delta) => {}
-    ///         StreamMessage::Usage(_) | StreamMessage::AnthropicReplay(_) => {}
+    ///         StreamMessage::Usage(_) | StreamMessage::Replay(_) => {}
     ///         StreamMessage::Incomplete(_reason) => {}
     ///         StreamMessage::End => break,
     ///         StreamMessage::Error(err) => eprintln!("Error: {}", err),
@@ -520,7 +536,7 @@ impl ChatStreamService {
                 auth_mode,
                 adapter,
                 model,
-                api_messages,
+                mut api_messages,
                 tools,
                 max_tokens,
                 reuse_prompt,
@@ -528,6 +544,7 @@ impl ChatStreamService {
                 stream_id,
             } = params;
 
+            drop_unsupported_replay(&base_url, &mut api_messages);
             let mut request = ChatRequest {
                 cache_prompt: reuse_prompt && needs_cache_request(adapter, &base_url, &model),
                 include_usage: needs_usage_request(&base_url),
@@ -610,7 +627,9 @@ impl ChatStreamService {
                                 }
                             }
 
-                            route_normalized_event(decoder.finish(), &tx_clone, stream_id);
+                            for event in decoder.finish() {
+                                route_normalized_event(event, &tx_clone, stream_id);
+                            }
                         }
                         Err(e) => {
                             send_stream_error(&e.to_string(), &tx_clone, stream_id);
@@ -682,10 +701,29 @@ mod tests {
         decoder.decode_event(r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#);
         assert_eq!(
             decoder.finish(),
-            StreamEvent::Completed {
+            [StreamEvent::Completed {
                 finish_reason: Some(FinishReason::Length)
-            }
+            }]
         );
+    }
+
+    #[test]
+    fn plain_reasoning_is_only_returned_where_supported() {
+        let details = Replay::ReasoningDetails(Vec::new());
+        for (base_url, keeps_text) in [
+            ("https://api.cerebras.ai/v1", true),
+            ("https://openrouter.ai/api/v1", true),
+            ("https://gateway.example/v1", false),
+        ] {
+            let mut messages =
+                [Replay::ReasoningText("why".into()), details.clone()].map(|r| ChatMessage {
+                    replay: Some(r),
+                    ..ChatMessage::assistant("")
+                });
+            drop_unsupported_replay(base_url, &mut messages);
+            assert_eq!(messages[0].replay.is_some(), keeps_text, "{base_url}");
+            assert_eq!(messages[1].replay, Some(details.clone()));
+        }
     }
 
     #[test]

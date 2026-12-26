@@ -428,10 +428,10 @@ The text of the reasoning arrives as `StreamMessage::ThinkingText` and is kept i
 hidden. It is never part of the messages. Only the last paragraph is wrapped again when
 text arrives.
 
-Some providers only send the text on request. `src/core/thinking_text.rs` decides who is
+Some providers only send the text on request. `needs_thinking_request` decides who is
 asked while the panel is open. Asking must not change how a model answers, so Claude
 models that don't think by default are left alone. If a provider rejects the request with
-an error about thinking, `spawn_stream` sends it again without asking and remembers this
+an error about thinking, `StreamRequest` sends it again without asking and remembers this
 for the model until Chabeau exits. Gemini's compatible API puts thoughts into the answer,
 in `<thought>` tags at its start, which `ThoughtTags` takes out. It also can't combine its
 thinking settings with `reasoning_effort`, so `gemini_thinking_config` translates the effort.
@@ -457,7 +457,7 @@ consumer decides how to expose them.
 
 ### Output limits, caching and usage
 Requests normally carry no output limit. For protocols that require one
-(`ProviderAdapter::requires_max_tokens`), `core/output_limit.rs` reads the model's
+(`ProviderAdapter::requires_max_tokens`), `core/model_info.rs` reads the model's
 maximum from the provider and remembers it for the life of the process. Failed
 lookups are remembered too, as `FALLBACK_MAX_TOKENS`, so a gateway without a model
 endpoint delays one request at most. A custom provider's `max_output_tokens` takes
@@ -478,11 +478,22 @@ which Gemini's compatible API and xAI only include in the total.
 `UsageLog` (`src/core/usage.rs`) holds the totals for `/usage`. Every attempt to send a
 chat request gets a `RequestUsage`, which adds itself to the totals when it is dropped, so
 interrupted requests count too. `SessionContext::usage` only holds the latest request, and
-shows how full the context is. `context_limit.rs` keeps the context sizes from every model
-list that is fetched. Chat Completions streams only report usage if asked with
+shows how full the context is. The context size comes from the provider's model list. Chat Completions streams only report usage if asked with
 `stream_options`, which some providers reject. They then get the request again without it,
-and aren't asked again until Chabeau exits. If the current model's size is missing once its usage is known, the
-main loop looks it up in the background, once.
+and aren't asked again until Chabeau exits. Once a provider has accepted the field, a
+rejected request is not repeated. If the current model's size is missing once its
+usage is known, the main loop looks it up in the background, once.
+
+### Differences between providers
+Many providers share a protocol, but not its details. `core/provider_quirks.rs` holds the
+fixed rules for this, by protocol, base URL and model: who has to be asked for caching,
+usage or thinking, and who needs media or reasoning in another form. Put new exceptions
+there, not where the request is built.
+
+`core/model_info.rs` holds what Chabeau finds out while it runs: the entries of every model
+list that is fetched, output limits, and what a provider has refused. `ModelTarget` names a
+model and how to reach its provider. It answers questions about the model and looks it up,
+in the background or before a request.
 
 ### User attachments
 A file attached with `/attach` becomes a `UserAttachment` with a label, such as
@@ -1011,10 +1022,13 @@ Paths are relative to `src/`. Every source file is listed.
   - `mod.rs` – Model listings and model abilities
   - `fixtures/` – Recorded provider streams and errors for adapter tests
   - `neutral.rs` – Provider-neutral requests, messages, tools, usage, errors, and events
-  - `adapters.rs` – Adapter trait, stream decoder, and the OpenAI Chat Completions and
-    Anthropic wire adapters
+  - `adapters.rs` – Adapter trait, stream decoder, and parsing that several adapters share
   - `adapters/`
+    - `anthropic.rs` – Anthropic Messages wire adapter
+    - `gemini.rs` – Gemini's additions to Chat Completions for thinking
+    - `openai.rs` – OpenAI Chat Completions wire adapter
     - `responses.rs` – OpenAI Responses wire adapter
+    - `tests.rs` – Adapter tests
   - `models.rs` – Model fetching and sorting functionality
 - `app/` – Application state and controllers
   - `actions/` – Internal action definitions grouped by domain plus dispatcher routing
@@ -1167,7 +1181,6 @@ Paths are relative to `src/`. Every source file is listed.
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
   - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, scaling, data-URI parsing, and MCP image extraction helpers
   - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
-  - `context_limit.rs` – Context sizes of models, from their providers' model lists
   - `input_support.rs` – Leaves out attachments that the current model doesn't accept
   - `config/` – Configuration data, defaults, caching, and persistence
     - `data.rs` – Configuration data types and pure helpers
@@ -1181,15 +1194,15 @@ Paths are relative to `src/`. Every source file is listed.
   - `mcp_auth.rs` – Keyring-backed MCP token storage
   - `mcp_sampling.rs` – MCP sampling request conversion and summarization helpers
   - `message.rs` – Message data structures
+  - `model_info.rs` – What Chabeau finds out from providers about their models
   - `mod.rs` – Core module declarations and shared constants
   - `oauth.rs` – Shared MCP OAuth discovery, browser flow, callback handling, and token refresh helpers
-  - `output_limit.rs` – Output token limits for protocols that require one
   - `persona.rs` – Persona management and variable substitution
   - `preset.rs` – System instruction preset management
+  - `provider_quirks.rs` – Fixed rules for what sets providers apart that share a protocol
   - `providers.rs` – Provider selection and shared provider utilities
   - `recall.rs` – Reads ranges or search matches from stored tool results
   - `retry.rs` – Decides which failed chat requests are sent again, and when
-  - `thinking_text.rs` – Decides which requests ask for the text of the model's thinking
   - `usage.rs` – Tokens used by chat requests since Chabeau started
   - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
   - `session_store.rs` – Saved chat session bundle persistence (`session.json` + attachments)

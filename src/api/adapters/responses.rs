@@ -334,15 +334,7 @@ mod tests {
             model: "model".into(),
             messages,
             stream: true,
-            tools: Vec::new(),
-            max_tokens: None,
-            temperature: None,
-            stop: None,
-            cache_prompt: false,
-            include_usage: false,
-            media_as_files: false,
-            effort: None,
-            show_thinking: false,
+            ..Default::default()
         }
     }
 

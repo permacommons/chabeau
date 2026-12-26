@@ -33,7 +33,7 @@ use crate::app::{
 use crate::character::CharacterService;
 use crate::chat_loop::renderer::ui;
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
-use crate::core::input_support;
+use crate::core::model_info;
 use crate::core::tool_call::ToolCallOutput;
 use crate::core::user_attachments::LoadedFile;
 use crate::ui::image_prepare;
@@ -1019,7 +1019,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let mut tool_prompt_visible = false;
     let mut last_tool_prompt_frame = Instant::now() - frame_duration;
     let mut last_image_generation = image_prepare::generation();
-    let mut last_support_generation = input_support::generation();
+    let mut last_model_generation = model_info::generation();
 
     let terminal_size = current_terminal_size(&terminal).await;
     let mut term_size = app
@@ -1039,9 +1039,9 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             app.check_context_limit();
         })
         .await;
-        let support_generation = input_support::generation();
-        if support_generation != last_support_generation {
-            last_support_generation = support_generation;
+        let model_generation = model_info::generation();
+        if model_generation != last_model_generation {
+            last_model_generation = model_generation;
             request_redraw = true;
         }
 

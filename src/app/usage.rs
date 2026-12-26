@@ -2,7 +2,7 @@
 
 use super::App;
 use crate::api::neutral::Usage;
-use crate::core::context_limit;
+use crate::api::ModelInfo;
 use crate::core::usage::ModelUsage;
 
 impl App {
@@ -19,7 +19,11 @@ impl App {
             .provider_protocol
             .max_context_tokens
             .map(u64::from)
-            .or_else(|| context_limit::known(&session.base_url, &session.model))
+            .or_else(|| {
+                self.model_target()
+                    .read_info(ModelInfo::context_limit)
+                    .flatten()
+            })
             .filter(|limit| *limit > 0)
     }
 
@@ -31,7 +35,7 @@ impl App {
     /// Finds out in the background how much fits into the context, once it is in use.
     pub(crate) fn check_context_limit(&self) {
         if self.context_tokens().is_some() && self.context_limit().is_none() {
-            context_limit::look_up(self.attachment_target());
+            self.model_target().look_up_in_background();
         }
     }
 

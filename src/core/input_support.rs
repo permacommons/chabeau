@@ -1,16 +1,10 @@
 //! Keeps attachments in user messages within what the current model accepts.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::Duration;
-
 use crate::api::adapters::AdapterKind;
-use crate::api::models::fetch_models_for_provider;
 use crate::api::{ChatMessage, ModelInfo, Role};
+use crate::core::model_info::ModelTarget;
+use crate::core::provider_quirks::lists_pdf_support;
 use crate::core::user_attachments::{MediaKind, UserAttachment};
-
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a model accepts. `None` means that it is not known.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -26,10 +20,9 @@ impl InputSupport {
     fn from_model(info: &ModelInfo, base_url: &str) -> Self {
         Self {
             images: info.image_input_limit(),
-            // Poe takes PDFs, but its model list never mentions files.
             pdf: info
                 .accepts_media(MediaKind::Pdf)
-                .filter(|_| !is_poe(base_url)),
+                .filter(|_| lists_pdf_support(base_url)),
             audio: info.accepts_media(MediaKind::Audio),
             video: info.accepts_media(MediaKind::Video),
         }
@@ -70,57 +63,12 @@ impl InputSupport {
     }
 }
 
-/// Poe drops audio without an error unless it is sent as a generic file.
-pub(crate) fn needs_media_as_files(base_url: &str) -> bool {
-    is_poe(base_url)
-}
-
-fn is_poe(base_url: &str) -> bool {
-    reqwest::Url::parse(base_url).is_ok_and(|url| url.host_str() == Some("api.poe.com"))
-}
-
-/// Support by base URL and model.
-type KnownSupport = HashMap<(String, String), InputSupport>;
-
-static KNOWN_SUPPORT: LazyLock<Mutex<KnownSupport>> = LazyLock::new(Default::default);
-
-/// Lookups that are running or have failed, which aren't repeated for a draft.
-static ATTEMPTED: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(Default::default);
-
-/// Changes when a lookup ends whose result may be on screen.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) fn generation() -> u64 {
-    GENERATION.load(Ordering::Acquire)
-}
-
-/// Has the screen drawn again, after a lookup in the background.
-pub(crate) fn announce_lookup() {
-    GENERATION.fetch_add(1, Ordering::Release);
-}
-
-/// The model that attachments are for, and how to ask its provider about it.
-#[derive(Clone)]
-pub(crate) struct ModelTarget {
-    pub client: reqwest::Client,
-    pub base_url: String,
-    pub api_key: String,
-    pub auth_mode: String,
-    pub adapter: AdapterKind,
-    pub model: String,
-}
-
 impl ModelTarget {
-    fn key(&self) -> (String, String) {
-        (self.base_url.clone(), self.model.clone())
-    }
-
-    fn known_support(&self) -> Option<InputSupport> {
-        let known = KNOWN_SUPPORT.lock().unwrap_or_else(PoisonError::into_inner);
-        known.get(&self.key()).copied()
-    }
-
-    fn limited_by_protocol(&self, mut support: InputSupport) -> InputSupport {
+    /// What the model accepts, as far as it is known.
+    fn input_support(&self) -> InputSupport {
+        let mut support = self
+            .read_info(|info| InputSupport::from_model(info, &self.base_url))
+            .unwrap_or_default();
         if matches!(self.adapter, AdapterKind::AnthropicMessages) {
             support.audio = Some(false);
             support.video = Some(false);
@@ -128,62 +76,16 @@ impl ModelTarget {
         support
     }
 
-    async fn look_up(&self) -> InputSupport {
-        if let Some(support) = self.known_support() {
-            return self.limited_by_protocol(support);
-        }
-        let lookup = fetch_models_for_provider(
-            &self.client,
-            &self.base_url,
-            &self.api_key,
-            &self.auth_mode,
-            None,
-        );
-        let support = match tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await {
-            Ok(Ok(models)) => {
-                let info = models.data.iter().find(|info| info.id == self.model);
-                let support = info
-                    .map(|info| InputSupport::from_model(info, &self.base_url))
-                    .unwrap_or_default();
-                KNOWN_SUPPORT
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(self.key(), support);
-                support
-            }
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "could not look up supported attachments");
-                InputSupport::default()
-            }
-            Err(_) => InputSupport::default(),
-        };
-        self.limited_by_protocol(support)
-    }
-
-    /// Looks up in the background what the model accepts, once.
-    pub(crate) fn look_up_for_draft(self) {
-        if self.known_support().is_some() {
-            return;
-        }
-        let mut attempted = ATTEMPTED.lock().unwrap_or_else(PoisonError::into_inner);
-        if attempted.insert(self.key()) {
-            tokio::spawn(async move {
-                self.look_up().await;
-                announce_lookup();
-            });
-        }
-    }
-
     /// Attachments of an unsent message that the model is already known not to
     /// accept, with the reason.
     pub(crate) fn known_rejections(&self, draft: &[UserAttachment]) -> Vec<(String, String)> {
-        let support = self.known_support().unwrap_or_default();
-        self.limited_by_protocol(support).rejections(draft)
+        self.input_support().rejections(draft)
     }
 
     /// Like `known_rejections`, but asks the provider if necessary.
     pub(crate) async fn rejections(&self, draft: &[UserAttachment]) -> Vec<(String, String)> {
-        self.look_up().await.rejections(draft)
+        self.look_up().await;
+        self.known_rejections(draft)
     }
 }
 
@@ -199,7 +101,8 @@ pub(crate) async fn drop_unsupported_attachments(
     {
         return None;
     }
-    let support = target.look_up().await;
+    target.look_up().await;
+    let support = target.input_support();
     let model = &target.model;
     let warnings = [
         support
@@ -425,7 +328,6 @@ mod tests {
         let pdf = |url: &str| InputSupport::from_model(&info, url).pdf;
         assert_eq!(pdf("https://api.poe.com/v1"), None);
         assert_eq!(pdf("https://openrouter.ai/api/v1"), Some(false));
-        assert!(needs_media_as_files("https://api.poe.com/v1"));
     }
 
     #[tokio::test]

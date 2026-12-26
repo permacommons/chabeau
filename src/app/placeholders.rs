@@ -7,8 +7,8 @@
 
 use super::ui_state::{UiMode, UiState};
 use super::App;
-use crate::core::input_support::ModelTarget;
 use crate::core::message::Message;
+use crate::core::model_info::ModelTarget;
 use crate::core::user_attachments::{placeholder_ranges, used_in, LoadedFile, UserAttachment};
 use ratatui_textarea::TextArea;
 use std::ops::Range;
@@ -212,8 +212,8 @@ impl UiState {
 }
 
 impl App {
-    /// The current model, for finding out which attachments it accepts.
-    pub(crate) fn attachment_target(&self) -> ModelTarget {
+    /// The current model, for finding out more about it.
+    pub(crate) fn model_target(&self) -> ModelTarget {
         ModelTarget {
             client: self.session.client.clone(),
             base_url: self.session.base_url.clone(),
@@ -240,7 +240,7 @@ impl App {
     /// Finds out in the background whether the model accepts what is attached.
     pub(crate) fn check_drafted_attachments(&self) {
         if !self.session.is_image_mode() && !self.drafted_attachments().is_empty() {
-            self.attachment_target().look_up_for_draft();
+            self.model_target().look_up_in_background();
         }
     }
 
@@ -251,7 +251,7 @@ impl App {
             return Vec::new();
         }
         if !self.session.is_image_mode() {
-            return self.attachment_target().known_rejections(&drafted);
+            return self.model_target().known_rejections(&drafted);
         }
         drafted
             .iter()

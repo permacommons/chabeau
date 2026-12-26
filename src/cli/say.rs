@@ -346,7 +346,7 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
         app.ui.attach(file);
     }
     let drafted = app.drafted_attachments();
-    let rejected = app.attachment_target().rejections(&drafted).await;
+    let rejected = app.model_target().rejections(&drafted).await;
     if !rejected.is_empty() {
         for (label, reason) in rejected {
             eprintln!("❌ Can't send {label} to {}: {reason}", app.session.model);

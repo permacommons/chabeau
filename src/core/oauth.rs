@@ -42,6 +42,7 @@ struct OAuthClientRegistrationResponse {
 }
 
 const OAUTH_REFRESH_SAFETY_WINDOW_S: i64 = 60;
+const OAUTH_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub struct AuthorizationUrlParams<'a> {
     pub authorization_endpoint: &'a str,
@@ -151,6 +152,7 @@ async fn refresh_oauth_access_token(
 
     let response = reqwest::Client::new()
         .post(token_endpoint)
+        .timeout(OAUTH_REFRESH_TIMEOUT)
         .form(&form_fields)
         .send()
         .await?;
@@ -164,28 +166,39 @@ async fn refresh_oauth_access_token(
     Ok(response.json::<OAuthTokenResponse>().await?)
 }
 
+/// Refreshes the stored grant of a server if it expires soon.
 pub async fn refresh_oauth_grant_if_needed(
+    server_id: &str,
+    token_store: &McpTokenStore,
+) -> Result<(), Box<dyn Error>> {
+    let expires_soon = match (
+        token_store.get_oauth_grant(server_id)?,
+        current_unix_epoch_s(),
+    ) {
+        (Some(grant), Some(now_epoch_s)) => oauth_grant_needs_refresh(
+            grant.expires_at_epoch_s,
+            now_epoch_s,
+            OAUTH_REFRESH_SAFETY_WINDOW_S,
+        ),
+        _ => false,
+    };
+    if expires_soon {
+        refresh_oauth_grant(server_id, token_store).await?;
+    }
+    Ok(())
+}
+
+/// Gets and stores a new access token for a server. Returns `None` if there is no
+/// refresh token for it.
+pub async fn refresh_oauth_grant(
     server_id: &str,
     token_store: &McpTokenStore,
 ) -> Result<Option<String>, Box<dyn Error>> {
     let Some(grant) = token_store.get_oauth_grant(server_id)? else {
         return Ok(None);
     };
-
-    let Some(now_epoch_s) = current_unix_epoch_s() else {
-        return Ok(Some(grant.access_token));
-    };
-
-    if !oauth_grant_needs_refresh(
-        grant.expires_at_epoch_s,
-        now_epoch_s,
-        OAUTH_REFRESH_SAFETY_WINDOW_S,
-    ) {
-        return Ok(Some(grant.access_token));
-    }
-
     let Some(refresh_token) = grant.refresh_token.clone() else {
-        return Ok(Some(grant.access_token));
+        return Ok(None);
     };
 
     let token_endpoint = grant
@@ -197,6 +210,7 @@ pub async fn refresh_oauth_grant_if_needed(
     let token =
         refresh_oauth_access_token(token_endpoint, &refresh_token, grant.client_id.as_deref())
             .await?;
+    let now_epoch_s = current_unix_epoch_s().unwrap_or_default();
     let updated_grant = apply_oauth_token_response(&grant, token, now_epoch_s);
     token_store.set_oauth_grant(server_id, &updated_grant)?;
     token_store.set_token(server_id, &updated_grant.access_token)?;

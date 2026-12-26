@@ -300,6 +300,29 @@ struct OpenAiFunctionDelta {
     arguments: Option<String>,
 }
 
+/// Ends a cached prefix at the last message with text, except for tool results.
+fn mark_cache_end(messages: &mut [Value]) {
+    let content = messages.iter_mut().rev().find_map(|message| {
+        let has_text = match &message["content"] {
+            Value::String(text) => !text.is_empty(),
+            content => content
+                .as_array()
+                .and_then(|parts| parts.last())
+                .is_some_and(|part| part["type"] == "text"),
+        };
+        (has_text && message["role"] != "tool").then(|| &mut message["content"])
+    });
+    let Some(content) = content else {
+        return;
+    };
+    if content.is_string() {
+        *content = json!([{"type":"text","text":content.take()}]);
+    }
+    if let Some(part) = content.as_array_mut().and_then(|parts| parts.last_mut()) {
+        part["cache_control"] = json!({"type":"ephemeral"});
+    }
+}
+
 impl ProviderAdapter for OpenAiAdapter {
     fn endpoint(&self) -> &'static str {
         "chat/completions"
@@ -309,7 +332,12 @@ impl ProviderAdapter for OpenAiAdapter {
         // Tool messages only accept text, so images from a run of tool results
         // follow it in a user message.
         let mut tool_images: Vec<ImageAttachment> = Vec::new();
+        let mut marked_history = false;
         for m in &request.messages {
+            if request.cache_prompt && m.transient && !marked_history {
+                marked_history = true;
+                mark_cache_end(&mut messages);
+            }
             if m.role != Role::Tool && !tool_images.is_empty() {
                 messages.push(openai_tool_images_message(&tool_images));
                 tool_images.clear();
@@ -364,6 +392,12 @@ impl ProviderAdapter for OpenAiAdapter {
         if !tool_images.is_empty() {
             messages.push(openai_tool_images_message(&tool_images));
         }
+        // For Claude, a field of the request ends the cached prefix at the last message,
+        // including tool results. It is only known to work with Claude.
+        let is_claude = request.model.contains("claude");
+        if request.cache_prompt && !is_claude {
+            mark_cache_end(&mut messages);
+        }
         let mut body = json!({"model":request.model,"messages":messages,"stream":request.stream});
         if !request.tools.is_empty() {
             body["tools"] = json!(request.tools.iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.input_schema}})).collect::<Vec<_>>());
@@ -377,11 +411,11 @@ impl ProviderAdapter for OpenAiAdapter {
         if let Some(stop) = &request.stop {
             body["stop"] = json!(stop);
         }
-        if request.cache_prompt {
+        if request.cache_prompt && is_claude {
             body["cache_control"] = json!({"type":"ephemeral"});
         }
         if let Some((field, key)) = &request.routing_key {
-            body[*field] = json!(key);
+            body[field.as_str()] = json!(key);
         }
         if request.stream && request.include_usage {
             body["stream_options"] = json!({"include_usage":true});

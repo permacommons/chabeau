@@ -1065,6 +1065,7 @@ mod tests {
                 image_protocol: Some(ImageGenerationProtocol::Venice),
                 max_output_tokens: None,
                 max_context_tokens: None,
+                caching: Default::default(),
             },
         };
         let mut config = Config::default();

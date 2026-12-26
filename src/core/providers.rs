@@ -9,7 +9,7 @@
 //! to users.
 
 use crate::api::adapters::AdapterKind;
-use crate::core::config::data::Config;
+use crate::core::config::data::{CacheSettings, Config};
 use crate::core::image_generation::ImageGenerationProtocol;
 use crate::core::keyring::{KeyringAccessError, SharedKeyringAccessError};
 use crate::utils::url::normalize_base_url;
@@ -44,6 +44,9 @@ pub struct ProviderProtocol {
     /// Comes from the current configuration too.
     #[serde(skip)]
     pub max_context_tokens: Option<u32>,
+    /// Comes from the current configuration too.
+    #[serde(skip)]
+    pub caching: CacheSettings,
 }
 
 impl ProviderProtocol {
@@ -54,6 +57,7 @@ impl ProviderProtocol {
             image_protocol: config.provider_image_protocol(provider_id),
             max_output_tokens: config.provider_max_output_tokens(provider_id),
             max_context_tokens: config.provider_max_context_tokens(provider_id),
+            caching: config.provider_cache_settings(provider_id),
         }
     }
 }
@@ -66,6 +70,7 @@ impl Default for ProviderProtocol {
             image_protocol: None,
             max_output_tokens: None,
             max_context_tokens: None,
+            caching: CacheSettings::default(),
         }
     }
 }

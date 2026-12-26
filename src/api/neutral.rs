@@ -1,5 +1,6 @@
 //! Provider-neutral chat requests and normalized streaming events.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::image::ImageAttachment;
@@ -20,9 +21,9 @@ pub struct ChatRequest {
     /// Ask the provider to cache the prompt for later requests. Only for providers
     /// that need to be asked: cache writes can cost more than plain input.
     pub cache_prompt: bool,
-    /// Name and value of the field that keeps the requests of a conversation on the
-    /// same server, where its prompt is cached. Not used by the Messages API.
-    pub routing_key: Option<(&'static str, String)>,
+    /// An ID that keeps the requests of a conversation on the same server, where its
+    /// prompt is cached, and the field to send it in.
+    pub routing_key: Option<(RoutingField, String)>,
     /// Ask for token usage at the end of an OpenAI-style stream.
     pub include_usage: bool,
     /// Send audio and video as generic files in Chat Completions.
@@ -32,6 +33,23 @@ pub struct ChatRequest {
     /// Ask for the text of the model's thinking. Only for models that think anyway
     /// and providers that need to be asked. Chat Completions uses Gemini's field.
     pub show_thinking: bool,
+}
+
+/// A request field for an ID that tells the provider which requests belong together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutingField {
+    PromptCacheKey,
+    SessionId,
+}
+
+impl RoutingField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PromptCacheKey => "prompt_cache_key",
+            Self::SessionId => "session_id",
+        }
+    }
 }
 
 /// How much a model reasons before it answers, from least to most.

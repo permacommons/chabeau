@@ -322,6 +322,8 @@ impl PickerController {
                             image_protocol: None,
                             max_output_tokens: None,
                             max_context_tokens: None,
+                            prompt_cache_markers: None,
+                            prompt_cache_id_field: None,
                         });
                 let (metadata, inspect_metadata) =
                     provider_metadata_custom(&provider_details, is_default);

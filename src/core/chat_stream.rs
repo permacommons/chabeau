@@ -18,13 +18,14 @@ use tokio::sync::mpsc;
 
 use crate::api::adapters::{error_object, provider_error, AdapterKind, StreamDecoder};
 use crate::api::neutral::{ChatCompletionResult, Effort, FinishReason, Replay, StreamEvent, Usage};
-use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
+use crate::api::{ChatMessage, ChatRequest, ModelInfo, Tool, ToolCallDelta};
+use crate::core::config::data::CacheSettings;
 use crate::core::image::ImageAttachment;
 use crate::core::input_support::drop_unsupported_attachments;
 use crate::core::model_info::{self, ModelTarget};
 use crate::core::provider_quirks::{
-    accepts_reasoning_text, needs_cache_request, needs_media_as_files, needs_thinking_request,
-    needs_usage_request, routing_key_field, sends_thought_tags,
+    accepts_reasoning_text, lists_cache_requests, needs_cache_request, needs_media_as_files,
+    needs_thinking_request, needs_usage_request, routing_key_field, sends_thought_tags,
 };
 use crate::core::retry::Failure;
 use crate::core::usage::{RequestUsage, UsageLog};
@@ -472,6 +473,8 @@ struct StreamRequest {
     usage_log: UsageLog,
     target: ModelTarget,
     request: ChatRequest,
+    /// Whether the model list tells if the model has to be asked to cache prompts.
+    check_caching: bool,
     /// Tells the user why the request stopped asking for thinking, if it did.
     thinking_refusal: Option<String>,
     /// Whether the request stopped asking for usage.
@@ -489,6 +492,10 @@ impl StreamRequest {
             model: params.model,
         };
         let (adapter, base_url, model) = (target.adapter, &target.base_url, &target.model);
+        let caching = params.caching;
+        let check_caching = params.conversation_key.is_some()
+            && caching.markers.is_none()
+            && lists_cache_requests(adapter, base_url, model);
         let mut messages = params.api_messages;
         drop_unsupported_replay(base_url, &mut messages);
         let request = ChatRequest {
@@ -499,8 +506,13 @@ impl StreamRequest {
             max_tokens: params.max_tokens,
             effort: params.effort,
             cache_prompt: params.conversation_key.is_some()
-                && needs_cache_request(adapter, base_url, model),
-            routing_key: routing_key_field(base_url).zip(params.conversation_key),
+                && caching
+                    .markers
+                    .unwrap_or_else(|| needs_cache_request(adapter, base_url, model)),
+            routing_key: caching
+                .id_field
+                .or_else(|| routing_key_field(adapter, base_url))
+                .zip(params.conversation_key),
             include_usage: needs_usage_request(adapter, base_url)
                 && model_info::accepts_usage_requests(base_url) != Some(false),
             media_as_files: needs_media_as_files(base_url),
@@ -517,6 +529,7 @@ impl StreamRequest {
             usage_log: params.usage_log,
             target,
             request,
+            check_caching,
             thinking_refusal: None,
             usage_was_rejected: false,
         }
@@ -528,6 +541,11 @@ impl StreamRequest {
             self.send(StreamMessage::Notice(notice));
         }
         self.target.fill_required_limit(&mut self.request).await;
+        if self.check_caching {
+            self.target.look_up().await;
+            let has_price = self.target.read_info(ModelInfo::has_cache_write_price);
+            self.request.cache_prompt = has_price.unwrap_or(false);
+        }
 
         let mut retries = 0;
         loop {
@@ -661,6 +679,9 @@ pub struct StreamParams {
     /// one's messages.
     pub conversation_key: Option<String>,
 
+    /// Settings for prompt caching from the configuration, if any.
+    pub caching: CacheSettings,
+
     /// Where to add what the request used.
     pub usage_log: UsageLog,
 
@@ -752,6 +773,7 @@ impl ChatStreamService {
     ///     effort: None,
     ///     show_thinking: false,
     ///     conversation_key: None,
+    ///     caching: Default::default(),
     ///     usage_log: Default::default(),
     ///     cancel_token: cancel_token.clone(),
     ///     stream_id: 1,
@@ -796,6 +818,7 @@ impl ChatStreamService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::neutral::RoutingField;
     use tokio_util::sync::CancellationToken;
 
     #[test]
@@ -1444,9 +1467,18 @@ mod tests {
             StreamRequest::new(params, service.tx).request.routing_key
         };
         for (base_url, field) in [
-            ("https://openrouter.ai/api/v1", Some("session_id")),
-            ("https://api.mistral.ai/v1", Some("prompt_cache_key")),
-            ("https://api.venice.ai/api/v1", Some("prompt_cache_key")),
+            (
+                "https://openrouter.ai/api/v1",
+                Some(RoutingField::SessionId),
+            ),
+            (
+                "https://api.mistral.ai/v1",
+                Some(RoutingField::PromptCacheKey),
+            ),
+            (
+                "https://api.venice.ai/api/v1",
+                Some(RoutingField::PromptCacheKey),
+            ),
             ("https://api.openai.com/v1", None),
             ("https://gateway.example/v1", None),
         ] {
@@ -1454,6 +1486,64 @@ mod tests {
             assert_eq!(key(base_url, Some("id")), expected, "{base_url}");
             assert_eq!(key(base_url, None), None, "{base_url}");
         }
+    }
+
+    #[test]
+    fn caching_follows_the_configuration() {
+        let build = |adapter: AdapterKind, caching: CacheSettings, in_chat: bool| {
+            let mut app = crate::utils::test_utils::create_test_app();
+            app.session.base_url = "https://gateway.example/v1".into();
+            app.session.provider_protocol.adapter = adapter;
+            app.session.provider_protocol.caching = caching;
+            let mut params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
+            params.conversation_key = in_chat.then(|| "id".into());
+            let (service, _rx) = ChatStreamService::new();
+            let request = StreamRequest::new(params, service.tx).request;
+            (request.cache_prompt, request.routing_key)
+        };
+        let (chat, anthropic) = (
+            AdapterKind::OpenaiChatCompletions,
+            AdapterKind::AnthropicMessages,
+        );
+        let usual = CacheSettings::default();
+        assert_eq!(build(chat, usual, true), (false, None));
+        assert_eq!(build(anthropic, usual, true), (true, None));
+
+        let on = CacheSettings {
+            markers: Some(true),
+            id_field: Some(RoutingField::PromptCacheKey),
+        };
+        let key = (RoutingField::PromptCacheKey, "id".to_owned());
+        assert_eq!(build(chat, on, true), (true, Some(key)));
+        assert_eq!(build(chat, on, false), (false, None));
+
+        let off = CacheSettings {
+            markers: Some(false),
+            id_field: None,
+        };
+        assert_eq!(build(anthropic, off, true), (false, None));
+    }
+
+    #[test]
+    fn qwen_models_are_checked_on_openrouter() {
+        let is_checked = |base_url: &str, model: &str, markers: Option<bool>| {
+            let mut app = crate::utils::test_utils::create_test_app();
+            app.session.base_url = base_url.into();
+            app.session.model = model.into();
+            app.session.provider_protocol.caching.markers = markers;
+            let params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
+            let (service, _rx) = ChatStreamService::new();
+            StreamRequest::new(params, service.tx).check_caching
+        };
+        let openrouter = "https://openrouter.ai/api/v1";
+        assert!(is_checked(openrouter, "qwen/qwen4-max", None));
+        assert!(!is_checked(openrouter, "qwen/qwen4-max", Some(false)));
+        assert!(!is_checked(openrouter, "openai/gpt-5.6", None));
+        assert!(!is_checked(
+            "https://gateway.example/v1",
+            "qwen/qwen4-max",
+            None
+        ));
     }
 
     #[tokio::test]

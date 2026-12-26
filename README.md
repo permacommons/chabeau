@@ -369,12 +369,26 @@ provider doesn't report it. If a custom provider needs a different limit, set
 response is cut off by a limit, or stopped by a refusal or content filter.
 
 Chabeau asks for prompt caching where it is not automatic: with Anthropic, and for
-Claude models on OpenRouter. This makes longer chats cheaper, although the first
+Claude and some Qwen models on OpenRouter. This makes longer chats cheaper, although the first
 use of a prompt costs a little more. `chabeau say` doesn't use it. OpenRouter, Mistral
 and Venice also get a random ID for each conversation, so that its requests reach the
 server that has the prompt cached. OpenRouter groups requests by this ID in its logs.
 `/clear` or loading a session starts a new one. The title bar
 shows the tokens of the latest request and how much of the input was cached.
+
+If a custom provider needs something else, set it in its `[[custom_providers]]` entry:
+
+```toml
+# Whether to mark where to cache a prompt, with `cache_control` fields. This is the
+# default with `anthropic-messages`, and for the models mentioned above.
+prompt_cache_markers = true
+# The field for the ID of the conversation: "prompt_cache_key" or "session_id"
+prompt_cache_id_field = "prompt_cache_key"
+```
+
+Other gateways only get these fields if you turn them on, as they may reject them. Claude
+models also cache less in chats with images if you use OpenRouter with
+`openai-responses`, so prefer `openai-chat-completions` there.
 
 Use `/usage` to see how much of the model's context the conversation fills, and the
 tokens used since Chabeau started, for each model. This includes tool calls and requests

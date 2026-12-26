@@ -1,4 +1,5 @@
 use super::data::suggest_provider_id;
+use super::data::CacheSettings;
 use super::data::{
     path_display, Config, CustomProvider, CustomTheme, McpServerConfig, McpToolPayloadRetention,
     Persona,
@@ -1006,7 +1007,7 @@ fn directories_default_to_test_locations() {
 }
 
 #[test]
-fn output_limit_comes_from_custom_providers() {
+fn limits_and_caching_come_from_custom_providers() {
     let config: Config = toml::from_str(
         r#"
         [[custom_providers]]
@@ -1016,10 +1017,18 @@ fn output_limit_comes_from_custom_providers() {
         api_protocol = "anthropic-messages"
         max_output_tokens = 8192
         max_context_tokens = 32768
+        prompt_cache_markers = false
+        prompt_cache_id_field = "session_id"
         "#,
     )
     .unwrap();
     assert_eq!(config.provider_max_output_tokens("gateway"), Some(8192));
     assert_eq!(config.provider_max_output_tokens("anthropic"), None);
     assert_eq!(config.provider_max_context_tokens("gateway"), Some(32768));
+    let caching = CacheSettings {
+        markers: Some(false),
+        id_field: Some(crate::api::neutral::RoutingField::SessionId),
+    };
+    assert_eq!(config.provider_cache_settings("gateway"), caching);
+    assert_eq!(config.provider_cache_settings("openai"), Default::default());
 }

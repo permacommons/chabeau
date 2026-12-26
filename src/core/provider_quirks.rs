@@ -4,6 +4,7 @@
 //! from a provider while it runs is in `model_info`.
 
 use crate::api::adapters::AdapterKind;
+use crate::api::neutral::RoutingField;
 use crate::utils::url::host_is;
 
 fn is_openrouter(base_url: &str) -> bool {
@@ -44,14 +45,25 @@ pub(crate) fn needs_cache_request(adapter: AdapterKind, base_url: &str, model: &
     }
 }
 
+/// Whether the provider's model list tells if a model needs to be asked to cache
+/// prompts. Qwen models on OpenRouter do if cache writes have a price. With other
+/// models, such a price doesn't mean that.
+pub(crate) fn lists_cache_requests(adapter: AdapterKind, base_url: &str, model: &str) -> bool {
+    adapter == AdapterKind::OpenaiChatCompletions
+        && is_openrouter(base_url)
+        && model.starts_with("qwen/")
+}
+
 /// The field for an ID that keeps the requests of a conversation on the same server,
 /// where its prompt is cached. OpenAI's newer models don't need it, and others may
 /// reject it.
-pub(crate) fn routing_key_field(base_url: &str) -> Option<&'static str> {
-    if is_openrouter(base_url) {
-        Some("session_id")
+pub(crate) fn routing_key_field(adapter: AdapterKind, base_url: &str) -> Option<RoutingField> {
+    if adapter == AdapterKind::AnthropicMessages {
+        None
+    } else if is_openrouter(base_url) {
+        Some(RoutingField::SessionId)
     } else if is_mistral(base_url) || is_venice(base_url) {
-        Some("prompt_cache_key")
+        Some(RoutingField::PromptCacheKey)
     } else {
         None
     }

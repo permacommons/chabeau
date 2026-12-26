@@ -296,13 +296,17 @@ You can also edit the following in `config.toml`, but you don't strictly need to
 ### Provider authentication and API protocol
 
 Each provider selects an `auth_mode` for its authentication headers and an
-`api_protocol` for its request and response format. OpenAI, OpenRouter, Poe,
-Venice, Groq, Mistral, and Cerebras use `openai-chat-completions` by default.
-Anthropic uses its native `anthropic-messages` protocol.
+`api_protocol` for its request and response format:
 
-`openai-responses` is for OpenAI's Responses API, which some OpenAI models need to
-use tools and reasoning together. No built-in provider uses it by default. To try
-it, add a custom provider, for example with OpenRouter:
+- `openai-responses` (OpenAI) is OpenAI's current API. Some of its models need it to
+  use tools and reasoning together. Chabeau asks the provider not to store
+  responses, and sends the conversation with each request instead.
+- `openai-chat-completions` (OpenRouter, Poe, Venice, Groq, Mistral, and Cerebras) is
+  the older format that most other providers offer.
+- `anthropic-messages` (Anthropic) is Anthropic's native protocol.
+
+The protocol of a built-in provider can't be changed, but you can add the same
+service as a custom provider. For example, to use OpenRouter with the Responses API:
 
 ```toml
 [[custom_providers]]
@@ -312,9 +316,9 @@ base_url = "https://openrouter.ai/api/v1"
 api_protocol = "openai-responses"
 ```
 
-For OpenAI itself, use `https://api.openai.com/v1` as the `base_url`. Then store
-your API key with `chabeau provider token add <id>`. Chabeau asks the provider not
-to store responses, and sends the conversation with each request instead.
+Then store your API key with `chabeau provider token add openrouter-responses`. In the
+same way, you can use OpenAI (`https://api.openai.com/v1`) with
+`openai-chat-completions` if a model doesn't support the Responses API.
 
 OpenAI, OpenRouter, and Venice AI support image generation through their
 `image_protocol` settings: `openai-images`, `openrouter-images`, and `venice`.

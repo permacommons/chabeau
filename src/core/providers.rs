@@ -358,10 +358,7 @@ mod tests {
             let auth = crate::auth::AuthManager::from_config(config.clone(), true);
             let provider = resolve_session(&auth, &config, Some("openai")).unwrap();
             assert_eq!(provider.base_url, "https://api.openai.com/v1");
-            assert_eq!(
-                provider.protocol.adapter,
-                AdapterKind::OpenaiChatCompletions
-            );
+            assert_eq!(provider.protocol.adapter, AdapterKind::OpenaiResponses);
             assert_eq!(provider.protocol.auth_mode, "openai");
             crate::auth::clear_test_tokens();
         });

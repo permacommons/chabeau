@@ -47,6 +47,9 @@ pub enum ActivityKind {
     /// Streaming a chat response from the API.
     ChatStream,
 
+    /// Streaming a chat response while the model is reasoning.
+    Thinking,
+
     /// Fetching the list of available models from the provider.
     ModelRequest,
 
@@ -652,6 +655,20 @@ impl UiState {
         self.focus_transcript();
     }
 
+    /// Switches between reasoning and answering, without restarting the pulse.
+    /// Has no effect unless a chat response is streaming.
+    pub fn set_thinking(&mut self, thinking: bool) {
+        if let Some(kind @ (ActivityKind::ChatStream | ActivityKind::Thinking)) =
+            &mut self.activity_indicator
+        {
+            *kind = if thinking {
+                ActivityKind::Thinking
+            } else {
+                ActivityKind::ChatStream
+            };
+        }
+    }
+
     /// Marks the start of an image-generation request.
     pub fn begin_image_generation(&mut self) {
         self.is_streaming = true;
@@ -665,7 +682,7 @@ impl UiState {
         self.is_streaming = false;
         if matches!(
             self.activity_indicator,
-            Some(ActivityKind::ChatStream | ActivityKind::ImageGeneration)
+            Some(ActivityKind::ChatStream | ActivityKind::Thinking | ActivityKind::ImageGeneration)
         ) {
             self.activity_indicator = None;
         }

@@ -82,6 +82,10 @@ pub enum StreamingAction {
         delta: ToolCallDelta,
         stream_id: u64,
     },
+    /// The model started to reason. Ends with the next text, image or tool call.
+    StreamThinking {
+        stream_id: u64,
+    },
     StreamReplay {
         replay: crate::api::neutral::Replay,
         stream_id: u64,

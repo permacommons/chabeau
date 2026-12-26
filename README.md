@@ -47,7 +47,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 
 ### Full feature list
 
-- Full-screen terminal UI with real-time streaming responses
+- Full-screen terminal UI with real-time streaming responses, and a `[thinking]` label while a model reports that it is reasoning
 - Markdown rendering in the chat area (headings, lists, quotes, tables, callouts, horizontal rules, superscript/subscript, inline/fenced code) with clickable OSC 8 hyperlinks
 - Inline image display on Kitty-compatible terminals (Kitty, Ghostty, WezTerm, Konsole) and Sixel-capable terminals for PNG, JPEG, and WebP images returned by models, MCP tool results/resources, and Markdown data URIs, with descriptive text fallbacks elsewhere
 - OpenAI, OpenRouter, and Venice AI image models in the model picker: selecting an image model switches Chabeau into image mode, where your input describes an image to generate (description only for now)

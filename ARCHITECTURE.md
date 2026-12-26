@@ -350,6 +350,14 @@ error.
 it does not select endpoints or decode provider response shapes. It propagates
 cancellation/error signaling back to the UI loop.
 
+`src/core/retry.rs` decides whether a failed chat request is sent again. `StreamOutput`
+holds a temporary failure back if no text, image or tool call was passed on, since
+another attempt would repeat them. Otherwise, the failure is shown as an error. Retries
+follow `x-should-retry`, `Retry-After` and Google's `retryDelay`. If the provider asks
+for more than a minute, or a spending limit was reached, the error is shown at once.
+`StreamMessage::Retrying` carries the status text. MCP sampling, the Run prompt tool and
+image generation don't retry.
+
 The adapter boundary lives under `src/api/`. `neutral.rs` owns the request
 model (`ChatRequest`, `ChatMessage`, tool definitions and calls) and the event
 model (text/tool/reasoning/status deltas, usage, completion, and
@@ -1148,6 +1156,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `preset.rs` – System instruction preset management
   - `providers.rs` – Provider selection and shared provider utilities
   - `recall.rs` – Reads ranges or search matches from stored tool results
+  - `retry.rs` – Decides which failed chat requests are sent again, and when
   - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
   - `session_store.rs` – Saved chat session bundle persistence (`session.json` + attachments)
   - `shared_selection.rs` – Active and default selection state shared by personas and presets

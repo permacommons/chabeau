@@ -328,7 +328,6 @@ pub struct ProviderError {
     pub message: String,
     pub code: Option<String>,
     pub kind: Option<String>,
-    pub retryable: bool,
     pub raw_payload: Option<String>,
 }
 

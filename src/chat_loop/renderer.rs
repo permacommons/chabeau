@@ -1394,6 +1394,27 @@ mod tests {
     }
 
     #[test]
+    fn retry_status_ends_with_the_pause_or_the_stream() {
+        let mut app = create_test_app();
+        app.ui.begin_streaming();
+        app.ui.set_thinking(true);
+        app.ui.set_retry_status(Some("Overloaded".into()));
+        assert_eq!(app.ui.status.as_deref(), Some("Overloaded"));
+        assert_eq!(activity_indicator_label(&app), "");
+        app.ui.set_retry_status(None);
+        assert_eq!(app.ui.status, None);
+
+        app.ui.set_retry_status(Some("Overloaded".into()));
+        app.cancel_current_stream();
+        assert_eq!(app.ui.status, None);
+
+        app.ui.set_retry_status(Some("Overloaded".into()));
+        app.conversation().set_status("Something newer");
+        app.ui.set_retry_status(None);
+        assert_eq!(app.ui.status.as_deref(), Some("Something newer"));
+    }
+
+    #[test]
     fn activity_label_is_left_out_if_it_does_not_fit() {
         assert_eq!(fitting_label(" [thinking]", "Title", 20), " [thinking]");
         assert_eq!(fitting_label(" [thinking]", "Title", 19), "");

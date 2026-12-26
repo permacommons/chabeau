@@ -122,12 +122,17 @@ pub enum StreamingAction {
         usage: Usage,
         stream_id: u64,
     },
-    /// The response ended early. `StreamCompleted` follows.
     /// Something the user should know about a request that was sent.
     StreamNotice {
         message: String,
         stream_id: u64,
     },
+    /// A failed request will be sent again after a pause. `None` ends the pause.
+    StreamRetrying {
+        status: Option<String>,
+        stream_id: u64,
+    },
+    /// The response ended early. `StreamCompleted` follows.
     StreamIncomplete {
         reason: FinishReason,
         stream_id: u64,

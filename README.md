@@ -76,6 +76,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Images, PDFs, audio, video and text files in your messages with `/attach`, and pasted screenshots
 - Reasoning effort per model with `/effort`, for models that support it
 - Token usage of the latest request in the title bar, where the provider reports it and the terminal is wide enough
+- Automatic retries when a provider is overloaded, limits your request rate, or can't be reached: up to three, as long as no part of the reply has arrived. The status line says when the next one is due, and `Esc` cancels it
 - Prettified API error output with Markdown summaries for easier troubleshooting
 
 For features under consideration, see [WISHLIST.md](WISHLIST.md).

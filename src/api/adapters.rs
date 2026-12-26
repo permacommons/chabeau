@@ -314,7 +314,7 @@ pub(crate) fn error_object(value: &Value) -> &Value {
     }
 }
 
-fn provider_error(value: &Value, payload: &str) -> ProviderError {
+pub(crate) fn provider_error(value: &Value, payload: &str) -> ProviderError {
     let error = value.get("error").unwrap_or(value);
     let kind = error
         .get("type")
@@ -330,6 +330,7 @@ fn provider_error(value: &Value, payload: &str) -> ProviderError {
             .to_string(),
         code: error
             .get("code")
+            .or_else(|| error.pointer("/details/error_code"))
             .or_else(|| value.get("code"))
             .and_then(|v| {
                 v.as_str()
@@ -337,7 +338,6 @@ fn provider_error(value: &Value, payload: &str) -> ProviderError {
                     .or_else(|| v.as_i64().map(|n| n.to_string()))
             }),
         kind: kind.map(str::to_owned),
-        retryable: matches!(kind, Some("overloaded_error" | "rate_limit_error")),
         raw_payload: Some(payload.to_owned()),
     }
 }
@@ -357,7 +357,6 @@ fn stream_error(message: &str) -> StreamEvent {
         message: message.into(),
         code: None,
         kind: Some("decode_error".into()),
-        retryable: false,
         raw_payload: None,
     })
 }
@@ -1857,7 +1856,7 @@ mod tests {
             include_str!("fixtures/provider_error.json"),
         );
         assert!(
-            matches!(&events[0], StreamEvent::Failed(error) if error.message == "Try again" && error.retryable)
+            matches!(&events[0], StreamEvent::Failed(error) if error.message == "Try again" && error.kind.as_deref() == Some("overloaded_error"))
         );
     }
 

@@ -426,6 +426,7 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
                 std::process::exit(1);
             }
             Some((StreamMessage::Notice(notice), _)) => eprintln!("Warning: {notice}"),
+            Some((StreamMessage::Retrying(Some(status)), _)) => eprintln!("{status}"),
             Some((StreamMessage::Incomplete(reason), _)) => {
                 incomplete_notice = reason.incomplete_notice();
             }

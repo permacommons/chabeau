@@ -536,6 +536,13 @@ fn process_stream_updates(
                     stream_id: msg_stream_id,
                 });
             }
+            StreamMessage::Retrying(status) => {
+                thinking = false;
+                followup_actions.push(StreamingAction::StreamRetrying {
+                    status,
+                    stream_id: msg_stream_id,
+                });
+            }
             StreamMessage::Incomplete(reason) => {
                 followup_actions.push(StreamingAction::StreamIncomplete {
                     reason,

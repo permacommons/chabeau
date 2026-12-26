@@ -5,6 +5,7 @@
 //! parts of the message for proxies that don't read it.
 
 use super::client_info;
+use crate::mcp::events::McpList;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rust_mcp_schema::schema_utils::RequestFromClient;
 use rust_mcp_schema::RequestId;
@@ -38,6 +39,18 @@ impl Request {
     /// Asks which versions and features the server supports.
     pub(crate) fn discover() -> Self {
         Self::new("server/discover", Map::new())
+    }
+
+    /// Asks the server to report from now on when one of the lists changes.
+    pub(crate) fn listen(lists: &[McpList]) -> Self {
+        let fields = lists.iter().map(|list| match list {
+            McpList::Tools => "toolsListChanged",
+            McpList::Resources => "resourcesListChanged",
+            McpList::Prompts => "promptsListChanged",
+        });
+        let notifications: Map<_, _> = fields.map(|f| (f.to_owned(), true.into())).collect();
+        let params = Map::from_iter([("notifications".to_owned(), notifications.into())]);
+        Self::new("subscriptions/listen", params)
     }
 
     pub(crate) fn to_message(&self, id: &RequestId, protocol_version: &str) -> Value {

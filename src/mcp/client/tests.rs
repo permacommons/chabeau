@@ -778,7 +778,7 @@ fn unchanged_tools_are_kept() {
 }
 
 /// Answers with what `answer` returns for the headers and the message, as status and body.
-/// Without an answer, it closes the connection.
+/// Text is sent as an event stream. Without an answer, it closes the connection.
 async fn answering_server(
     answer: impl Fn(&HashMap<String, String>, &Value) -> Option<(u16, Value)> + Send + 'static,
 ) -> McpServerConfig {
@@ -802,9 +802,12 @@ async fn answering_server(
                 body["jsonrpc"] = "2.0".into();
                 body["id"] = message["id"].clone();
             }
-            let body = body.to_string();
+            let (kind, body) = match body {
+                Value::String(events) => ("text/event-stream", events),
+                body => ("application/json", body.to_string()),
+            };
             let response = format!(
-                "HTTP/1.1 {status} Status\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                "HTTP/1.1 {status} Status\r\ncontent-type: {kind}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
             );
             let _ = stream.write_all(response.as_bytes()).await;
@@ -814,13 +817,21 @@ async fn answering_server(
 }
 
 async fn connect(config: McpServerConfig) -> McpClientManager {
+    connect_with_events(config).await.0
+}
+
+async fn connect_with_events(
+    config: McpServerConfig,
+) -> (McpClientManager, mpsc::UnboundedReceiver<McpServerEvent>) {
     let mut manager = McpClientManager::from_config(&Config {
         mcp_servers: vec![config],
         ..Config::default()
     });
+    let (event_tx, events) = mpsc::unbounded_channel();
+    manager.set_event_sender(event_tx);
     let token_store = McpTokenStore::new_with_keyring(false);
     manager.connect_server("alpha", &token_store).await;
-    manager
+    (manager, events)
 }
 
 fn handshake() -> Value {
@@ -834,7 +845,7 @@ fn handshake() -> Value {
 fn discovery() -> Value {
     serde_json::json!({"result": {
         "supportedVersions": ["2026-07-28"],
-        "capabilities": {"tools": {}},
+        "capabilities": {"tools": {"listChanged": true}, "prompts": {}},
     }})
 }
 
@@ -899,6 +910,7 @@ async fn http_tool_calls_repeat_arguments_in_headers() {
         );
         Some(match message["method"].as_str().unwrap() {
             "server/discover" => (200, discovery()),
+            "subscriptions/listen" => (404, Value::Null),
             "tools/list" => {
                 // The header has a new name after the tools were loaded.
                 let name = match server_lists.fetch_add(1, Ordering::SeqCst) {
@@ -943,9 +955,77 @@ async fn http_tool_calls_repeat_arguments_in_headers() {
     assert_eq!(stale.take(), BTreeSet::from([McpList::Tools]));
 }
 
+const TOOLS_CHANGED: &str = r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#;
+
+#[tokio::test]
+async fn http_servers_without_sessions_report_changes_of_the_lists_asked_for() {
+    let listens = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let server_listens = listens.clone();
+    let config = answering_server(move |headers, message| {
+        assert!(!headers.contains_key("last-event-id"));
+        match message["method"].as_str() {
+            Some("server/discover") => return Some((200, discovery())),
+            Some("subscriptions/listen") => {}
+            method => panic!("unexpected {method:?}"),
+        }
+        assert_eq!(headers["mcp-method"], "subscriptions/listen");
+        let wanted = serde_json::json!({"toolsListChanged": true});
+        assert_eq!(message["params"]["notifications"], wanted);
+        let mut listens = server_listens.lock().unwrap();
+        listens.push(message["id"].clone());
+        let end = match listens.len() {
+            1 => r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            _ => r#"{"jsonrpc":"2.0","id":2,"error":{"code":-1,"message":"no more"}}"#,
+        };
+        let events = format!("id: 7\ndata: {TOOLS_CHANGED}\n\ndata: {end}\n\n");
+        Some((200, events.into()))
+    });
+    let (manager, mut events) = connect_with_events(config.await).await;
+    let stale = &manager.server("alpha").unwrap().stale_lists;
+    // One for each notification, and one for what was missed in between
+    for _ in 0..3 {
+        let event = next_event(&mut events).await;
+        assert!(matches!(event, McpServerEvent::ListsChanged { .. }));
+    }
+    assert_eq!(stale.take(), BTreeSet::from([McpList::Tools]));
+    let more = tokio::time::timeout(Duration::from_millis(2500), events.recv());
+    assert!(more.await.is_err(), "an error ends the subscription");
+    assert_eq!(*listens.lock().unwrap(), [1, 2]);
+}
+
+#[tokio::test]
+async fn lists_expire_unless_the_server_reports_changes() {
+    let config = answering_server(|_, message| {
+        Some(match message["method"].as_str().unwrap() {
+            "server/discover" => (200, discovery()),
+            "subscriptions/listen" => (404, Value::Null),
+            _ => {
+                let result = serde_json::json!({"tools": [], "prompts": [], "ttlMs": 90_000});
+                (200, serde_json::json!({"result": result}))
+            }
+        })
+    });
+    let (mut manager, mut events) = connect_with_events(config.await).await;
+    manager.refresh_tools("alpha").await;
+    manager.refresh_prompts("alpha").await;
+    let state = manager.server("alpha").unwrap();
+    assert_eq!(state.last_error, None);
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(80)).await;
+    manager.reload_expired_lists();
+    assert!(events.try_recv().is_err());
+    tokio::time::advance(Duration::from_secs(20)).await;
+    manager.reload_expired_lists();
+    assert!(events.try_recv().is_ok());
+    assert_eq!(state.stale_lists.take(), BTreeSet::from([McpList::Prompts]));
+}
+
 /// Starts a shell script as the server. `$line` is the last message that it read.
 #[cfg(unix)]
-async fn connect_to_script(script: &str) -> McpServerState {
+async fn connect_to_script(
+    script: &str,
+) -> (McpServerState, mpsc::UnboundedReceiver<McpServerEvent>) {
     // Without the outer braces, as the script adds more fields
     let fields = |answer: Value| {
         let answer = answer.to_string();
@@ -961,9 +1041,9 @@ async fn connect_to_script(script: &str) -> McpServerState {
     config.command = Some("sh".into());
     config.args = Some(vec!["-c".into(), answers + script]);
     let started = std::time::Instant::now();
-    let manager = connect(config).await;
+    let (manager, events) = connect_with_events(config).await;
     assert!(started.elapsed() < Duration::from_secs(20));
-    manager.server("alpha").unwrap().clone()
+    (manager.server("alpha").unwrap().clone(), events)
 }
 
 #[cfg(unix)]
@@ -996,10 +1076,37 @@ async fn stdio_servers_get_the_version_they_speak() {
         ),
     ];
     let checks = cases.map(|(script, expected)| async move {
-        let server = connect_to_script(&script).await;
+        let (server, _) = connect_to_script(&script).await;
         assert!(server.connected, "{script}: {:?}", server.last_error);
         assert_eq!(server.is_modern(), expected, "{script}");
         assert!(server.server_details.is_some());
     });
     futures_util::future::join_all(checks).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_servers_report_changes_until_the_client_is_gone() {
+    let script = format!(
+        r#"listens=0
+while read -r line; do case $line in
+*server/discover*) answer "$discovery";;
+*subscriptions/listen*)
+    listens=$((listens + 1))
+    echo '{TOOLS_CHANGED}'
+    if [ $listens = 1 ]; then
+        echo '{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":1}}}}'
+    fi;;
+esac; done"#
+    );
+    let (server, mut events) = connect_to_script(&script).await;
+    for _ in 0..3 {
+        next_event(&mut events).await;
+    }
+    assert_eq!(server.stale_lists.take(), BTreeSet::from([McpList::Tools]));
+    drop(server);
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        while events.recv().await.is_some() {}
+    });
+    closed.await.expect("the server should be stopped");
 }

@@ -13,7 +13,8 @@
 //!   update only the successful cache slots.
 //! - **Changed lists:** when a server reports that a list changed, its connection marks
 //!   the list in [`StaleLists`] and wakes the app, which loads it again in the
-//!   background. The old list stays in use until then.
+//!   background. The old list stays in use until then. Lists of servers that don't report
+//!   changes are loaded again when they are older than the server allows.
 //! - **Reset/clear semantics:** [`McpServerState::clear_runtime_state`] drops
 //!   transport clients, session/auth headers, and cached lists so reconnects
 //!   start from a clean protocol state.
@@ -63,9 +64,9 @@ mod transport_http;
 mod transport_stdio;
 
 pub use auth::McpHttpAuth;
-use request::is_modern;
+use request::{is_modern, Request};
 use tool_headers::ToolHeaders;
-use transport_http::StreamableHttpContext;
+use transport_http::{StreamableHttpContext, Subscription};
 use transport_stdio::StdioClient;
 
 /// Upper bound for merged `tools/list` pagination results kept in cache.
@@ -320,6 +321,20 @@ impl McpServerState {
         self.server_details
             .as_ref()
             .map(|details| &details.capabilities)
+    }
+
+    /// The lists for which the server says when they change.
+    fn reported_lists(&self) -> Vec<McpList> {
+        let Some(capabilities) = self.server_capabilities() else {
+            return Vec::new();
+        };
+        let tools = capabilities.tools.as_ref().and_then(|c| c.list_changed);
+        let resources = capabilities.resources.as_ref();
+        let resources = resources.and_then(|c| c.list_changed);
+        let prompts = capabilities.prompts.as_ref().and_then(|c| c.list_changed);
+        let lists = McpList::ALL.into_iter().zip([tools, resources, prompts]);
+        let lists = lists.filter(|(_, is_reported)| *is_reported == Some(true));
+        lists.map(|(list, _)| list).collect()
     }
 
     fn supports_tools(&self) -> bool {
@@ -793,7 +808,7 @@ impl McpClientManager {
                             server.connected = true;
                             server.last_error = oauth_refresh_warning.clone();
                         }
-                        self.start_http_listener(id);
+                        self.start_listener(id);
                     }
                     Err(err) => {
                         if let Some(server) = self.server_mut(id) {
@@ -831,15 +846,37 @@ impl McpClientManager {
                     server.client = Some(client);
                     server.last_error = None;
                 }
+                self.start_listener(id);
             }
         }
     }
 
-    fn start_http_listener(&mut self, id: &str) {
+    /// Listens for changed lists.
+    fn start_listener(&mut self, id: &str) {
         let Some(server) = self.server(id) else {
             return;
         };
-        if self.event_tx.is_none() || server.http_listener.is_some() || server.is_modern() {
+        if self.event_tx.is_none() || server.http_listener.is_some() {
+            return;
+        }
+        let events = self.event_sink(server);
+        let mut subscription = None;
+        if server.is_modern() {
+            let lists = server.reported_lists();
+            if lists.is_empty() {
+                return;
+            }
+            let request = Request::listen(&lists);
+            if let Some(client) = &server.client {
+                client.listen(request, lists);
+                return;
+            }
+            subscription = Some(Subscription {
+                request,
+                request_ids: server.http_request_ids.clone(),
+                lists,
+            });
+        } else if !self.uses_http(id) {
             return;
         }
         let (Some(client), Some(url)) =
@@ -858,8 +895,7 @@ impl McpClientManager {
                 server.negotiated_protocol_version.as_deref(),
             ),
         };
-        let events = self.event_sink(server);
-        let guard = transport_http::spawn_streamable_http_listener(endpoint, events);
+        let guard = transport_http::spawn_streamable_http_listener(endpoint, subscription, events);
         if let Some(server) = self.server_mut(id) {
             server.http_listener = Some(Arc::new(guard));
         }
@@ -996,12 +1032,34 @@ impl McpClientManager {
         id: &str,
         request: RequestFromClient,
     ) -> Result<ServerMessage, String> {
-        if self.uses_http(id) {
+        let list = McpList::of_request(request.method());
+        let message = if self.uses_http(id) {
             self.ensure_streamable_http_session(id).await?;
-            return self.send_streamable_http_request(id, request).await;
+            self.send_streamable_http_request(id, request).await?
+        } else {
+            let client = self.server(id).and_then(|server| server.client.clone());
+            transport_stdio::send_request(client, request).await?
+        };
+        if let (Some(list), Some(server), ServerMessage::Response(response)) =
+            (list, self.server(id), &message)
+        {
+            if let Some(lifetime) = response.result["ttlMs"].as_i64() {
+                let lifetime = Duration::from_millis(lifetime.max(0).unsigned_abs());
+                server.stale_lists.set_lifetime(list, lifetime);
+            }
         }
-        let client = self.server(id).and_then(|server| server.client.clone());
-        transport_stdio::send_request(client, request).await
+        Ok(message)
+    }
+
+    /// Loads lists again in the background that servers no longer consider to be valid,
+    /// unless they say when a list changes.
+    pub(crate) fn reload_expired_lists(&self) {
+        for server in self.servers().filter(|server| server.connected) {
+            let reported = server.reported_lists();
+            let mut lists = McpList::ALL.to_vec();
+            lists.retain(|list| !reported.contains(list));
+            self.event_sink(server).reload_expired(&lists);
+        }
     }
 
     fn uses_http(&self, id: &str) -> bool {

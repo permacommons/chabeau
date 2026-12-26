@@ -748,7 +748,14 @@ can't use the provider's prompt cache.
 The listener of an HTTP server reconnects with growing pauses, and continues with
 `Last-Event-ID` if the server supports that. Otherwise it marks all lists, as it may have
 missed changes. It stops if the server doesn't offer a stream, or once the last copy of the
-server's state is gone.
+server's state is gone. Servers without a handshake only report what was asked for, so the
+listener sends `subscriptions/listen` for the lists that they can report. The answer is the
+stream; over stdio, reports arrive between other messages.
+
+Such servers also say how long a list is valid (`ttlMs`). `StaleLists` keeps this for lists
+whose changes aren't reported. `McpClientManager::reload_expired_lists` runs when the user
+sends a message and reloads those that are too old, at most once a minute. The message goes
+out with the old list, and nothing waits for the new one.
 
 Transport primitives are shared through `src/mcp/transport/`:
 

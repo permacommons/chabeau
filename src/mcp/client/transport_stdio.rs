@@ -17,16 +17,17 @@
 
 use super::protocol::{self, Discovery};
 use super::request::{is_modern, Request};
+use super::transport_http::{LISTENER_MAX_PAUSE, LISTENER_MIN_PAUSE};
 use super::{
     client_details_for, require_stdio_command, stdio_args, stdio_env, SAMPLING_TIMEOUT_MULTIPLIER,
     STDIO_REQUEST_TIMEOUT_SECONDS,
 };
 use crate::core::config::data::McpServerConfig;
-use crate::mcp::events::McpEventSink;
+use crate::mcp::events::{McpEventSink, McpList};
 use crate::mcp::message::ServerMessage;
 use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, NotificationFromClient, RequestFromClient,
-    ResultFromClient,
+    ResultFromClient, ServerJsonrpcNotification,
 };
 use rust_mcp_schema::{InitializeResult, RequestId, RpcError};
 use serde::Serialize;
@@ -256,6 +257,51 @@ impl StdioClient {
         self.send_notification(NotificationFromClient::InitializedNotification(None))
             .await?;
         Ok(result)
+    }
+
+    /// Subscribes to changes of these lists for as long as the client is used.
+    pub(crate) fn listen(self: &Arc<Self>, request: Request, lists: Vec<McpList>) {
+        let client = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut pause = LISTENER_MIN_PAUSE;
+            for attempt in 0.. {
+                let Some(client) = client.upgrade() else {
+                    return;
+                };
+                let Ok(end) = client.subscribe(&request).await else {
+                    return;
+                };
+                if attempt > 0 {
+                    // Changes may have been missed.
+                    client.events.report_changes(&lists);
+                }
+                drop(client);
+                match end.await {
+                    Ok(ServerMessage::Response(_) | ServerMessage::Notification(_)) => {}
+                    // The server doesn't offer this, or has exited.
+                    _ => return,
+                }
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(LISTENER_MAX_PAUSE);
+            }
+        });
+    }
+
+    /// The returned channel gets a message when the server ends the subscription.
+    async fn subscribe(
+        &self,
+        request: &Request,
+    ) -> Result<oneshot::Receiver<ServerMessage>, String> {
+        let request_id = self.next_request_id();
+        let version = self.protocol_version.get().map_or("", String::as_str);
+        let message = request.to_message(&request_id, version);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(request_id.clone(), tx);
+        let result = self.send_client_message(&message).await;
+        if result.is_err() {
+            self.pending.lock().await.remove(&request_id);
+        }
+        result.map(|()| rx)
     }
 
     fn has_exited(&self) -> bool {
@@ -489,9 +535,15 @@ impl StdioClient {
                 self.activity_notify.notify_waiters();
                 None
             }
-            ServerMessage::Notification(_) => {
+            ServerMessage::Notification(notification) => {
                 self.activity_notify.notify_waiters();
-                None
+                match notification {
+                    // Ends a subscription.
+                    ServerJsonrpcNotification::CancelledNotification(cancelled) => {
+                        cancelled.params.request_id.as_ref()
+                    }
+                    _ => None,
+                }
             }
         };
         if let Some(request_id) = request_id {

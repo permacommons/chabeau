@@ -29,7 +29,7 @@ use super::{
 };
 use crate::core::config::data::McpServerConfig;
 use crate::core::oauth::BearerChallenge;
-use crate::mcp::events::McpEventSink;
+use crate::mcp::events::{McpEventSink, McpList};
 use crate::mcp::message::ServerMessage;
 use crate::mcp::transport::streamable_http::{
     is_event_stream_content_type, next_sse_server_message, sse_data_payload, SseLineBuffer,
@@ -39,14 +39,15 @@ use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, NotificationFromClient, RequestFromClient,
 };
 use rust_mcp_schema::{InitializeResult, RequestId};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::debug;
 
-const LISTENER_MIN_PAUSE: Duration = Duration::from_secs(1);
-const LISTENER_MAX_PAUSE: Duration = Duration::from_secs(300);
+pub(super) const LISTENER_MIN_PAUSE: Duration = Duration::from_secs(1);
+pub(super) const LISTENER_MAX_PAUSE: Duration = Duration::from_secs(300);
 /// The listener stays open for as long as the server wants. TCP notices if the
 /// connection is lost.
 const LISTENER_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
@@ -130,10 +131,16 @@ impl HttpEndpoint {
         });
     }
 
-    fn answer_ping(&self, message: &ServerMessage) {
+    /// Handles what the server sent besides the answer to a request.
+    fn handle_message(&self, message: &ServerMessage, events: &McpEventSink) {
+        if self.is_modern() && matches!(message, ServerMessage::Request(_)) {
+            debug!(server_id = %events.server_id, "Ignoring a request that MCP servers may no longer send");
+            return;
+        }
         if let Some(request_id) = message.ping_id() {
             self.send_in_background(protocol::ping_response(request_id.clone()));
         }
+        events.handle(message);
     }
 }
 
@@ -304,14 +311,10 @@ async fn send_request<C: StreamableHttpContext>(
     request: &Request,
 ) -> Result<(ServerMessage, Option<String>), Failure> {
     let request_id = RequestId::Integer(context.next_request_id());
-    let message = request.to_message(&request_id, &endpoint.protocol_version);
+    let post = Post::new(request, &request_id, &endpoint.protocol_version);
     // The protocol doesn't allow to cancel the handshake.
     let can_cancel = !endpoint.is_modern() && request.method != "initialize";
     let mut guard = CancelGuard(can_cancel.then(|| (endpoint.clone(), request_id)));
-    let post = Post {
-        payload: message.to_string(),
-        headers: request.headers(&endpoint.protocol_version),
-    };
     let result = exchange_in_time(context, endpoint, &post).await;
     if !matches!(&result, Err(Failure::Other(err)) if err == TIMED_OUT) {
         guard.disarm();
@@ -325,11 +328,35 @@ struct Post {
     headers: Vec<(String, String)>,
 }
 
+impl Post {
+    fn new(request: &Request, id: &RequestId, protocol_version: &str) -> Self {
+        Self {
+            payload: request.to_message(id, protocol_version).to_string(),
+            headers: request.headers(protocol_version),
+        }
+    }
+
+    fn to_http(&self, endpoint: &HttpEndpoint, token: Option<&str>) -> reqwest::RequestBuilder {
+        let headers = self.headers.iter();
+        headers.fold(
+            endpoint.post(&self.payload, token),
+            |request, (name, value)| request.header(name, value),
+        )
+    }
+}
+
 pub(crate) async fn send_server_result_message(
     context: &mut McpServerRequestContext,
     message: ClientMessage,
 ) -> Result<(), String> {
     send_client_message_with_context(context, message).await
+}
+
+/// What to listen for on servers without sessions, which only send what was asked for.
+pub(crate) struct Subscription {
+    pub request: Request,
+    pub request_ids: Arc<AtomicI64>,
+    pub lists: Vec<McpList>,
 }
 
 /// Spawns an SSE listener for messages that the server sends on its own initiative.
@@ -338,6 +365,7 @@ pub(crate) async fn send_server_result_message(
 /// declines or the returned guard is dropped.
 pub(crate) fn spawn_streamable_http_listener(
     endpoint: HttpEndpoint,
+    subscription: Option<Subscription>,
     events: McpEventSink,
 ) -> DropGuard {
     let stop = CancellationToken::new();
@@ -345,7 +373,7 @@ pub(crate) fn spawn_streamable_http_listener(
     tokio::spawn(async move {
         tokio::select! {
             _ = stopped.cancelled() => {}
-            _ = listen(&endpoint, &events) => {}
+            _ = listen(&endpoint, subscription.as_ref(), &events) => {}
         }
     });
     stop.drop_guard()
@@ -366,18 +394,27 @@ struct StreamPosition {
     retry: Duration,
 }
 
-async fn listen(endpoint: &HttpEndpoint, events: &McpEventSink) {
+async fn listen(
+    endpoint: &HttpEndpoint,
+    subscription: Option<&Subscription>,
+    events: &McpEventSink,
+) {
     let mut position = StreamPosition::default();
     let mut pause = LISTENER_MIN_PAUSE;
     let mut is_first_attempt = true;
     loop {
-        match connect_listener(endpoint, position.last_event_id.as_deref()).await {
+        match connect_listener(endpoint, subscription, position.last_event_id.as_deref()).await {
             Connection::Open(response) => {
                 if !is_first_attempt && position.last_event_id.is_none() {
-                    events.report_missed_messages();
+                    // Changes may have been missed.
+                    let lists = subscription.map_or(&McpList::ALL[..], |s| &s.lists);
+                    events.report_changes(lists);
                 }
                 let opened = Instant::now();
-                read_events(response, endpoint, events, &mut position).await;
+                let end = read_events(response, endpoint, events, &mut position).await;
+                if matches!(end, Some(ServerMessage::Error(_))) {
+                    return;
+                }
                 if opened.elapsed() >= LISTENER_MAX_PAUSE {
                     pause = LISTENER_MIN_PAUSE;
                 }
@@ -393,14 +430,26 @@ async fn listen(endpoint: &HttpEndpoint, events: &McpEventSink) {
     }
 }
 
-async fn connect_listener(endpoint: &HttpEndpoint, last_event_id: Option<&str>) -> Connection {
+async fn connect_listener(
+    endpoint: &HttpEndpoint,
+    subscription: Option<&Subscription>,
+    last_event_id: Option<&str>,
+) -> Connection {
     let connect = |token: Option<String>| {
-        let request = endpoint
-            .client
-            .get(&endpoint.url)
-            .header("Accept", "text/event-stream")
-            .timeout(LISTENER_TIMEOUT);
-        let mut request = endpoint.add_headers(request, token.as_deref());
+        let mut request = match subscription {
+            Some(subscription) => {
+                let id = subscription.request_ids.fetch_add(1, Ordering::Relaxed);
+                let request = &subscription.request;
+                Post::new(request, &RequestId::Integer(id), &endpoint.protocol_version)
+                    .to_http(endpoint, token.as_deref())
+            }
+            None => {
+                let request = endpoint.client.get(&endpoint.url);
+                let request = request.header("Accept", "text/event-stream");
+                endpoint.add_headers(request, token.as_deref())
+            }
+        }
+        .timeout(LISTENER_TIMEOUT);
         if let Some(id) = last_event_id {
             request = request.header("Last-Event-ID", id);
         }
@@ -443,37 +492,45 @@ async fn connect_listener(endpoint: &HttpEndpoint, last_event_id: Option<&str>) 
     }
 }
 
-/// Reads until the connection ends.
+/// Reads until the connection ends, or the server ends a subscription with an answer.
 async fn read_events(
     response: reqwest::Response,
     endpoint: &HttpEndpoint,
     events: &McpEventSink,
     position: &mut StreamPosition,
-) {
+) -> Option<ServerMessage> {
     let mut handle = |line: &str| {
         if let Some(id) = line.strip_prefix("id:").map(str::trim) {
-            position.last_event_id = (!id.is_empty()).then(|| id.to_owned());
+            if !endpoint.is_modern() {
+                position.last_event_id = (!id.is_empty()).then(|| id.to_owned());
+            }
         } else if let Some(retry) = line.strip_prefix("retry:") {
             if let Ok(retry) = retry.trim().parse() {
                 position.retry = Duration::from_millis(retry).min(LISTENER_MAX_PAUSE);
             }
         } else if let Some(payload) = sse_data_payload(line) {
-            if let Ok(message) = serde_json::from_str(payload) {
-                endpoint.answer_ping(&message);
-                events.handle(&message);
+            match serde_json::from_str(payload) {
+                Ok(end @ (ServerMessage::Response(_) | ServerMessage::Error(_)))
+                    if endpoint.is_modern() =>
+                {
+                    return Some(end);
+                }
+                Ok(message) => endpoint.handle_message(&message, events),
+                Err(_) => {}
             }
         }
+        None
     };
     let mut stream = response.bytes_stream();
     let mut buffer = SseLineBuffer::default();
     while let Some(Ok(chunk)) = stream.next().await {
         for line in buffer.push(&chunk) {
-            handle(&line);
+            if let Some(end) = handle(&line) {
+                return Some(end);
+            }
         }
     }
-    for line in buffer.finish() {
-        handle(&line);
-    }
+    buffer.finish().iter().find_map(|line| handle(line))
 }
 
 async fn send_notification<C: StreamableHttpContext>(
@@ -497,10 +554,7 @@ async fn post(
     timeout: Duration,
 ) -> Result<reqwest::Response, Failure> {
     let send = |token: Option<String>| {
-        let mut request = endpoint.post(&message.payload, token.as_deref());
-        for (name, value) in &message.headers {
-            request = request.header(name, value);
-        }
+        let request = message.to_http(endpoint, token.as_deref());
         request.timeout(timeout).send()
     };
     let mut token = endpoint.token();
@@ -647,16 +701,11 @@ async fn exchange_message<C: StreamableHttpContext>(
 
     let server_message = if is_event_stream_content_type(&content_type) {
         next_sse_server_message(response, |message| {
-            if endpoint.is_modern() && matches!(message, ServerMessage::Request(_)) {
-                debug!(%server_id, "Ignoring a request that MCP servers may no longer send");
-                return;
-            }
-            endpoint.answer_ping(message);
             if matches!(message, ServerMessage::Request(_)) && message.ping_id().is_none() {
                 was_asked.store(true, Ordering::Relaxed);
             }
             if let Some(events) = context.events() {
-                events.handle(message);
+                endpoint.handle_message(message, events);
             }
         })
         .await

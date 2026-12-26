@@ -380,6 +380,9 @@ pub enum McpOauthCommands {
         /// Show optional OAuth prompts
         #[arg(short = 'a', long = "advanced", action = clap::ArgAction::SetTrue)]
         advanced: bool,
+        /// Additional permissions to request, separated by spaces
+        #[arg(long, value_name = "SCOPES")]
+        scope: Option<String>,
     },
     /// Remove (revoke + delete) OAuth grant for an MCP server
     Remove {

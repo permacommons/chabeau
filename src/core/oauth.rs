@@ -1,3 +1,7 @@
+mod discovery;
+
+pub use discovery::{discover_oauth, BearerChallenge, OAuthDiscovery};
+
 use std::error::Error;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -6,10 +10,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::core::builtin_oauth::{render_oauth_callback_page, OAuthCallbackVariant};
-use crate::core::config::data::McpServerConfig;
 use crate::core::mcp_auth::{McpOAuthGrant, McpTokenStore};
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct OAuthMetadata {
     pub authorization_endpoint: Option<String>,
     pub token_endpoint: Option<String>,
@@ -20,7 +23,9 @@ pub struct OAuthMetadata {
     #[serde(default)]
     pub scopes_supported: Option<Vec<String>>,
     #[serde(default)]
-    pub authorization_servers: Option<Vec<String>>,
+    pub code_challenge_methods_supported: Option<Vec<String>>,
+    #[serde(default)]
+    pub authorization_response_iss_parameter_supported: bool,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -51,7 +56,8 @@ pub struct AuthorizationUrlParams<'a> {
     pub state: &'a str,
     pub code_challenge: &'a str,
     pub code_challenge_method: &'a str,
-    pub issuer: Option<&'a str>,
+    /// The identifier of the MCP server that the token is for.
+    pub resource: &'a str,
     pub scope: Option<&'a str>,
 }
 
@@ -92,12 +98,7 @@ pub fn apply_oauth_token_response(
             .or_else(|| existing_grant.token_type.clone()),
         scope: token.scope.or_else(|| existing_grant.scope.clone()),
         expires_at_epoch_s,
-        client_id: existing_grant.client_id.clone(),
-        redirect_uri: existing_grant.redirect_uri.clone(),
-        authorization_endpoint: existing_grant.authorization_endpoint.clone(),
-        token_endpoint: existing_grant.token_endpoint.clone(),
-        revocation_endpoint: existing_grant.revocation_endpoint.clone(),
-        issuer: existing_grant.issuer.clone(),
+        ..existing_grant.clone()
     }
 }
 
@@ -141,6 +142,7 @@ async fn refresh_oauth_access_token(
     token_endpoint: &str,
     refresh_token: &str,
     client_id: Option<&str>,
+    resource: Option<&str>,
 ) -> Result<OAuthTokenResponse, Box<dyn Error>> {
     let mut form_fields = vec![
         ("grant_type", "refresh_token"),
@@ -148,6 +150,9 @@ async fn refresh_oauth_access_token(
     ];
     if let Some(client_id) = client_id.filter(|value| !value.trim().is_empty()) {
         form_fields.push(("client_id", client_id));
+    }
+    if let Some(resource) = resource {
+        form_fields.push(("resource", resource));
     }
 
     let response = reqwest::Client::new()
@@ -207,85 +212,18 @@ pub async fn refresh_oauth_grant(
         .ok_or("OAuth grant is missing token endpoint; re-auth required.")?;
     validate_oauth_endpoint_url("token_endpoint", token_endpoint)?;
 
-    let token =
-        refresh_oauth_access_token(token_endpoint, &refresh_token, grant.client_id.as_deref())
-            .await?;
+    let token = refresh_oauth_access_token(
+        token_endpoint,
+        &refresh_token,
+        grant.client_id.as_deref(),
+        grant.resource.as_deref(),
+    )
+    .await?;
     let now_epoch_s = current_unix_epoch_s().unwrap_or_default();
     let updated_grant = apply_oauth_token_response(&grant, token, now_epoch_s);
     token_store.set_oauth_grant(server_id, &updated_grant)?;
     token_store.set_token(server_id, &updated_grant.access_token)?;
     Ok(Some(updated_grant.access_token))
-}
-
-pub async fn probe_oauth_support(
-    server: &McpServerConfig,
-) -> Result<Option<OAuthMetadata>, Box<dyn Error>> {
-    let Some(base_url) = server.base_url.as_deref() else {
-        return Ok(None);
-    };
-    if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
-        return Ok(None);
-    }
-
-    let url = reqwest::Url::parse(base_url)?;
-    let scheme = url.scheme();
-    let Some(host) = url.host_str() else {
-        return Ok(None);
-    };
-    let authority = if let Some(port) = url.port() {
-        format!("{host}:{port}")
-    } else {
-        host.to_string()
-    };
-    let origin = format!("{scheme}://{authority}");
-    let candidates = [
-        format!("{origin}/.well-known/oauth-authorization-server"),
-        format!("{origin}/.well-known/openid-configuration"),
-        format!("{origin}/.well-known/oauth-protected-resource"),
-    ];
-
-    let client = reqwest::Client::new();
-    for candidate in candidates {
-        let Some(metadata) = fetch_oauth_metadata(&client, &candidate).await else {
-            continue;
-        };
-        if metadata.authorization_endpoint.is_some()
-            || metadata.token_endpoint.is_some()
-            || metadata.revocation_endpoint.is_some()
-        {
-            return Ok(Some(metadata));
-        }
-        if let Some(servers) = metadata.authorization_servers.as_ref() {
-            for issuer in servers {
-                let issuer = issuer.trim_end_matches('/');
-                let auth_server_well_known =
-                    format!("{issuer}/.well-known/oauth-authorization-server");
-                if let Some(mut delegated) =
-                    fetch_oauth_metadata(&client, &auth_server_well_known).await
-                {
-                    if delegated.issuer.is_none() {
-                        delegated.issuer = Some(issuer.to_string());
-                    }
-                    if delegated.authorization_endpoint.is_some()
-                        || delegated.token_endpoint.is_some()
-                        || delegated.revocation_endpoint.is_some()
-                    {
-                        return Ok(Some(delegated));
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(None)
-}
-
-async fn fetch_oauth_metadata(client: &reqwest::Client, url: &str) -> Option<OAuthMetadata> {
-    let response = client.get(url).send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    response.json::<OAuthMetadata>().await.ok()
 }
 
 pub fn open_in_browser(url: &str) -> Result<(), Box<dyn Error>> {
@@ -461,16 +399,29 @@ pub fn build_authorization_url(
         if let Some(scope) = params.scope.filter(|value| !value.trim().is_empty()) {
             query.append_pair("scope", scope);
         }
-        if let Some(issuer) = params.issuer {
-            query.append_pair("resource", issuer);
-        }
+        query.append_pair("resource", params.resource);
     }
     Ok(url)
+}
+
+/// Checks that a response comes from the authorization server that was asked. Otherwise, a
+/// code from one server could be sent to another.
+fn check_response_issuer(metadata: &OAuthMetadata, issuer: Option<&str>) -> Result<(), String> {
+    match issuer {
+        Some(issuer) if metadata.issuer.as_deref() != Some(issuer) => {
+            Err("OAuth callback came from a different authorization server".to_owned())
+        }
+        None if metadata.authorization_response_iss_parameter_supported => {
+            Err("OAuth callback doesn't say which authorization server it is from".to_owned())
+        }
+        _ => Ok(()),
+    }
 }
 
 pub async fn wait_for_oauth_callback(
     listener: TcpListener,
     expected_state: &str,
+    metadata: &OAuthMetadata,
 ) -> Result<String, Box<dyn Error>> {
     let (mut stream, _) =
         tokio::time::timeout(Duration::from_secs(300), listener.accept()).await??;
@@ -491,16 +442,42 @@ pub async fn wait_for_oauth_callback(
 
     let mut state = None::<String>;
     let mut code = None::<String>;
+    let mut issuer = None::<String>;
     let mut error = None::<String>;
     let mut error_description = None::<String>;
     for (key, value) in callback_url.query_pairs() {
         match key.as_ref() {
             "state" => state = Some(value.to_string()),
+            "iss" => issuer = Some(value.to_string()),
             "code" => code = Some(value.to_string()),
             "error" => error = Some(value.to_string()),
             "error_description" => error_description = Some(value.to_string()),
             _ => {}
         }
+    }
+
+    if state.as_deref() != Some(expected_state) {
+        write_oauth_callback_response(
+            &mut stream,
+            "400 Bad Request",
+            "OAuth state validation failed",
+            "The callback state token did not match this session. Close this tab and retry in Chabeau.",
+            OAuthCallbackVariant::Error,
+        )
+        .await?;
+        return Err("OAuth callback state mismatch".into());
+    }
+
+    if let Err(err) = check_response_issuer(metadata, issuer.as_deref()) {
+        write_oauth_callback_response(
+            &mut stream,
+            "400 Bad Request",
+            "OAuth issuer validation failed",
+            "The response did not come from the expected authorization server. Close this tab and retry in Chabeau.",
+            OAuthCallbackVariant::Error,
+        )
+        .await?;
+        return Err(err.into());
     }
 
     if let Some(error) = error {
@@ -514,18 +491,6 @@ pub async fn wait_for_oauth_callback(
         .await?;
         let detail = error_description.unwrap_or_default();
         return Err(format!("OAuth callback error: {error} {detail}").into());
-    }
-
-    if state.as_deref() != Some(expected_state) {
-        write_oauth_callback_response(
-            &mut stream,
-            "400 Bad Request",
-            "OAuth state validation failed",
-            "The callback state token did not match this session. Close this tab and retry in Chabeau.",
-            OAuthCallbackVariant::Error,
-        )
-        .await?;
-        return Err("OAuth callback state mismatch".into());
     }
 
     let Some(code) = code else {
@@ -575,12 +540,14 @@ pub async fn exchange_oauth_code(
     redirect_uri: &str,
     code: &str,
     code_verifier: &str,
+    resource: &str,
 ) -> Result<OAuthTokenResponse, Box<dyn Error>> {
     let mut form_fields = vec![
         ("grant_type", "authorization_code"),
         ("redirect_uri", redirect_uri),
         ("code", code),
         ("code_verifier", code_verifier),
+        ("resource", resource),
     ];
     if let Some(client_id) = client_id.filter(|value| !value.trim().is_empty()) {
         form_fields.push(("client_id", client_id));
@@ -605,6 +572,7 @@ pub async fn register_oauth_client(
 ) -> Result<String, Box<dyn Error>> {
     let payload = serde_json::json!({
         "client_name": "chabeau",
+        "application_type": "native",
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
@@ -624,8 +592,73 @@ pub async fn register_oauth_client(
     Ok(data.client_id)
 }
 
+/// Lets the user sign in in the browser, and waits for the result. The listener receives
+/// the response at the redirect URI. `open` shows the page to the user.
+pub async fn authorize(
+    discovery: &OAuthDiscovery,
+    client_id: &str,
+    scope: Option<String>,
+    listener: TcpListener,
+    redirect_uri: &str,
+    open: impl FnOnce(&reqwest::Url),
+) -> Result<McpOAuthGrant, Box<dyn Error>> {
+    let metadata = &discovery.metadata;
+    let authorization_endpoint = metadata
+        .authorization_endpoint
+        .as_deref()
+        .ok_or("OAuth metadata is missing authorization_endpoint.")?;
+    validate_oauth_endpoint_url("authorization_endpoint", authorization_endpoint)?;
+    let token_endpoint = metadata
+        .token_endpoint
+        .as_deref()
+        .ok_or("OAuth metadata is missing token_endpoint.")?;
+    validate_oauth_endpoint_url("token_endpoint", token_endpoint)?;
+
+    let state = random_urlsafe(24)?;
+    let code_verifier = random_urlsafe(64)?;
+    let url = build_authorization_url(AuthorizationUrlParams {
+        authorization_endpoint,
+        client_id: Some(client_id),
+        redirect_uri,
+        state: &state,
+        code_challenge: &pkce_s256_challenge(&code_verifier),
+        code_challenge_method: "S256",
+        resource: &discovery.resource,
+        scope: scope.as_deref(),
+    })?;
+    open(&url);
+
+    let code = wait_for_oauth_callback(listener, &state, metadata).await?;
+    let token = exchange_oauth_code(
+        token_endpoint,
+        Some(client_id),
+        redirect_uri,
+        &code,
+        &code_verifier,
+        &discovery.resource,
+    )
+    .await?;
+    let grant = McpOAuthGrant {
+        access_token: String::new(),
+        refresh_token: None,
+        token_type: None,
+        // The server only states the scope if it differs from the requested one.
+        scope,
+        expires_at_epoch_s: None,
+        client_id: Some(client_id.to_owned()),
+        redirect_uri: Some(redirect_uri.to_owned()),
+        authorization_endpoint: metadata.authorization_endpoint.clone(),
+        token_endpoint: metadata.token_endpoint.clone(),
+        revocation_endpoint: metadata.revocation_endpoint.clone(),
+        issuer: metadata.issuer.clone(),
+        resource: Some(discovery.resource.clone()),
+    };
+    let now_epoch_s = current_unix_epoch_s().unwrap_or_default();
+    Ok(apply_oauth_token_response(&grant, token, now_epoch_s))
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -662,7 +695,7 @@ mod tests {
             state: "state123",
             code_challenge: "challenge123",
             code_challenge_method: "S256",
-            issuer: None,
+            resource: "https://mcp.example.com",
             scope: None,
         })
         .expect("authorization URL should build");
@@ -683,6 +716,7 @@ mod tests {
             params.get("code_challenge_method"),
             Some(&"S256".to_string())
         );
+        assert_eq!(params["resource"], "https://mcp.example.com");
     }
 
     #[test]
@@ -694,7 +728,7 @@ mod tests {
             state: "state123",
             code_challenge: "challenge123",
             code_challenge_method: "S256",
-            issuer: None,
+            resource: "https://mcp.example.com",
             scope: None,
         })
         .expect("authorization URL should build");
@@ -712,7 +746,7 @@ mod tests {
             state: "state123",
             code_challenge: "challenge123",
             code_challenge_method: "S256",
-            issuer: None,
+            resource: "https://mcp.example.com",
             scope: Some("mcp.read mcp.write"),
         })
         .expect("authorization URL should build");
@@ -743,6 +777,7 @@ mod tests {
             token_endpoint: Some("https://auth.example.com/token".to_string()),
             revocation_endpoint: Some("https://auth.example.com/revoke".to_string()),
             issuer: Some("https://auth.example.com".to_string()),
+            resource: Some("https://mcp.example.com".to_string()),
         };
         let token = OAuthTokenResponse {
             access_token: "new-access".to_string(),
@@ -829,5 +864,177 @@ mod tests {
             "http://LOCALHOST:8080/authorize"
         )
         .is_ok());
+    }
+
+    /// Answers requests with prepared JSON, and with status 404 for other paths.
+    pub(crate) struct MockServer {
+        pub url: String,
+        state: std::sync::Arc<std::sync::Mutex<MockState>>,
+    }
+
+    #[derive(Default)]
+    struct MockState {
+        answers: std::collections::HashMap<String, (u16, serde_json::Value)>,
+        challenge: String,
+        /// The path and body of each request.
+        requests: Vec<(String, String)>,
+    }
+
+    impl MockServer {
+        pub async fn start() -> Self {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let state = std::sync::Arc::<std::sync::Mutex<MockState>>::default();
+            let shared = state.clone();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let mut stream = BufReader::new(stream);
+                    let (mut path, mut length) = (String::new(), 0);
+                    loop {
+                        let mut line = String::new();
+                        stream.read_line(&mut line).await.unwrap();
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                        if path.is_empty() {
+                            path = line.split(' ').nth(1).unwrap().to_owned();
+                        }
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    stream.read_exact(&mut body).await.unwrap();
+                    let reply = {
+                        let mut state = shared.lock().unwrap();
+                        let answer = state.answers.get(&path).cloned();
+                        let (status, answer) = answer.unwrap_or((404, serde_json::json!({})));
+                        state
+                            .requests
+                            .push((path, String::from_utf8(body).unwrap()));
+                        let answer = answer.to_string();
+                        format!(
+                            "HTTP/1.1 {status} Status\r\nWWW-Authenticate: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                            state.challenge,
+                            answer.len()
+                        )
+                    };
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            });
+            Self { url, state }
+        }
+
+        pub fn set(&self, path: &str, status: u16, answer: serde_json::Value) {
+            let mut state = self.state.lock().unwrap();
+            state.answers.insert(path.to_owned(), (status, answer));
+        }
+
+        pub fn set_challenge(&self, challenge: String) {
+            self.state.lock().unwrap().challenge = challenge;
+        }
+
+        pub fn paths(&self) -> Vec<String> {
+            let state = self.state.lock().unwrap();
+            state
+                .requests
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect()
+        }
+
+        fn last_form(&self) -> std::collections::HashMap<String, String> {
+            let state = self.state.lock().unwrap();
+            let (_, body) = state.requests.last().unwrap();
+            let url = reqwest::Url::parse(&format!("http://x/?{body}")).unwrap();
+            url.query_pairs().into_owned().collect()
+        }
+
+        /// Describes an authorization server at this path.
+        pub fn metadata(&self, path: &str) -> serde_json::Value {
+            let issuer = format!("{}{path}", self.url);
+            serde_json::json!({
+                "issuer": issuer,
+                "authorization_endpoint": format!("{issuer}/authorize"),
+                "token_endpoint": format!("{issuer}/token"),
+                "code_challenge_methods_supported": ["S256"],
+            })
+        }
+
+        pub fn config(&self) -> crate::core::config::data::McpServerConfig {
+            serde_json::from_value(serde_json::json!({
+                "id": "alpha",
+                "display_name": "Alpha",
+                "base_url": format!("{}/mcp", self.url),
+            }))
+            .unwrap()
+        }
+    }
+
+    /// Signs in with a browser that answers with these additional parameters.
+    async fn sign_in(mock: &MockServer, answer: String) -> Result<McpOAuthGrant, String> {
+        let discovery = OAuthDiscovery {
+            metadata: serde_json::from_value(mock.metadata("")).unwrap(),
+            resource: format!("{}/mcp", mock.url),
+            scopes: Vec::new(),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_uri = format!("http://{}/callback", listener.local_addr().unwrap());
+        let scope = Some("read".to_owned());
+        let open = |url: &reqwest::Url| {
+            let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+            assert_eq!(query["resource"], format!("{}/mcp", mock.url));
+            let state = &query["state"];
+            let callback = format!("{}?state={state}&{answer}", query["redirect_uri"]);
+            tokio::spawn(reqwest::get(callback));
+        };
+        authorize(&discovery, "client", scope, listener, &redirect_uri, open)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    #[tokio::test]
+    async fn tokens_are_requested_for_the_mcp_server() {
+        let mock = MockServer::start().await;
+        let resource = format!("{}/mcp", mock.url);
+        let token = serde_json::json!({"access_token": "a", "refresh_token": "r"});
+        mock.set("/token", 200, token);
+
+        let grant = sign_in(&mock, format!("code=c&iss={}", mock.url)).await;
+        let grant = grant.unwrap();
+        assert_eq!(mock.last_form()["code"], "c");
+        assert_eq!(mock.last_form()["resource"], resource);
+        assert_eq!(grant.scope.as_deref(), Some("read"));
+
+        let store = McpTokenStore::new_in_memory();
+        store.set_oauth_grant("alpha", &grant).unwrap();
+        refresh_oauth_grant("alpha", &store).await.unwrap();
+        assert_eq!(mock.last_form()["grant_type"], "refresh_token");
+        assert_eq!(mock.last_form()["resource"], resource);
+    }
+
+    #[tokio::test]
+    async fn responses_from_other_authorization_servers_are_rejected() {
+        let mock = MockServer::start().await;
+        let answer = "code=c&error=secret&iss=https://other.example";
+        let err = sign_in(&mock, answer.to_owned()).await.unwrap_err();
+        assert!(err.contains("different authorization server"), "{err}");
+        assert!(mock.paths().is_empty(), "the code must not be sent");
+    }
+
+    #[test]
+    fn response_issuer_is_required_if_announced() {
+        let mut metadata = OAuthMetadata {
+            issuer: Some("https://a.example".into()),
+            ..Default::default()
+        };
+        assert!(check_response_issuer(&metadata, None).is_ok());
+        assert!(check_response_issuer(&metadata, Some("https://a.example/")).is_err());
+        metadata.authorization_response_iss_parameter_supported = true;
+        assert!(check_response_issuer(&metadata, None).is_err());
+        assert!(check_response_issuer(&metadata, Some("https://a.example")).is_ok());
     }
 }

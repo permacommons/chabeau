@@ -7,12 +7,10 @@ use super::prompts::{prompt_bool_with_default, prompt_optional, prompt_required}
 use super::{McpCommands, McpOauthCommands, McpTokenCommands};
 use crate::auth::prompt_provider_token;
 use crate::core::config::data::{Config, McpServerConfig};
-use crate::core::mcp_auth::{McpOAuthGrant, McpTokenStore};
+use crate::core::mcp_auth::McpTokenStore;
 use crate::core::oauth::{
-    apply_oauth_token_response, build_authorization_url, current_unix_epoch_s, exchange_oauth_code,
-    open_in_browser, pkce_s256_challenge, probe_oauth_support, random_urlsafe,
-    register_oauth_client, validate_oauth_endpoint_url, wait_for_oauth_callback,
-    AuthorizationUrlParams, OAuthMetadata,
+    authorize, discover_oauth, open_in_browser, register_oauth_client, validate_oauth_endpoint_url,
+    OAuthDiscovery,
 };
 
 pub(super) async fn handle_mcp_command(
@@ -121,18 +119,22 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
             .as_deref()
             .is_some_and(|url| url.starts_with("http://") || url.starts_with("https://"))
     {
-        if let Some(metadata) = probe_oauth_support(&server).await? {
+        let discovery = discover_oauth(&server).await.unwrap_or_else(|err| {
+            eprintln!("⚠️ Can't sign in with OAuth: {err}");
+            None
+        });
+        if let Some(discovery) = discovery {
             println!("Detected OAuth metadata for {}.", server.display_name);
             let should_setup_oauth = prompt_bool_with_default("Configure OAuth now", true)?;
             if should_setup_oauth {
                 if let Err(err) =
-                    add_oauth_grant_for_server(&server, Some(metadata), false, advanced).await
+                    add_oauth_grant_for_server(&server, Some(discovery), advanced, None).await
                 {
                     eprintln!("⚠️ OAuth setup skipped: {err}");
                 }
             }
         } else if prompt_bool_with_default(
-            "No OAuth metadata detected. Add bearer token now",
+            "No usable OAuth metadata detected. Add bearer token now",
             false,
         )? {
             let token =
@@ -332,9 +334,13 @@ async fn handle_mcp_oauth(command: McpOauthCommands) -> Result<(), Box<dyn Error
                 }
             }
         }
-        McpOauthCommands::Add { server, advanced } => {
+        McpOauthCommands::Add {
+            server,
+            advanced,
+            scope,
+        } => {
             let server_config = resolve_mcp_server(&config, &server)?;
-            add_oauth_grant_for_server(server_config, None, true, advanced).await?;
+            add_oauth_grant_for_server(server_config, None, advanced, scope.as_deref()).await?;
         }
         McpOauthCommands::Remove { server } => {
             let server_config = resolve_mcp_server(&config, &server)?;
@@ -346,13 +352,23 @@ async fn handle_mcp_oauth(command: McpOauthCommands) -> Result<(), Box<dyn Error
 
 async fn add_oauth_grant_for_server(
     server: &McpServerConfig,
-    metadata: Option<OAuthMetadata>,
-    check_existing: bool,
+    discovery: Option<OAuthDiscovery>,
     advanced: bool,
+    additional_scope: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     let store = McpTokenStore::new();
+    let mut discovery = match discovery {
+        Some(discovery) => discovery,
+        None => discover_oauth(server).await?.ok_or_else(|| {
+            format!(
+                "No OAuth metadata discovered for {} ({})",
+                server.display_name, server.id
+            )
+        })?,
+    };
 
-    if check_existing && store.get_oauth_grant(&server.id)?.is_some() {
+    let previous = store.get_oauth_grant(&server.id)?;
+    if previous.is_some() {
         println!(
             "OAuth grant already exists for {} ({}).",
             server.display_name, server.id
@@ -363,151 +379,92 @@ async fn add_oauth_grant_for_server(
         }
         remove_oauth_grant_for_server(server).await?;
     }
+    // Signing in for one more permission must not lose the others.
+    let previous_scope = previous
+        .filter(|grant| grant.issuer == discovery.metadata.issuer)
+        .and_then(|grant| grant.scope)
+        .unwrap_or_default();
+    let additional = additional_scope.unwrap_or_default().split_whitespace();
+    let scope = discovery.scope_with(previous_scope.split_whitespace().chain(additional));
 
-    let metadata = if let Some(metadata) = metadata {
-        metadata
-    } else {
-        match probe_oauth_support(server).await? {
-            Some(metadata) => metadata,
-            None => {
-                return Err(format!(
-                    "No OAuth metadata discovered for {} ({})",
-                    server.display_name, server.id
-                )
-                .into());
-            }
-        }
-    };
+    sanitize_optional_oauth_endpoint(
+        "revocation_endpoint",
+        &mut discovery.metadata.revocation_endpoint,
+        "Skipping token revocation metadata for this grant.",
+    );
+    sanitize_optional_oauth_endpoint(
+        "registration_endpoint",
+        &mut discovery.metadata.registration_endpoint,
+        "Ignoring registration endpoint and continuing without automatic client registration.",
+    );
 
-    if let Some(authorization_endpoint) = metadata.authorization_endpoint.as_deref() {
-        validate_oauth_endpoint_url("authorization_endpoint", authorization_endpoint)?;
-        let token_endpoint = metadata
-            .token_endpoint
-            .as_deref()
-            .ok_or("OAuth metadata is missing token_endpoint.")?;
-        validate_oauth_endpoint_url("token_endpoint", token_endpoint)?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/oauth/callback");
+    let client_id =
+        choose_oauth_client_id(&discovery, server.id.as_str(), &redirect_uri, advanced).await?;
 
-        let mut revocation_endpoint = metadata.revocation_endpoint.clone();
-        sanitize_optional_oauth_endpoint(
-            "revocation_endpoint",
-            &mut revocation_endpoint,
-            "Skipping token revocation metadata for this grant.",
-        );
-
-        let mut client_id = if advanced {
-            let client_id_input = prompt_optional("OAuth client id (optional): ")?;
-            if client_id_input.is_empty() {
-                None
+    let grant = authorize(
+        &discovery,
+        &client_id,
+        scope,
+        listener,
+        &redirect_uri,
+        |url| {
+            if open_in_browser(url.as_str()).is_ok() {
+                println!("Opened OAuth authorization URL in your browser.");
             } else {
-                Some(client_id_input)
-            }
-        } else {
-            println!(
-                "Basic mode: trying automatic OAuth client registration. Re-run with `-a` to provide a client id manually."
-            );
-            None
-        };
-
-        let mut registration_endpoint = metadata.registration_endpoint.clone();
-        sanitize_optional_oauth_endpoint(
-            "registration_endpoint",
-            &mut registration_endpoint,
-            "Ignoring registration endpoint and continuing without automatic client registration.",
-        );
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        let redirect_uri = format!("http://127.0.0.1:{port}/oauth/callback");
-
-        if client_id.is_none() {
-            if let Some(registration_endpoint) = registration_endpoint.as_deref() {
-                match register_oauth_client(registration_endpoint, &redirect_uri).await {
-                    Ok(registered_id) => {
-                        println!("Registered OAuth client automatically.");
-                        client_id = Some(registered_id);
-                    }
-                    Err(err) => {
-                        eprintln!("⚠️ OAuth client registration failed: {err}");
-                    }
-                }
-            } else if !advanced {
-                println!(
-                    "OAuth metadata does not advertise dynamic registration. Re-run with `-a` to provide a client id if authorization fails."
+                eprintln!(
+                    "⚠️ Could not launch browser automatically. Open this URL manually:\n{url}"
                 );
             }
+            println!("Waiting for OAuth redirect on {redirect_uri} ...");
+        },
+    )
+    .await?;
+    store.set_oauth_grant(&server.id, &grant)?;
+    store.set_token(&server.id, &grant.access_token)?;
+    println!("✅ Stored OAuth grant for {}", server.display_name);
+    Ok(())
+}
+
+/// Registers Chabeau with the authorization server, or asks for the ID of an existing
+/// registration.
+async fn choose_oauth_client_id(
+    discovery: &OAuthDiscovery,
+    server_id: &str,
+    redirect_uri: &str,
+    advanced: bool,
+) -> Result<String, Box<dyn Error>> {
+    if advanced {
+        let client_id = prompt_optional("OAuth client id (optional): ")?;
+        if !client_id.is_empty() {
+            return Ok(client_id);
         }
-
-        let scope = metadata.scopes_supported.as_ref().and_then(|scopes| {
-            let joined = scopes
-                .iter()
-                .map(|scope| scope.trim())
-                .filter(|scope| !scope.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            if joined.is_empty() {
-                None
-            } else {
-                Some(joined)
-            }
-        });
-
-        let state = random_urlsafe(24)?;
-        let code_verifier = random_urlsafe(64)?;
-        let code_challenge = pkce_s256_challenge(&code_verifier);
-        let authorization_url = build_authorization_url(AuthorizationUrlParams {
-            authorization_endpoint,
-            client_id: client_id.as_deref(),
-            redirect_uri: &redirect_uri,
-            state: &state,
-            code_challenge: &code_challenge,
-            code_challenge_method: "S256",
-            issuer: metadata.issuer.as_deref(),
-            scope: scope.as_deref(),
-        })?;
-
-        if open_in_browser(authorization_url.as_str()).is_ok() {
-            println!("Opened OAuth authorization URL in your browser.");
-        } else {
-            eprintln!(
-                "⚠️ Could not launch browser automatically. Open this URL manually:
-{}",
-                authorization_url
-            );
-        }
-
-        println!("Waiting for OAuth redirect on {redirect_uri} ...");
-        let auth_code = wait_for_oauth_callback(listener, &state).await?;
-        let token = exchange_oauth_code(
-            token_endpoint,
-            client_id.as_deref(),
-            &redirect_uri,
-            &auth_code,
-            &code_verifier,
-        )
-        .await?;
-
-        let now_epoch_s = current_unix_epoch_s().unwrap_or_default();
-        let grant_seed = McpOAuthGrant {
-            access_token: String::new(),
-            refresh_token: None,
-            token_type: None,
-            scope: None,
-            expires_at_epoch_s: None,
-            client_id,
-            redirect_uri: Some(redirect_uri),
-            authorization_endpoint: metadata.authorization_endpoint.clone(),
-            token_endpoint: metadata.token_endpoint.clone(),
-            revocation_endpoint,
-            issuer: metadata.issuer.clone(),
-        };
-        let grant = apply_oauth_token_response(&grant_seed, token, now_epoch_s);
-        store.set_oauth_grant(&server.id, &grant)?;
-        store.set_token(&server.id, &grant.access_token)?;
-        println!("✅ Stored OAuth grant for {}", server.display_name);
-        Ok(())
-    } else {
-        Err("OAuth metadata is missing authorization_endpoint.".into())
     }
+    match discovery.metadata.registration_endpoint.as_deref() {
+        Some(endpoint) => {
+            if !advanced {
+                println!(
+                    "Trying automatic OAuth client registration. To provide a client id yourself, run `chabeau mcp oauth add {server_id} -a`."
+                );
+            }
+            match register_oauth_client(endpoint, redirect_uri).await {
+                Ok(client_id) => {
+                    println!("Registered OAuth client automatically.");
+                    return Ok(client_id);
+                }
+                Err(err) => eprintln!("⚠️ OAuth client registration failed: {err}"),
+            }
+        }
+        None => println!("The authorization server doesn't offer automatic client registration."),
+    }
+    println!("Register Chabeau with the authorization server, with a redirect URI on 127.0.0.1.");
+    let client_id = prompt_optional("OAuth client id: ")?;
+    if client_id.is_empty() {
+        return Err("Signing in requires an OAuth client id.".into());
+    }
+    Ok(client_id)
 }
 
 async fn remove_oauth_grant_for_server(server: &McpServerConfig) -> Result<(), Box<dyn Error>> {

@@ -10,7 +10,7 @@ Items are removed when completed.
   - Deduplicate/compress repeated status lines — [OPEN]
 - Lorebook/world info support for character cards — [OPEN]
 - Microphone/speaker support? — [OPEN]
-- MCP: follow the sign-in rules of the specification (`resource` parameter, `WWW-Authenticate`, `iss`) — [OPEN]
+- MCP: host a client ID metadata document, since automatic client registration is deprecated — [OPEN]
 - MCP: support protocol version 2026-07-28 next to 2025-11-25 — [OPEN]
   - Requests without handshake and sessions, with a fallback for older servers — [OPEN]
   - "Input required" results, including for sampling — [OPEN]

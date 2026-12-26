@@ -191,6 +191,7 @@ fn command_name(cmd: &AppCommand) -> &'static str {
         AppCommand::RunMcpPrompt(_) => "RunMcpPrompt",
         AppCommand::RunMcpSampling(_) => "RunMcpSampling",
         AppCommand::SendMcpServerError { .. } => "SendMcpServerError",
+        AppCommand::ReloadMcpLists { .. } => "ReloadMcpLists",
         AppCommand::RefreshMcp { .. } => "RefreshMcp",
     }
 }

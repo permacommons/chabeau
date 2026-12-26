@@ -52,8 +52,8 @@ use super::executors::builtin_tools::{
 use super::executors::image_generation::spawn_image_generation;
 use super::executors::mcp_init::spawn_mcp_initializer;
 use super::executors::mcp_tools::{
-    spawn_mcp_prompt_call, spawn_mcp_refresh, spawn_mcp_sampling_call, spawn_mcp_server_error,
-    spawn_mcp_tool_call,
+    spawn_mcp_list_reload, spawn_mcp_prompt_call, spawn_mcp_refresh, spawn_mcp_sampling_call,
+    spawn_mcp_server_error, spawn_mcp_tool_call,
 };
 use super::executors::model_loader::{
     spawn_effort_loader, spawn_model_picker_loader, spawn_model_selection_loader,
@@ -69,6 +69,7 @@ use super::lifecycle::{
 };
 use super::setup::bootstrap_app;
 use super::AppHandle;
+use crate::mcp::events::McpServerEvent;
 
 pub struct RunChatOptions {
     pub model: String,
@@ -730,6 +731,10 @@ async fn drain_action_queue(
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
                 spawn_mcp_server_error(context, server_id, request_id, error);
             }
+            AppCommand::ReloadMcpLists { server_id, delay } => {
+                let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
+                spawn_mcp_list_reload(context, server_id, delay);
+            }
             AppCommand::RefreshMcp { server_id } => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
                 spawn_mcp_refresh(context, server_id);
@@ -946,25 +951,29 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
 
     let (action_tx, mut action_rx) = mpsc::unbounded_channel::<AppActionEnvelope>();
     let action_dispatcher = AppActionDispatcher::new(action_tx);
-    let (mcp_request_tx, mut mcp_request_rx) =
-        mpsc::unbounded_channel::<crate::mcp::events::McpServerRequest>();
+    let (mcp_event_tx, mut mcp_event_rx) = mpsc::unbounded_channel::<McpServerEvent>();
     app.update(|app| {
-        app.mcp.set_request_sender(mcp_request_tx.clone());
+        app.mcp.set_event_sender(mcp_event_tx.clone());
     })
     .await;
     {
         let app = app.clone();
         let dispatcher = action_dispatcher.clone();
         tokio::spawn(async move {
-            while let Some(request) = mcp_request_rx.recv().await {
+            while let Some(event) = mcp_event_rx.recv().await {
                 let term_size = app.read(|app| app.ui.last_term_size).await;
                 let ctx = AppActionContext {
                     term_width: term_size.width,
                     term_height: term_size.height,
                 };
                 dispatcher.dispatch_many(
-                    [StreamingAction::McpServerRequestReceived {
-                        request: Box::new(request),
+                    [match event {
+                        McpServerEvent::Request(request) => {
+                            StreamingAction::McpServerRequestReceived { request }
+                        }
+                        McpServerEvent::ListsChanged { server_id } => {
+                            StreamingAction::McpListsChanged { server_id }
+                        }
                     }],
                     ctx,
                 );
@@ -980,11 +989,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
         })
         .await;
     }
-    spawn_mcp_initializer(
-        app.clone(),
-        action_dispatcher.clone(),
-        mcp_request_tx.clone(),
-    );
+    spawn_mcp_initializer(app.clone(), action_dispatcher.clone(), mcp_event_tx.clone());
 
     println!(
         "Chabeau is in the public domain, forever. Contribute: https://github.com/permacommons/chabeau"

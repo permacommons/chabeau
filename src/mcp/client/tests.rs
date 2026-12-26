@@ -548,3 +548,202 @@ async fn streamable_http_end_to_end_handles_json_and_sse_responses() {
         .and_then(|server| server.session_id.as_deref());
     assert_eq!(stored_session, Some("test-session-2"));
 }
+
+/// Answers requests with a different set of tools after each tool call, which also
+/// asks for sampling. Streams for other messages end at once.
+struct ToolServer {
+    url: String,
+    /// The ID or `Last-Event-ID` of each request, after its method.
+    log: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl ToolServer {
+    async fn start(stream_events: &'static str) -> Self {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server_log = log.clone();
+        tokio::spawn(async move {
+            let mut calls = 0;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let Ok((request_line, headers, body)) = read_http_request(&mut stream).await else {
+                    continue;
+                };
+                let (name, content_type, body) = if request_line.starts_with("GET") {
+                    let last_id = headers
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case("last-event-id"));
+                    let last_id = last_id.map_or("none", |(_, id)| id.as_str());
+                    let name = format!("GET {last_id}");
+                    (name, "text/event-stream", stream_events.to_owned())
+                } else {
+                    let request: Value = serde_json::from_slice(&body).unwrap();
+                    let method = request["method"].as_str().unwrap_or("result").to_owned();
+                    let result = match method.as_str() {
+                        "initialize" => serde_json::json!({
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {"tools": {"listChanged": true}},
+                            "serverInfo": {"name": "mock", "version": "1"}
+                        }),
+                        "tools/list" => serde_json::json!({"tools": (0..=calls)
+                            .map(|n| serde_json::json!({
+                                "name": format!("tool-{n}"), "inputSchema": {"type": "object"}
+                            }))
+                            .collect::<Vec<_>>()}),
+                        _ => serde_json::json!({"content": []}),
+                    };
+                    let id = &request["id"];
+                    let response =
+                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+                    let name = format!("{method} {id}");
+                    if method == "tools/call" {
+                        calls += 1;
+                        let changed =
+                            r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#;
+                        let ask = r#"{"jsonrpc":"2.0","id":"ask","method":"sampling/createMessage","params":{"messages":[],"maxTokens":5}}"#;
+                        let body =
+                            format!("data: {changed}\n\ndata: {ask}\n\ndata: {response}\n\n");
+                        (name, "text/event-stream", body)
+                    } else {
+                        (name, "application/json", response.to_string())
+                    }
+                };
+                server_log.lock().unwrap().push(name);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\nmcp-session-id: s\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        Self { url, log }
+    }
+
+    async fn connect(&self) -> (McpClientManager, mpsc::UnboundedReceiver<McpServerEvent>) {
+        let mut config = sample_config();
+        config.base_url = Some(self.url.clone());
+        let mut manager = McpClientManager::from_config(&Config {
+            mcp_servers: vec![config],
+            ..Config::default()
+        });
+        let (event_tx, events) = mpsc::unbounded_channel();
+        manager.set_event_sender(event_tx);
+        let token_store = McpTokenStore::new_with_keyring(false);
+        manager.connect_server("alpha", &token_store).await;
+        let server = manager.server("alpha").unwrap();
+        assert!(server.connected, "{:?}", server.last_error);
+        (manager, events)
+    }
+
+    fn requests(&self, method: &str) -> Vec<String> {
+        let log = self.log.lock().unwrap();
+        let mut requests = log.clone();
+        requests.retain(|entry| entry.starts_with(method));
+        requests
+    }
+}
+
+async fn next_event(events: &mut mpsc::UnboundedReceiver<McpServerEvent>) -> McpServerEvent {
+    let event = tokio::time::timeout(Duration::from_secs(10), events.recv());
+    event.await.expect("an event should arrive").unwrap()
+}
+
+#[tokio::test]
+async fn http_tool_calls_pass_on_changed_lists_and_sampling_requests() {
+    let server = ToolServer::start("").await;
+    let (mut manager, mut events) = server.connect().await;
+    manager.refresh_tools("alpha").await;
+
+    let request = crate::core::tool_call::ToolCallRequest {
+        server_id: "alpha".into(),
+        tool_name: "tool-0".into(),
+        arguments: None,
+        raw_arguments: String::new(),
+        tool_call_id: None,
+    };
+    let mut call = manager.tool_call_context("alpha").unwrap();
+    execute_tool_call(&mut call, &request).await.unwrap();
+    let changed = next_event(&mut events).await;
+    assert!(matches!(changed, McpServerEvent::ListsChanged { server_id } if server_id == "alpha"));
+    let asked = next_event(&mut events).await;
+    assert!(matches!(asked, McpServerEvent::Request(_)));
+
+    let state = manager.server("alpha").unwrap();
+    assert!(state.stale_lists.begin_reload().is_some());
+    let lists = state.stale_lists.take();
+    assert_eq!(lists, BTreeSet::from([McpList::Tools]));
+    let mut copy = manager.copy_with_server("alpha").unwrap();
+    copy.refresh_lists("alpha", &lists).await;
+    let outdated = manager.server("alpha").unwrap().clone();
+    manager.adopt_lists(copy.server("alpha").unwrap().clone(), &lists);
+
+    // A copy made before the change doesn't bring the old list back.
+    assert!(manager.adopt(outdated));
+    let state = manager.server("alpha").unwrap();
+    assert_eq!(state.cached_tools.as_ref().unwrap().tools.len(), 2);
+    assert_eq!(state.cached_tool_validators.len(), 2);
+    assert!(state.last_error.is_none());
+
+    let mut ids: Vec<String> = ["initialize", "tools/"]
+        .iter()
+        .flat_map(|method| server.requests(method))
+        .map(|entry| entry.split_once(' ').unwrap().1.to_owned())
+        .collect();
+    assert_eq!(ids.len(), 4);
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 4, "request IDs should be unique");
+}
+
+#[tokio::test]
+async fn http_listener_reconnects_and_reports_missed_changes() {
+    let server = ToolServer::start(": hello\n\n").await;
+    let (manager, mut events) = server.connect().await;
+    next_event(&mut events).await;
+    let stale = &manager.server("alpha").unwrap().stale_lists;
+    assert_eq!(stale.take(), BTreeSet::from(McpList::ALL));
+    assert_eq!(server.requests("GET").len(), 2);
+
+    drop(manager);
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        while events.recv().await.is_some() {}
+    });
+    closed.await.expect("the listener should stop");
+}
+
+#[tokio::test]
+async fn http_listener_continues_where_the_stream_ended() {
+    let server = ToolServer::start(
+        "id: 7\nretry: 10\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/prompts/list_changed\"}\n\n",
+    )
+    .await;
+    let (manager, mut events) = server.connect().await;
+    next_event(&mut events).await;
+    next_event(&mut events).await;
+    assert_eq!(server.requests("GET"), ["GET none", "GET 7"]);
+    let stale = &manager.server("alpha").unwrap().stale_lists;
+    assert_eq!(stale.take(), BTreeSet::from([McpList::Prompts]));
+}
+
+#[test]
+fn unchanged_tools_are_kept() {
+    let mut state = McpServerState::new(sample_config());
+    let list = |description: &str| {
+        let mut tool = sample_tool("lookup".into());
+        tool.description = Some(description.into());
+        ListToolsResult {
+            tools: vec![tool],
+            ..empty_list_tools()
+        }
+    };
+    let tools_address =
+        |state: &McpServerState| state.cached_tools.as_ref().unwrap().tools.as_ptr();
+    state.set_cached_tools(list("Same"));
+    let address = tools_address(&state);
+    let fresh = list("Same");
+    state.set_cached_tools(fresh);
+    assert_eq!(tools_address(&state), address);
+    state.set_cached_tools(list("New"));
+    assert_ne!(tools_address(&state), address);
+}

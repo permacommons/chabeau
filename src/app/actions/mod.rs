@@ -47,7 +47,7 @@ use crate::core::attachments::Attachment;
 use crate::core::chat_stream::StreamParams;
 use crate::core::tool_call::{McpPromptRequest, ToolCallOutput, ToolCallRequest};
 use crate::mcp::client::McpServerState;
-use crate::mcp::events::McpServerRequest;
+use crate::mcp::events::{McpList, McpServerRequest};
 
 /// Root action union consumed by the app reducer loop.
 pub enum AppAction {
@@ -123,6 +123,15 @@ pub enum StreamingAction {
     },
     McpServerRequestReceived {
         request: Box<McpServerRequest>,
+    },
+    /// Some lists of a server may be out of date.
+    McpListsChanged {
+        server_id: String,
+    },
+    /// Carries a copy of the server on which these lists were loaded again.
+    McpListsReloaded {
+        server: Box<McpServerState>,
+        lists: std::collections::BTreeSet<McpList>,
     },
     McpSamplingFinished,
     StreamUsage {
@@ -401,6 +410,11 @@ pub enum AppCommand {
         server_id: String,
         request_id: rust_mcp_schema::RequestId,
         error: rust_mcp_schema::RpcError,
+    },
+    /// Loads the lists again that a server reported as changed.
+    ReloadMcpLists {
+        server_id: String,
+        delay: std::time::Duration,
     },
     RefreshMcp {
         server_id: String,

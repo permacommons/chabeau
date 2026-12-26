@@ -1088,8 +1088,9 @@ fn mcp_command_toggle_off_clears_runtime_state() {
                 website_url: None,
             },
         });
-        server.streamable_http_request_id = 5;
-        server.event_listener_started = true;
+        server.http_request_ids = std::sync::Arc::new(5.into());
+        let listener = tokio_util::sync::CancellationToken::new().drop_guard();
+        server.http_listener = Some(std::sync::Arc::new(listener));
     } else {
         panic!("missing MCP server state");
     }
@@ -1108,8 +1109,13 @@ fn mcp_command_toggle_off_clears_runtime_state() {
     assert!(server.session_id.is_none());
     assert!(server.auth.is_none());
     assert!(server.server_details.is_none());
-    assert_eq!(server.streamable_http_request_id, 0);
-    assert!(!server.event_listener_started);
+    assert_eq!(
+        server
+            .http_request_ids
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert!(server.http_listener.is_none());
 }
 
 #[test]

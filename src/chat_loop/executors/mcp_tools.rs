@@ -16,6 +16,8 @@ use rust_mcp_schema::{CreateMessageResult, Role};
 
 use super::ExecutorContext;
 
+/// How long a tool result may wait for the new list if the call changed the tools.
+const MCP_TOOLS_WAIT: Duration = Duration::from_secs(1);
 const MCP_SAMPLING_DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const MCP_SAMPLING_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -138,6 +140,13 @@ pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest, s
             .await
             .map(|result| serialize_mcp_result(&result))
         };
+
+        if result.is_ok() {
+            // Some servers offer more tools after a call. The model should have them when
+            // it sees the result.
+            let tools = tokio::time::timeout(MCP_TOOLS_WAIT, call_context.wait_for_tools());
+            let _ = run_cancellable(context.cancel_token.as_ref(), async { Ok(tools.await) }).await;
+        }
 
         let session_id = call_context.session_id.clone();
         let error = result.as_ref().err().cloned();
@@ -416,6 +425,31 @@ pub fn spawn_mcp_server_error(
         context
             .dispatcher
             .dispatch_many([StreamingAction::McpSamplingFinished], ctx);
+    });
+}
+
+/// Loads the lists again that a server reported as changed.
+pub fn spawn_mcp_list_reload(context: ExecutorContext, server_id: String, delay: Duration) {
+    tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
+        let copy = context
+            .app
+            .read(|app| app.mcp.copy_with_server(&server_id))
+            .await;
+        let Some(mut mcp) = copy else { return };
+        let Some(server) = mcp.server(&server_id) else {
+            return;
+        };
+        let lists = server.stale_lists.take();
+        debug!(%server_id, ?lists, "Reloading changed MCP lists");
+        mcp.refresh_lists(&server_id, &lists).await;
+        if let Some(server) = mcp.server(&server_id) {
+            let server = Box::new(server.clone());
+            context.dispatcher.dispatch_many(
+                [StreamingAction::McpListsReloaded { server, lists }],
+                context.action_context(),
+            );
+        }
     });
 }
 

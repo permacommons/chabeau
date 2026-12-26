@@ -65,8 +65,7 @@ pub(super) fn handle_streaming_action(
             mcp_gate::handle_mcp_init_completed(app, servers, ctx)
         }
         StreamingAction::McpRefreshCompleted { server, report } => {
-            mcp_gate::handle_mcp_refresh_completed(app, server, report, ctx);
-            None
+            mcp_gate::handle_mcp_refresh_completed(app, server, report, ctx)
         }
         StreamingAction::McpSendPendingWithoutTools => {
             mcp_gate::handle_mcp_send_without_tools(app, ctx)
@@ -146,6 +145,12 @@ pub(super) fn handle_streaming_action(
         }
         StreamingAction::McpServerRequestReceived { request } => {
             sampling::handle_mcp_server_request(app, *request, ctx)
+        }
+        StreamingAction::McpListsChanged { server_id } => {
+            mcp_gate::handle_mcp_lists_changed(app, server_id)
+        }
+        StreamingAction::McpListsReloaded { server, lists } => {
+            mcp_gate::handle_mcp_lists_reloaded(app, *server, &lists)
         }
         StreamingAction::McpSamplingFinished => sampling::handle_mcp_sampling_finished(app, ctx),
         StreamingAction::StreamErrored { message, stream_id } => {
@@ -1161,6 +1166,7 @@ fn prepare_refine_stream(
 mod tests {
     use super::*;
     use crate::core::config::data::McpServerConfig;
+    use crate::mcp::events::McpList;
     use crate::utils::test_utils::{create_test_app, tool_results};
     use rust_mcp_schema::{ListToolsResult, Tool, ToolInputSchema};
     use std::collections::BTreeMap;
@@ -1214,6 +1220,38 @@ mod tests {
 
         prepare_stream_params_for_message(&mut app, "Next".into(), default_ctx());
         assert_eq!(app.usage_log.turn().requests, 0);
+    }
+
+    #[test]
+    fn changed_mcp_lists_are_reloaded_once_connected() {
+        let mut app = create_test_app();
+        add_test_tool(
+            &mut app,
+            "alpha",
+            "lookup",
+            ToolInputSchema::new(vec![], None, None),
+        );
+        let report = |app: &mut App| {
+            let action = StreamingAction::McpListsChanged {
+                server_id: "alpha".into(),
+            };
+            handle_streaming_action(app, action, default_ctx())
+        };
+        let stale = app.mcp.server("alpha").unwrap().stale_lists.clone();
+        stale.mark(&[McpList::Tools]);
+        assert!(report(&mut app).is_none(), "the server isn't connected yet");
+
+        app.mcp.server_mut("alpha").unwrap().connected = true;
+        let command = report(&mut app);
+        assert!(matches!(command, Some(AppCommand::ReloadMcpLists { .. })));
+        assert!(report(&mut app).is_none(), "a reload is under way");
+        let lists = stale.take();
+
+        stale.mark(&[McpList::Prompts]);
+        let server = Box::new(app.mcp.server("alpha").unwrap().clone());
+        let action = StreamingAction::McpListsReloaded { server, lists };
+        let command = handle_streaming_action(&mut app, action, default_ctx());
+        assert!(matches!(command, Some(AppCommand::ReloadMcpLists { .. })));
     }
 
     #[test]

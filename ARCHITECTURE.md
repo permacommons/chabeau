@@ -702,6 +702,24 @@ The MCP client implementation is organized under `src/mcp/client/`:
   transport-specific client behavior.
 - `src/mcp/client/tests.rs` – focused manager/transport tests.
 
+`src/mcp/events.rs` handles what servers send on their own initiative. Each connection
+reports to an `McpEventSink`, which passes on requests such as sampling. When a server says
+that its tools, resources or prompts changed, the sink marks the list in `StaleLists`,
+which all copies of the server's state share, and wakes the app. Everything else, such as
+progress and logs, is dropped there, before it causes work in the app.
+
+`AppCommand::ReloadMcpLists` then loads the marked lists in the background. Reports that
+arrive close together lead to one reload, and only one runs per server at a time. The old
+lists stay in use in the meantime, so sending a message never waits. Only the result of an
+MCP tool call does, for a second at most, if the server reported during the call that its
+tools changed. The model then sees the result together with the new tools. A list of tools that is the same as before is not replaced: a changed request
+can't use the provider's prompt cache.
+
+The listener of an HTTP server reconnects with growing pauses, and continues with
+`Last-Event-ID` if the server supports that. Otherwise it marks all lists, as it may have
+missed changes. It stops if the server doesn't offer a stream, or once the last copy of the
+server's state is gone.
+
 Transport primitives are shared through `src/mcp/transport/`:
 
 - `streamable_http.rs`
@@ -1237,7 +1255,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `tests.rs` – Client manager and transport tests
     - `transport_http.rs` – Streamable HTTP session lifecycle, request exchange interface, and event listener helpers
     - `transport_stdio.rs` – Stdio transport client lifecycle, request dispatch, and server I/O readers
-  - `events.rs` – MCP server request envelopes
+  - `events.rs` – Requests and list changes that servers report on their own
   - `transport/` – MCP transport implementations and shared interfaces
     - `mod.rs` – Shared transport enums and list-fetch helpers
     - `stdio.rs` – Stdio transport list adapters

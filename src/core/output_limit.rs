@@ -100,6 +100,7 @@ mod tests {
             stop: None,
             cache_prompt: false,
             include_usage: false,
+            effort: None,
         }
     }
 

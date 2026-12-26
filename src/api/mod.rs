@@ -4,6 +4,7 @@
 //! - [`adapters`]: how each provider's protocol writes and reads them.
 //! - This file: model listings and what they say about a model's abilities.
 
+use neutral::Effort;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -112,9 +113,99 @@ pub struct ModelInfo {
     /// Provider-specific capability metadata.
     #[serde(default)]
     pub capabilities: Option<Value>,
+    /// Reasoning options, as reported by OpenRouter and Poe.
+    #[serde(default)]
+    pub reasoning: Option<Value>,
+    /// Names of the supported request fields on OpenRouter.
+    #[serde(default)]
+    pub supported_parameters: Option<Value>,
+    /// Schemas of the supported request fields on Poe.
+    #[serde(default)]
+    pub parameters: Option<Value>,
+}
+
+/// The effort levels that a model supports. Empty if it has no such setting.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EffortLevels {
+    /// From least to most effort.
+    pub levels: Vec<Effort>,
+    /// What the provider uses if none is requested, if it reports that.
+    pub default: Option<Effort>,
+}
+
+impl EffortLevels {
+    fn from_metadata(levels: &Value, default: &Value) -> Self {
+        let names = levels.as_array().into_iter().flatten();
+        let mut levels: Vec<_> = names
+            .filter_map(|name| Effort::parse(name.as_str()?))
+            .collect();
+        levels.sort();
+        levels.dedup();
+        Self {
+            levels,
+            default: default.as_str().and_then(Effort::parse),
+        }
+    }
 }
 
 impl ModelInfo {
+    /// The effort levels of the model, or `None` if the provider doesn't report
+    /// them.
+    pub fn effort_levels(&self) -> Option<EffortLevels> {
+        let anthropic = self.capabilities.as_ref().map(|value| &value["effort"]);
+        if let Some(effort) = anthropic.filter(|effort| effort.is_object()) {
+            let levels = Effort::ALL
+                .into_iter()
+                .filter(|level| effort[level.as_str()]["supported"] == true)
+                .collect();
+            return Some(EffortLevels {
+                levels,
+                default: None,
+            });
+        }
+
+        let venice = self
+            .model_spec
+            .as_ref()
+            .and_then(|spec| spec.capabilities.as_ref());
+        if let Some(capabilities) = venice {
+            return match capabilities["supportsReasoningEffort"].as_bool()? {
+                true if capabilities["reasoningEffortOptions"].is_null() => None,
+                true => Some(EffortLevels::from_metadata(
+                    &capabilities["reasoningEffortOptions"],
+                    &capabilities["defaultReasoningEffort"],
+                )),
+                false => Some(EffortLevels::default()),
+            };
+        }
+
+        let reasoning = self.reasoning.as_ref().unwrap_or(&Value::Null);
+        if let Some(parameters) = self.parameters.as_ref().and_then(Value::as_array) {
+            let effort = parameters
+                .iter()
+                .find(|parameter| parameter["name"] == "reasoning_effort");
+            return match effort {
+                Some(effort) => Some(EffortLevels::from_metadata(
+                    &effort["schema"]["enum"],
+                    &effort["default_value"],
+                )),
+                // Supported, but under another name with its own levels.
+                None if reasoning["supports_reasoning_effort"] == true => None,
+                None => Some(EffortLevels::default()),
+            };
+        }
+
+        if reasoning["supported_efforts"].is_array() {
+            return Some(EffortLevels::from_metadata(
+                &reasoning["supported_efforts"],
+                &reasoning["default_effort"],
+            ));
+        }
+        let fields = self.supported_parameters.as_ref()?.as_array()?;
+        let is_supported = fields.iter().any(|field| field == "reasoning_effort");
+        (!is_supported).then(EffortLevels::default)
+    }
+
     pub fn kind(&self) -> ModelKind {
         if let Some(architecture) = &self.architecture {
             if !architecture.output_modalities.is_empty() {
@@ -193,6 +284,81 @@ pub mod neutral;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn effort_levels_read_each_providers_metadata() {
+        use Effort::*;
+        let supported = json!({"supported": true});
+        let unsupported = json!({"supported": false});
+        for (metadata, expected) in [
+            (json!({}), None),
+            (json!({"capabilities": ["completion"]}), None),
+            (json!({"supported_parameters": {"stop": true}}), None),
+            (
+                json!({"capabilities": {"effort": {
+                    "supported": true, "low": supported, "high": supported,
+                    "max": unsupported, "xhigh": null
+                }}}),
+                Some((vec![Low, High], None)),
+            ),
+            (
+                json!({"capabilities": {"effort": {"supported": false, "low": unsupported}}}),
+                Some((vec![], None)),
+            ),
+            (
+                json!({"model_spec": {"capabilities": {
+                    "supportsReasoningEffort": true,
+                    "reasoningEffortOptions": ["none", "low", "max"],
+                    "defaultReasoningEffort": "low"
+                }}}),
+                Some((vec![Off, Low, Max], Some(Low))),
+            ),
+            (
+                json!({"model_spec": {"capabilities": {"supportsReasoningEffort": false}}}),
+                Some((vec![], None)),
+            ),
+            (json!({"model_spec": {"capabilities": {}}}), None),
+            (
+                json!({"parameters": [{
+                    "name": "reasoning_effort",
+                    "schema": {"enum": ["low", "medium"]}, "default_value": "medium"
+                }]}),
+                Some((vec![Low, Medium], Some(Medium))),
+            ),
+            (
+                json!({"parameters": [{"name": "thinking_level"}],
+                    "reasoning": {"supports_reasoning_effort": true}}),
+                None,
+            ),
+            (
+                json!({"parameters": [], "reasoning": null}),
+                Some((vec![], None)),
+            ),
+            (
+                json!({"supported_parameters": ["reasoning", "reasoning_effort"],
+                "reasoning": {
+                    "supported_efforts": ["xhigh", "minimal", "future"],
+                    "default_effort": "xhigh"
+                }}),
+                Some((vec![Minimal, Xhigh], Some(Xhigh))),
+            ),
+            (
+                json!({"supported_parameters": ["reasoning", "reasoning_effort"],
+                    "reasoning": {"mandatory": true}}),
+                None,
+            ),
+            (
+                json!({"supported_parameters": ["tools"]}),
+                Some((vec![], None)),
+            ),
+        ] {
+            let mut model = metadata.clone();
+            model["id"] = json!("model");
+            let model: ModelInfo = serde_json::from_value(model).expect("model");
+            let expected = expected.map(|(levels, default)| EffortLevels { levels, default });
+            assert_eq!(model.effort_levels(), expected, "{metadata}");
+        }
+    }
 
     #[test]
     fn image_input_limit_reads_each_providers_metadata() {

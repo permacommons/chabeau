@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use super::{App, AppActionContext};
+use crate::api::neutral::Effort;
 use crate::api::{ChatMessage, Role, Tool};
 use crate::core::chat_stream::StreamParams;
 use crate::core::recall::DEFAULT_RECALL_CHARS;
@@ -114,6 +115,7 @@ impl App {
             api_messages,
             base_messages,
             tools,
+            self.effort(),
             cancel_token,
             stream_id,
         )
@@ -124,6 +126,7 @@ impl App {
         api_messages: Vec<ChatMessage>,
         base_messages: Vec<ChatMessage>,
         tools: Vec<Tool>,
+        effort: Option<Effort>,
         cancel_token: CancellationToken,
         stream_id: u64,
     ) -> StreamParams {
@@ -133,6 +136,7 @@ impl App {
             api_messages.clone(),
             base_messages,
             tools.clone(),
+            effort,
             origin,
         );
         StreamParams {
@@ -150,6 +154,7 @@ impl App {
                 .provider_protocol
                 .max_output_tokens
                 .map(i64::from),
+            effort,
             reuse_prompt: true,
             cancel_token,
             stream_id,

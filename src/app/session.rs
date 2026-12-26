@@ -7,14 +7,14 @@
 //! Session metadata allows downstream components to act without re-querying
 //! configuration or authentication state during the conversation lifecycle.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Instant;
 
 use reqwest::Client;
 use rust_mcp_schema::CreateMessageRequest;
 use tokio_util::sync::CancellationToken;
 
-use crate::api::neutral::Usage;
+use crate::api::neutral::{Effort, Usage};
 use crate::api::{ChatMessage, ModelKind, Tool, ToolCall};
 use crate::auth::AuthManager;
 use crate::character::card::CharacterCard;
@@ -72,6 +72,9 @@ pub struct SessionContext {
     pub active_assistant_message_index: Option<usize>,
     /// Token usage of the latest chat request, as far as it was reported.
     pub usage: Option<Usage>,
+    /// Effort chosen in this session, by provider and model. `None` stands for the
+    /// provider's default, even if another level is saved.
+    pub effort_choices: HashMap<(String, String), Option<Effort>>,
     pub mcp_tools_enabled: bool,
     pub mcp_tools_unsupported: bool,
     /// UUID for the current conversation session. Used for save/load operations.
@@ -103,6 +106,8 @@ pub struct StreamContinuation {
     pub api_messages: Vec<ChatMessage>,
     pub api_messages_base: Vec<ChatMessage>,
     pub tools: Vec<Tool>,
+    /// Stays the same for the whole turn, as reasoning can be tied to it.
+    pub effort: Option<Effort>,
     pub(crate) origin: StreamOrigin,
 }
 
@@ -278,6 +283,7 @@ impl SessionContext {
             mcp_init: McpInitState::default(),
             active_assistant_message_index: None,
             usage: None,
+            effort_choices: HashMap::new(),
             mcp_tools_enabled: false,
             mcp_tools_unsupported: false,
             session_id: String::new(),
@@ -298,12 +304,14 @@ impl ToolPipelineState {
         messages: Vec<ChatMessage>,
         base: Vec<ChatMessage>,
         tools: Vec<Tool>,
+        effort: Option<Effort>,
         origin: StreamOrigin,
     ) {
         self.continuation_messages = Some(StreamContinuation {
             api_messages: messages,
             api_messages_base: base,
             tools,
+            effort,
             origin,
         });
     }
@@ -567,6 +575,7 @@ pub(crate) async fn prepare_with_auth(
         mcp_init: McpInitState::default(),
         active_assistant_message_index: None,
         usage: None,
+        effort_choices: HashMap::new(),
         mcp_tools_enabled: false,
         mcp_tools_unsupported: false,
         session_id: generate_session_id(),
@@ -620,6 +629,7 @@ pub(crate) async fn prepare_uninitialized(
         mcp_init: McpInitState::default(),
         active_assistant_message_index: None,
         usage: None,
+        effort_choices: HashMap::new(),
         mcp_tools_enabled: false,
         mcp_tools_unsupported: false,
         session_id: generate_session_id(),
@@ -779,6 +789,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            None,
             SessionContext::for_test("test", "test").stream_origin(),
         );
 
@@ -798,6 +809,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            None,
             SessionContext::for_test("test", "test").stream_origin(),
         );
 

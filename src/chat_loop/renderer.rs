@@ -735,6 +735,9 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
             Some(crate::app::PickerMode::Preset) => {
                 Cow::Borrowed("Select a preset (Esc=cancel • Ctrl+C=quit)")
             }
+            Some(crate::app::PickerMode::Effort) => {
+                Cow::Borrowed("Select an effort level (Esc=cancel • Ctrl+C=quit)")
+            }
             Some(crate::app::PickerMode::SavedSession) => match pending_session_delete(app) {
                 Some(item) => Cow::Owned(format!(
                     "Delete session \"{}\"? This cannot be undone",
@@ -1008,19 +1011,27 @@ fn generate_picker_help_text(app: &App) -> String {
             .preset_picker_state()
             .map(|state| state.search_filter.as_str())
             .unwrap_or(""),
+        Some(crate::app::PickerMode::Effort) => app
+            .effort_picker_state()
+            .map(|state| state.search_filter.as_str())
+            .unwrap_or(""),
         _ => "",
     };
 
     let inspect_help = " • Ctrl+O=Inspect";
+    let sort_help = match app.current_picker_mode() {
+        Some(crate::app::PickerMode::Effort) => "",
+        _ => " • F6=Sort",
+    };
     let first_line = if search_filter.is_empty() {
         format!(
-            "↑/↓=Navigate • PgUp/PgDn=Page • F6=Sort • Type=Filter{}{}",
-            inspect_help, del_help
+            "↑/↓=Navigate • PgUp/PgDn=Page{} • Type=Filter{}{}",
+            sort_help, inspect_help, del_help
         )
     } else {
         format!(
-            "↑/↓=Navigate • PgUp/PgDn=Page • Backspace=Clear • F6=Sort{}{}",
-            inspect_help, del_help
+            "↑/↓=Navigate • PgUp/PgDn=Page • Backspace=Clear{}{}{}",
+            sort_help, inspect_help, del_help
         )
     };
 

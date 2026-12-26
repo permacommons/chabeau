@@ -9,6 +9,7 @@
 //!
 //! No authentication material (API keys) is stored in session files.
 
+use crate::api::neutral::Effort;
 use crate::api::ModelKind;
 use crate::character::card::CharacterCard;
 use crate::core::attachments::{stored_name, FileAttachment, SavedAttachments};
@@ -259,6 +260,7 @@ pub struct SessionSaveData<'a> {
     pub character: Option<CharacterCard>,
     pub persona: Option<Persona>,
     pub preset: Option<Preset>,
+    pub effort: Option<Effort>,
     pub messages: &'a [Message],
     pub refine_instructions: &'a str,
     pub refine_prefix: &'a str,
@@ -280,6 +282,7 @@ pub struct SessionSnapshot {
     pub character: Option<CharacterCard>,
     pub persona: Option<Persona>,
     pub preset: Option<Preset>,
+    pub effort: Option<Effort>,
     pub messages: Vec<Message>,
     pub refine_instructions: String,
     pub refine_prefix: String,
@@ -306,6 +309,8 @@ struct StoredSession {
     pub character: Option<CharacterCard>,
     pub persona: Option<Persona>,
     pub preset: Option<Preset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub messages: Vec<StoredMessage>,
     pub refine_instructions: String,
     pub refine_prefix: String,
@@ -431,6 +436,7 @@ impl StoredSession {
             character: self.character,
             persona: self.persona,
             preset: self.preset,
+            effort: self.effort.as_deref().and_then(Effort::parse),
             messages,
             refine_instructions: self.refine_instructions,
             refine_prefix: self.refine_prefix,
@@ -790,6 +796,7 @@ pub fn save_session(data: SessionSaveData<'_>) -> Result<SavedAttachments, Sessi
         character: data.character,
         persona: data.persona,
         preset: data.preset,
+        effort: data.effort.map(|effort| effort.as_str().to_string()),
         messages,
         refine_instructions: data.refine_instructions.to_string(),
         refine_prefix: data.refine_prefix.to_string(),
@@ -929,6 +936,7 @@ mod tests {
             character,
             persona,
             preset,
+            effort: Some(Effort::High),
             messages: &make_test_messages(),
             refine_instructions: "refine instructions",
             refine_prefix: "refine prefix",
@@ -964,6 +972,7 @@ mod tests {
             snapshot.preset.as_ref().map(|p| p.id.as_str()),
             Some("test-preset")
         );
+        assert_eq!(snapshot.effort, Some(Effort::High));
         assert_eq!(snapshot.messages.len(), 3);
         assert_eq!(snapshot.messages[0].role, TranscriptRole::User);
         assert_eq!(snapshot.messages[0].content, "Hello, world!");

@@ -9,6 +9,7 @@ pub(crate) use handlers::mcp::build_mcp_server_output;
 pub(crate) use handlers::session::{load_session_job, save_session_job, session_picker_job};
 pub use registry::{all_commands, matching_commands, CommandInvocation};
 
+use crate::api::neutral::Effort;
 use crate::app::{App, BlockingJob};
 use registry::DispatchOutcome;
 
@@ -29,6 +30,11 @@ pub enum CommandResult {
     OpenCharacterPicker,
     OpenPersonaPicker,
     OpenPresetPicker,
+    /// Find out which effort levels the model supports, then set the requested one
+    /// or offer a choice.
+    LoadEffortLevels {
+        requested: Option<Effort>,
+    },
     Refine(String),
     RunMcpPrompt(crate::core::tool_call::McpPromptRequest),
     RefreshMcp {

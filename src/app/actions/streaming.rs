@@ -719,6 +719,7 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
             api_messages,
             continuation.api_messages_base,
             continuation.tools,
+            continuation.effort,
             cancel_token,
             stream_id,
         )

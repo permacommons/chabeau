@@ -1,3 +1,4 @@
+use crate::api::neutral::Effort;
 use crate::api::ModelKind;
 use crate::core::config::data::Config;
 
@@ -43,6 +44,31 @@ impl Config {
         self.default_model_kinds.insert(normalized.clone(), kind);
         if normalized != provider {
             self.default_model_kinds.remove(&provider);
+        }
+    }
+
+    /// The saved effort level, unless it is not a known one.
+    pub fn get_default_effort(&self, provider: &str, model: &str) -> Option<Effort> {
+        self.default_efforts
+            .get(&provider.to_lowercase())
+            .and_then(|models| models.get(model))
+            .and_then(|level| Effort::parse(level))
+    }
+
+    /// Saves an effort level, or forgets the saved one.
+    pub fn set_default_effort(&mut self, provider: &str, model: &str, effort: Option<Effort>) {
+        let provider = provider.to_lowercase();
+        let models = self.default_efforts.entry(provider.clone()).or_default();
+        match effort {
+            Some(level) => {
+                models.insert(model.to_string(), level.as_str().to_string());
+            }
+            None => {
+                models.remove(model);
+            }
+        }
+        if models.is_empty() {
+            self.default_efforts.remove(&provider);
         }
     }
 

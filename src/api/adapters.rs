@@ -513,6 +513,9 @@ impl ProviderAdapter for OpenAiAdapter {
         if request.stream && request.include_usage {
             body["stream_options"] = json!({"include_usage":true});
         }
+        if let Some(effort) = request.effort {
+            body["reasoning_effort"] = json!(effort.as_str());
+        }
         body
     }
     fn finish_stream(&self, state: &mut StreamState) -> Vec<StreamEvent> {
@@ -716,6 +719,9 @@ impl ProviderAdapter for AnthropicAdapter {
         // `temperature` is left out: current models reject it.
         if let Some(stop) = &request.stop {
             body["stop_sequences"] = json!(stop);
+        }
+        if let Some(effort) = request.effort {
+            body["output_config"] = json!({"effort":effort.as_str()});
         }
         body
     }
@@ -1442,6 +1448,7 @@ mod tests {
             stop: None,
             cache_prompt: false,
             include_usage: false,
+            effort: None,
         }
     }
 
@@ -1506,6 +1513,34 @@ mod tests {
         assert!(
             matches!(&events[0], StreamEvent::Failed(error) if error.message == "Try again" && error.retryable)
         );
+    }
+
+    #[test]
+    fn effort_is_sent_in_each_protocols_field() {
+        use crate::api::neutral::Effort;
+        for (kind, field, expected) in [
+            (
+                AdapterKind::OpenaiChatCompletions,
+                "reasoning_effort",
+                json!("none"),
+            ),
+            (
+                AdapterKind::OpenaiResponses,
+                "reasoning",
+                json!({"effort":"none"}),
+            ),
+            (
+                AdapterKind::AnthropicMessages,
+                "output_config",
+                json!({"effort":"none"}),
+            ),
+        ] {
+            let mut request = request(vec![ChatMessage::user("Hi")]);
+            let body = kind.adapter().encode_request(&request);
+            assert!(body.get(field).is_none(), "{field}");
+            request.effort = Some(Effort::Off);
+            assert_eq!(kind.adapter().encode_request(&request)[field], expected);
+        }
     }
 
     #[test]

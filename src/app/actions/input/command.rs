@@ -121,6 +121,11 @@ fn apply_command_result(
         CommandResult::ResolveModelSelection { model_id } => Some(
             AppCommand::ResolveModelSelection(app.prepare_model_picker_request(), model_id),
         ),
+        CommandResult::LoadEffortLevels { requested } => Some(AppCommand::LoadEffortLevels {
+            request: app.prepare_model_picker_request(),
+            model: app.session.model.clone(),
+            requested,
+        }),
         CommandResult::OpenProviderPicker => Some(app.provider_picker_job().into()),
         CommandResult::OpenThemePicker => Some(app.theme_picker_job().into()),
         CommandResult::OpenToolsPicker => Some(app.tools_picker_job().into()),

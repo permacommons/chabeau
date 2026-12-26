@@ -140,6 +140,16 @@ pub(super) fn handle_picker_action(
             input::set_status_message(app, format!("Model error for {}: {}", model_id, error), ctx);
             None
         }
+        PickerAction::EffortLevelsLoaded {
+            provider,
+            model,
+            requested,
+            models,
+        } => {
+            let ctx = effective_action_context(app, ctx);
+            app.complete_effort_request(&provider, &model, requested, models, ctx);
+            None
+        }
     }
 }
 
@@ -150,6 +160,7 @@ fn is_model_load_result(action: &PickerAction) -> bool {
             | PickerAction::ModelPickerLoadFailed { .. }
             | PickerAction::ModelSelectionLoaded { .. }
             | PickerAction::ModelSelectionLoadFailed { .. }
+            | PickerAction::EffortLevelsLoaded { .. }
     )
 }
 
@@ -335,6 +346,12 @@ fn handle_picker_backspace(app: &mut App) {
                 }
             }
         }
+        Some(PickerMode::Effort) => {
+            if let Some(state) = app.effort_picker_state_mut() {
+                state.search_filter.pop();
+                app.picker.filter_efforts();
+            }
+        }
         Some(PickerMode::SavedSession) => {
             if let Some(state) = app.saved_session_picker_state_mut() {
                 if !state.search_filter.is_empty() {
@@ -396,6 +413,12 @@ fn extend_picker_filter(app: &mut App, text: &str) {
             if let Some(state) = app.preset_picker_state_mut() {
                 state.search_filter.push_str(text);
                 app.filter_presets();
+            }
+        }
+        Some(PickerMode::Effort) => {
+            if let Some(state) = app.effort_picker_state_mut() {
+                state.search_filter.push_str(text);
+                app.picker.filter_efforts();
             }
         }
         Some(PickerMode::SavedSession) => {
@@ -516,7 +539,7 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) -> Option<AppComma
         Some(PickerMode::Persona) => {
             app.close_picker();
         }
-        Some(PickerMode::Preset) => {
+        Some(PickerMode::Preset | PickerMode::Effort) => {
             app.close_picker();
         }
         Some(PickerMode::SavedSession) => return close_session_picker(app),
@@ -639,6 +662,7 @@ fn handle_picker_apply_selection(
         PickerMode::Character => app.apply_selected_character(persistent),
         PickerMode::Persona => app.apply_selected_persona(persistent),
         PickerMode::Preset => app.apply_selected_preset(persistent),
+        PickerMode::Effort => app.apply_selected_effort(persistent),
         PickerMode::SavedSession => {
             let Some(id) = selected_picker_id(app) else {
                 app.close_picker();
@@ -810,6 +834,16 @@ fn handle_picker_delete(app: &mut App, ctx: AppActionContext) -> Option<AppComma
                 .unset_default_for_provider_model(&provider, &model),
             |app| {
                 app.open_preset_picker();
+                None
+            },
+        ),
+        PickerMode::Effort => (
+            Box::new(move |config| {
+                config.set_default_effort(&provider, &model, None);
+                Ok(())
+            }),
+            |app| {
+                app.default_effort_removed();
                 None
             },
         ),

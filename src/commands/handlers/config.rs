@@ -1,4 +1,5 @@
 use super::{required_arg, usage_status};
+use crate::api::neutral::Effort;
 use crate::api::ModelKind;
 use crate::app::{App, AppActionContext, BlockingJob};
 use crate::commands::registry::CommandInvocation;
@@ -243,6 +244,37 @@ pub(crate) fn handle_preset(app: &mut App, invocation: CommandInvocation<'_>) ->
             }
         }
     }
+}
+
+pub(crate) fn handle_effort(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
+    let problem = if app.session.is_image_mode() {
+        Some("Image models have no effort setting")
+    } else if app.session.model.is_empty() {
+        Some("Select a model before setting its effort")
+    } else {
+        None
+    };
+    if let Some(problem) = problem {
+        app.conversation().set_status(problem);
+        return CommandResult::Continue;
+    }
+
+    let requested = match (invocation.arg(0), invocation.args_len()) {
+        (None, _) => None,
+        (Some(arg), 1) if arg.eq_ignore_ascii_case("default") => {
+            app.set_effort(None);
+            app.conversation()
+                .set_status("Effort set: provider default");
+            return CommandResult::Continue;
+        }
+        (Some(arg), 1) if Effort::parse(arg).is_some() => Effort::parse(arg),
+        _ => {
+            app.conversation()
+                .set_status("Usage: /effort [none|minimal|low|medium|high|xhigh|max|default]");
+            return CommandResult::Continue;
+        }
+    };
+    CommandResult::LoadEffortLevels { requested }
 }
 
 struct ToggleText {

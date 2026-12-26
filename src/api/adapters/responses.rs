@@ -193,6 +193,9 @@ impl ProviderAdapter for ResponsesAdapter {
         if request.cache_prompt {
             body["cache_control"] = json!({"type":"ephemeral"});
         }
+        if let Some(effort) = request.effort {
+            body["reasoning"] = json!({"effort":effort.as_str()});
+        }
         // `stop` is left out because the API has no such field, and `temperature`
         // because reasoning models reject it.
         body
@@ -301,6 +304,7 @@ mod tests {
             stop: None,
             cache_prompt: false,
             include_usage: false,
+            effort: None,
         }
     }
 

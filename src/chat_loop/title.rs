@@ -239,18 +239,24 @@ fn format_token_count(count: u64) -> String {
     }
 }
 
-/// The title of the transcript. Token usage is only shown where it fits next to
-/// everything else.
+/// The title of the transcript. Effort and token usage are only shown where they
+/// fit next to everything else.
 pub fn build_main_title(app: &App, available_width: u16) -> String {
     let mut title = build_session_title(app, available_width);
-    if let Some(usage) = usage_field(app).filter(|_| !app.session.is_image_mode()) {
-        let width = [title.as_str(), SEPARATOR, usage.as_str()]
+    if app.session.is_image_mode() {
+        return title;
+    }
+    let effort = app
+        .effort()
+        .map(|effort| format!("Effort: {}", effort.as_str()));
+    for field in [effort, usage_field(app)].into_iter().flatten() {
+        let width = [title.as_str(), SEPARATOR, field.as_str()]
             .into_iter()
             .map(UnicodeWidthStr::width)
             .sum::<usize>();
         if width <= available_width as usize {
             title.push_str(SEPARATOR);
-            title.push_str(&usage);
+            title.push_str(&field);
         }
     }
     title
@@ -401,6 +407,14 @@ mod tests {
         );
         let narrow = UnicodeWidthStr::width(without_usage.as_str()) as u16 + 5;
         assert_eq!(build_main_title(&app, narrow), without_usage);
+    }
+
+    #[test]
+    fn requested_effort_is_shown() {
+        let mut app = create_test_app();
+        assert!(!build_main_title(&app, 1000).contains("Effort"));
+        app.set_effort(Some(crate::api::neutral::Effort::High));
+        assert!(build_main_title(&app, 1000).ends_with(" • Effort: high"));
     }
 
     #[test]

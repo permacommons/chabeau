@@ -203,7 +203,7 @@ kept in `SessionContext` (`src/app/session.rs`).
 Notable state domains:
 
 - Conversation/history and UI mode/input focus.
-- Picker state (model/theme/provider/character/persona/preset/saved session/tools).
+- Picker state (model/theme/provider/character/persona/preset/effort/saved session/tools).
 - Streaming lifecycle and pending tool calls.
 - MCP manager, server enablement, built-in toolbox enablement, and per-tool
   approval memory.
@@ -231,11 +231,11 @@ Key modules and responsibilities:
   `ConversationController` (message append/finalize, retry/refine lifecycle,
   status updates, stream token setup).
 - `src/app/picker/mod.rs` — owns `ActivePicker` data for model/provider/
-  theme/character/persona/preset/saved-session/tools flows and inspect metadata
+  theme/character/persona/preset/effort/saved-session/tools flows and inspect metadata
   backing, plus the shared open/filter/sort/title helpers. Mode-specific
   `PickerController` methods live in sibling files: `model_provider.rs`
   (model/provider pickers and preview revert), `theme.rs`, `roleplay.rs`
-  (character/persona/preset pickers), and `tools.rs` (checkbox-based built-in
+  (character/persona/preset pickers), `effort.rs`, and `tools.rs` (checkbox-based built-in
   tool enablement picker).
 - `src/app/actions/mod.rs` — root action and command contracts, plus
   top-level reducer fan-out (`apply_action`).
@@ -374,6 +374,19 @@ stateless (`store: false`) and carry the whole conversation. Tools are sent with
 `phase` of assistant messages is part of the replayed items, so earlier turns are sent
 without it. Of the built-in providers, only OpenAI uses this protocol. An
 OpenAI-compatible server set with `OPENAI_BASE_URL` gets Chat Completions.
+
+### Reasoning effort
+`ChatRequest::effort` is sent as `reasoning_effort` (Chat Completions),
+`reasoning.effort` (Responses) or `output_config.effort` (Messages), and left out
+if unset. `App::effort` resolves it for each new turn: the session's choice for the
+provider and model, then `default_efforts` from the config. A turn's requests all use
+the same level, which `StreamContinuation` carries, because reasoning sent back and
+cached prompts can depend on it. `chabeau say` uses the saved default. MCP sampling and
+the Run prompt leave it to the provider.
+
+`/effort` fetches the model list first. `ModelInfo::effort_levels` distinguishes
+models with known levels, models known to have none, and `None`, where the provider
+doesn't say and the standard levels are offered.
 
 ### Reasoning replay
 Models continue from tool results better with the reasoning that led to the calls, and
@@ -937,10 +950,12 @@ Paths are relative to `src/`. Every source file is listed.
   - `blocking.rs` – Blocking jobs: file, config, keyring, and clipboard work done without the app lock
   - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
   - `conversation_tests.rs` – Conversation controller tests
+  - `effort.rs` – Reasoning effort of the current model: lookup, choice, and saved default
   - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
   - `mod.rs` – `App` struct, initialization, and module exports
   - `persona_tests.rs` – Persona command, picker, and persistence tests
   - `picker/` – Picker state and controller behind all TUI selection dialogs
+    - `effort.rs` – Reasoning effort picker, in level order
     - `inspect.rs` – Metadata and detail text for picker items
     - `mod.rs` – Picker state types and shared open/filter/sort/title helpers
     - `model_provider.rs` – Model and provider pickers with preview revert
@@ -1022,7 +1037,7 @@ Paths are relative to `src/`. Every source file is listed.
       - `mcp.rs` – MCP server settings
       - `mod.rs` – Handler module declarations
       - `provider_keyed.rs` – Settings stored per provider (default model)
-      - `provider_model_keyed.rs` – Settings stored per provider and model (default character, persona, preset)
+      - `provider_model_keyed.rs` – Settings stored per provider and model (default character, persona, preset, effort)
       - `simple.rs` – Single-value settings (default provider, theme)
       - `string.rs` – Free-text settings (refine instructions and prefix)
     - `helpers.rs` – Config mutation, argument parsing, and message helpers
@@ -1032,7 +1047,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `theme_list.rs` – Theme listing functionality
 - `commands/` – Chat command processing and registry-driven dispatch
   - `handlers/` – Domain-specific command handlers
-    - `config.rs` – Tools, theme, model, provider, rendering, character, persona, and preset commands
+    - `config.rs` – Tools, theme, model, provider, rendering, character, persona, preset, and effort commands
     - `core.rs` – `/help` and `/clear`
     - `io.rs` – `/log` and `/dump`
     - `mcp.rs` – `/mcp`, `/yolo`, and MCP prompt invocation

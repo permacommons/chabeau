@@ -45,6 +45,11 @@ anthropic = "claude-sonnet-4-5-20250929"
   [default_presets.poe]
   "gpt-5-chat" = "focus"
 
+# Configure default reasoning effort by provider and model.
+# Levels: none, minimal, low, medium, high, xhigh, max (depends on the model)
+# [default_efforts.openrouter]
+# "openai/gpt-5" = "high"
+
 # Register custom providers, each in its own
 # [[custom_providers]] block.
 #

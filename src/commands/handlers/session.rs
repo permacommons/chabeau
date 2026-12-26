@@ -137,6 +137,7 @@ pub(crate) fn save_session_job(
     let character = app.session.get_character().cloned();
     let persona = app.persona_manager.get_active_persona().cloned();
     let preset = app.preset_manager.get_active_preset().cloned();
+    let effort = app.effort();
     let messages = app.ui.messages.iter().cloned().collect::<Vec<_>>();
     let refine_instructions = app.session.refine_instructions.clone();
     let refine_prefix = app.session.refine_prefix.clone();
@@ -157,6 +158,7 @@ pub(crate) fn save_session_job(
                 character,
                 persona,
                 preset,
+                effort,
                 messages: &messages,
                 refine_instructions: &refine_instructions,
                 refine_prefix: &refine_prefix,
@@ -372,6 +374,7 @@ fn restore_session(
             });
             app.session.model = snapshot.model;
             app.session.model_kind = snapshot.model_kind;
+            app.restore_effort(snapshot.effort);
             auth.warning
         }
         LoadedSessionProvider::Current { warning } => Some(warning),

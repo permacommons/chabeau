@@ -20,6 +20,7 @@ use crate::mcp::permissions::ToolPermissionStore;
 pub mod actions;
 pub mod blocking;
 pub mod conversation;
+mod effort;
 pub mod input_edit;
 pub mod inspect;
 pub mod picker;

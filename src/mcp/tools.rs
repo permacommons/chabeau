@@ -73,6 +73,17 @@ pub struct McpToolResult {
     pub structured_content: Option<Value>,
 }
 
+impl McpToolResult {
+    pub(crate) fn error(message: String) -> Self {
+        Self {
+            content: vec![ContentBlock::text_content(message)],
+            is_error: Some(true),
+            meta: None,
+            structured_content: None,
+        }
+    }
+}
+
 impl McpServerState {
     fn allowed_tools_list(&self) -> impl Iterator<Item = &McpTool> {
         let tools = self.cached_tools.iter().flat_map(|list| &list.tools);

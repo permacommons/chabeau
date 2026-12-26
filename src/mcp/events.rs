@@ -194,6 +194,11 @@ impl McpEventSink {
         self.report_changes(&[list]);
     }
 
+    /// Whether the app receives what is reported here.
+    pub(crate) fn is_connected(&self) -> bool {
+        self.event_tx.as_ref().is_some_and(|tx| !tx.is_closed())
+    }
+
     pub(crate) fn report_changes(&self, lists: &[McpList]) {
         self.stale_lists.mark(lists);
         self.send_lists_changed();

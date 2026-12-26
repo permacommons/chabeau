@@ -650,13 +650,7 @@ async fn http_tool_calls_pass_on_changed_lists_and_sampling_requests() {
     let (mut manager, mut events) = server.connect().await;
     manager.refresh_tools("alpha").await;
 
-    let request = crate::core::tool_call::ToolCallRequest {
-        server_id: "alpha".into(),
-        tool_name: "tool-0".into(),
-        arguments: None,
-        raw_arguments: String::new(),
-        tool_call_id: None,
-    };
+    let request = tool_call("tool-0");
     let mut call = manager.tool_call_context("alpha").unwrap();
     execute_tool_call(&mut call, &request).await.unwrap();
     let changed = next_event(&mut events).await;
@@ -713,13 +707,7 @@ async fn http_pings_are_answered_and_cancelled_calls_reported() {
         ToolServer::start("data: {\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}\n\n").await;
     let (manager, mut events) = server.connect().await;
     let mut call = manager.tool_call_context("alpha").unwrap();
-    let request = crate::core::tool_call::ToolCallRequest {
-        server_id: "alpha".into(),
-        tool_name: "slow".into(),
-        arguments: None,
-        raw_arguments: String::new(),
-        tool_call_id: None,
-    };
+    let request = tool_call("slow");
     let call = execute_tool_call(&mut call, &request);
     let call = tokio::time::timeout(Duration::from_millis(200), call);
     assert!(call.await.is_err());
@@ -1109,4 +1097,104 @@ esac; done"#
         while events.recv().await.is_some() {}
     });
     closed.await.expect("the server should be stopped");
+}
+
+fn tool_call(tool_name: &str) -> crate::core::tool_call::ToolCallRequest {
+    crate::core::tool_call::ToolCallRequest {
+        server_id: "alpha".into(),
+        tool_name: tool_name.into(),
+        arguments: None,
+        raw_arguments: String::new(),
+        tool_call_id: None,
+    }
+}
+
+/// A server that needs input before it finishes a tool call.
+async fn asking_server() -> McpServerConfig {
+    use serde_json::json;
+    let ids = std::sync::Mutex::new(BTreeSet::new());
+    let config = answering_server(move |_, message| {
+        let params = &message["params"];
+        let is_new = ids.lock().unwrap().insert(message["id"].as_i64());
+        assert!(is_new, "request IDs should be unique");
+        let answers = &params["inputResponses"];
+        let ask = |method: &str, state: &str| {
+            let question = json!({"method": method, "params": {"messages": [], "maxTokens": 5}});
+            json!({"resultType": "input_required", "inputRequests": {"q": question}, "requestState": state})
+        };
+        let result = match (params["name"].as_str(), params["requestState"].as_str()) {
+            (None, _) => return Some((200, discovery())),
+            (Some("sample"), None) => {
+                assert!(answers.is_null());
+                ask("sampling/createMessage", "one")
+            }
+            (Some("sample"), Some("one")) => {
+                assert_eq!(answers["q"]["content"]["text"], "Hi");
+                json!({"resultType": "input_required", "requestState": "two"})
+            }
+            (Some("sample"), Some("two")) => {
+                assert!(answers.is_null(), "answers are only for one repetition");
+                json!({"resultType": "complete", "content": []})
+            }
+            (Some("elicit"), _) => ask("elicitation/create", "one"),
+            _ => json!({"resultType": "input_required", "requestState": "again"}),
+        };
+        Some((200, json!({"result": result})))
+    });
+    config.await
+}
+
+#[tokio::test]
+async fn requests_are_repeated_with_the_input_that_servers_need() {
+    use rust_mcp_schema::schema_utils::ResultFromClient;
+    let (manager, mut events) = connect_with_events(asking_server().await).await;
+    let mut call = manager.tool_call_context("alpha").unwrap();
+    let mut answer = manager.server_request_context("alpha").unwrap();
+    for is_allowed in [true, false] {
+        let request = tool_call("sample");
+        let call = execute_tool_call(&mut call, &request);
+        let user = async {
+            let McpServerEvent::Request(asked) = next_event(&mut events).await else {
+                panic!("expected a request");
+            };
+            assert_eq!(asked.request.method(), "sampling/createMessage");
+            let id = asked.request.request_id().clone();
+            if is_allowed {
+                let message = serde_json::json!({
+                    "role": "assistant", "model": "m", "content": {"type": "text", "text": "Hi"}
+                });
+                let message =
+                    ResultFromClient::CreateMessageResult(serde_json::from_value(message).unwrap());
+                send_client_result(&mut answer, id, message).await.unwrap();
+            } else {
+                let error = RpcError {
+                    code: crate::mcp::MCP_DECLINED_BY_USER,
+                    message: "Denied".into(),
+                    data: None,
+                };
+                send_client_error(&mut answer, id, error).await.unwrap();
+            }
+        };
+        let (result, ()) = tokio::join!(call, user);
+        let result = result.unwrap();
+        assert_eq!(result.is_error, (!is_allowed).then_some(true));
+        assert_eq!(result.content.is_empty(), is_allowed);
+    }
+}
+
+#[tokio::test]
+async fn unusable_questions_end_the_request() {
+    let (manager, events) = connect_with_events(asking_server().await).await;
+    let mut call = manager.tool_call_context("alpha").unwrap();
+    for (tool, expected) in [
+        ("elicit", "can't give: elicitation/create"),
+        ("endless", "keeps asking for input"),
+    ] {
+        let result = execute_tool_call(&mut call, &tool_call(tool)).await;
+        let err = result.unwrap_err();
+        assert!(err.contains(expected), "{err}");
+    }
+    drop(events);
+    let result = execute_tool_call(&mut call, &tool_call("sample")).await;
+    assert!(result.unwrap_err().contains("nothing can answer"));
 }

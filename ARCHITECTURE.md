@@ -708,6 +708,7 @@ The MCP client implementation is organized under `src/mcp/client/`:
   client result/error responses.
 - `src/mcp/client/protocol.rs` – request/response parsing/normalization helpers.
 - `src/mcp/client/request.rs` – requests, their metadata and the HTTP headers that repeat it.
+- `src/mcp/client/input.rs` – input that servers ask for while they handle a request.
 - `src/mcp/client/tool_headers.rs` – tool arguments that a server wants to see in headers.
 - `src/mcp/client/transport_http.rs` and `src/mcp/client/transport_stdio.rs` –
   transport-specific client behavior.
@@ -738,7 +739,14 @@ that its tools, resources or prompts changed, the sink marks the list in `StaleL
 which all copies of the server's state share, and wakes the app. Everything else, such as
 progress and logs, is dropped there, before it causes work in the app.
 
-`AppCommand::ReloadMcpLists` then loads the marked lists in the background. Reports that
+Servers without a handshake can't send requests. If they need something, such as sampling,
+they answer with `resultType: "input_required"`. `client/input.rs` then passes the question
+to the app as if it were a request, with an ID that only Chabeau uses. `send_client_result`
+and `send_client_error` hand the app's answer back to the waiting call, which repeats its
+request with the answer and the server's `requestState`. There is no way to tell the server
+that the user declined, so the call ends with an error result for the model.
+
+`AppCommand::ReloadMcpLists` loads the marked lists in the background. Reports that
 arrive close together lead to one reload, and only one runs per server at a time. The old
 lists stay in use in the meantime, so sending a message never waits. Only the result of an
 MCP tool call does, for a second at most, if the server reported during the call that its

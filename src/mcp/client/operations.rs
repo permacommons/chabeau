@@ -1,14 +1,15 @@
+use super::input::{self, InputRequired, OpenQuestions, Stopped};
 use super::protocol::{
     is_header_mismatch, parse_call_tool, parse_get_prompt, parse_list_resource_templates,
     parse_list_resources, parse_list_tools, parse_read_resource,
 };
-use super::request::Request;
+use super::request::{is_modern, Request};
 use super::tool_headers::ToolHeaders;
 use super::transport_http;
 use super::transport_stdio;
 use super::{paginated_params, McpPromptContext, McpServerRequestContext, McpToolCallContext};
 use crate::core::tool_call::{McpPromptRequest, ToolCallRequest};
-use crate::mcp::events::McpList;
+use crate::mcp::events::{McpEventSink, McpList};
 use crate::mcp::message::ServerMessage;
 use crate::mcp::tools::McpToolResult;
 use crate::mcp::transport::McpTransportKind;
@@ -33,7 +34,29 @@ async fn execute_transport_request<T, C>(
 where
     C: OperationContext,
 {
-    parse(send_request(context, &request.into()).await?)
+    parse(complete_request(context, &request.into()).await?)
+}
+
+/// Sends a request, and repeats it with the input that the server asks for.
+async fn complete_request<C: OperationContext>(
+    context: &mut C,
+    request: &Request,
+) -> Result<ServerMessage, Stopped> {
+    let mut response = send_request(context, request).await?;
+    for _ in 0..input::MAX_ROUNDS {
+        let Some(required) = InputRequired::from_message(&response) else {
+            return Ok(response);
+        };
+        let mut request = request.clone();
+        let additions = required.resolve(context.open_questions(), context.event_sink());
+        request.params.extend(additions.await?);
+        response = send_request(context, &request).await?;
+    }
+    if InputRequired::from_message(&response).is_some() {
+        let problem = "The server keeps asking for input instead of answering.";
+        return Err(problem.to_string().into());
+    }
+    Ok(response)
 }
 
 async fn send_request<C: OperationContext>(
@@ -75,6 +98,8 @@ async fn reload_tool_headers(
 trait OperationContext: transport_http::StreamableHttpContext {
     fn transport_kind(&self) -> McpTransportKind;
     fn client(&self) -> Option<std::sync::Arc<super::transport_stdio::StdioClient>>;
+    fn open_questions(&self) -> &OpenQuestions;
+    fn event_sink(&self) -> &McpEventSink;
 }
 
 impl OperationContext for McpToolCallContext {
@@ -84,6 +109,14 @@ impl OperationContext for McpToolCallContext {
 
     fn client(&self) -> Option<std::sync::Arc<super::transport_stdio::StdioClient>> {
         self.client.clone()
+    }
+
+    fn open_questions(&self) -> &OpenQuestions {
+        &self.open_questions
+    }
+
+    fn event_sink(&self) -> &McpEventSink {
+        &self.events
     }
 }
 
@@ -95,6 +128,14 @@ impl OperationContext for McpPromptContext {
     fn client(&self) -> Option<std::sync::Arc<super::transport_stdio::StdioClient>> {
         self.client.clone()
     }
+
+    fn open_questions(&self) -> &OpenQuestions {
+        &self.open_questions
+    }
+
+    fn event_sink(&self) -> &McpEventSink {
+        &self.events
+    }
 }
 
 pub async fn execute_tool_call(
@@ -105,19 +146,32 @@ pub async fn execute_tool_call(
     if let Some(arguments) = request.arguments.clone() {
         params = params.with_arguments(arguments);
     }
+    match call_tool(context, request, params).await {
+        Ok(response) => parse_call_tool(response),
+        // The server did nothing wrong, and the model should know why there is no result.
+        Err(Stopped::Declined(reason)) => Ok(McpToolResult::error(reason)),
+        Err(Stopped::Failed(err)) => Err(err),
+    }
+}
+
+async fn call_tool(
+    context: &mut McpToolCallContext,
+    request: &ToolCallRequest,
+    params: CallToolRequestParams,
+) -> Result<ServerMessage, Stopped> {
     let mut call = Request::from(RequestFromClient::CallToolRequest(params));
     let (name, arguments) = (&request.tool_name, request.arguments.as_ref());
     call.tool_headers = context.tool_headers.headers(name, arguments);
-    let mut response = send_request(context, &call).await?;
+    let mut response = complete_request(context, &call).await?;
     if is_header_mismatch(&response) {
         if let Some(headers) = reload_tool_headers(context, request).await {
             if headers != call.tool_headers {
                 call.tool_headers = headers;
-                response = send_request(context, &call).await?;
+                response = complete_request(context, &call).await?;
             }
         }
     }
-    parse_call_tool(response)
+    Ok(response)
 }
 
 pub async fn execute_resource_read(
@@ -186,12 +240,25 @@ pub async fn execute_prompt(
     .await
 }
 
+impl McpServerRequestContext {
+    /// Whether the server gets answers together with the request that it had to interrupt.
+    fn is_modern(&self) -> bool {
+        let version = self.negotiated_protocol_version.as_deref();
+        version.is_some_and(is_modern)
+    }
+}
+
 pub async fn send_client_result(
     context: &mut McpServerRequestContext,
     request_id: RequestId,
     result: ResultFromClient,
 ) -> Result<(), String> {
     debug!(server_id = %context.server_id, request_id = ?request_id, transport = ?context.transport_kind, "Sending MCP client result");
+    if context.is_modern() {
+        let result = serde_json::to_value(result).map_err(|err| err.to_string())?;
+        context.open_questions.answer(&request_id, Ok(result));
+        return Ok(());
+    }
     match context.transport_kind {
         McpTransportKind::Stdio => {
             transport_stdio::send_result(context.client.clone(), request_id, result).await
@@ -213,6 +280,10 @@ pub async fn send_client_error(
     error: RpcError,
 ) -> Result<(), String> {
     debug!(server_id = %context.server_id, request_id = ?request_id, transport = ?context.transport_kind, "Sending MCP client error");
+    if context.is_modern() {
+        context.open_questions.answer(&request_id, Err(error));
+        return Ok(());
+    }
     match context.transport_kind {
         McpTransportKind::Stdio => {
             transport_stdio::send_error(context.client.clone(), request_id, error).await

@@ -13,8 +13,6 @@ Items are removed when completed.
 - MCP: host a client ID metadata document, since automatic client registration is deprecated — [OPEN]
 - MCP: support OAuth clients that have a secret — [OPEN]
 - MCP: resume response streams that a 2025-11-25 server closes early (`Last-Event-ID`) — [OPEN]
-- MCP: support protocol version 2026-07-28 next to 2025-11-25 — [OPEN]
-  - "Input required" results, including for sampling — [OPEN]
 - MCP: let servers ask the user questions (`elicitation/create`) — [OPEN]
 - MCP: use server instructions, tool hints such as `readOnlyHint`, and progress notifications — [OPEN]
 - MCP: add tests for mcp_list_resources execution across transports — [OPEN]

@@ -4,7 +4,7 @@
 //! 2026-07-28 there are no sessions, and every request says so itself. HTTP headers repeat
 //! parts of the message for proxies that don't read it.
 
-use super::client_info;
+use super::{client_capabilities, client_info};
 use crate::mcp::events::McpList;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rust_mcp_schema::schema_utils::RequestFromClient;
@@ -100,7 +100,7 @@ fn metadata(protocol_version: &str) -> [(String, Value); 3] {
     [
         ("protocolVersion", json!(protocol_version)),
         ("clientInfo", json!(client_info())),
-        ("clientCapabilities", json!({})),
+        ("clientCapabilities", json!(client_capabilities())),
     ]
     .map(|(name, value)| (format!("io.modelcontextprotocol/{name}"), value))
 }
@@ -145,7 +145,10 @@ mod tests {
             meta["io.modelcontextprotocol/clientInfo"]["name"],
             "chabeau"
         );
-        assert!(meta["io.modelcontextprotocol/clientCapabilities"].is_object());
+        assert_eq!(
+            meta["io.modelcontextprotocol/clientCapabilities"],
+            json!({"sampling": {}})
+        );
         assert_eq!(
             read.headers(MODERN_PROTOCOL_VERSION),
             [

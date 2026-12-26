@@ -38,6 +38,8 @@ pub const MCP_LIST_RESOURCES_TOOL: &str = "mcp_list_resources";
 /// Both stdio and streamable HTTP transports may emit this request during
 /// long-running operations.
 pub const MCP_SAMPLING_TOOL: &str = "sampling/createMessage";
+/// The error code for requests of servers that the user doesn't allow.
+pub const MCP_DECLINED_BY_USER: i64 = -1;
 
 /// Synthetic server identifier reserved for in-process session memory.
 ///

@@ -56,6 +56,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::DropGuard;
 
 mod auth;
+mod input;
 mod operations;
 mod protocol;
 pub(crate) mod request;
@@ -64,6 +65,7 @@ mod transport_http;
 mod transport_stdio;
 
 pub use auth::McpHttpAuth;
+use input::OpenQuestions;
 use request::{is_modern, Request};
 use tool_headers::ToolHeaders;
 use transport_http::{StreamableHttpContext, Subscription};
@@ -201,6 +203,7 @@ pub struct McpServerState {
     /// Stops the listener when the last copy of this state is gone.
     pub(crate) http_listener: Option<Arc<DropGuard>>,
     pub(crate) stale_lists: Arc<StaleLists>,
+    open_questions: Arc<OpenQuestions>,
     /// How often lists were replaced after the server reported a change.
     list_reloads: u64,
     http_client: Option<reqwest::Client>,
@@ -227,6 +230,7 @@ impl McpServerState {
             http_request_ids: Arc::default(),
             http_listener: None,
             stale_lists: Arc::default(),
+            open_questions: Arc::default(),
             list_reloads: 0,
             http_client: None,
             client: None,
@@ -375,6 +379,7 @@ impl McpServerState {
         self.http_request_ids = Arc::default();
         self.http_listener = None;
         self.stale_lists = Arc::default();
+        self.open_questions = Arc::default();
         self.list_reloads = 0;
         self.http_client = None;
         self.client = None;
@@ -1121,6 +1126,7 @@ pub struct McpToolCallContext {
     client: Option<Arc<StdioClient>>,
     http_request_ids: Arc<AtomicI64>,
     events: McpEventSink,
+    open_questions: Arc<OpenQuestions>,
     negotiated_protocol_version: Option<String>,
     tool_headers: Arc<ToolHeaders>,
 }
@@ -1135,6 +1141,7 @@ pub struct McpPromptContext {
     client: Option<Arc<StdioClient>>,
     http_request_ids: Arc<AtomicI64>,
     events: McpEventSink,
+    open_questions: Arc<OpenQuestions>,
     negotiated_protocol_version: Option<String>,
 }
 
@@ -1147,6 +1154,7 @@ pub struct McpServerRequestContext {
     pub(crate) session_id: Option<String>,
     http_client: Option<reqwest::Client>,
     client: Option<Arc<StdioClient>>,
+    open_questions: Arc<OpenQuestions>,
     negotiated_protocol_version: Option<String>,
 }
 
@@ -1288,6 +1296,7 @@ impl McpClientManager {
             client: server.client.clone(),
             http_request_ids: server.http_request_ids.clone(),
             events: self.event_sink(server),
+            open_questions: server.open_questions.clone(),
             negotiated_protocol_version: server.negotiated_protocol_version.clone(),
             tool_headers: server.tool_headers.clone(),
         })
@@ -1309,6 +1318,7 @@ impl McpClientManager {
             client: server.client.clone(),
             http_request_ids: server.http_request_ids.clone(),
             events: self.event_sink(server),
+            open_questions: server.open_questions.clone(),
             negotiated_protocol_version: server.negotiated_protocol_version.clone(),
         })
     }
@@ -1327,6 +1337,7 @@ impl McpClientManager {
             session_id: server.session_id.clone(),
             http_client: server.http_client.clone(),
             client: server.client.clone(),
+            open_questions: server.open_questions.clone(),
             negotiated_protocol_version: server.negotiated_protocol_version.clone(),
         })
     }
@@ -1376,15 +1387,18 @@ impl McpClientManager {
 
 fn client_details_for(config: &McpServerConfig) -> InitializeRequestParams {
     let protocol_version = protocol::requested_protocol_version(config);
-    let capabilities = ClientCapabilities {
-        sampling: Some(ClientSampling::default()),
-        ..ClientCapabilities::default()
-    };
     InitializeRequestParams {
-        capabilities,
+        capabilities: client_capabilities(),
         client_info: client_info(),
         meta: None,
         protocol_version,
+    }
+}
+
+fn client_capabilities() -> ClientCapabilities {
+    ClientCapabilities {
+        sampling: Some(ClientSampling::default()),
+        ..ClientCapabilities::default()
     }
 }
 

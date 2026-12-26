@@ -670,7 +670,7 @@ fn advance_sampling_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCom
                 server_id: request.server_id,
                 request_id: request.request.id.clone(),
                 error: RpcError {
-                    code: -1,
+                    code: crate::mcp::MCP_DECLINED_BY_USER,
                     message: "Sampling blocked by user.".to_string(),
                     data: None,
                 },

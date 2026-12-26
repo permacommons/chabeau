@@ -370,7 +370,10 @@ response is cut off by a limit, or stopped by a refusal or content filter.
 
 Chabeau asks for prompt caching where it is not automatic: with Anthropic, and for
 Claude models on OpenRouter. This makes longer chats cheaper, although the first
-use of a prompt costs a little more. `chabeau say` doesn't use it. The title bar
+use of a prompt costs a little more. `chabeau say` doesn't use it. OpenRouter, Mistral
+and Venice also get a random ID for each conversation, so that its requests reach the
+server that has the prompt cached. OpenRouter groups requests by this ID in its logs.
+`/clear` or loading a session starts a new one. The title bar
 shows the tokens of the latest request and how much of the input was cached.
 
 Use `/usage` to see how much of the model's context the conversation fills, and the

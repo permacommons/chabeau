@@ -1156,3 +1156,19 @@ fn anthropic_completion_and_stream_extract_image_blocks() {
         "{events:?}"
     );
 }
+
+#[test]
+fn routing_keys_use_the_providers_field() {
+    let mut request = request(vec![ChatMessage::user("Hi")]);
+    let kinds = [
+        AdapterKind::OpenaiChatCompletions,
+        AdapterKind::OpenaiResponses,
+    ];
+    for kind in kinds {
+        assert!(kind.adapter().encode_request(&request)["session_id"].is_null());
+    }
+    request.routing_key = Some(("session_id", "id".into()));
+    for kind in kinds {
+        assert_eq!(kind.adapter().encode_request(&request)["session_id"], "id");
+    }
+}

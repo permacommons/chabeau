@@ -254,13 +254,8 @@ fn tool_rounds_only_append_to_the_request() {
             stream: true,
             tools: params.tools.clone(),
             max_tokens: Some(1024),
-            temperature: None,
-            stop: None,
-            cache_prompt: false,
-            include_usage: false,
-            media_as_files: false,
             effort: params.effort,
-            show_thinking: false,
+            ..Default::default()
         })
     };
 

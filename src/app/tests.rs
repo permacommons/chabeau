@@ -138,6 +138,25 @@ fn calculate_available_height_matches_expected_layout_rules() {
 }
 
 #[test]
+fn conversation_key_lasts_until_the_transcript_is_cleared() {
+    let mut app = create_test_app();
+    let key = |app: &mut crate::app::App| {
+        let (token, stream_id) = app.conversation().start_new_stream();
+        let messages = app.conversation().add_user_message("Hi".into());
+        let params = app.build_stream_params(messages, token, stream_id);
+        params.conversation_key.expect("key")
+    };
+    let first = key(&mut app);
+    app.session.model = "another-model".into();
+    assert_eq!(key(&mut app), first);
+
+    app.conversation().clear_transcript();
+    let second = key(&mut app);
+    assert_ne!(second, first);
+    assert_ne!(second, app.session.session_id);
+}
+
+#[test]
 fn clear_transcript_resets_transcript_state() {
     let mut app = create_test_app();
     app.ui

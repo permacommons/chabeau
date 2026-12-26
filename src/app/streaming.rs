@@ -156,7 +156,7 @@ impl App {
                 .map(i64::from),
             effort,
             show_thinking: self.ui.thinking.enabled,
-            reuse_prompt: true,
+            conversation_key: Some(self.session.conversation_key.clone()),
             usage_log: self.usage_log.clone(),
             cancel_token,
             stream_id,

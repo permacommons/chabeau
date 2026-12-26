@@ -33,8 +33,8 @@ use crate::ui::theme::quantize_theme_for_current_terminal;
 use crate::ui::theme::Theme;
 use crate::utils::logging::LoggingState;
 
-/// Generate a new session ID using a hex-encoded random value.
-pub(super) fn generate_session_id() -> String {
+/// Generates a random ID.
+pub(crate) fn generate_id() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).unwrap_or_else(|_| {
         bytes.copy_from_slice(b"0000000000000000");
@@ -70,6 +70,9 @@ pub struct SessionContext {
     pub tool_pipeline: ToolPipelineState,
     pub mcp_init: McpInitState,
     pub active_assistant_message_index: Option<usize>,
+    /// Tells providers which requests belong together. Never saved, and replaced along
+    /// with the conversation.
+    pub conversation_key: String,
     /// Token usage of the latest chat request, as far as it was reported.
     pub usage: Option<Usage>,
     /// Effort chosen in this session, by provider and model. `None` stands for the
@@ -282,6 +285,7 @@ impl SessionContext {
             tool_pipeline: ToolPipelineState::default(),
             mcp_init: McpInitState::default(),
             active_assistant_message_index: None,
+            conversation_key: generate_id(),
             usage: None,
             effort_choices: HashMap::new(),
             mcp_tools_enabled: false,
@@ -574,11 +578,12 @@ pub(crate) async fn prepare_with_auth(
         tool_pipeline: ToolPipelineState::default(),
         mcp_init: McpInitState::default(),
         active_assistant_message_index: None,
+        conversation_key: generate_id(),
         usage: None,
         effort_choices: HashMap::new(),
         mcp_tools_enabled: false,
         mcp_tools_unsupported: false,
-        session_id: generate_session_id(),
+        session_id: generate_id(),
         saved_attachments: Default::default(),
         saved_conversation: None,
     };
@@ -628,11 +633,12 @@ pub(crate) async fn prepare_uninitialized(
         tool_pipeline: ToolPipelineState::default(),
         mcp_init: McpInitState::default(),
         active_assistant_message_index: None,
+        conversation_key: generate_id(),
         usage: None,
         effort_choices: HashMap::new(),
         mcp_tools_enabled: false,
         mcp_tools_unsupported: false,
-        session_id: generate_session_id(),
+        session_id: generate_id(),
         saved_attachments: Default::default(),
         saved_conversation: None,
     };

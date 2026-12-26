@@ -20,6 +20,9 @@ pub struct ChatRequest {
     /// Ask the provider to cache the prompt for later requests. Only for providers
     /// that need to be asked: cache writes can cost more than plain input.
     pub cache_prompt: bool,
+    /// Name and value of the field that keeps the requests of a conversation on the
+    /// same server, where its prompt is cached. Not used by the Messages API.
+    pub routing_key: Option<(&'static str, String)>,
     /// Ask for token usage at the end of an OpenAI-style stream.
     pub include_usage: bool,
     /// Send audio and video as generic files in Chat Completions.

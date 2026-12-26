@@ -386,22 +386,6 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let selection = app.ui.input_selection_bytes();
         let placeholders = app.ui.input_placeholder_bytes();
         let placeholder_style = style.patch(app.ui.theme.md_link_style());
-        let rejected_style = placeholder_style.patch(app.ui.theme.error_text_style);
-        let input = app.ui.get_input_text();
-        let placeholders: Vec<(Range<usize>, Style)> = placeholders
-            .into_iter()
-            .map(|range| {
-                let is_rejected = rejected
-                    .iter()
-                    .any(|(label, _)| *label == input[range.clone()]);
-                let style = if is_rejected {
-                    rejected_style
-                } else {
-                    placeholder_style
-                };
-                (range, style)
-            })
-            .collect();
         let lines: Vec<Line> = layout
             .lines()
             .iter()
@@ -414,6 +398,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     selection.as_ref(),
                     &placeholders,
                     style,
+                    placeholder_style,
                 )
             })
             .collect();
@@ -646,8 +631,9 @@ fn input_line<'a>(
     text: &'a str,
     line: &VisualLine,
     selection: Option<&Range<usize>>,
-    placeholders: &[(Range<usize>, Style)],
+    placeholders: &[Range<usize>],
     style: Style,
+    placeholder_style: Style,
 ) -> Line<'a> {
     let Range { start, end } = line.bytes;
     let (from, to) = selection.map_or((end, end), |selection| {
@@ -660,7 +646,7 @@ fn input_line<'a>(
 
     let edges = placeholders
         .iter()
-        .flat_map(|(range, _)| [range.start, range.end])
+        .flat_map(|range| [range.start, range.end])
         .chain([from, to, end])
         .filter(|edge| (start..=end).contains(edge));
     let mut edges: Vec<usize> = edges.collect();
@@ -671,10 +657,12 @@ fn input_line<'a>(
         if edge == position {
             continue;
         }
-        let mut span_style = placeholders
-            .iter()
-            .find(|(range, _)| range.contains(&position))
-            .map_or(style, |(_, placeholder_style)| *placeholder_style);
+        let in_placeholder = placeholders.iter().any(|range| range.contains(&position));
+        let mut span_style = if in_placeholder {
+            placeholder_style
+        } else {
+            style
+        };
         if (from..to).contains(&position) {
             span_style = span_style.add_modifier(Modifier::REVERSED);
         }

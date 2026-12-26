@@ -5,6 +5,7 @@
 
 use super::{validate_oauth_endpoint_url, OAuthMetadata};
 use crate::core::config::data::McpServerConfig;
+use crate::core::mcp_auth::McpOAuthGrant;
 use reqwest::header::{HeaderMap, WWW_AUTHENTICATE};
 use reqwest::Url;
 use serde::de::DeserializeOwned;
@@ -13,6 +14,7 @@ use std::error::Error;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+const SESSION_ID: &str = "mcp-session-id";
 
 /// What is needed to sign in to a server.
 #[derive(Debug, Clone)]
@@ -25,8 +27,16 @@ pub struct OAuthDiscovery {
 }
 
 impl OAuthDiscovery {
-    /// The permissions to request, including additional ones, separated by spaces.
-    pub fn scope_with<'a>(&'a self, additional: impl Iterator<Item = &'a str>) -> Option<String> {
+    /// The permissions to request, including additional ones, separated by spaces. Keeps
+    /// those of the previous sign-in, as signing in for one more must not lose the others.
+    pub fn scope(&self, previous: Option<&McpOAuthGrant>, additional: &str) -> Option<String> {
+        let previous = previous
+            .filter(|grant| grant.issuer == self.metadata.issuer)
+            .and_then(|grant| grant.scope.as_deref())
+            .unwrap_or_default();
+        let additional = previous
+            .split_whitespace()
+            .chain(additional.split_whitespace());
         let mut scopes: Vec<&str> = Vec::new();
         for scope in self.scopes.iter().map(String::as_str).chain(additional) {
             if !scopes.contains(&scope) {
@@ -165,36 +175,49 @@ pub async fn discover_oauth(
     }
 }
 
-/// Sends a request without a token, since the answer can say which one is needed.
+/// Sends requests without a token, since the answer can say which one is needed. Some
+/// servers only want a token after the handshake.
 async fn request_challenge(
     client: &reqwest::Client,
     server: &McpServerConfig,
     url: &Url,
 ) -> BearerChallenge {
-    let mut request = client
-        .post(url.clone())
-        .header("Accept", "application/json, text/event-stream");
-    for (name, value) in server.headers.iter().flatten() {
-        if !name.eq_ignore_ascii_case("authorization") {
-            request = request.header(name, value);
-        }
-    }
-    let message = serde_json::json!({
+    let version = server.protocol_version.as_deref().unwrap_or("2025-11-25");
+    let handshake = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 0,
         "method": "initialize",
         "params": {
-            "protocolVersion": server.protocol_version.as_deref().unwrap_or("2025-11-25"),
+            "protocolVersion": version,
             "capabilities": {},
             "clientInfo": {"name": "chabeau", "version": env!("CARGO_PKG_VERSION")},
         },
     });
-    match request.json(&message).send().await {
-        Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
-            BearerChallenge::from_headers(response.headers())
+    let list = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+
+    let mut session_id = None;
+    for message in [handshake, list] {
+        let mut request = client
+            .post(url.clone())
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", version);
+        for (name, value) in server.headers.iter().flatten() {
+            if !name.eq_ignore_ascii_case("authorization") {
+                request = request.header(name, value);
+            }
         }
-        _ => BearerChallenge::default(),
+        if let Some(session_id) = session_id.take() {
+            request = request.header(SESSION_ID, session_id);
+        }
+        let Ok(response) = request.json(&message).send().await else {
+            break;
+        };
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return BearerChallenge::from_headers(response.headers());
+        }
+        session_id = response.headers().get(SESSION_ID).cloned();
     }
+    BearerChallenge::default()
 }
 
 async fn find_resource_metadata(
@@ -375,13 +398,18 @@ mod tests {
             scopes: vec!["read".into()],
         };
         assert_eq!(
-            discovery
-                .scope_with(["write", "read"].into_iter())
-                .as_deref(),
+            discovery.scope(None, "write read").as_deref(),
             Some("read write offline_access")
         );
         discovery.scopes.clear();
-        assert_eq!(discovery.scope_with([].into_iter()), None);
+        assert_eq!(discovery.scope(None, ""), None);
+
+        let mut grant: McpOAuthGrant =
+            serde_json::from_value(json!({"access_token": "a", "scope": "old"})).unwrap();
+        let scope = discovery.scope(Some(&grant), "new");
+        assert_eq!(scope.as_deref(), Some("old new offline_access"));
+        grant.issuer = Some("https://other.example".into());
+        assert_eq!(discovery.scope(Some(&grant), ""), None);
     }
 
     #[tokio::test]
@@ -424,11 +452,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tokens_may_only_be_required_after_the_handshake() {
+        let mock = MockServer::start().await;
+        mock.set("/mcp", 200, json!({}));
+        mock.set("/mcp tools/list", 401, json!({}));
+        mock.set_challenge(r#"Bearer scope="read""#.to_owned());
+        let authorization_server = "/.well-known/oauth-authorization-server";
+        mock.set(authorization_server, 200, mock.metadata(""));
+        let found = discover_oauth(&mock.config()).await.unwrap().unwrap();
+        assert_eq!(found.scopes, ["read"]);
+    }
+
+    #[tokio::test]
     async fn well_known_locations_are_tried_without_a_challenge() {
         let mock = MockServer::start().await;
         assert!(discover_oauth(&mock.config()).await.unwrap().is_none());
         assert_eq!(
-            mock.paths()[1..3],
+            mock.paths()[2..4],
             [
                 "/.well-known/oauth-protected-resource/mcp",
                 "/.well-known/oauth-protected-resource",

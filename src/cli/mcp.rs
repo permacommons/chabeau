@@ -379,13 +379,7 @@ async fn add_oauth_grant_for_server(
         }
         remove_oauth_grant_for_server(server).await?;
     }
-    // Signing in for one more permission must not lose the others.
-    let previous_scope = previous
-        .filter(|grant| grant.issuer == discovery.metadata.issuer)
-        .and_then(|grant| grant.scope)
-        .unwrap_or_default();
-    let additional = additional_scope.unwrap_or_default().split_whitespace();
-    let scope = discovery.scope_with(previous_scope.split_whitespace().chain(additional));
+    let scope = discovery.scope(previous.as_ref(), additional_scope.unwrap_or_default());
 
     sanitize_optional_oauth_endpoint(
         "revocation_endpoint",

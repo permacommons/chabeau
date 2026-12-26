@@ -910,11 +910,17 @@ pub(crate) mod tests {
                     stream.read_exact(&mut body).await.unwrap();
                     let reply = {
                         let mut state = shared.lock().unwrap();
-                        let answer = state.answers.get(&path).cloned();
+                        let body = String::from_utf8(body).unwrap();
+                        // An answer can be for only one method of an MCP server.
+                        let method = serde_json::from_str::<serde_json::Value>(&body)
+                            .ok()
+                            .and_then(|body| Some(format!("{path} {}", body["method"].as_str()?)));
+                        let answer = method
+                            .and_then(|key| state.answers.get(&key))
+                            .or_else(|| state.answers.get(&path))
+                            .cloned();
                         let (status, answer) = answer.unwrap_or((404, serde_json::json!({})));
-                        state
-                            .requests
-                            .push((path, String::from_utf8(body).unwrap()));
+                        state.requests.push((path, body));
                         let answer = answer.to_string();
                         format!(
                             "HTTP/1.1 {status} Status\r\nWWW-Authenticate: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",

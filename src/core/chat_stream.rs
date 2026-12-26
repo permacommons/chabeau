@@ -17,7 +17,7 @@ use crate::api::adapters::{AdapterKind, StreamDecoder};
 use crate::api::neutral::{ChatCompletionResult, Effort, FinishReason, Replay, StreamEvent, Usage};
 use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
-use crate::core::input_support::{drop_unsupported_attachments, needs_media_as_files};
+use crate::core::input_support::{drop_unsupported_attachments, needs_media_as_files, ModelTarget};
 use crate::core::output_limit::fill_required_limit;
 use crate::utils::text::collapse_whitespace;
 use crate::utils::url::construct_api_url;
@@ -577,17 +577,16 @@ impl ChatStreamService {
 
             tokio::select! {
                 _ = async {
-                    if let Some(notice) = drop_unsupported_attachments(
-                        &client,
-                        &base_url,
-                        &api_key,
-                        &auth_mode,
+                    let target = ModelTarget {
+                        client: client.clone(),
+                        base_url: base_url.clone(),
+                        api_key: api_key.clone(),
+                        auth_mode: auth_mode.clone(),
                         adapter,
-                        &request.model,
-                        &mut request.messages,
-                    )
-                    .await
-                    {
+                        model: request.model.clone(),
+                    };
+                    let dropped = drop_unsupported_attachments(&target, &mut request.messages);
+                    if let Some(notice) = dropped.await {
                         let _ = tx_clone.send((StreamMessage::Notice(notice), stream_id));
                     }
                     fill_required_limit(

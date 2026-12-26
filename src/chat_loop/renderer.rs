@@ -206,19 +206,23 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     } else {
         ""
     };
-    let base_title = input_title_base(app, chunks[1].width);
+    let rejected = app.rejected_attachments();
+    let warning = attachment_warning(app, &rejected, chunks[1].width);
+    let title_style = if warning.is_some() {
+        app.ui.theme.error_text_style
+    } else {
+        app.ui.theme.input_title_style
+    };
+    let base_title = warning.map_or_else(|| input_title_base(app, chunks[1].width), Cow::Owned);
     let indicator_label =
         fitting_label(activity_indicator_label(app), &base_title, chunks[1].width);
 
     // Build a styled title with theme styling on base title and indicator
     let input_title: Line = if indicator.is_empty() {
-        Line::from(Span::styled(
-            base_title.to_string(),
-            app.ui.theme.input_title_style,
-        ))
+        Line::from(Span::styled(base_title.to_string(), title_style))
     } else {
         Line::from(vec![
-            Span::styled(base_title.to_string(), app.ui.theme.input_title_style),
+            Span::styled(base_title.to_string(), title_style),
             Span::raw(" "), // 1 space before indicator
             Span::styled(
                 indicator.to_string(),
@@ -382,6 +386,22 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let selection = app.ui.input_selection_bytes();
         let placeholders = app.ui.input_placeholder_bytes();
         let placeholder_style = style.patch(app.ui.theme.md_link_style());
+        let rejected_style = placeholder_style.patch(app.ui.theme.error_text_style);
+        let input = app.ui.get_input_text();
+        let placeholders: Vec<(Range<usize>, Style)> = placeholders
+            .into_iter()
+            .map(|range| {
+                let is_rejected = rejected
+                    .iter()
+                    .any(|(label, _)| *label == input[range.clone()]);
+                let style = if is_rejected {
+                    rejected_style
+                } else {
+                    placeholder_style
+                };
+                (range, style)
+            })
+            .collect();
         let lines: Vec<Line> = layout
             .lines()
             .iter()
@@ -394,7 +414,6 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                     selection.as_ref(),
                     &placeholders,
                     style,
-                    placeholder_style,
                 )
             })
             .collect();
@@ -627,9 +646,8 @@ fn input_line<'a>(
     text: &'a str,
     line: &VisualLine,
     selection: Option<&Range<usize>>,
-    placeholders: &[Range<usize>],
+    placeholders: &[(Range<usize>, Style)],
     style: Style,
-    placeholder_style: Style,
 ) -> Line<'a> {
     let Range { start, end } = line.bytes;
     let (from, to) = selection.map_or((end, end), |selection| {
@@ -642,7 +660,7 @@ fn input_line<'a>(
 
     let edges = placeholders
         .iter()
-        .flat_map(|range| [range.start, range.end])
+        .flat_map(|(range, _)| [range.start, range.end])
         .chain([from, to, end])
         .filter(|edge| (start..=end).contains(edge));
     let mut edges: Vec<usize> = edges.collect();
@@ -653,12 +671,10 @@ fn input_line<'a>(
         if edge == position {
             continue;
         }
-        let in_placeholder = placeholders.iter().any(|range| range.contains(&position));
-        let mut span_style = if in_placeholder {
-            placeholder_style
-        } else {
-            style
-        };
+        let mut span_style = placeholders
+            .iter()
+            .find(|(range, _)| range.contains(&position))
+            .map_or(style, |(_, placeholder_style)| *placeholder_style);
         if (from..to).contains(&position) {
             span_style = span_style.add_modifier(Modifier::REVERSED);
         }
@@ -692,6 +708,26 @@ fn exit_prompt_title(prompt: ExitPrompt, input_width: u16) -> &'static str {
     } else {
         short
     }
+}
+
+/// Replaces the title of the input while it has attachments that won't be sent.
+fn attachment_warning(
+    app: &App,
+    rejected: &[(String, String)],
+    input_width: u16,
+) -> Option<String> {
+    let (first, reason) = rejected.first()?;
+    if app.ui.exit_prompt.is_some() || app.ui.input_command_pending || app.active_picker().is_some()
+    {
+        return None;
+    }
+    let what = match rejected.len() {
+        1 => first.clone(),
+        count => format!("{first} and {} more", count - 1),
+    };
+    let warning = format!("⚠ {what} won't be sent: {reason}");
+    let room = usize::from(input_width.saturating_sub(3));
+    Some(crate::utils::text::truncate_chars(&warning, room))
 }
 
 fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {

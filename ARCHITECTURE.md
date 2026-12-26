@@ -468,6 +468,11 @@ Just before sending, `core/input_support.rs` leaves out attachments that the mod
 reported not to accept, and puts a note for the model in their place. Files with unknown
 support are sent, so that the provider can reject them.
 
+The same check runs on the draft, so that the user knows before sending. The event loop
+starts one lookup in the background when an attachment is in the input, and the renderer
+derives the warning from the input and the current model
+(`App::rejected_attachments`). `chabeau say` waits for the lookup and refuses to send.
+
 **Decision: no text extraction.** Chabeau either supports a file type properly or not at
 all. A supported file goes to the model in its original format, through an API that
 accepts that format. Chabeau doesn't extract text from PDFs, Office documents or other

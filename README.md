@@ -694,9 +694,9 @@ To add more later, type another `/attach` right after what is already attached.
 You can also start Chabeau with a file ready for your first message:
 `chabeau --attach report.pdf`. This also works with `chabeau resume`.
 
-- **Images** (PNG, JPEG, WebP, and GIF without animation) are sent for the model to view. Large ones are scaled down to 1568 pixels on the longer side. If the provider reports that the model doesn't accept images, or accepts fewer, Chabeau leaves out the excess and says so.
+- **Images** (PNG, JPEG, WebP, and GIF without animation) are sent for the model to view. Large ones are scaled down to 1568 pixels on the longer side. If the provider reports that the model doesn't accept images, or accepts fewer, Chabeau warns you and leaves out the excess.
 - **Text files** of up to 256 KB are added to the text of your message, so they work with every model.
-- **PDFs, audio** (MP3, WAV) **and video** (MP4, MOV, WebM, MPEG) of up to 32 MB are sent in their original format to models that accept them. Anthropic models accept PDFs, but not audio or video. On OpenRouter and Venice AI, Chabeau knows what each model accepts, leaves out the rest and says so. Elsewhere, the provider may respond with an error.
+- **PDFs, audio** (MP3, WAV) **and video** (MP4, MOV, WebM, MPEG) of up to 32 MB are sent in their original format to models that accept them. Anthropic models accept PDFs, but not audio or video. On OpenRouter and Venice AI, Chabeau knows what each model accepts, warns you above the input before you send a file that the model can't take, and leaves it out if you send the message anyway. `chabeau say` stops with an error instead. Elsewhere, the provider may respond with an error.
 
 Chabeau never extracts text from a file as a substitute. That is why Office documents
 can't be attached; export them as PDFs instead. It is also why PDFs are left out on

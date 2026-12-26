@@ -546,6 +546,34 @@ async fn media_is_attached_and_sent_in_its_original_format() {
 }
 
 #[tokio::test]
+async fn files_the_model_rejects_are_marked_before_sending() {
+    use crate::api::adapters::AdapterKind;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("a.mp3");
+    std::fs::write(&path, b"ID3\x04").expect("write");
+
+    let mut flow = KeyFlow::with_default_app();
+    let set_adapter =
+        |adapter| move |app: &mut App| app.session.provider_protocol.adapter = adapter;
+    flow.update(set_adapter(AdapterKind::AnthropicMessages))
+        .await;
+    flow.type_text(&format!("/attach {}", path.display())).await;
+    flow.press(KeyCode::Enter).await;
+    let warning = "[Audio #1: a.mp3] won't be sent";
+    assert!(flow.render().await.contains(warning));
+
+    flow.update(set_adapter(AdapterKind::OpenaiChatCompletions))
+        .await;
+    assert!(!flow.render().await.contains(warning));
+
+    flow.update(set_adapter(AdapterKind::AnthropicMessages))
+        .await;
+    flow.press(KeyCode::Backspace).await;
+    flow.press(KeyCode::Backspace).await;
+    assert!(!flow.render().await.contains(warning));
+}
+
+#[tokio::test]
 async fn unreadable_files_are_reported() {
     let mut flow = KeyFlow::with_default_app();
     flow.type_text("/attach /no/such/file.png").await;

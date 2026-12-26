@@ -6,6 +6,8 @@
 //! undo and paste can bring it back. The text decides which ones are sent.
 
 use super::ui_state::{UiMode, UiState};
+use super::App;
+use crate::core::input_support::ModelTarget;
 use crate::core::message::Message;
 use crate::core::user_attachments::{placeholder_ranges, used_in, LoadedFile, UserAttachment};
 use ratatui_textarea::TextArea;
@@ -177,6 +179,59 @@ impl UiState {
         self.start_input_selection();
         self.set_cursor_position(target);
         self.delete_input_selection();
+    }
+}
+
+impl App {
+    /// The current model, for finding out which attachments it accepts.
+    pub(crate) fn attachment_target(&self) -> ModelTarget {
+        ModelTarget {
+            client: self.session.client.clone(),
+            base_url: self.session.base_url.clone(),
+            api_key: self.session.api_key.clone(),
+            auth_mode: self.session.provider_protocol.auth_mode.clone(),
+            adapter: self.session.provider_protocol.adapter,
+            model: self.session.model.clone(),
+        }
+    }
+
+    /// Attachments in the input other than text files, which every model accepts.
+    pub(crate) fn drafted_attachments(&self) -> Vec<UserAttachment> {
+        if self.ui.attachments.is_empty()
+            || self.session.model.is_empty()
+            || !self.ui.accepts_attachments()
+        {
+            return Vec::new();
+        }
+        let mut drafted = used_in(self.ui.get_input_text(), &self.ui.attachments);
+        drafted.retain(|attachment| !matches!(attachment, UserAttachment::Text(_)));
+        drafted
+    }
+
+    /// Finds out in the background whether the model accepts what is attached.
+    pub(crate) fn check_drafted_attachments(&self) {
+        if !self.session.is_image_mode() && !self.drafted_attachments().is_empty() {
+            self.attachment_target().look_up_for_draft();
+        }
+    }
+
+    /// Attachments in the input that would not be sent, with the reason.
+    pub(crate) fn rejected_attachments(&self) -> Vec<(String, String)> {
+        let drafted = self.drafted_attachments();
+        if drafted.is_empty() {
+            return Vec::new();
+        }
+        if !self.session.is_image_mode() {
+            return self.attachment_target().known_rejections(&drafted);
+        }
+        drafted
+            .iter()
+            .filter(|attachment| matches!(attachment, UserAttachment::Media(_)))
+            .map(|attachment| {
+                let reason = "image models only accept images".to_string();
+                (attachment.label().to_string(), reason)
+            })
+            .collect()
     }
 }
 

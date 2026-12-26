@@ -98,7 +98,7 @@ pub struct ChatMessage {
     /// The call that a tool message answers.
     pub tool_call_id: Option<String>,
     pub tool_result_is_error: bool,
-    /// Images a tool returned for the model to view.
+    /// Images that a user message or tool result contains.
     pub images: Vec<ImageAttachment>,
     /// What an assistant message contained besides text and tool calls, to be
     /// sent back while the turn is in progress.

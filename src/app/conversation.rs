@@ -232,9 +232,14 @@ impl<'a> ConversationController<'a> {
                     if msg.is_assistant() && msg.content.trim().is_empty() && msg.has_images() {
                         "[Image]".to_string()
                     } else {
-                        msg.content.clone()
+                        msg.text_with_files()
                     };
-                api_messages.push(crate::api::ChatMessage::new(role, content));
+                let images = if msg.is_user() {
+                    msg.images.clone()
+                } else {
+                    Vec::new()
+                };
+                api_messages.push(crate::api::ChatMessage::new(role, content).with_images(images));
             }
         }
         tool_rounds.finish(&mut api_messages);
@@ -263,7 +268,10 @@ impl<'a> ConversationController<'a> {
 
         self.remove_trailing_empty_assistant_messages();
 
-        let user_message = Message::new(TranscriptRole::User, content.clone());
+        let (images, files) = self.ui.take_attachments(&content);
+        let user_message = Message::new(TranscriptRole::User, content.clone())
+            .with_images(images)
+            .with_files(files);
 
         let user_display_name = self.persona_manager.get_display_name();
         if let Err(e) = self
@@ -482,15 +490,15 @@ impl<'a> ConversationController<'a> {
         &mut self,
         available_height: u16,
         terminal_width: u16,
-    ) -> Option<String> {
-        let (user_idx, prompt) = self
+    ) -> Option<(String, Vec<ImageAttachment>)> {
+        let (user_idx, prompt, images) = self
             .ui
             .messages
             .iter()
             .enumerate()
             .rev()
             .find(|(_, msg)| msg.is_user() && !msg.content.trim().is_empty())
-            .map(|(index, msg)| (index, msg.content.clone()))?;
+            .map(|(index, msg)| (index, msg.text_with_files(), msg.images.clone()))?;
         let assistant_idx = self
             .ui
             .messages
@@ -524,7 +532,7 @@ impl<'a> ConversationController<'a> {
         self.ui.scroll_offset =
             self.calculate_scroll_to_message(user_idx, terminal_width, available_height);
         self.ui.auto_scroll = true;
-        Some(prompt)
+        Some((prompt, images))
     }
 
     pub fn append_image_to_response(

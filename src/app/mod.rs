@@ -24,6 +24,7 @@ mod effort;
 pub mod input_edit;
 pub mod inspect;
 pub mod picker;
+mod placeholders;
 pub mod session;
 pub mod settings;
 pub mod ui_state;

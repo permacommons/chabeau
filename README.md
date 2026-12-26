@@ -73,6 +73,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Inline block selection (Ctrl+B) to copy or save fenced code blocks
 - User message selection (Ctrl+P) to revisit and copy prior prompts
 - Assistant message editing (Ctrl+X) to revise or truncate assistant responses without resending; selected messages containing images can be saved with `s` (single files or numbered multi-image exports)
+- Images and text files in your messages with `/attach`
 - Reasoning effort per model with `/effort`, for models that support it
 - Token usage of the latest request in the title bar, where the provider reports it and the terminal is wide enough
 - Prettified API error output with Markdown summaries for easier troubleshooting
@@ -663,7 +664,7 @@ When markdown is enabled, image ALT text is rendered as an OSC hyperlink pointin
 
 Model responses and MCP tool results that include images are shown inline under the same rules. Inline previews support PNG, JPEG, and WebP images up to 16 MiB and 16384 pixels per side, with very tall images capped to a placeholder height; unsupported formats (such as GIF or SVG), excessive payloads, and terminals without inline graphics fall back to descriptive text. Multiple images can be shown in one transcript, and partially scrolled images are clipped to the visible transcript area so they stay aligned while scrolling. Previews are decoded and prepared off the UI thread, so the transcript appears immediately and images fill in progressively without blocking typing or navigation. Images returned by tools are shown inline without being resent as base64 text in later model requests. Chabeau picks Kitty graphics over Sixel when both are advertised, and `CHABEAU_IMAGE_PROTOCOL=kitty|sixel|off` can force or disable inline graphics. Use `chabeau say` for scripted output without terminal graphics.
 
-When an image model is active, the input title changes to “Describe an image to generate” and the main title marks the model with `Image`. Only the description is sent to the image endpoint for now; sizing, quality, variants, and other image options are not exposed yet. Ctrl+R retries the last image description with the current image model, replacing the previous image response. MCP tools, `/refine`, and character/persona/preset injection remain inactive in image mode. Generated images are stored in the transcript as normal image messages, so they scroll, save/load in sessions, and dump as `[Image]`. In Ctrl+X assistant-selection mode, pressing `s` saves the selected assistant turn's image(s), including images attached to tool results in that turn, to `chabeau-image-YYYY-MM-DD-HHMMSS.png` (using numbered suffixes for multiple images), with the normal filename/overwrite prompt on conflict. Saved sessions keep image bytes as files under the session's `images/` directory rather than embedding base64 in `session.json`.
+When an image model is active, the input title changes to “Describe an image to generate” and the main title marks the model with `Image`. The description is sent to the image endpoint along with any images you attached to it, for models that edit images; sizing, quality, variants, and other image options are not exposed yet. Ctrl+R retries the last image description with the current image model, replacing the previous image response. MCP tools, `/refine`, and character/persona/preset injection remain inactive in image mode. Generated images are stored in the transcript as normal image messages, so they scroll, save/load in sessions, and dump as `[Image]`. In Ctrl+X assistant-selection mode, pressing `s` saves the selected assistant turn's image(s), including images attached to tool results in that turn, to `chabeau-image-YYYY-MM-DD-HHMMSS.png` (using numbered suffixes for multiple images), with the normal filename/overwrite prompt on conflict. Saved sessions keep image bytes as files under the session's `images/` directory rather than embedding base64 in `session.json`.
 
 ### Color Support
 
@@ -676,6 +677,24 @@ Chabeau detects terminal color depth and adapts themes accordingly:
 Force a mode when needed with `CHABEAU_COLOR=truecolor|256|16`.
 
 ## Keyboard and Workflow Tips
+
+### Attaching Files
+
+`/attach <file>` adds a file to the message you are writing. Tab completes the file
+name, and you can name several files at once; put names with spaces in quotes then.
+To add more later, type another `/attach` right after what is already attached.
+
+- **Images** (PNG, JPEG, WebP) are sent for the model to view. Large ones are scaled down to 1568 pixels on the longer side. If the provider reports that the model doesn't accept images, or accepts fewer, Chabeau leaves out the excess and says so.
+- **Text files** of up to 256 KB are added to the text of your message, so they work with every model.
+
+Each file appears in the input as a placeholder, such as `[Image #1]` or
+`[File #1: notes.txt]`. You can type around it, move it with cut and paste, or delete
+it like a single character, but not edit it. Delete the placeholder to remove the
+file.
+
+Attachments stay part of the conversation: they are sent again with each message, are
+saved with the session, and come back when you edit the message. With an image model,
+attached images are the ones to edit.
 
 ### Interface Controls
 

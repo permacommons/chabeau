@@ -1,7 +1,7 @@
 use super::{update_scroll_after_command, App, AppActionContext, AppCommand, CommandAction};
 use crate::app::actions::streaming;
 use crate::app::{BlockingJob, StreamingAction};
-use crate::commands::{process_input, save_session_job, CommandResult};
+use crate::commands::{is_command, process_input, save_session_job, CommandResult};
 use crate::core::message::Message;
 
 pub(super) fn handle_command_action(
@@ -71,6 +71,7 @@ fn edit_from_message(app: &mut App, index: usize, ctx: AppActionContext) {
         return;
     };
     app.ui.stash_draft();
+    app.ui.restore_attachments(&message);
     if message.is_user() {
         app.ui.set_input_text(message.content);
     } else {
@@ -89,7 +90,17 @@ fn handle_process_command(
         return None;
     }
 
-    let result = process_input(app, &input);
+    // Attachments before a command stay in the input for the next message.
+    let leading = app.ui.leading_placeholders(&input);
+    let (placeholders, command) = input.split_at(leading);
+    let input = if leading > 0 && is_command(command) {
+        app.ui.insert_input_text(placeholders);
+        command
+    } else {
+        &input
+    };
+
+    let result = process_input(app, input);
     apply_command_result(app, result, ctx)
 }
 

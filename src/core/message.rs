@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::image::ImageAttachment;
 use crate::core::tool_history::ToolEntry;
+use crate::core::user_attachments::{append_files, TextFile, UserAttachment};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -22,6 +23,8 @@ pub struct Message {
     pub role: TranscriptRole,
     pub content: String,
     pub images: Vec<ImageAttachment>,
+    /// Text files attached by the user.
+    pub files: Vec<TextFile>,
     /// What a tool message stands for. `content` is only its display text.
     pub tool: Option<Box<ToolEntry>>,
 }
@@ -160,6 +163,7 @@ impl Message {
             role,
             content: content.into(),
             images: Vec::new(),
+            files: Vec::new(),
             tool: None,
         }
     }
@@ -172,6 +176,23 @@ impl Message {
     pub fn with_images(mut self, images: Vec<ImageAttachment>) -> Self {
         self.images = images;
         self
+    }
+
+    pub fn with_files(mut self, files: Vec<TextFile>) -> Self {
+        self.files = files;
+        self
+    }
+
+    /// The files that a user message refers to by placeholder.
+    pub fn attachments(&self) -> impl Iterator<Item = UserAttachment> + '_ {
+        let images = self.images.iter().filter(|image| image.label.is_some());
+        let images = images.cloned().map(UserAttachment::Image);
+        images.chain(self.files.iter().cloned().map(UserAttachment::Text))
+    }
+
+    /// The text for a model, including attached text files.
+    pub fn text_with_files(&self) -> String {
+        append_files(&self.content, &self.files)
     }
 
     pub fn has_images(&self) -> bool {

@@ -352,17 +352,36 @@ fn parse_openai_content_parts(parts: &[Value]) -> (String, Vec<ImageAttachment>)
 
 /// Text that introduces an image, so models can tell several apart.
 fn image_label(image: &ImageAttachment) -> String {
-    format!("{}:", image.alt.as_deref().unwrap_or("Image"))
+    let label = image.label.as_deref().or(image.alt.as_deref());
+    format!("{}:", label.unwrap_or("Image"))
 }
 
-fn openai_tool_images_message(images: &[&ImageAttachment]) -> Value {
+fn openai_images(images: &[ImageAttachment]) -> impl Iterator<Item = Value> + '_ {
+    images.iter().flat_map(|image| {
+        [
+            json!({"type":"text","text":image_label(image)}),
+            json!({"type":"image_url","image_url":{"url":image.to_data_uri()}}),
+        ]
+    })
+}
+
+fn anthropic_images(images: &[ImageAttachment]) -> impl Iterator<Item = Value> + '_ {
+    images.iter().flat_map(|image| {
+        [
+            json!({"type":"text","text":image_label(image)}),
+            json!({
+                "type":"image",
+                "source":{"type":"base64","media_type":image.mime_type,"data":image.data},
+            }),
+        ]
+    })
+}
+
+fn openai_tool_images_message(images: &[ImageAttachment]) -> Value {
     let mut content = vec![
         json!({"type":"text","text":"[System-added: images returned by the tool calls above.]"}),
     ];
-    for image in images {
-        content.push(json!({"type":"text","text":image_label(image)}));
-        content.push(json!({"type":"image_url","image_url":{"url":image.to_data_uri()}}));
-    }
+    content.extend(openai_images(images));
     json!({"role":"user","content":content})
 }
 
@@ -375,7 +394,7 @@ fn anthropic_content(message: &ChatMessage) -> Vec<Value> {
             "is_error": message.tool_result_is_error,
         })];
     }
-    let mut content = Vec::new();
+    let mut content: Vec<Value> = anthropic_images(&message.images).collect();
     if !message.content.is_empty() {
         content.push(json!({"type":"text","text":message.content}));
     }
@@ -392,13 +411,7 @@ fn anthropic_tool_result_content(text: &str, images: &[ImageAttachment]) -> Valu
         return json!(text);
     }
     let mut content = vec![json!({"type":"text","text":text})];
-    for image in images {
-        content.push(json!({"type":"text","text":image_label(image)}));
-        content.push(json!({
-            "type":"image",
-            "source":{"type":"base64","media_type":image.mime_type,"data":image.data},
-        }));
-    }
+    content.extend(anthropic_images(images));
     json!(content)
 }
 
@@ -454,7 +467,7 @@ impl ProviderAdapter for OpenAiAdapter {
         let mut messages: Vec<Value> = Vec::new();
         // Tool messages only accept text, so images from a run of tool results
         // follow it in a user message.
-        let mut tool_images: Vec<&ImageAttachment> = Vec::new();
+        let mut tool_images: Vec<ImageAttachment> = Vec::new();
         for m in &request.messages {
             if m.role != Role::Tool && !tool_images.is_empty() {
                 messages.push(openai_tool_images_message(&tool_images));
@@ -487,7 +500,11 @@ impl ProviderAdapter for OpenAiAdapter {
             }
             if let Some(id) = &m.tool_call_id {
                 value["tool_call_id"] = json!(id);
-                tool_images.extend(&m.images);
+                tool_images.extend_from_slice(&m.images);
+            } else if !m.images.is_empty() {
+                let mut content: Vec<Value> = openai_images(&m.images).collect();
+                content.push(json!({"type":"text","text":m.content}));
+                value["content"] = json!(content);
             }
             messages.push(value);
         }
@@ -1246,6 +1263,52 @@ mod tests {
                 json!({"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}),
             ])
         ));
+    }
+
+    #[test]
+    fn user_images_come_before_the_text() {
+        let image = ImageAttachment::new("image/png", "AAAA")
+            .with_alt("chart.png")
+            .with_label("[Image #1]");
+        let message = ChatMessage::user("Read [Image #1]").with_images(vec![image]);
+        for (kind, messages, content) in [
+            (
+                AdapterKind::OpenaiChatCompletions,
+                "messages",
+                json!([
+                    {"type":"text","text":"[Image #1]:"},
+                    {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},
+                    {"type":"text","text":"Read [Image #1]"},
+                ]),
+            ),
+            (
+                AdapterKind::OpenaiResponses,
+                "input",
+                json!([
+                    {"type":"input_text","text":"[Image #1]:"},
+                    {"type":"input_image","detail":"auto","image_url":"data:image/png;base64,AAAA"},
+                    {"type":"input_text","text":"Read [Image #1]"},
+                ]),
+            ),
+            (
+                AdapterKind::AnthropicMessages,
+                "messages",
+                json!([
+                    {"type":"text","text":"[Image #1]:"},
+                    {"type":"image","source":{
+                        "type":"base64","media_type":"image/png","data":"AAAA"
+                    }},
+                    {"type":"text","text":"Read [Image #1]"},
+                ]),
+            ),
+        ] {
+            let body = kind
+                .adapter()
+                .encode_request(&request(vec![message.clone()]));
+            assert_eq!(body[messages].as_array().unwrap().len(), 1);
+            assert_eq!(body[messages][0]["role"], "user");
+            assert_eq!(body[messages][0]["content"], content);
+        }
     }
 
     #[test]

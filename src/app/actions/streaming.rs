@@ -149,6 +149,12 @@ pub(super) fn handle_streaming_action(
             }
             None
         }
+        StreamingAction::StreamNotice { message, stream_id } => {
+            if app.is_current_stream(stream_id) {
+                app.conversation().set_status(message);
+            }
+            None
+        }
         StreamingAction::StreamIncomplete { reason, stream_id } => {
             if app.is_current_stream(stream_id) {
                 stream_lifecycle::report_incomplete_response(app, &reason, ctx);

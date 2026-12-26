@@ -24,6 +24,8 @@ pub enum ComposeAction {
     Paste {
         text: String,
     },
+    /// Completes a file name for `/attach`.
+    CompletePath,
 }
 
 pub enum CommandAction {

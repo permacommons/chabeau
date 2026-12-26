@@ -369,8 +369,24 @@ async fn route_keyboard_event(
         }
 
         let should_complete = app
-            .read(|app| app.ui.is_input_active() && app.ui.get_input_text().starts_with('/'))
+            .read(|app| {
+                let input = app.ui.get_input_text();
+                app.ui.is_input_active()
+                    && input[app.ui.leading_placeholders(input)..].starts_with('/')
+            })
             .await;
+        let completes_path = app
+            .read(|app| crate::commands::path_argument(app).is_some())
+            .await;
+        if completes_path {
+            dispatcher
+                .dispatch_input_many([ComposeAction::CompletePath], AppActionContext::default());
+            return Ok(KeyboardEventOutcome {
+                request_redraw: true,
+                exit_requested: false,
+                launch_external_editor: false,
+            });
+        }
 
         if should_complete {
             let handled = app.update(|app| app.complete_slash_command()).await;
@@ -502,6 +518,12 @@ fn process_stream_updates(
             StreamMessage::Usage(usage) => {
                 followup_actions.push(StreamingAction::StreamUsage {
                     usage,
+                    stream_id: msg_stream_id,
+                });
+            }
+            StreamMessage::Notice(message) => {
+                followup_actions.push(StreamingAction::StreamNotice {
+                    message,
                     stream_id: msg_stream_id,
                 });
             }

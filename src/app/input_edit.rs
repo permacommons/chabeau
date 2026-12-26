@@ -113,12 +113,8 @@ impl UiState {
             InputEdit::Insert(c) => self.type_input_char(c),
             InputEdit::DeleteBack => self.delete_input_grapheme(CursorMotion::Left),
             InputEdit::DeleteForward => self.delete_input_grapheme(CursorMotion::Right),
-            InputEdit::DeleteWordBack => self.apply_textarea_edit(|ta| {
-                ta.delete_word();
-            }),
-            InputEdit::DeleteWordForward => self.apply_textarea_edit(|ta| {
-                ta.delete_next_word();
-            }),
+            InputEdit::DeleteWordBack => self.delete_input_word(false),
+            InputEdit::DeleteWordForward => self.delete_input_word(true),
             InputEdit::DeleteToLineStart => self.apply_textarea_edit(|ta| {
                 ta.delete_line_by_head();
             }),

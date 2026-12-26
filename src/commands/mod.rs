@@ -5,6 +5,7 @@ mod mcp_prompt_parser;
 mod refine;
 mod registry;
 
+pub(crate) use handlers::attach::{complete_path_job, path_argument};
 pub(crate) use handlers::mcp::build_mcp_server_output;
 pub(crate) use handlers::session::{load_session_job, save_session_job, session_picker_job};
 pub use registry::{all_commands, matching_commands, CommandInvocation};
@@ -40,6 +41,14 @@ pub enum CommandResult {
     RefreshMcp {
         server_id: String,
     },
+}
+
+/// Whether the input runs one of Chabeau's commands.
+pub fn is_command(input: &str) -> bool {
+    matches!(
+        registry::registry().dispatch(input),
+        DispatchOutcome::Invocation(_)
+    )
 }
 
 /// Processes user input and dispatches commands.

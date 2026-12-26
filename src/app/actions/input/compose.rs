@@ -30,6 +30,7 @@ pub(super) fn handle_compose_action(
             app.ui.finish_input();
             None
         }
+        ComposeAction::CompletePath => crate::commands::complete_path_job(app).map(Into::into),
         ComposeAction::Paste { text } => {
             if app.active_picker().is_some() {
                 return picker::handle_picker_action(app, PickerAction::PickerPaste { text }, ctx);

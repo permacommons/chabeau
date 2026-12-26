@@ -20,6 +20,7 @@ use crate::core::providers::ProviderProtocol;
 use crate::core::tool_history::{
     ToolCallRecord, ToolEntry, ToolFailureKind, ToolResultRecord, ToolResultStatus,
 };
+use crate::core::user_attachments::TextFile;
 use crate::utils::text::truncate_chars;
 use base64::Engine as _;
 use chrono::Utc;
@@ -365,6 +366,8 @@ struct StoredMessage {
     content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     images: Vec<StoredImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<StoredTextFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool: Option<StoredTool>,
 }
@@ -376,6 +379,15 @@ struct StoredImage {
     mime_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     alt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredTextFile {
+    /// Name in the attachments directory.
+    file: String,
+    label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -465,6 +477,17 @@ impl StoredMessage {
                 file: name,
                 mime_type: image.mime_type.clone(),
                 alt: image.alt.clone(),
+                label: image.label.clone(),
+            });
+        }
+        let mut files = Vec::with_capacity(message.files.len());
+        for file in &message.files {
+            let bytes = file.text.as_bytes();
+            let name = format!("{:016x}.txt", content_hash(bytes));
+            attachments.write(&name, bytes)?;
+            files.push(StoredTextFile {
+                file: name,
+                label: file.label.clone(),
             });
         }
         let tool = match message.tool.as_deref() {
@@ -478,6 +501,7 @@ impl StoredMessage {
             role: message.role,
             content: message.content.clone(),
             images,
+            files,
             tool,
         })
     }
@@ -488,7 +512,21 @@ impl StoredMessage {
             .into_iter()
             .map(|image| image.into_attachment(attachments))
             .collect();
-        let message = Message::new(self.role, self.content).with_images(images);
+        let files = self
+            .files
+            .into_iter()
+            .map(|file| TextFile {
+                text: attachments
+                    .read(&file.file)
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .unwrap_or_else(|| "[file missing from the saved session]".to_string())
+                    .into(),
+                label: file.label,
+            })
+            .collect();
+        let message = Message::new(self.role, self.content)
+            .with_images(images)
+            .with_files(files);
         match self.tool {
             Some(StoredTool::Call(call)) => message.with_tool(ToolEntry::Call(call)),
             Some(StoredTool::Result(result)) => {
@@ -505,13 +543,18 @@ impl StoredImage {
         let bytes = attachments.read(&self.file).unwrap_or_default();
         let info = inspect_image_bytes(&bytes, &self.mime_type).ok();
         let data = base64::prelude::BASE64_STANDARD.encode(bytes);
-        match info {
+        let label = self.label;
+        let image = match info {
             Some(info) => {
                 ImageAttachment::from_encoded_with_info(self.mime_type, data, self.alt, info)
             }
             None => {
                 ImageAttachment::new(self.mime_type, data).with_alt(self.alt.unwrap_or_default())
             }
+        };
+        match label {
+            Some(label) => image.with_label(label),
+            None => image,
         }
     }
 }
@@ -980,6 +1023,31 @@ mod tests {
         assert_eq!(snapshot.refine_prefix, "refine prefix");
         assert!(snapshot.markdown_enabled);
         assert!(snapshot.syntax_enabled);
+    }
+
+    #[test]
+    fn user_attachments_survive_a_round_trip() {
+        let image = crate::utils::test_utils::test_png_attachment(4, 4).with_label("[Image #1]");
+        let file = TextFile {
+            label: "[File #1: a.txt]".into(),
+            text: "contents\n".into(),
+        };
+        let message = Message::new(TranscriptRole::User, "[Image #1] [File #1: a.txt]")
+            .with_images(vec![image])
+            .with_files(vec![file]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let loaded = with_data_dir(dir.path(), || {
+            save_session(SessionSaveData {
+                session_id: "attached",
+                messages: std::slice::from_ref(&message),
+                ..Default::default()
+            })
+            .expect("save");
+            load_session("attached").expect("load").messages.remove(0)
+        });
+        let attachments: Vec<_> = message.attachments().collect();
+        assert_eq!(attachments.len(), 2);
+        assert_eq!(loaded.attachments().collect::<Vec<_>>(), attachments);
     }
 
     #[test]

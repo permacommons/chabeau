@@ -30,6 +30,7 @@ use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig, WrappedCursorLayout};
+use crate::core::user_attachments::UserAttachment;
 use crate::ui::span::SpanKind;
 use crate::ui::theme::Theme;
 use ratatui::prelude::Size;
@@ -258,6 +259,8 @@ pub struct UiState {
     input_clipboard: String,
     /// Ctrl+G was pressed and the next key selects an input command.
     pub input_command_pending: bool,
+    /// Files that placeholders in unsent text can refer to.
+    pub(super) attachments: Vec<UserAttachment>,
 }
 
 /// Edits kept for undo. Typing records one per character.
@@ -733,6 +736,7 @@ impl UiState {
             input_cursor_at_line_end: false,
             input_clipboard: String::new(),
             input_command_pending: false,
+            attachments: Vec::new(),
         }
     }
 
@@ -864,10 +868,14 @@ impl UiState {
         )
     }
 
-    /// The nearest grapheme boundary before or after the cursor.
+    /// The nearest grapheme boundary before or after the cursor. A placeholder
+    /// counts as one grapheme.
     pub fn adjacent_grapheme_boundary(&self, forward: bool) -> usize {
         let (row, col) = self.get_textarea_cursor();
         let position = self.input_cursor_position;
+        if let Some(position) = self.position_past_placeholder(position, forward) {
+            return position;
+        }
         let lines = self.textarea.lines();
         let line_start = position - col;
 
@@ -1063,9 +1071,21 @@ impl UiState {
     where
         F: FnOnce(&mut TextArea<'static>),
     {
+        let previous = self.input_cursor_position;
         f(&mut self.textarea);
         self.sync_input_from_textarea();
+        let position = self.position_outside_placeholder(self.input_cursor_position, previous);
+        if position != self.input_cursor_position {
+            self.jump_cursor_to_position(position);
+        }
         self.input_cursor_preferred_column = None;
+    }
+
+    /// The input as it would be after an edit.
+    pub(super) fn input_after(&self, edit: impl FnOnce(&mut TextArea<'static>)) -> String {
+        let mut textarea = self.textarea.clone();
+        edit(&mut textarea);
+        textarea.lines().join("\n")
     }
 
     /// The wrapped input at a terminal width, computed once per text and width.
@@ -1100,6 +1120,9 @@ impl UiState {
     /// Moves the cursor within the wrapped input and returns whether it changed place.
     fn place_input_cursor(&mut self, index: usize, at_line_end: bool, column: usize) -> bool {
         let before = (self.input_cursor_position, self.input_cursor_at_line_end);
+        let target = index;
+        let index = self.position_outside_placeholder(target, before.0);
+        let at_line_end = at_line_end && index == target;
         self.jump_cursor_to_position(index);
         self.input_cursor_at_line_end = at_line_end;
         self.input_cursor_preferred_column = Some(column);

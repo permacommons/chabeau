@@ -17,6 +17,7 @@ use crate::api::adapters::{AdapterKind, StreamDecoder};
 use crate::api::neutral::{ChatCompletionResult, Effort, FinishReason, Replay, StreamEvent, Usage};
 use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
+use crate::core::image_input::drop_unsupported_images;
 use crate::core::output_limit::fill_required_limit;
 use crate::utils::text::collapse_whitespace;
 use crate::utils::url::construct_api_url;
@@ -45,6 +46,9 @@ pub enum StreamMessage {
 
     /// Original assistant content needed by Anthropic tool continuations.
     Replay(Replay),
+
+    /// Something about the request that the user should know, although it was sent.
+    Notice(String),
 
     /// The response is incomplete. Followed by [`StreamMessage::End`].
     Incomplete(FinishReason),
@@ -528,6 +532,7 @@ impl ChatStreamService {
     ///         StreamMessage::ToolCallDelta(_delta) => {}
     ///         StreamMessage::Thinking => {}
     ///         StreamMessage::Usage(_) | StreamMessage::Replay(_) => {}
+    ///         StreamMessage::Notice(_notice) => {}
     ///         StreamMessage::Incomplete(_reason) => {}
     ///         StreamMessage::End => break,
     ///         StreamMessage::Error(err) => eprintln!("Error: {}", err),
@@ -571,6 +576,18 @@ impl ChatStreamService {
 
             tokio::select! {
                 _ = async {
+                    if let Some(notice) = drop_unsupported_images(
+                        &client,
+                        &base_url,
+                        &api_key,
+                        &auth_mode,
+                        &request.model,
+                        &mut request.messages,
+                    )
+                    .await
+                    {
+                        let _ = tx_clone.send((StreamMessage::Notice(notice), stream_id));
+                    }
                     fill_required_limit(
                         &client,
                         &base_url,

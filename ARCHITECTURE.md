@@ -442,6 +442,21 @@ another prefix ends before the first of them. OpenRouter gets its single top-lev
 field instead. `Usage::input_tokens` always includes cached tokens, although
 Anthropic reports them separately.
 
+### User attachments
+A file attached with `/attach` becomes a `UserAttachment` with a label, such as
+`[Image #1]`, that is unique in the conversation. The label is ordinary text in the
+input and in `Message.content`. `UiState::attachments` holds the files that unsent text
+can refer to, and the text alone decides which of them are sent:
+`ConversationController::add_user_message` takes the ones whose labels it contains. This
+way undo, drafts, queued messages and the external editor need no special handling.
+`app/placeholders.rs` keeps the cursor out of the labels, so they can only be deleted
+whole.
+
+Images are scaled when they are attached and stored in `Message.images`. Text files are
+stored in `Message.files` and appended to the message in requests. Every request
+includes all of them. `core/image_input.rs` leaves out images beyond the model's
+reported limit just before sending, and puts a note for the model in their place.
+
 ### Message types
 A message has a different type in each place it lives, because each holds things the
 others must not:
@@ -930,7 +945,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `image_generation.rs` – Image-mode submission, retry, completion, and cancellation
     - `input/` – Input actions by subdomain
       - `command.rs` – Input submission, slash-command results, and completed edits
-      - `compose.rs` – Compose mode, paste, and cancelling or finishing input prompts
+      - `compose.rs` – Compose mode, paste, file name completion, and cancelling or finishing input prompts
       - `inspect.rs` – Tool inspection overlay actions
       - `mod.rs` – Input action types and routing
       - `status.rs` – Status line actions
@@ -964,6 +979,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `tests.rs` – Picker tests
     - `theme.rs` – Theme picker
     - `tools.rs` – Checkbox picker for built-in tools and permission scopes
+  - `placeholders.rs` – Attachment placeholders in the input: cursor movement, deletion, and what is sent
   - `pickers.rs` – `App` methods that open pickers and apply their selections
   - `session.rs` – Session bootstrap, provider/model state, and tool pipeline state
   - `settings.rs` – Theme and provider controllers, and the jobs that load and save their settings
@@ -1047,6 +1063,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `theme_list.rs` – Theme listing functionality
 - `commands/` – Chat command processing and registry-driven dispatch
   - `handlers/` – Domain-specific command handlers
+    - `attach.rs` – `/attach` and its file name completion
     - `config.rs` – Tools, theme, model, provider, rendering, character, persona, preset, and effort commands
     - `core.rs` – `/help` and `/clear`
     - `io.rs` – `/log` and `/dump`
@@ -1072,6 +1089,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
   - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, scaling, data-URI parsing, and MCP image extraction helpers
   - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
+  - `image_input.rs` – Leaves out images that the current model doesn't accept
   - `config/` – Configuration data, defaults, caching, and persistence
     - `data.rs` – Configuration data types and pure helpers
     - `defaults.rs` – Default selection helpers and `Config` implementations
@@ -1097,6 +1115,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `text_wrapping.rs` – Input wrapping and cursor layout
   - `tool_call.rs` – Tool and MCP prompt requests, and tool output
   - `tool_history.rs` – Tool calls stored in the transcript and how requests show them
+  - `user_attachments.rs` – Files attached by the user: loading, labels, and their place in a message
 - `mcp/` – Model Context Protocol client integration
   - `client/` – MCP client orchestration, transport plumbing, protocol parsing, and operations
     - `mod.rs` – Public MCP client manager API, state, and shared context types

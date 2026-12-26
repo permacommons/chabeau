@@ -380,12 +380,23 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             .input_text_style
             .patch(Style::default().bg(app.ui.theme.background_color));
         let selection = app.ui.input_selection_bytes();
+        let placeholders = app.ui.input_placeholder_bytes();
+        let placeholder_style = style.patch(app.ui.theme.md_link_style());
         let lines: Vec<Line> = layout
             .lines()
             .iter()
             .skip(scroll)
             .take(usize::from(text_area.height))
-            .map(|line| input_line(app.ui.get_input_text(), line, selection.as_ref(), style))
+            .map(|line| {
+                input_line(
+                    app.ui.get_input_text(),
+                    line,
+                    selection.as_ref(),
+                    &placeholders,
+                    style,
+                    placeholder_style,
+                )
+            })
             .collect();
         f.render_widget(Paragraph::new(lines).style(style), text_area);
 
@@ -616,7 +627,9 @@ fn input_line<'a>(
     text: &'a str,
     line: &VisualLine,
     selection: Option<&Range<usize>>,
+    placeholders: &[Range<usize>],
     style: Style,
+    placeholder_style: Style,
 ) -> Line<'a> {
     let Range { start, end } = line.bytes;
     let (from, to) = selection.map_or((end, end), |selection| {
@@ -627,11 +640,34 @@ fn input_line<'a>(
     });
     let selected_style = style.add_modifier(Modifier::REVERSED);
 
-    let mut spans = vec![
-        Span::styled(display_text(&text[start..from]), style),
-        Span::styled(display_text(&text[from..to]), selected_style),
-        Span::styled(display_text(&text[to..end]), style),
-    ];
+    let edges = placeholders
+        .iter()
+        .flat_map(|range| [range.start, range.end])
+        .chain([from, to, end])
+        .filter(|edge| (start..=end).contains(edge));
+    let mut edges: Vec<usize> = edges.collect();
+    edges.sort_unstable();
+    let mut spans = Vec::new();
+    let mut position = start;
+    for edge in edges {
+        if edge == position {
+            continue;
+        }
+        let in_placeholder = placeholders.iter().any(|range| range.contains(&position));
+        let mut span_style = if in_placeholder {
+            placeholder_style
+        } else {
+            style
+        };
+        if (from..to).contains(&position) {
+            span_style = span_style.add_modifier(Modifier::REVERSED);
+        }
+        spans.push(Span::styled(
+            display_text(&text[position..edge]),
+            span_style,
+        ));
+        position = edge;
+    }
     // Show that a selection includes the line break, so blank lines are visible too.
     if !line.continues && selection.is_some_and(|range| range.start <= end && range.end > end) {
         spans.push(Span::styled(" ", selected_style));

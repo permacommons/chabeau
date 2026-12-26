@@ -1398,7 +1398,7 @@ fn client_capabilities() -> ClientCapabilities {
         sampling: Some(ClientSampling::default()),
         elicitation: Some(ClientElicitation {
             form: Some(Default::default()),
-            url: None,
+            url: Some(Default::default()),
         }),
         ..ClientCapabilities::default()
     }

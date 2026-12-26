@@ -1205,6 +1205,54 @@ async fn users_can_decline_questions_without_ending_the_request() {
 }
 
 #[tokio::test]
+async fn requests_are_repeated_after_the_user_opened_a_page() {
+    use serde_json::json;
+    let is_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let opened = is_open.clone();
+    let config = answering_server(move |_, message| {
+        let result = match message["method"].as_str() {
+            Some("initialize") => json!({
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "serverInfo": {"name": "s", "version": "1"},
+            }),
+            Some("tools/call") if opened.load(std::sync::atomic::Ordering::SeqCst) => {
+                assert!(message["params"].get("inputResponses").is_none());
+                json!({"content": []})
+            }
+            Some("tools/call") => {
+                let page = json!({"mode": "url", "elicitationId": "e", "message": "?", "url": "https://example.com"});
+                let error =
+                    json!({"code": -32042, "message": "?", "data": {"elicitations": [page]}});
+                return Some((200, json!({"error": error})));
+            }
+            _ => return Some((202, json!({}))),
+        };
+        Some((200, json!({"result": result})))
+    });
+    let mut config = config.await;
+    config.protocol_version = Some("2025-11-25".into());
+    let (manager, mut events) = connect_with_events(config).await;
+    let mut call = manager.tool_call_context("alpha").unwrap();
+    let mut answer = manager.server_request_context("alpha").unwrap();
+    for action in ["cancel", "accept"] {
+        let request = tool_call("page");
+        let call = execute_tool_call(&mut call, &request);
+        let user = async {
+            let McpServerEvent::Request(asked) = next_event(&mut events).await else {
+                panic!("expected a request");
+            };
+            is_open.store(action == "accept", std::sync::atomic::Ordering::SeqCst);
+            let id = asked.request.id().clone();
+            let action = json!({"action": action});
+            send_answer(&mut answer, id, Ok(action)).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(call, user);
+        let expected = (action == "cancel").then_some(true);
+        assert_eq!(result.unwrap().is_error, expected);
+    }
+}
+
+#[tokio::test]
 async fn unusable_questions_end_the_request() {
     let (manager, events) = connect_with_events(asking_server().await).await;
     let mut call = manager.tool_call_context("alpha").unwrap();

@@ -798,7 +798,7 @@ fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
     if let Some(prompt) = app.ui.exit_prompt {
         Cow::Borrowed(exit_prompt_title(prompt, input_width))
     } else if app.forms.is_open() {
-        Cow::Borrowed("Fill in the form (Esc=cancel • Ctrl+C=quit)")
+        Cow::Borrowed("Answer in the window (Esc=cancel • Ctrl+C=quit)")
     } else if app.ui.input_command_pending
         && app.active_picker().is_none()
         && app.ui.tool_prompt().is_none()

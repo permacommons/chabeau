@@ -2,13 +2,19 @@
 
 use super::forms::FormId;
 use crate::ui::form::{Choice, Field, FieldValue, Form, FormOutcome, TextFormat};
+use reqwest::Url;
 use rust_mcp_schema::RequestId;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::net::IpAddr;
 
 /// Questions that servers wait for an answer to.
 #[derive(Default)]
 pub struct Elicitations {
     open: Vec<OpenElicitation>,
+    /// Pages that the user has opened. Servers can ask for the same page again to find out
+    /// whether the user is done there.
+    visited: HashSet<String>,
 }
 
 struct OpenElicitation {
@@ -26,6 +32,19 @@ impl Elicitations {
         });
     }
 
+    pub(super) fn is_open(&self, server_id: &str, request_id: &RequestId) -> bool {
+        let mut open = self.open.iter();
+        open.any(|open| open.server_id == server_id && open.request_id == *request_id)
+    }
+
+    pub(super) fn set_visited(&mut self, page: &Url) {
+        self.visited.insert(page.to_string());
+    }
+
+    pub(super) fn is_visited(&self, page: &Url) -> bool {
+        self.visited.contains(page.as_str())
+    }
+
     /// Returns the form that asks the question, unless it isn't open any more.
     pub(super) fn remove(&mut self, server_id: &str, request_id: &RequestId) -> Option<FormId> {
         let is_it =
@@ -33,6 +52,87 @@ impl Elicitations {
         let position = self.open.iter().position(is_it)?;
         Some(self.open.swap_remove(position).form)
     }
+}
+
+/// A web page that a server wants the user to open.
+#[derive(Debug, Clone)]
+pub struct Page {
+    pub message: String,
+    pub url: Url,
+}
+
+/// Returns the page that the parameters of a question are about, if they are about one.
+pub fn requested_page(params: &Value) -> Result<Option<Page>, String> {
+    if params["mode"] != "url" {
+        return Ok(None);
+    }
+    let message = text(params, "message").ok_or("The message is missing.")?;
+    let url = text(params, "url").ok_or("The URL is missing.")?;
+    let url = Url::parse(url).map_err(|err| format!("The URL is invalid: {err}."))?;
+    // Others could start programs.
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err("The URL has to start with https:// or http://.".to_owned());
+    }
+    Ok(Some(Page {
+        message: message.to_owned(),
+        url,
+    }))
+}
+
+impl Page {
+    /// Asks whether to open the page. With `can_continue`, the user can also say that
+    /// they already did.
+    pub fn form(&self, server_name: &str, can_continue: bool) -> Form {
+        let host = self.url.host_str().unwrap_or_default();
+        let port = self.url.port().map(|port| format!(":{port}"));
+        let mut form = Form::new(format!("{server_name} wants you to open a web page"))
+            .text(&self.message)
+            .strong(&format!("Site: {host}{}", port.unwrap_or_default()))
+            .text(self.url.as_str());
+        for warning in self.warnings() {
+            form = form.warning(warning);
+        }
+        if can_continue {
+            form = form.hint("Continue when you're done on the page.");
+        }
+        form.shortcut('o', "open")
+            .shortcut('c', "copy link")
+            .submit_label(can_continue.then_some("continue"))
+            .decline_label("decline")
+    }
+
+    fn warnings(&self) -> Vec<&'static str> {
+        let url = &self.url;
+        let host = url.host_str().unwrap_or_default();
+        let is_local = host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        let mut warnings = Vec::new();
+        if url.scheme() == "http" && !is_local {
+            warnings.push("⚠ The connection to this site isn't encrypted.");
+        }
+        if host.split('.').any(|label| label.starts_with("xn--")) {
+            warnings.push(
+                "⚠ The name of this site has special characters. It may imitate another site.",
+            );
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            warnings.push("⚠ The text before the @ isn't the site, but may look like one.");
+        }
+        warnings
+    }
+}
+
+/// The result that the server gets about a page. It doesn't say what the user did there.
+pub fn page_answer(outcome: &FormOutcome) -> Value {
+    let action = match outcome {
+        FormOutcome::Submitted(_) => "accept",
+        FormOutcome::Declined => "decline",
+        FormOutcome::Cancelled | FormOutcome::Shortcut(_) => "cancel",
+    };
+    json!({"action": action})
 }
 
 /// Makes a form of the parameters of a question.
@@ -210,6 +310,44 @@ mod tests {
         let mut form = form(json!({}), Value::Null).unwrap();
         let expected = json!({"action": "accept", "content": {}});
         assert_eq!(answer(form.submit().unwrap()), expected);
+    }
+
+    fn page(url: &str) -> Result<Page, String> {
+        let page = requested_page(&json!({"mode": "url", "message": "Hello?", "url": url}));
+        page.map(|page| page.unwrap())
+    }
+
+    #[test]
+    fn suspicious_pages_have_warnings() {
+        for (url, count) in [
+            ("https://example.com/a?b=c", 0),
+            ("http://localhost:8080/", 0),
+            ("http://127.0.0.1/", 0),
+            ("http://[::1]:80/", 0),
+            ("http://example.com", 1),
+            ("https://раураl.com", 1),
+            ("https://example.com@evil.test/", 1),
+            ("http://a:b@ä.test", 3),
+        ] {
+            assert_eq!(page(url).unwrap().warnings().len(), count, "{url}");
+        }
+    }
+
+    #[test]
+    fn only_web_pages_are_opened() {
+        for url in [
+            "file:///etc/passwd",
+            "vscode://x/y",
+            "javascript:alert(1)",
+            "example.com",
+            "",
+        ] {
+            assert!(page(url).is_err(), "{url}");
+        }
+        assert!(requested_page(&json!({"mode": "url", "message": "Hello?"})).is_err());
+        assert!(requested_page(&json!({"message": "Hello?"}))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

@@ -9,9 +9,9 @@ use crate::auth::prompt_provider_token;
 use crate::core::config::data::{Config, McpServerConfig};
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::oauth::{
-    authorize, discover_oauth, open_in_browser, register_oauth_client, validate_oauth_endpoint_url,
-    OAuthDiscovery,
+    authorize, discover_oauth, register_oauth_client, validate_oauth_endpoint_url, OAuthDiscovery,
 };
+use crate::utils::browser::open_in_browser;
 
 pub(super) async fn handle_mcp_command(
     command: McpCommands,
@@ -405,7 +405,7 @@ async fn add_oauth_grant_for_server(
         listener,
         &redirect_uri,
         |url| {
-            if open_in_browser(url.as_str()).is_ok() {
+            if open_in_browser(url).is_ok() {
                 println!("Opened OAuth authorization URL in your browser.");
             } else {
                 eprintln!(

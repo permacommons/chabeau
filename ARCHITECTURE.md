@@ -24,6 +24,7 @@
   - [Built-in tools subsystem](#built-in-tools-subsystem)
   - [MCP configuration and authentication](#mcp-configuration-and-authentication)
   - [MCP client subsystem](#mcp-client-subsystem)
+  - [Forms](#forms)
   - [MCP slash commands and prompt invocation](#mcp-slash-commands-and-prompt-invocation)
   - [Tool inspection and decode workflow](#tool-inspection-and-decode-workflow)
 - **Characters and images**
@@ -137,11 +138,12 @@ Each entry lists the places to touch, in order. Paths are relative to `src/`.
 | --- | --- | --- |
 | Slash command | Handler in `commands/handlers/` | Add a `Command` entry in `commands/registry.rs`; `/help` lists it from there |
 | Key binding | Handler in `chat_loop/keybindings/handlers.rs` | Register it per `KeyContext` in `keybindings/mod.rs`, list it in `builtins/help.md`, cover it in `key_flow_tests.rs` |
-| Text editing key | `chat_loop/keybindings/input_keys.rs` | Add the command to `app/input_edit.rs` if it is new |
+| Text editing key | `input_edit_for_key` in `ui/input_edit.rs` | Applies to the text input and to forms |
 | `chabeau set` key | Field in `core/config/data.rs` | Implement `SettingHandler` in `cli/settings/handlers/`, register it in `cli/settings/registry.rs` |
 | Built-in tool | `BuiltinToolSpec` in `core/builtin_tools/mod.rs` | Implement it in `operations.rs`, add its id to `execute_tool`, update the expected tool count in `tests.rs` |
 | File, config or keyring access | `BlockingJob::new` or `BlockingJob::save_config` | Return it from the reducer as `AppCommand::Blocking`, or from a slash command as `CommandResult::Blocking`. An action that can start a job must be listed in `waits_for_job` in `app/actions/queue.rs` |
 | Other background operation | `AppCommand` variant in `app/actions/mod.rs` | Add an executor in `chat_loop/executors/`, start it from `drain_action_queue`, handle the resulting action in a reducer |
+| Form | `Form` in `ui/form/` | Open it with `App.forms` (`app/forms.rs`) and handle the outcome in the function that you pass |
 | Picker | `PickerMode` and `PickerData` in `app/picker/mod.rs` | Add a sibling file for its methods, handle selection in `app/actions/picker.rs` |
 | Provider with a supported API | Entry in `builtins/models.toml` | Nothing else unless its model list or images need special handling |
 | Provider wire protocol | `ProviderAdapter` in `api/adapters.rs` | Add an `AdapterKind` variant and a recorded stream in `api/fixtures/` |
@@ -220,10 +222,9 @@ Key modules and responsibilities:
 - `src/app/ui_state.rs` — owns render-facing UI state (`UiState`), mode and
   focus transitions (`UiMode`, `UiFocus`), stream activity flags, and wrapped
   input cursor/layout coherence.
-- `src/app/input_edit.rs` — editing commands (`InputEdit`, `CursorMotion`) for
-  the text input. Each mode that accepts text maps keys through the shared table in
-  `src/chat_loop/keybindings/input_keys.rs` after the mode-specific registry
-  declines them. `ratatui_textarea` stores the text, selection, and undo history;
+- `src/app/input_edit.rs` — applies editing commands to the text input. Each mode
+  that accepts text maps keys through the shared table in `src/ui/input_edit.rs`
+  after the mode-specific registry declines them. `ratatui_textarea` stores the text, selection, and undo history;
   `UndoSteps` groups its single-character edits so that undo moves by word.
   `src/core/text_wrapping.rs` decides line breaks and grapheme positions for both
   cursor movement and rendering.
@@ -578,6 +579,7 @@ Runtime tool execution and follow-up flow are dispatched from
 - `src/app/actions/tool_calls.rs`
 - `src/app/actions/tool_validation.rs`
 - `src/app/actions/sampling.rs`
+- `src/app/actions/elicitation.rs`
 - `src/app/actions/stream_lifecycle.rs`
 - `src/app/actions/stream_errors.rs`
 
@@ -741,10 +743,22 @@ progress and logs, is dropped there, before it causes work in the app.
 
 Servers without a handshake can't send requests. If they need something, such as sampling,
 they answer with `resultType: "input_required"`. `client/input.rs` then passes the question
-to the app as if it were a request, with an ID that only Chabeau uses. `send_client_result`
-and `send_client_error` hand the app's answer back to the waiting call, which repeats its
-request with the answer and the server's `requestState`. There is no way to tell the server
-that the user declined, so the call ends with an error result for the model.
+to the app as if it were a request, with an ID that only Chabeau uses. `send_answer`
+hands the app's answer back to the waiting call, which repeats its request with the answer and the server's `requestState`. There is no way to tell the server
+that the user declined sampling, so the call ends with an error result for the model.
+
+The time limit of a request pauses while the app owes the server an answer
+(`OpenQuestions::within`): for questions to the user without a limit, for sampling for five
+minutes.
+
+Questions to the user ("elicitation") arrive as raw JSON, as the types of `rust-mcp-schema`
+would sort the fields by name. `src/app/elicitation.rs` turns them into a form and its
+outcome into the answer, and checks the addresses of web pages.
+`src/app/actions/elicitation.rs` opens the form and sends the answer with
+`AppCommand::AnswerMcpServer`. It doesn't look at tool permissions, so only the user can
+answer. Older servers can also end a request with error `-32042` and a list of pages that the
+user has to open; `client/input.rs` asks about each and then repeats the request.
+Addresses go to the browser through `src/utils/browser.rs`, which never uses a shell.
 
 `AppCommand::ReloadMcpLists` loads the marked lists in the background. Reports that
 arrive close together lead to one reload, and only one runs per server at a time. The old
@@ -775,6 +789,17 @@ Permission memory lives in `src/mcp/permissions.rs`.
 Built-in external services live in `src/core/services.rs` (Brave/Exa
 definitions, env-over-keyring API key resolution, and keyring storage) with CLI
 management in `src/cli/service.rs` and `chabeau service list/add/remove`.
+
+## Forms
+`src/ui/form/` is a general form: notes, fields of several types with defaults and checks,
+and a few keys that end it. It knows nothing about who asks. Its owner gets a `FormOutcome`
+with the values, or how else the user closed it.
+
+`FormController` (`App.forms`, `src/app/forms.rs`) keeps the open forms and what to do with
+their outcome. `open` shows a form that the user asked for. `open_unexpected` is for forms
+that appear on their own: they wait behind other forms, and ignore keys until the user has
+paused typing, so that text meant for the chat doesn't answer them. While a form is open,
+`route_keyboard_event` sends it all keys except Ctrl+C, and pasted text goes to it as well.
 
 ## MCP slash commands and prompt invocation
 Slash command routing is defined in `src/commands/mod.rs` with MCP handlers
@@ -1118,6 +1143,7 @@ Paths are relative to `src/`. Every source file is listed.
       - `inspect.rs` – Tool inspection overlay actions
       - `mod.rs` – Input action types and routing
       - `status.rs` – Status line actions
+    - `elicitation.rs` – Forms for questions from MCP servers, and their answers
     - `file_prompt.rs` – File prompt handlers for conversation dump and code block save-to-file flows
     - `mcp_gate.rs` – MCP initialization gating and deferred-send handling
     - `mcp_prompt.rs` – MCP prompt handler for collecting and validating sequential prompt arguments
@@ -1135,6 +1161,8 @@ Paths are relative to `src/`. Every source file is listed.
   - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
   - `conversation_tests.rs` – Conversation controller tests
   - `effort.rs` – Reasoning effort of the current model: lookup, choice, and saved default
+  - `elicitation.rs` – Conversion between questions from MCP servers and forms
+  - `forms.rs` – Open forms and what happens when they close
   - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
   - `mod.rs` – `App` struct, initialization, and module exports
   - `persona_tests.rs` – Persona command, picker, and persistence tests
@@ -1155,7 +1183,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `streaming.rs` – Stream request construction, tool-flow orchestration, and MCP integration helpers
   - `tests.rs` – App state and request construction tests
   - `ui_helpers.rs` – UI state transition helpers
-  - `input_edit.rs` – Editing commands for the text input
+  - `input_edit.rs` – Applies editing commands to the text input
   - `thinking.rs` – Panel with the model's thinking: its text, scrolling, and place on screen
   - `ui_state.rs` – UI state management and text input helpers
   - `usage.rs` – `/usage` and how full the context is
@@ -1195,7 +1223,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `model_loader.rs` – Async model list fetcher that dispatches picker loaded/failed actions
   - `keybindings/` – Mode-aware keybinding registry and handlers
     - `handlers.rs` – Keybinding handler implementations organized by mode and category
-    - `input_keys.rs` – Key map for text editing and Ctrl+G commands
+    - `input_keys.rs` – Keys of the text input, including Ctrl+G commands
     - `mod.rs` – Loop actions and construction of the default registry
     - `registry.rs` – Keybinding registry system with handler trait and result types
   - `key_flow_tests.rs` – End-to-end key routing tests
@@ -1295,6 +1323,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `client/` – MCP client orchestration, transport plumbing, protocol parsing, and operations
     - `mod.rs` – Public MCP client manager API, state, and shared context types
     - `auth.rs` – Shared access tokens of HTTP servers and their renewal
+    - `input.rs` – Input that servers ask for while they handle a request, and time limits
     - `operations.rs` – MCP `execute_*` entry points and shared request flow helpers
     - `protocol.rs` – MCP response parsing and protocol-version helpers
     - `tests.rs` – Client manager and transport tests
@@ -1313,12 +1342,19 @@ Paths are relative to `src/`. Every source file is listed.
   - `appearance.rs` – Light/dark preference detection from the operating system
   - `builtin_themes.rs` – Built-in theme spec definitions and deserialization
   - `detail_modal.rs` – Reusable responsive modal frame with wide list/detail split and narrow stacked fallback
+  - `form/` – Forms with typed fields, independent of what they are for
+    - `field.rs` – Field types, their keys and checks
+    - `mod.rs` – Form state, notes, focus and outcomes
+    - `render.rs` – Form window
+    - `tests.rs` – Form tests
+    - `text.rs` – Single-line text editing with undo
   - `help.rs` – Help text rendering
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
   - `image_graphics.rs` – Inline image placement state and Kitty/Sixel output
   - `image_prepare.rs` – Background preparation and caching of Kitty and Sixel image payloads
   - `scroll.rs` – Text wrapping and scroll calculations
   - `sixel.rs` – Cropping, quantization, and Sixel encoding for inline terminal previews
+  - `input_edit.rs` – Editing commands for text, and their keys
   - `layout.rs` – Shared width-aware layout engine for Markdown, plain text, and inline image placeholders
   - `markdown/` – Modular markdown pipeline (parser, renderer, lists, code, metadata, table) plus wrapping helpers
     - `code.rs` – Fenced code block parsing and syntax-highlighted rendering
@@ -1348,6 +1384,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `theme.rs` – Theme loading and management
 - `utils/` – Utility functions and helpers
   - `auth.rs` – Provider authentication headers and same-origin redirect client
+  - `browser.rs` – Opens web pages in the default browser
   - `clipboard.rs` – Reads and writes the system clipboard through platform commands
   - `color.rs` – Terminal color detection and palette quantization
   - `editor.rs` – External editor command parsing and async process execution

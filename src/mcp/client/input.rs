@@ -148,17 +148,36 @@ impl From<Stopped> for String {
     }
 }
 
+/// The error of servers before version 2026-07-28 that need the user to open web pages
+/// before they can answer a request.
+const PAGES_REQUIRED: i64 = -32042;
+
 /// What a server needs before it can answer a request.
 pub(super) struct InputRequired {
     requests: Map<String, Value>,
     /// Means something only to the server, which wants it back.
     state: Option<Value>,
+    /// The server finds out by itself what the user did, and gets the same request again.
+    is_page_only: bool,
 }
 
 impl InputRequired {
     pub(super) fn from_message(message: &ServerMessage) -> Option<Self> {
-        let ServerMessage::Response(response) = message else {
-            return None;
+        let response = match message {
+            ServerMessage::Response(response) => response,
+            ServerMessage::Error(error) if error.error.code == PAGES_REQUIRED => {
+                let pages = error.error.data.as_ref()?.get("elicitations")?.as_array()?;
+                let request = |page| json!({"method": ELICITATION_METHOD, "params": page});
+                let requests = pages.iter().enumerate();
+                return Some(Self {
+                    requests: requests
+                        .map(|(index, page)| (index.to_string(), request(page)))
+                        .collect(),
+                    state: None,
+                    is_page_only: true,
+                });
+            }
+            _ => return None,
         };
         let result = &response.result;
         (result["resultType"] == "input_required").then(|| Self {
@@ -167,6 +186,7 @@ impl InputRequired {
                 .cloned()
                 .unwrap_or_default(),
             state: result.get("requestState").cloned(),
+            is_page_only: false,
         })
     }
 
@@ -183,7 +203,13 @@ impl InputRequired {
         let mut responses = Map::new();
         // One after the other, as nothing else needs an answer if the user declines one.
         for (key, request) in &self.requests {
-            responses.insert(key.clone(), ask(request, questions, events).await?);
+            let response = ask(request, questions, events).await?;
+            if !self.is_page_only {
+                responses.insert(key.clone(), response);
+            } else if response["action"] != "accept" {
+                let reason = "The user didn't open the web page that the server needs.";
+                return Err(Stopped::Declined(reason.to_owned()));
+            }
         }
         if !responses.is_empty() {
             additions.insert("inputResponses".to_owned(), responses.into());

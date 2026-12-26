@@ -470,13 +470,16 @@ drops the response's tool calls, because their arguments may be incomplete.
 `ChatRequest::cache_prompt` is set only for chats, and only where caching has to be
 requested. The Anthropic adapter ends a cached prefix at the last message. Messages
 marked `transient`, such as the image list, are missing from the next request, so
-another prefix ends before the first of them. OpenRouter gets its single top-level
-field instead.
+another prefix ends before the first of them: Anthropic only finds a cached prefix where an
+earlier request ended one. For Chat Completions, a top-level field ends the prefix at the
+last message, and the other one is marked in the message itself. The Responses API only has
+the top-level field, so there a moved image list means that nothing is found.
 
 A cached prompt only helps if the next request reaches the same server.
 `ChatRequest::routing_key` tells OpenRouter, Mistral and Venice which requests belong
 together. Its value is `SessionContext::conversation_key`, a random ID that `/clear` and
-loading a session replace. It stays the same when the model changes. It is separate from
+loading a session replace. `CacheSettings` holds what a custom provider's configuration
+says about markers and the field for the ID, and takes precedence over the fixed rules. It stays the same when the model changes. It is separate from
 the ID of saved sessions, so that nothing stored on disk is tied to a provider's logs.
 
 `Usage::input_tokens` always includes cached tokens, although

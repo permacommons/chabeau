@@ -376,6 +376,20 @@ server that has the prompt cached. OpenRouter groups requests by this ID in its 
 `/clear` or loading a session starts a new one. The title bar
 shows the tokens of the latest request and how much of the input was cached.
 
+If a custom provider needs something else, set it in its `[[custom_providers]]` entry:
+
+```toml
+# Whether to mark where to cache a prompt, with `cache_control` fields. This is the
+# default with `anthropic-messages`, and for Claude models on OpenRouter.
+prompt_cache_markers = true
+# The field for the ID of the conversation: "prompt_cache_key" or "session_id"
+prompt_cache_id_field = "prompt_cache_key"
+```
+
+Other gateways only get these fields if you turn them on, as they may reject them. Claude
+models also cache less in chats with images if you use OpenRouter with
+`openai-responses`, so prefer `openai-chat-completions` there.
+
 Use `/usage` to see how much of the model's context the conversation fills, and the
 tokens used since Chabeau started, for each model. This includes tool calls and requests
 from MCP servers and the Run prompt tool, but not image generation. `/clear` doesn't

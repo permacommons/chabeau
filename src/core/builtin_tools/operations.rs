@@ -1642,6 +1642,7 @@ mod tests {
                 ),
                 max_output_tokens: None,
                 max_context_tokens: None,
+                caching: Default::default(),
             },
         };
 

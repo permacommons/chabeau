@@ -9,6 +9,7 @@
 //! and resolve defaults when user settings are absent.
 
 use crate::api::adapters::AdapterKind;
+use crate::api::neutral::RoutingField;
 use crate::api::ModelKind;
 use crate::core::image_generation::ImageGenerationProtocol;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,20 @@ pub struct CustomProvider {
     /// How many tokens fit into the context, to show how much of it is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u32>,
+    /// Whether to mark where to cache a prompt. Defaults to what the protocol and
+    /// the endpoint need.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_markers: Option<bool>,
+    /// The field for an ID that keeps the requests of a conversation together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_id_field: Option<RoutingField>,
+}
+
+/// Settings for prompt caching that replace the usual behavior.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheSettings {
+    pub markers: Option<bool>,
+    pub id_field: Option<RoutingField>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -265,6 +280,18 @@ impl Config {
             .and_then(|provider| provider.max_context_tokens)
     }
 
+    pub fn provider_cache_settings(&self, provider_id: &str) -> CacheSettings {
+        if crate::core::builtin_providers::find_builtin_provider(provider_id).is_some() {
+            return CacheSettings::default();
+        }
+        self.get_custom_provider(provider_id)
+            .map(|provider| CacheSettings {
+                markers: provider.prompt_cache_markers,
+                id_field: provider.prompt_cache_id_field,
+            })
+            .unwrap_or_default()
+    }
+
     pub fn provider_auth_mode(&self, provider_id: &str) -> String {
         crate::core::builtin_providers::find_builtin_provider(provider_id)
             .map(|provider| provider.auth_mode().to_string())
@@ -366,6 +393,8 @@ impl CustomProvider {
             image_protocol: None,
             max_output_tokens: None,
             max_context_tokens: None,
+            prompt_cache_markers: None,
+            prompt_cache_id_field: None,
         }
     }
 }

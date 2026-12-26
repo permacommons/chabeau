@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::api::neutral::{fallback_call_id, ChatMessage, Effort, Replay, ToolCall};
+use crate::api::neutral::{fallback_call_id, ChatMessage, Effort, Replay, RoutingField, ToolCall};
 use crate::core::user_attachments::MediaFile;
 const ANTHROPIC_TOOL_START: &str = r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}"#;
 const ANTHROPIC_TOOL_STOP: &str = r#"{"type":"content_block_stop","index":1}"#;
@@ -1163,12 +1163,56 @@ fn routing_keys_use_the_providers_field() {
     let kinds = [
         AdapterKind::OpenaiChatCompletions,
         AdapterKind::OpenaiResponses,
+        AdapterKind::AnthropicMessages,
     ];
     for kind in kinds {
         assert!(kind.adapter().encode_request(&request)["session_id"].is_null());
     }
-    request.routing_key = Some(("session_id", "id".into()));
+    request.routing_key = Some((RoutingField::SessionId, "id".into()));
     for kind in kinds {
         assert_eq!(kind.adapter().encode_request(&request)["session_id"], "id");
     }
+}
+
+#[test]
+fn chat_completions_cache_ends_before_transient_notes() {
+    let note = ChatMessage {
+        transient: true,
+        ..ChatMessage::assistant("Images: ...")
+    };
+    let call = ChatMessage::assistant("").with_tool_calls(vec![ToolCall {
+        id: "call-1".into(),
+        name: "lookup".into(),
+        arguments: "{}".into(),
+    }]);
+    let mut request = request(vec![
+        ChatMessage::system("Be brief"),
+        ChatMessage::user("Hi"),
+        ChatMessage::assistant("Hello"),
+        call,
+        note,
+        ChatMessage::user("Next"),
+    ]);
+    let encode = |request: &ChatRequest| {
+        let adapter = AdapterKind::OpenaiChatCompletions.adapter();
+        adapter.encode_request(request)
+    };
+    let plain = encode(&request);
+    assert!(plain.get("cache_control").is_none());
+
+    request.cache_prompt = true;
+    let mut marked = encode(&request);
+    let marker = json!({"type":"ephemeral"});
+    assert_eq!(marked["cache_control"], marker);
+    assert_eq!(
+        marked["messages"][2]["content"],
+        json!([{"type":"text","text":"Hello","cache_control":marker}])
+    );
+    marked["messages"][2]["content"] = json!("Hello");
+    assert_eq!(marked["messages"], plain["messages"]);
+
+    // In the first turn, only the system prompt comes before the note.
+    request.messages.drain(1..4);
+    let first = encode(&request);
+    assert_eq!(first["messages"][0]["content"][0]["cache_control"], marker);
 }

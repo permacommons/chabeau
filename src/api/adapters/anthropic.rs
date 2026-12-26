@@ -162,6 +162,9 @@ impl ProviderAdapter for AnthropicAdapter {
         if let Some(stop) = &request.stop {
             body["stop_sequences"] = json!(stop);
         }
+        if let Some((field, key)) = &request.routing_key {
+            body[field.as_str()] = json!(key);
+        }
         if let Some(effort) = request.effort {
             body["output_config"] = json!({"effort":effort.as_str()});
         }

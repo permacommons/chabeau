@@ -157,6 +157,7 @@ impl App {
             effort,
             show_thinking: self.ui.thinking.enabled,
             conversation_key: Some(self.session.conversation_key.clone()),
+            caching: self.session.provider_protocol.caching,
             usage_log: self.usage_log.clone(),
             cancel_token,
             stream_id,

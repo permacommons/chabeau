@@ -374,6 +374,7 @@ fn restore_session(
                 protocol: ProviderProtocol {
                     max_output_tokens: auth.protocol.max_output_tokens,
                     max_context_tokens: auth.protocol.max_context_tokens,
+                    caching: auth.protocol.caching,
                     ..snapshot.provider_protocol.unwrap_or(auth.protocol)
                 },
             });

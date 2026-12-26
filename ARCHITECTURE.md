@@ -364,10 +364,31 @@ redirects only within the original scheme, host, and port.
 The Anthropic decoder releases a validated tool batch at `message_stop` after
 a `tool_use` stop reason. Every block delta and stop in the batch must have a
 matching start. The decoder uses each block's initial input when the stream
-carries no argument fragments. The continuation replays the ordered assistant
-blocks with the original request prefix and groups the tool results in one
-user message. Replay stays in memory for the active turn, and the reducer
-discards it if the provider connection or model has changed.
+carries no argument fragments. The continuation groups the tool results in one
+user message.
+
+### Reasoning replay
+Models continue from tool results better with the reasoning that led to the calls, and
+some providers require it. When a response calls tools, its decoder emits a `Replay`
+that the next request sends back on the assistant message, next to its text:
+
+| `Replay` | Sent by | Sent back as |
+| --- | --- | --- |
+| `AnthropicBlocks` | Anthropic | The original content blocks in order, including text and tool calls |
+| `ReasoningDetails` | OpenRouter, Venice | `reasoning_details`, with streamed fragments joined |
+| `ThinkingChunks` | Mistral | `thinking` chunks in `content`, before the text |
+| `ReasoningText` | Cerebras, some models on OpenRouter | `reasoning`, only to these two, because others may reject the field |
+
+The first two may be signed, and a signature can cover everything before it. While they
+are in use, requests keep the original prefix instead of refreshing the system notes,
+tools and image list.
+
+Limitation: replay covers the current turn only. It stays in memory
+(`ToolPipelineState`, `StreamContinuation`) and is dropped at the next user message, or
+if the provider connection or model changes. It is not shown, saved or available through
+`chabeau_instant_recall`. Anthropic, Mistral and Cerebras recommend or support keeping it
+for later turns too. For signed reasoning, that would need every earlier part of the
+conversation to stay the same, but the image list moves with each user message.
 
 Adapters must emit `Completed` when provider-native completion metadata arrives;
 the transport also closes a stream cleanly at EOF, so protocols do not need an
@@ -401,7 +422,7 @@ others must not:
 | Type | Used for | Only it has |
 | --- | --- | --- |
 | `Message` in `core/message.rs` | The transcript | App notices, pictures to show, tool entries |
-| `ChatMessage` in `api/neutral.rs` | One request to a model | System prompts, notes for the model, Anthropic replay blocks |
+| `ChatMessage` in `api/neutral.rs` | One request to a model | System prompts, notes for the model, reasoning to send back |
 | `StoredMessage` in `core/session_store.rs` | Saved sessions | A stable file format, with images as file references |
 
 `ConversationController::assemble_api_messages` builds the request from the

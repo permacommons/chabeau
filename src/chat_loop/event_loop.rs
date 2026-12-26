@@ -503,9 +503,9 @@ fn process_stream_updates(
                     stream_id: msg_stream_id,
                 });
             }
-            StreamMessage::AnthropicReplay(blocks) => {
-                followup_actions.push(StreamingAction::StreamAnthropicReplay {
-                    blocks,
+            StreamMessage::Replay(replay) => {
+                followup_actions.push(StreamingAction::StreamReplay {
+                    replay,
                     stream_id: msg_stream_id,
                 });
             }

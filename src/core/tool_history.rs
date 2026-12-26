@@ -346,7 +346,7 @@ pub fn describe_calls(
             for call in notes {
                 let arguments = summarize_arguments(&call.arguments);
                 described.insert(call.id, format!("{} {arguments}", call.name));
-                message.anthropic_replay = None;
+                message.replay = None;
             }
             if !rest.is_empty() {
                 message.tool_calls = rest;

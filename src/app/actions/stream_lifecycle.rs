@@ -47,6 +47,9 @@ pub(super) fn finalize_stream(app: &mut App, ctx: AppActionContext) -> Option<Ap
     if !pending_tool_calls.is_empty() {
         app.scroll_to_latest(ctx.term_width, ctx.term_height);
     }
+    if !pending_tool_calls.is_empty() && !app.ui.current_response.trim().is_empty() {
+        app.session.tool_pipeline.response_text = app.ui.current_response.clone();
+    }
     app.conversation().finalize_response();
 
     app.end_streaming();

@@ -55,9 +55,9 @@ pub struct ChatMessage {
     pub tool_result_is_error: bool,
     /// Images a tool returned for the model to view.
     pub images: Vec<ImageAttachment>,
-    /// Original content of an assistant message, which Anthropic needs back
-    /// unchanged while a tool round is in progress. Replaces the other fields.
-    pub anthropic_replay: Option<Vec<Value>>,
+    /// What an assistant message contained besides text and tool calls, to be
+    /// sent back while the turn is in progress.
+    pub replay: Option<Replay>,
     /// The message is left out of later requests, so a prompt cache should also
     /// end before it.
     pub transient: bool,
@@ -72,7 +72,7 @@ impl ChatMessage {
             tool_call_id: None,
             tool_result_is_error: false,
             images: Vec::new(),
-            anthropic_replay: None,
+            replay: None,
             transient: false,
         }
     }
@@ -112,6 +112,39 @@ impl ChatMessage {
     }
 }
 
+/// Reasoning in the form a provider sent it. It only makes sense to the provider
+/// and model it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Replay {
+    /// Every content block of an Anthropic message, including text and tool calls.
+    AnthropicBlocks(Vec<Value>),
+    /// The `reasoning_details` field, used by OpenRouter and Venice.
+    ReasoningDetails(Vec<Value>),
+    /// The `reasoning` field, used by Cerebras and others.
+    ReasoningText(String),
+    /// Mistral's `thinking` chunks, which come before the text of the message.
+    ThinkingChunks(Vec<Value>),
+}
+
+impl Replay {
+    /// Whether it may be signed, and so be tied to the request that it answered.
+    pub fn is_bound_to_request(&self) -> bool {
+        matches!(self, Self::AnthropicBlocks(_) | Self::ReasoningDetails(_))
+    }
+
+    /// Follows a change to the id of a tool call, which encrypted reasoning can
+    /// refer to.
+    pub fn rename_call(&mut self, from: &str, to: &str) {
+        if let Self::ReasoningDetails(details) = self {
+            for detail in details {
+                if detail["id"] == from {
+                    detail["id"] = to.into();
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolCall {
     pub id: String,
@@ -141,7 +174,7 @@ pub enum StreamEvent {
     Image(ImageAttachment),
     ToolCallDelta(ToolCallDelta),
     ReasoningDelta(String),
-    AnthropicReplay(Vec<Value>),
+    Replay(Replay),
     Status {
         status: String,
         message: Option<String>,

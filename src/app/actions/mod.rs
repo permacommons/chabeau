@@ -82,8 +82,8 @@ pub enum StreamingAction {
         delta: ToolCallDelta,
         stream_id: u64,
     },
-    StreamAnthropicReplay {
-        blocks: Vec<serde_json::Value>,
+    StreamReplay {
+        replay: crate::api::neutral::Replay,
         stream_id: u64,
     },
     /// MCP startup is over. Carries the servers it tried to connect.

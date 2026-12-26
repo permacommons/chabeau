@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use super::{image_generation, App, AppActionContext, AppCommand, StreamingAction};
-use crate::api::adapters::AdapterKind;
+use crate::api::neutral::Replay;
 use crate::api::{ChatMessage, ToolCall};
 use crate::app::session::{McpSamplingRequest, PendingToolCall};
 use crate::app::ui_state::ToolPromptRequest;
@@ -101,9 +101,9 @@ pub(super) fn handle_streaming_action(
             stream_lifecycle::append_tool_call_delta(app, delta);
             None
         }
-        StreamingAction::StreamAnthropicReplay { blocks, stream_id } => {
+        StreamingAction::StreamReplay { replay, stream_id } => {
             if app.is_current_stream(stream_id) {
-                app.session.tool_pipeline.anthropic_replay = Some(blocks);
+                app.session.tool_pipeline.replay = Some(replay);
             }
             None
         }
@@ -684,15 +684,17 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
     let mut api_messages = continuation.api_messages;
     if !pipeline.tool_call_records.is_empty() {
         api_messages.push(ChatMessage {
-            anthropic_replay: pipeline.anthropic_replay.take(),
-            ..ChatMessage::assistant("").with_tool_calls(pipeline.tool_call_records.clone())
+            replay: pipeline.replay.take(),
+            ..ChatMessage::assistant(std::mem::take(&mut pipeline.response_text))
+                .with_tool_calls(pipeline.tool_call_records.clone())
         });
     }
 
     api_messages.extend(pipeline.tool_results.iter().cloned());
-    let has_anthropic_replay = api_messages
+    let keep_prefix = api_messages
         .iter()
-        .any(|message| message.anthropic_replay.is_some());
+        .filter_map(|message| message.replay.as_ref())
+        .any(Replay::is_bound_to_request);
 
     app.ui.focus_transcript();
     app.enable_auto_scroll();
@@ -705,10 +707,8 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
         (cancel_token, stream_id)
     };
 
-    let params = if has_anthropic_replay
-        && app.session.provider_protocol.adapter == AdapterKind::AnthropicMessages
-    {
-        // Anthropic can bind a thinking signature to the original request prefix.
+    let params = if keep_prefix {
+        // Signed reasoning can be bound to the original request prefix.
         app.build_stream_params_from_prefix(
             api_messages,
             continuation.api_messages_base,
@@ -1152,11 +1152,13 @@ mod tests {
     fn tool_continuation_does_not_cross_provider_or_model_switches() {
         for change_provider in [true, false] {
             let mut app = create_test_app();
-            app.session.provider_protocol.adapter = AdapterKind::AnthropicMessages;
+            app.session.provider_protocol.adapter =
+                crate::api::adapters::AdapterKind::AnthropicMessages;
             app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
-            app.session.tool_pipeline.anthropic_replay = Some(vec![serde_json::json!({
-                "type":"thinking","thinking":"","signature":"original-provider"
-            })]);
+            app.session.tool_pipeline.replay =
+                Some(Replay::AnthropicBlocks(vec![serde_json::json!({
+                    "type":"thinking","thinking":"","signature":"original-provider"
+                })]));
             app.session.tool_pipeline.tool_call_records.push(ToolCall {
                 id: "toolu_1".into(),
                 name: "lookup".into(),
@@ -1172,7 +1174,7 @@ mod tests {
                     .apply_model_selection("other-model", crate::api::ModelKind::Chat);
             }
             assert!(spawn_stream_after_tools(&mut app, default_ctx()).is_none());
-            assert!(app.session.tool_pipeline.anthropic_replay.is_none());
+            assert!(app.session.tool_pipeline.replay.is_none());
         }
     }
 

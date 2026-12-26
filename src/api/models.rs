@@ -2,6 +2,9 @@ use crate::api::ModelsResponse;
 use crate::core::image_generation::ImageGenerationProtocol;
 use crate::utils::url::construct_api_url;
 
+/// The most models that Anthropic lists at once. It lists only 20 by default.
+const ANTHROPIC_PAGE_SIZE: u32 = 1000;
+
 /// Fetch provider models. Anthropic authentication uses a shared client with
 /// same-origin redirects. Bearer authentication uses the supplied client.
 pub async fn fetch_models_for_provider(
@@ -15,13 +18,17 @@ pub async fn fetch_models_for_provider(
         .map(ImageGenerationProtocol::models_endpoint)
         .unwrap_or("models");
     let models_url = construct_api_url(base_url, endpoint);
-    let request = crate::utils::auth::provider_request(
+    let mut request = crate::utils::auth::provider_request(
         client,
         reqwest::Method::GET,
         models_url,
         auth_mode,
         api_key,
     )?;
+
+    if auth_mode.eq_ignore_ascii_case("anthropic") {
+        request = request.query(&[("limit", ANTHROPIC_PAGE_SIZE)]);
+    }
 
     let response = request.send().await?;
 
@@ -114,6 +121,12 @@ mod tests {
                 fetch_models_for_provider(&client, &base_url, "test-key", auth_mode, None).await;
             let (first, second) = server.await.unwrap();
             assert_eq!(first.contains("x-api-key:"), auth_mode == "anthropic");
+            let path = if auth_mode == "anthropic" {
+                "/v1/models?limit=1000"
+            } else {
+                "/v1/models"
+            };
+            assert!(first.starts_with(&format!("GET {path} ")), "{first}");
             assert_eq!(
                 second.is_some(),
                 follow,

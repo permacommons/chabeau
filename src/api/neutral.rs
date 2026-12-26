@@ -6,7 +6,7 @@ use crate::core::image::ImageAttachment;
 use crate::core::user_attachments::MediaFile;
 
 /// A request to a chat model. Each adapter writes it in its provider's format.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ChatRequest {
     pub model: String,
     pub messages: Vec<ChatMessage>,

@@ -94,15 +94,8 @@ mod tests {
             model: "vendor/model".into(),
             messages: vec![ChatMessage::user("Hi")],
             stream: true,
-            tools: Vec::new(),
             max_tokens,
-            temperature: None,
-            stop: None,
-            cache_prompt: false,
-            include_usage: false,
-            media_as_files: false,
-            effort: None,
-            show_thinking: false,
+            ..Default::default()
         }
     }
 

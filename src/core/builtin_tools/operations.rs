@@ -1441,16 +1441,8 @@ pub(crate) async fn run_prompt(
     let request = ChatRequest {
         model: model.to_string(),
         messages: vec![ChatMessage::user(prompt)],
-        stream: false,
-        tools: Vec::new(),
         max_tokens: session.protocol.max_output_tokens.map(i64::from),
-        temperature: None,
-        stop: None,
-        cache_prompt: false,
-        include_usage: false,
-        media_as_files: false,
-        effort: None,
-        show_thinking: false,
+        ..Default::default()
     };
     let completion = tokio::time::timeout(
         PROMPT_TIMEOUT,

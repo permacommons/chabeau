@@ -1169,16 +1169,10 @@ mod tests {
             ChatRequest {
                 model: "sampling-model".into(),
                 messages: vec![ChatMessage::user("Hi")],
-                stream: false,
-                tools: Vec::new(),
                 max_tokens: Some(64),
                 temperature: Some(0.5),
                 stop: Some(vec!["END".into()]),
-                cache_prompt: false,
-                include_usage: false,
-                media_as_files: false,
-                effort: None,
-                show_thinking: false,
+                ..Default::default()
             },
             log.track("p", "sampling-model"),
         )

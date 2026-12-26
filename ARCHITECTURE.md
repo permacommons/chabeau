@@ -1011,10 +1011,13 @@ Paths are relative to `src/`. Every source file is listed.
   - `mod.rs` – Model listings and model abilities
   - `fixtures/` – Recorded provider streams and errors for adapter tests
   - `neutral.rs` – Provider-neutral requests, messages, tools, usage, errors, and events
-  - `adapters.rs` – Adapter trait, stream decoder, and the OpenAI Chat Completions and
-    Anthropic wire adapters
+  - `adapters.rs` – Adapter trait, stream decoder, and parsing that several adapters share
   - `adapters/`
+    - `anthropic.rs` – Anthropic Messages wire adapter
+    - `gemini.rs` – Gemini's additions to Chat Completions for thinking
+    - `openai.rs` – OpenAI Chat Completions wire adapter
     - `responses.rs` – OpenAI Responses wire adapter
+    - `tests.rs` – Adapter tests
   - `models.rs` – Model fetching and sorting functionality
 - `app/` – Application state and controllers
   - `actions/` – Internal action definitions grouped by domain plus dispatcher routing

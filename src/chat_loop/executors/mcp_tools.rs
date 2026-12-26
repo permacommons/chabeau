@@ -245,16 +245,10 @@ pub fn spawn_mcp_sampling_call(
         let chat_request = ChatRequest {
             model: model.clone(),
             messages,
-            stream: false,
-            tools: Vec::new(),
             max_tokens: Some(request.request.params.max_tokens),
             temperature: request.request.params.temperature,
             stop,
-            cache_prompt: false,
-            include_usage: false,
-            media_as_files: false,
-            effort: None,
-            show_thinking: false,
+            ..Default::default()
         };
 
         let mut request_context = match context

@@ -218,8 +218,11 @@ pub fn spawn_mcp_sampling_call(
             .read(|app| {
                 (
                     app.model_target(),
-                    app.usage_log
-                        .track(&app.session.provider_name, &app.session.model),
+                    app.usage_log.track(
+                        &app.session.provider_name,
+                        &app.session.model,
+                        crate::core::usage::RequestKind::Sampling,
+                    ),
                 )
             })
             .await;

@@ -265,6 +265,7 @@ fn handle_mcp_prompt_completed(
         );
     }
 
+    app.usage_log.start_turn();
     let (cancel_token, stream_id, api_messages) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
@@ -1075,6 +1076,7 @@ fn prepare_stream_params_for_message(
     let term_width = ctx.term_width.max(1);
     let term_height = ctx.term_height.max(1);
     app.enable_auto_scroll();
+    app.usage_log.start_turn();
     let (cancel_token, stream_id, api_messages) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
@@ -1108,6 +1110,7 @@ fn prepare_retry_stream(app: &mut App, ctx: AppActionContext) -> Option<AppComma
     };
 
     if let Some((api_messages, cancel_token, stream_id)) = maybe_params {
+        app.usage_log.start_turn();
         app.update_last_retry_time(now);
         app.ui.focus_transcript();
         Some(AppCommand::SpawnStream(app.build_stream_params(
@@ -1141,6 +1144,7 @@ fn prepare_refine_stream(
     };
 
     if let Some((api_messages, cancel_token, stream_id)) = maybe_params {
+        app.usage_log.start_turn();
         app.update_last_retry_time(Instant::now());
         app.ui.focus_transcript();
         Some(AppCommand::SpawnStream(app.build_stream_params(
@@ -1188,6 +1192,28 @@ mod tests {
         .is_none());
         assert!(app.session.tool_pipeline.active_tool_request.is_some());
         assert!(app.session.tool_pipeline.tool_results.is_empty());
+    }
+
+    #[test]
+    fn usage_after_tool_calls_counts_for_the_same_turn() {
+        let mut app = create_test_app();
+        let send = |app: &App| {
+            let kind = crate::core::usage::RequestKind::Chat;
+            app.usage_log.track("p", "m", kind).accept();
+        };
+        prepare_stream_params_for_message(&mut app, "Hi".into(), default_ctx());
+        send(&app);
+        app.session.tool_pipeline.tool_call_records.push(ToolCall {
+            id: "call-1".into(),
+            name: "lookup".into(),
+            arguments: "{}".into(),
+        });
+        assert!(spawn_stream_after_tools(&mut app, default_ctx()).is_some());
+        send(&app);
+        assert_eq!(app.usage_log.turn().requests, 2);
+
+        prepare_stream_params_for_message(&mut app, "Next".into(), default_ctx());
+        assert_eq!(app.usage_log.turn().requests, 0);
     }
 
     #[test]

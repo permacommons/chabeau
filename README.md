@@ -391,10 +391,13 @@ models also cache less in chats with images if you use OpenRouter with
 `openai-responses`, so prefer `openai-chat-completions` there.
 
 Use `/usage` to see how much of the model's context the conversation fills, and the
-tokens used since Chabeau started, for each model. This includes tool calls and requests
-from MCP servers and the Run prompt tool, but not image generation. `/clear` doesn't
-reset it. Costs are only shown if the provider reports them in its replies, as
-OpenRouter does.
+tokens used in the last turn and since Chabeau started. A turn is everything between two
+of your messages, so with tools it can take several requests. Requests from MCP servers
+and the Run prompt tool are included, but not image generation. `/clear` and loading a
+session only reset the last turn. Tokens written to the cache are shown separately, as
+some providers charge more for them. Costs are only shown if the provider reports them in
+its replies, as OpenRouter does. A `+` marks totals that are too low because a count is
+missing.
 
 Many providers report the size of the context in their model list, but not all do. For a
 custom provider, you can set `max_context_tokens` in its `[[custom_providers]]` entry.

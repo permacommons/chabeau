@@ -490,7 +490,10 @@ which Gemini's compatible API and xAI only include in the total.
 
 `UsageLog` (`src/core/usage.rs`) holds the totals for `/usage`. Every attempt to send a
 chat request gets a `RequestUsage`, which adds itself to the totals when it is dropped, so
-interrupted requests count too. `SessionContext::usage` only holds the latest request, and
+interrupted requests count too. It also counts for the latest user turn, but only if it
+started in that turn. `UsageLog::start_turn` belongs where the user causes a new reply,
+not where a reply continues after tool calls or is asked for again without tools.
+`SessionContext::usage` only holds the latest request, and
 shows how full the context is. The context size comes from the provider's model list.
 Chat Completions streams only report usage if asked with `stream_options`, which some
 providers reject. They then get the request again without it, and aren't asked again until

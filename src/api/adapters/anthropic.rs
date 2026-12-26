@@ -340,13 +340,13 @@ fn mark_cache_end(messages: &mut [(Role, Vec<Value>)]) {
 fn anthropic_usage(usage: &Value) -> Usage {
     let count = |name: &str| usage.get(name).and_then(Value::as_u64);
     let cached_input_tokens = count("cache_read_input_tokens");
+    let cache_write_tokens = count("cache_creation_input_tokens");
     Usage {
         input_tokens: count("input_tokens").map(|uncached| {
-            uncached
-                + cached_input_tokens.unwrap_or(0)
-                + count("cache_creation_input_tokens").unwrap_or(0)
+            uncached + cached_input_tokens.unwrap_or(0) + cache_write_tokens.unwrap_or(0)
         }),
         cached_input_tokens,
+        cache_write_tokens,
         output_tokens: count("output_tokens"),
         reasoning_tokens: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
         total_tokens: None,

@@ -546,6 +546,23 @@ async fn media_is_attached_and_sent_in_its_original_format() {
 }
 
 #[tokio::test]
+async fn attached_status_goes_away_with_the_file() {
+    let (_dir, path) = files_to_attach();
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text(&format!("/attach {path}/notes.txt")).await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("hi").await;
+    let status = flow.status().await;
+    assert_eq!(status.as_deref(), Some("Attached [File #1: notes.txt]"));
+
+    for _ in 0..4 {
+        flow.press(KeyCode::Backspace).await;
+    }
+    assert_eq!(input_text(&flow).await, "");
+    assert_eq!(flow.status().await, None);
+}
+
+#[tokio::test]
 async fn files_the_model_rejects_are_marked_before_sending() {
     use crate::api::adapters::AdapterKind;
     let dir = tempfile::tempdir().expect("tempdir");

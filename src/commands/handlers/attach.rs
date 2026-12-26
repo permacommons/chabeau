@@ -46,6 +46,7 @@ pub(crate) fn attach_files(app: &mut App, files: Vec<Result<LoadedFile, String>>
             .set_status("Files can only be attached to a message you are writing");
         return;
     }
+    let mut labels = Vec::new();
     let mut attached = Vec::new();
     let mut errors = Vec::new();
     for file in files {
@@ -58,18 +59,19 @@ pub(crate) fn attach_files(app: &mut App, files: Vec<Result<LoadedFile, String>>
                 let label = app.ui.attach(file);
                 attached.push(match size {
                     Some(size) => format!("{label} ({size}, sent again with each message)"),
-                    None => label,
+                    None => label.clone(),
                 });
+                labels.push(label);
             }
             Err(error) => errors.push(error),
         }
     }
-    let status = if errors.is_empty() {
-        format!("Attached {}", attached.join(", "))
+    if errors.is_empty() {
+        let status = format!("Attached {}", attached.join(", "));
+        app.ui.set_attached_status(status, labels);
     } else {
-        errors.join(" • ")
-    };
-    app.conversation().set_status(status);
+        app.conversation().set_status(errors.join(" • "));
+    }
 }
 
 /// Reads the arguments as one path if there is such a file, so that names with

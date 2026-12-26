@@ -12,6 +12,7 @@ use crate::core::message::Message;
 use crate::core::user_attachments::{placeholder_ranges, used_in, LoadedFile, UserAttachment};
 use ratatui_textarea::TextArea;
 use std::ops::Range;
+use std::time::Instant;
 
 impl UiState {
     /// Whether the input holds a user message, which files can be attached to.
@@ -46,6 +47,34 @@ impl UiState {
         let space = before.map_or("", |c| if c.is_whitespace() { "" } else { " " });
         self.insert_input_text(&format!("{space}{label} "));
         label
+    }
+
+    /// Reports attached files until one of them is removed from the input.
+    pub fn set_attached_status(&mut self, status: String, labels: Vec<String>) {
+        self.status = Some(status.clone());
+        self.status_set_at = Some(Instant::now());
+        self.attached_status = Some((status, labels));
+    }
+
+    pub(super) fn clear_outdated_attached_status(&mut self) {
+        let outdated = self
+            .attached_status
+            .as_ref()
+            .is_some_and(|(_, labels)| labels.iter().any(|label| !self.input_contains(label)));
+        if !outdated {
+            return;
+        }
+        // Another status may have replaced it.
+        if let Some((status, _)) = self.attached_status.take() {
+            if self.status.as_ref() == Some(&status) {
+                self.status = None;
+                self.status_set_at = None;
+            }
+        }
+    }
+
+    fn input_contains(&self, label: &str) -> bool {
+        self.get_input_text().contains(label)
     }
 
     /// Gives unsent attachments new placeholders if the conversation, which was just

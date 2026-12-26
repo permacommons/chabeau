@@ -261,6 +261,8 @@ pub struct UiState {
     pub input_command_pending: bool,
     /// Files that placeholders in unsent text can refer to.
     pub(super) attachments: Vec<UserAttachment>,
+    /// The status that reports attached files, and their placeholders.
+    pub(super) attached_status: Option<(String, Vec<String>)>,
 }
 
 /// Edits kept for undo. Typing records one per character.
@@ -335,6 +337,7 @@ impl UiState {
     fn bump_input_revision(&mut self) {
         self.input_revision = self.input_revision.wrapping_add(1);
         self.input_layout_cache = None;
+        self.clear_outdated_attached_status();
     }
 
     pub fn in_edit_select_mode(&self) -> bool {
@@ -736,6 +739,7 @@ impl UiState {
             input_cursor_at_line_end: false,
             input_clipboard: String::new(),
             input_command_pending: false,
+            attached_status: None,
             attachments: Vec::new(),
         }
     }

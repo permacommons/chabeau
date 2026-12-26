@@ -21,10 +21,7 @@ pub(crate) fn handle_attach(app: &mut App, invocation: CommandInvocation<'_>) ->
             let paths = parse_paths(&args)?;
             Ok(paths
                 .into_iter()
-                .map(|name| {
-                    LoadedFile::read(&expand_home(&name))
-                        .map_err(|err| format!("Can't attach {name}: {err}"))
-                })
+                .map(|name| read_file(&expand_home(&name)))
                 .collect())
         },
         |app, files: Result<Vec<_>, String>, _| {
@@ -35,6 +32,11 @@ pub(crate) fn handle_attach(app: &mut App, invocation: CommandInvocation<'_>) ->
             CommandResult::Continue
         },
     ))
+}
+
+/// Reads a file to attach, or says why it can't be attached.
+pub(crate) fn read_file(path: &Path) -> Result<LoadedFile, String> {
+    LoadedFile::read(path).map_err(|err| format!("Can't attach {}: {err}", path.display()))
 }
 
 /// Puts files into the input and reports the ones that could not be read.

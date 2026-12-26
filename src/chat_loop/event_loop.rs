@@ -37,6 +37,7 @@ use crate::core::tool_call::ToolCallOutput;
 use crate::ui::image_prepare;
 use crate::utils::editor::{launch_external_editor, ExternalEditorError, ExternalEditorOutcome};
 use crate::utils::interactive_command::run_interactive_command;
+use crate::utils::text::sanitize_pasted_text;
 use ratatui::crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
 use ratatui::prelude::Size;
 use tokio::sync::mpsc;
@@ -259,6 +260,15 @@ async fn handle_input_command_key(
             .await;
             return true;
         }
+        // Some terminals keep Ctrl+V for themselves, so Alt+V works too.
+        let is_alt_v = key.code == event::KeyCode::Char('v') && key.modifiers == KeyModifiers::ALT;
+        if is_ctrl('v') || is_alt_v {
+            dispatcher.dispatch_input_many(
+                [ComposeAction::PasteClipboard { image_only: false }],
+                AppActionContext::default(),
+            );
+            return true;
+        }
         return false;
     }
     if is_ctrl('c') {
@@ -443,16 +453,6 @@ async fn route_keyboard_event(
     Ok(outcome)
 }
 
-pub(crate) fn sanitize_pasted_text(text: &str) -> String {
-    let without_crlf = text.replace("\r\n", "\n");
-    let without_cr = without_crlf.replace('\r', "\n");
-    let expanded_tabs = without_cr.replace('\t', "    ");
-    expanded_tabs
-        .chars()
-        .filter(|&c| c == '\n' || !c.is_control())
-        .collect()
-}
-
 pub(crate) async fn handle_paste_event(
     dispatcher: &AppActionDispatcher,
     term_width: u16,
@@ -460,14 +460,19 @@ pub(crate) async fn handle_paste_event(
     text: String,
 ) {
     let sanitized_text = sanitize_pasted_text(&text);
-    if sanitized_text.is_empty() {
+    let action = if text.is_empty() {
+        // Some terminals send this when the clipboard holds an image.
+        ComposeAction::PasteClipboard { image_only: true }
+    } else if sanitized_text.is_empty() {
         return;
-    }
+    } else {
+        ComposeAction::Paste {
+            text: sanitized_text,
+        }
+    };
 
     dispatcher.dispatch_input_many(
-        [ComposeAction::Paste {
-            text: sanitized_text,
-        }],
+        [action],
         AppActionContext {
             term_width,
             term_height,

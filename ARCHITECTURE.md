@@ -452,6 +452,10 @@ way undo, drafts, queued messages and the external editor need no special handli
 `app/placeholders.rs` keeps the cursor out of the labels, so they can only be deleted
 whole.
 
+Terminals don't pass on pasted images, so Ctrl+V reads the clipboard itself, in a
+blocking job (`ComposeAction::PasteClipboard`). An empty bracketed paste, which some
+terminals send for an image, does the same but ignores text.
+
 Images are scaled when they are attached and stored in `Message.images`. Text files are
 stored in `Message.files` and appended to the message in requests. Every request
 includes all of them. `core/image_input.rs` leaves out images beyond the model's
@@ -1170,7 +1174,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `theme.rs` – Theme loading and management
 - `utils/` – Utility functions and helpers
   - `auth.rs` – Provider authentication headers and same-origin redirect client
-  - `clipboard.rs` – Cross-platform clipboard helper
+  - `clipboard.rs` – Reads and writes the system clipboard through platform commands
   - `color.rs` – Terminal color detection and palette quantization
   - `editor.rs` – External editor command parsing and async process execution
   - `interactive_command.rs` – PTY-backed interactive command runner, output capture, and sanitization

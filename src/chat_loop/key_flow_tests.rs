@@ -453,6 +453,25 @@ async fn files_are_attached_completed_and_sent() {
         .await;
 }
 
+/// Terminals send an empty paste when the clipboard holds an image.
+#[tokio::test]
+async fn empty_paste_attaches_a_clipboard_image() {
+    for (mode, mut flow) in text_mode_flows("see", 3).await {
+        flow.paste("").await;
+        let expected = if mode.contains("prompt") {
+            "see"
+        } else {
+            "see [Image #1] "
+        };
+        assert_eq!(input_text(&flow).await, expected, "{mode}");
+    }
+
+    let mut flow = KeyFlow::with_default_app();
+    open_theme_picker(&mut flow).await;
+    flow.paste("").await;
+    assert_eq!(input_text(&flow).await, "");
+}
+
 #[tokio::test]
 async fn deleted_placeholders_are_not_sent() {
     let (_dir, path) = files_to_attach();
@@ -1112,8 +1131,16 @@ async fn editing_keys_work_in_every_text_mode() {
             KeyModifiers::NONE,
             "one two\nthree four\nfive six|",
         ),
-        (KeyCode::Char('v'), CTRL, "one two\nthree fo|ur\nfive six"),
-        (KeyCode::Char('v'), ALT, "one two\nthree fo|ur\nfive six"),
+        (
+            KeyCode::Char('v'),
+            CTRL,
+            "one two\nthree foclip|ur\nfive six",
+        ),
+        (
+            KeyCode::Char('v'),
+            ALT,
+            "one two\nthree foclip|ur\nfive six",
+        ),
     ];
 
     for (code, modifiers, expected) in keys {

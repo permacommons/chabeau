@@ -82,7 +82,10 @@ fn waits_for_job(action: &AppAction) -> bool {
                     | CommandAction::CopyText { .. }
                     | CommandAction::SaveAndQuit
             ),
-            InputAction::Compose(action) => matches!(action, super::ComposeAction::CompletePath),
+            InputAction::Compose(action) => matches!(
+                action,
+                super::ComposeAction::CompletePath | super::ComposeAction::PasteClipboard { .. }
+            ),
             InputAction::Status(_) => false,
         },
         AppAction::Streaming(action) => matches!(

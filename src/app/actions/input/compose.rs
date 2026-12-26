@@ -1,5 +1,16 @@
 use super::super::{picker, PickerAction};
 use super::{App, AppActionContext, AppCommand, ComposeAction};
+use crate::app::BlockingJob;
+use crate::commands::{attach_files, read_file};
+use crate::core::user_attachments::LoadedFile;
+use crate::utils::clipboard::{read_clipboard, read_clipboard_image, ClipboardContent};
+use crate::utils::text::sanitize_pasted_text;
+
+enum Pasted {
+    Text(String),
+    Files(Vec<Result<LoadedFile, String>>),
+    Nothing(Option<String>),
+}
 
 pub(super) fn handle_compose_action(
     app: &mut App,
@@ -30,6 +41,9 @@ pub(super) fn handle_compose_action(
             app.ui.finish_input();
             None
         }
+        ComposeAction::PasteClipboard { image_only } => {
+            paste_clipboard_job(app, image_only).map(Into::into)
+        }
         ComposeAction::CompletePath => crate::commands::complete_path_job(app).map(Into::into),
         ComposeAction::Paste { text } => {
             if app.active_picker().is_some() {
@@ -41,4 +55,49 @@ pub(super) fn handle_compose_action(
             None
         }
     }
+}
+
+/// Reads the clipboard into the input. With `image_only`, nothing happens unless
+/// it holds an image.
+fn paste_clipboard_job(app: &App, image_only: bool) -> Option<BlockingJob> {
+    let accepts = |app: &App| {
+        app.ui.accepts_text() && app.active_picker().is_none() && app.inspect_state().is_none()
+    };
+    let attachable = app.ui.accepts_attachments();
+    if !accepts(app) || (image_only && !attachable) {
+        return None;
+    }
+    Some(BlockingJob::new(
+        "Reading clipboard",
+        move || {
+            let content = if image_only {
+                read_clipboard_image().map(ClipboardContent::Image)
+            } else {
+                read_clipboard(attachable)
+            };
+            match content {
+                Ok(ClipboardContent::Text(text)) => Pasted::Text(sanitize_pasted_text(&text)),
+                Ok(ClipboardContent::Image(bytes)) => {
+                    Pasted::Files(vec![LoadedFile::image(&bytes, None)
+                        .map_err(|err| format!("Can't attach the image: {err}"))])
+                }
+                Ok(ClipboardContent::Files(paths)) => {
+                    Pasted::Files(paths.iter().map(|path| read_file(path)).collect())
+                }
+                Err(error) => Pasted::Nothing((!image_only).then_some(error)),
+            }
+        },
+        move |app, pasted, _| {
+            if !accepts(app) {
+                return None;
+            }
+            match pasted {
+                Pasted::Text(text) => app.insert_into_input(&text),
+                Pasted::Files(files) => attach_files(app, files),
+                Pasted::Nothing(Some(error)) => app.conversation().set_status(error),
+                Pasted::Nothing(None) => {}
+            }
+            None
+        },
+    ))
 }

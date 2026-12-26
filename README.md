@@ -73,7 +73,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Inline block selection (Ctrl+B) to copy or save fenced code blocks
 - User message selection (Ctrl+P) to revisit and copy prior prompts
 - Assistant message editing (Ctrl+X) to revise or truncate assistant responses without resending; selected messages containing images can be saved with `s` (single files or numbered multi-image exports)
-- Images and text files in your messages with `/attach`
+- Images and text files in your messages with `/attach`, and pasted screenshots
 - Reasoning effort per model with `/effort`, for models that support it
 - Token usage of the latest request in the title bar, where the provider reports it and the terminal is wide enough
 - Prettified API error output with Markdown summaries for easier troubleshooting
@@ -686,6 +686,11 @@ To add more later, type another `/attach` right after what is already attached.
 
 - **Images** (PNG, JPEG, WebP) are sent for the model to view. Large ones are scaled down to 1568 pixels on the longer side. If the provider reports that the model doesn't accept images, or accepts fewer, Chabeau leaves out the excess and says so.
 - **Text files** of up to 256 KB are added to the text of your message, so they work with every model.
+
+To attach an image from the clipboard, such as a screenshot, or files copied in a file
+manager or image viewer, press Ctrl+V. If your terminal uses that key itself, try
+Alt+V. Both paste text too. On Linux this needs `wl-clipboard` or `xclip`. Over SSH,
+Chabeau can only read the clipboard of the remote machine.
 
 Each file appears in the input as a placeholder, such as `[Image #1]` or
 `[File #1: notes.txt]`. You can type around it, move it with cut and paste, or delete

@@ -38,6 +38,17 @@ pub fn longest_common_prefix(names: &[&str]) -> String {
     prefix.into_iter().collect()
 }
 
+/// Text that can go into the input: no control characters, and spaces for tabs.
+pub fn sanitize_pasted_text(text: &str) -> String {
+    let without_crlf = text.replace("\r\n", "\n");
+    let without_cr = without_crlf.replace('\r', "\n");
+    let expanded_tabs = without_cr.replace('\t', "    ");
+    expanded_tabs
+        .chars()
+        .filter(|&c| c == '\n' || !c.is_control())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

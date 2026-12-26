@@ -24,6 +24,10 @@ pub enum ComposeAction {
     Paste {
         text: String,
     },
+    /// Pastes the system clipboard, attaching an image or copied files.
+    PasteClipboard {
+        image_only: bool,
+    },
     /// Completes a file name for `/attach`.
     CompletePath,
 }

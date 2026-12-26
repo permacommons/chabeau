@@ -1510,9 +1510,11 @@ mod session_tests {
             save_test_session("sess-ctx", "Context Test");
 
             let mut app = create_test_app();
+            let conversation_key = app.session.conversation_key.clone();
             let result = do_load_session(&mut app, "sess-ctx");
             assert!(result.is_ok());
             assert_eq!(app.session.session_id, "sess-ctx");
+            assert_ne!(app.session.conversation_key, conversation_key);
             assert_loaded_context(
                 &app,
                 "test-openai-key",

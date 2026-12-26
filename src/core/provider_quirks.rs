@@ -10,6 +10,14 @@ fn is_openrouter(base_url: &str) -> bool {
     host_is(base_url, "openrouter.ai")
 }
 
+fn is_mistral(base_url: &str) -> bool {
+    host_is(base_url, "api.mistral.ai")
+}
+
+fn is_venice(base_url: &str) -> bool {
+    host_is(base_url, "api.venice.ai")
+}
+
 fn is_poe(base_url: &str) -> bool {
     host_is(base_url, "api.poe.com")
 }
@@ -36,18 +44,31 @@ pub(crate) fn needs_cache_request(adapter: AdapterKind, base_url: &str, model: &
     }
 }
 
+/// The field for an ID that keeps the requests of a conversation on the same server,
+/// where its prompt is cached. OpenAI's newer models don't need it, and others may
+/// reject it.
+pub(crate) fn routing_key_field(base_url: &str) -> Option<&'static str> {
+    if is_openrouter(base_url) {
+        Some("session_id")
+    } else if is_mistral(base_url) || is_venice(base_url) {
+        Some("prompt_cache_key")
+    } else {
+        None
+    }
+}
+
 /// Whether to ask for the usage of a stream. Most providers only report it on
 /// request, but some don't know the field. OpenRouter and Mistral always report it.
 pub(crate) fn needs_usage_request(adapter: AdapterKind, base_url: &str) -> bool {
     adapter == AdapterKind::OpenaiChatCompletions
         && !is_openrouter(base_url)
-        && !host_is(base_url, "api.mistral.ai")
+        && !is_mistral(base_url)
 }
 
 /// Whether the provider is known to accept requests for usage. A request that it
 /// rejects has another problem.
 pub(crate) fn documents_usage_requests(base_url: &str) -> bool {
-    host_is(base_url, "api.openai.com") || host_is(base_url, "api.venice.ai")
+    host_is(base_url, "api.openai.com") || is_venice(base_url)
 }
 
 /// Whether the provider takes back reasoning that is plain text. Others may not

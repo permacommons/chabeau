@@ -24,7 +24,7 @@ use crate::core::input_support::drop_unsupported_attachments;
 use crate::core::model_info::{self, ModelTarget};
 use crate::core::provider_quirks::{
     accepts_reasoning_text, needs_cache_request, needs_media_as_files, needs_thinking_request,
-    needs_usage_request, sends_thought_tags,
+    needs_usage_request, routing_key_field, sends_thought_tags,
 };
 use crate::core::retry::Failure;
 use crate::core::usage::{RequestUsage, UsageLog};
@@ -498,7 +498,9 @@ impl StreamRequest {
             tools: params.tools,
             max_tokens: params.max_tokens,
             effort: params.effort,
-            cache_prompt: params.reuse_prompt && needs_cache_request(adapter, base_url, model),
+            cache_prompt: params.conversation_key.is_some()
+                && needs_cache_request(adapter, base_url, model),
+            routing_key: routing_key_field(base_url).zip(params.conversation_key),
             include_usage: needs_usage_request(adapter, base_url)
                 && model_info::accepts_usage_requests(base_url) != Some(false),
             media_as_files: needs_media_as_files(base_url),
@@ -655,8 +657,9 @@ pub struct StreamParams {
     /// Whether to ask for the text of the model's thinking where that is needed.
     pub show_thinking: bool,
 
-    /// Whether later requests are likely to repeat this one's messages.
-    pub reuse_prompt: bool,
+    /// A random ID of the conversation, if later requests are likely to repeat this
+    /// one's messages.
+    pub conversation_key: Option<String>,
 
     /// Where to add what the request used.
     pub usage_log: UsageLog,
@@ -748,7 +751,7 @@ impl ChatStreamService {
     ///     max_tokens: None,
     ///     effort: None,
     ///     show_thinking: false,
-    ///     reuse_prompt: true,
+    ///     conversation_key: None,
     ///     usage_log: Default::default(),
     ///     cancel_token: cancel_token.clone(),
     ///     stream_id: 1,
@@ -1428,6 +1431,29 @@ mod tests {
             matches!(&messages[..], [StreamMessage::Chunk(text), StreamMessage::End] if text == "Hello"),
             "{messages:?}"
         );
+    }
+
+    #[test]
+    fn conversations_are_only_identified_where_it_helps() {
+        let key = |base_url: &str, conversation_key: Option<&str>| {
+            let mut app = crate::utils::test_utils::create_test_app();
+            app.session.base_url = base_url.into();
+            let mut params = app.build_stream_params(Vec::new(), CancellationToken::new(), 1);
+            params.conversation_key = conversation_key.map(str::to_owned);
+            let (service, _rx) = ChatStreamService::new();
+            StreamRequest::new(params, service.tx).request.routing_key
+        };
+        for (base_url, field) in [
+            ("https://openrouter.ai/api/v1", Some("session_id")),
+            ("https://api.mistral.ai/v1", Some("prompt_cache_key")),
+            ("https://api.venice.ai/api/v1", Some("prompt_cache_key")),
+            ("https://api.openai.com/v1", None),
+            ("https://gateway.example/v1", None),
+        ] {
+            let expected = field.map(|field| (field, "id".to_owned()));
+            assert_eq!(key(base_url, Some("id")), expected, "{base_url}");
+            assert_eq!(key(base_url, None), None, "{base_url}");
+        }
     }
 
     #[tokio::test]

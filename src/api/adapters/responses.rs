@@ -218,6 +218,9 @@ impl ProviderAdapter for ResponsesAdapter {
         if request.cache_prompt {
             body["cache_control"] = json!({"type":"ephemeral"});
         }
+        if let Some((field, key)) = &request.routing_key {
+            body[*field] = json!(key);
+        }
         if let Some(effort) = request.effort {
             body["reasoning"] = json!({"effort":effort.as_str()});
         }

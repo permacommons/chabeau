@@ -19,7 +19,8 @@
 //! by reducers that later dispatch [`super::actions::AppCommand`] values.
 
 use super::{
-    session::PendingToolCall, session::SessionContext, ui_state::ActivityKind, ui_state::UiState,
+    session::generate_id, session::PendingToolCall, session::SessionContext,
+    ui_state::ActivityKind, ui_state::UiState,
 };
 use crate::api::neutral::{fallback_call_id, Replay};
 use crate::character::card::CharacterCard;
@@ -138,7 +139,8 @@ impl<'a> ConversationController<'a> {
         self.session.tool_pipeline.reset();
 
         // Saving what comes next must not overwrite the cleared conversation.
-        self.session.session_id = super::session::generate_session_id();
+        self.session.session_id = generate_id();
+        self.session.conversation_key = generate_id();
         self.session.saved_attachments = Default::default();
         self.session.saved_conversation = None;
     }

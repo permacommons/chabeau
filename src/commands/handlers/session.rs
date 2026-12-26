@@ -1,4 +1,5 @@
 use super::usage_status;
+use crate::app::session::generate_id;
 use crate::app::{App, BlockingJob, SavedConversation};
 use crate::auth::AuthManager;
 use crate::commands::registry::CommandInvocation;
@@ -329,6 +330,7 @@ fn restore_session(
     app.ui.cancel_tool_prompt();
     app.session.current_stream_id += 1;
     app.session.tool_pipeline.reset();
+    app.session.conversation_key = generate_id();
     app.session.usage = None;
     app.ui.thinking.clear();
     app.conversation().forget_response_state();

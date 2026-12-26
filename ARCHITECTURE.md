@@ -471,18 +471,27 @@ drops the response's tool calls, because their arguments may be incomplete.
 requested. The Anthropic adapter ends a cached prefix at the last message. Messages
 marked `transient`, such as the image list, are missing from the next request, so
 another prefix ends before the first of them. OpenRouter gets its single top-level
-field instead. `Usage::input_tokens` always includes cached tokens, although
+field instead.
+
+A cached prompt only helps if the next request reaches the same server.
+`ChatRequest::routing_key` tells OpenRouter, Mistral and Venice which requests belong
+together. Its value is `SessionContext::conversation_key`, a random ID that `/clear` and
+loading a session replace. It stays the same when the model changes. It is separate from
+the ID of saved sessions, so that nothing stored on disk is tied to a provider's logs.
+
+`Usage::input_tokens` always includes cached tokens, although
 Anthropic reports them separately. `Usage::output_tokens` always includes reasoning,
 which Gemini's compatible API and xAI only include in the total.
 
 `UsageLog` (`src/core/usage.rs`) holds the totals for `/usage`. Every attempt to send a
 chat request gets a `RequestUsage`, which adds itself to the totals when it is dropped, so
 interrupted requests count too. `SessionContext::usage` only holds the latest request, and
-shows how full the context is. The context size comes from the provider's model list. Chat Completions streams only report usage if asked with
-`stream_options`, which some providers reject. They then get the request again without it,
-and aren't asked again until Chabeau exits. Once a provider has accepted the field, a
-rejected request is not repeated. If the current model's size is missing once its
-usage is known, the main loop looks it up in the background, once.
+shows how full the context is. The context size comes from the provider's model list.
+Chat Completions streams only report usage if asked with `stream_options`, which some
+providers reject. They then get the request again without it, and aren't asked again until
+Chabeau exits. Once a provider has accepted the field, a rejected request is not repeated.
+If the current model's size is missing once its usage is known, the main loop looks it up
+in the background, once.
 
 ### Differences between providers
 Many providers share a protocol, but not its details. `core/provider_quirks.rs` holds the

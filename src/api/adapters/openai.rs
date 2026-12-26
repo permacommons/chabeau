@@ -380,6 +380,9 @@ impl ProviderAdapter for OpenAiAdapter {
         if request.cache_prompt {
             body["cache_control"] = json!({"type":"ephemeral"});
         }
+        if let Some((field, key)) = &request.routing_key {
+            body[*field] = json!(key);
+        }
         if request.stream && request.include_usage {
             body["stream_options"] = json!({"include_usage":true});
         }

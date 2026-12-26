@@ -81,6 +81,7 @@ impl App {
             tool_pipeline: crate::app::session::ToolPipelineState::default(),
             mcp_init: crate::app::session::McpInitState::default(),
             active_assistant_message_index: None,
+            conversation_key: "test-conversation".into(),
             usage: None,
             effort_choices: Default::default(),
             mcp_tools_enabled: false,

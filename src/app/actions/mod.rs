@@ -39,7 +39,7 @@ use tokio::sync::mpsc;
 
 use super::blocking::{BlockingJob, Completion};
 use super::App;
-use crate::api::neutral::{FinishReason, Usage};
+use crate::api::neutral::{Effort, FinishReason, Usage};
 use crate::api::ModelsResponse;
 use crate::api::ToolCallDelta;
 use crate::app::ModelPickerRequest;
@@ -193,6 +193,13 @@ pub enum PickerAction {
     ModelSelectionLoadFailed {
         model_id: String,
         error: String,
+    },
+    /// Answers `/effort`, which `provider` and `model` were current for.
+    EffortLevelsLoaded {
+        provider: String,
+        model: String,
+        requested: Option<Effort>,
+        models: Result<ModelsResponse, String>,
     },
 }
 
@@ -364,6 +371,11 @@ pub enum AppCommand {
     GenerateImage(crate::core::image_generation::ImageGenerationParams),
     LoadModelPicker(ModelPickerRequest),
     ResolveModelSelection(ModelPickerRequest, String),
+    LoadEffortLevels {
+        request: ModelPickerRequest,
+        model: String,
+        requested: Option<Effort>,
+    },
     RunMcpTool(ToolCallRequest, u64),
     RunBuiltinTool(ToolCallRequest, u64),
     RunMcpPrompt(crate::core::tool_call::McpPromptRequest),

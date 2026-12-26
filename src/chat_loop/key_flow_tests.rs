@@ -185,6 +185,7 @@ fn command_name(cmd: &AppCommand) -> &'static str {
         AppCommand::GenerateImage(_) => "GenerateImage",
         AppCommand::LoadModelPicker(_) => "LoadModelPicker",
         AppCommand::ResolveModelSelection(..) => "ResolveModelSelection",
+        AppCommand::LoadEffortLevels { .. } => "LoadEffortLevels",
         AppCommand::RunMcpTool(..) => "RunMcpTool",
         AppCommand::RunBuiltinTool(..) => "RunBuiltinTool",
         AppCommand::RunMcpPrompt(_) => "RunMcpPrompt",

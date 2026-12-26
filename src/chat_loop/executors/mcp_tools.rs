@@ -250,6 +250,7 @@ pub fn spawn_mcp_sampling_call(
             stop,
             cache_prompt: false,
             include_usage: false,
+            effort: None,
         };
 
         let mut request_context = match context

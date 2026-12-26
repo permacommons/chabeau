@@ -452,6 +452,22 @@ const COMMANDS: &[Command] = &[
         handler: super::handlers::config::handle_preset,
     },
     Command {
+        name: "effort",
+        usages: &[
+            CommandUsage {
+                syntax: "/effort",
+                description: "Pick how much the current model reasons before it answers.",
+            },
+            CommandUsage {
+                syntax: "/effort <level>",
+                description:
+                    "Set the level for this session, such as `low` or `high`, or `default` to leave it to the provider.",
+            },
+        ],
+        extra_help: &[],
+        handler: super::handlers::config::handle_effort,
+    },
+    Command {
         name: "refine",
         usages: &[CommandUsage {
             syntax: "/refine <prompt>",

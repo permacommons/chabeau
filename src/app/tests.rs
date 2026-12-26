@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::neutral::Effort;
 use crate::api::{ChatMessage, Role, ToolCall};
 use crate::app::picker::{
     ActivePicker, ModelPickerState, PickerData, ProviderPickerState, ThemePickerState,
@@ -225,6 +226,7 @@ fn start_new_stream_keeps_completed_tool_calls_and_clears_transient_state() {
         api_messages: vec![ChatMessage::assistant("partial")],
         api_messages_base: vec![],
         tools: Vec::new(),
+        effort: Some(Effort::High),
         origin: app.session.stream_origin(),
     });
 

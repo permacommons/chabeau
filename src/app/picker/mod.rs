@@ -14,8 +14,8 @@
 //!
 //! # Layout
 //! Shared types and helpers live here. Mode-specific [`PickerController`]
-//! methods live in `model_provider`, `theme`, `roleplay`, `saved_session` and
-//! `tools`.
+//! methods live in `effort`, `model_provider`, `theme`, `roleplay`,
+//! `saved_session` and `tools`.
 //!
 //! # Call flow entrypoints
 //! Picker actions from the event loop call methods on [`PickerController`]
@@ -23,7 +23,7 @@
 //! [`crate::app::actions::AppCommand`] values (for example model loading)
 //! through the action layer.
 
-use crate::api::ModelKind;
+use crate::api::{EffortLevels, ModelKind};
 use crate::core::config::data::CustomTheme;
 use crate::core::providers::ProviderSession;
 use crate::core::session_store::SessionSummary;
@@ -31,6 +31,7 @@ use crate::ui::picker::{PickerItem, PickerState, SortMode};
 use crate::ui::theme::Theme;
 use std::collections::{HashMap, HashSet};
 
+mod effort;
 mod inspect;
 mod model_provider;
 mod roleplay;
@@ -92,6 +93,7 @@ pub enum PickerMode {
     Character,
     Persona,
     Preset,
+    Effort,
     SavedSession,
     Tools,
 }
@@ -139,6 +141,15 @@ pub struct PersonaPickerState {
 pub struct PresetPickerState {
     pub search_filter: String,
     pub all_items: Vec<PickerItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EffortPickerState {
+    pub search_filter: String,
+    pub all_items: Vec<PickerItem>,
+    pub supported: EffortLevels,
+    /// Whether the levels come from the provider.
+    pub is_reported: bool,
 }
 
 /// State for the built-in tools checkbox picker.
@@ -204,6 +215,7 @@ pub enum PickerData {
     Character(CharacterPickerState),
     Persona(PersonaPickerState),
     Preset(PresetPickerState),
+    Effort(EffortPickerState),
     SavedSession(SavedSessionPickerState),
     Tools(Box<ToolsPickerState>),
 }
@@ -217,6 +229,7 @@ impl PickerData {
             PickerData::Character(_) => PickerMode::Character,
             PickerData::Persona(_) => PickerMode::Persona,
             PickerData::Preset(_) => PickerMode::Preset,
+            PickerData::Effort(_) => PickerMode::Effort,
             PickerData::SavedSession(_) => PickerMode::SavedSession,
             PickerData::Tools(_) => PickerMode::Tools,
         }
@@ -231,6 +244,7 @@ impl PickerData {
             | PickerData::Character(_)
             | PickerData::Persona(_)
             | PickerData::Preset(_)
+            | PickerData::Effort(_)
             | PickerData::Tools(_) => true,
         }
     }
@@ -250,6 +264,7 @@ impl PickerData {
             PickerMode::Character => "Pick Character",
             PickerMode::Persona => "Pick Persona",
             PickerMode::Preset => "Pick Preset",
+            PickerMode::Effort => "Pick Effort",
             PickerMode::SavedSession => "Load Session",
             PickerMode::Tools => "Built-in Tools",
         }
@@ -263,6 +278,7 @@ impl PickerData {
             PickerData::Character(state) => &state.search_filter,
             PickerData::Persona(state) => &state.search_filter,
             PickerData::Preset(state) => &state.search_filter,
+            PickerData::Effort(state) => &state.search_filter,
             PickerData::SavedSession(state) => &state.search_filter,
             PickerData::Tools(state) => &state.search_filter,
         }
@@ -276,6 +292,7 @@ impl PickerData {
             PickerData::Character(state) => &state.all_items,
             PickerData::Persona(state) => &state.all_items,
             PickerData::Preset(state) => &state.all_items,
+            PickerData::Effort(state) => &state.all_items,
             PickerData::SavedSession(state) => &state.all_items,
             PickerData::Tools(state) => &state.all_items,
         }
@@ -365,6 +382,7 @@ picker_state_accessors! {
     (Character, character_state, character_state_mut, CharacterPickerState),
     (Persona, persona_state, persona_state_mut, PersonaPickerState),
     (Preset, preset_state, preset_state_mut, PresetPickerState),
+    (Effort, effort_state, effort_state_mut, EffortPickerState),
     (SavedSession, saved_session_state, saved_session_state_mut, SavedSessionPickerState),
 }
 
@@ -539,7 +557,10 @@ impl PickerController {
     }
 
     pub fn sort_items(&mut self) {
-        if self.current_mode() == Some(PickerMode::Tools) {
+        if matches!(
+            self.current_mode(),
+            Some(PickerMode::Tools | PickerMode::Effort)
+        ) {
             if let Some(session) = self.active_mut() {
                 if session.state.selected >= session.state.items.len() {
                     session.state.selected = 0;
@@ -632,6 +653,14 @@ impl PickerController {
                     "{} ({} of {} enabled - filter: '{}' - {} matches)",
                     base_title, enabled_count, total_tools, search_filter, filtered_count
                 )
+            };
+            return;
+        }
+        if mode == PickerMode::Effort {
+            picker.title = if search_filter.is_empty() {
+                base_title.to_string()
+            } else {
+                format!("{base_title} (filter: '{search_filter}')")
             };
             return;
         }

@@ -73,6 +73,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Inline block selection (Ctrl+B) to copy or save fenced code blocks
 - User message selection (Ctrl+P) to revisit and copy prior prompts
 - Assistant message editing (Ctrl+X) to revise or truncate assistant responses without resending; selected messages containing images can be saved with `s` (single files or numbered multi-image exports)
+- Reasoning effort per model with `/effort`, for models that support it
 - Token usage of the latest request in the title bar, where the provider reports it and the terminal is wide enough
 - Prettified API error output with Markdown summaries for easier troubleshooting
 
@@ -261,6 +262,7 @@ chabeau set default-model openai gpt-4o                  # Default model per pro
 chabeau set default-character openai gpt-4 hypatia       # Default character per provider/model
 chabeau set default-persona anthropic claude-3 developer  # Default persona per provider/model
 chabeau set default-preset openai gpt-4o short           # Default preset per provider/model
+chabeau set default-effort openai gpt-5 high             # Default reasoning effort per provider/model
 chabeau set markdown off                                 # Toggle markdown rendering
 chabeau set syntax off                                   # Toggle syntax highlighting
 chabeau set builtin-presets off                          # Toggle built-in presets
@@ -362,6 +364,20 @@ shows the tokens of the latest request and how much of the input was cached.
 
 Existing configs can still use `mode` and `adapter`. Chabeau writes the new
 names when it saves the config.
+
+### Reasoning effort
+
+Use `/effort` to choose how much the current model reasons before it answers, or
+set a level directly with `/effort high`. More effort is slower and costs more.
+The levels depend on the model and range from `none` to `max`; `/effort default`
+leaves the choice to the provider. The setting applies to the current model for
+this session. To keep it, press Alt+Enter in the picker or use
+`chabeau set default-effort`; `chabeau say` uses that default too. A new level takes effect with your next message, and
+the title bar shows it if there is room.
+
+OpenRouter, Anthropic, Venice AI and Poe report which levels a model supports. If a
+provider doesn't, Chabeau offers the standard ones, and the provider may
+reject those that the model lacks.
 
 Copy [examples/config.toml.sample](examples/config.toml.sample) to your config directory for a starting point.
 

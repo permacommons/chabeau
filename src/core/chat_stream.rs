@@ -14,7 +14,7 @@ use memchr::memchr2;
 use tokio::sync::mpsc;
 
 use crate::api::adapters::{AdapterKind, StreamDecoder};
-use crate::api::neutral::{ChatCompletionResult, FinishReason, Replay, StreamEvent, Usage};
+use crate::api::neutral::{ChatCompletionResult, Effort, FinishReason, Replay, StreamEvent, Usage};
 use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
 use crate::core::output_limit::fill_required_limit;
@@ -421,6 +421,9 @@ pub struct StreamParams {
     /// Output limit from the configuration, if any.
     pub max_tokens: Option<i64>,
 
+    /// How much the model should reason. `None` leaves it to the provider.
+    pub effort: Option<Effort>,
+
     /// Whether later requests are likely to repeat this one's messages.
     pub reuse_prompt: bool,
 
@@ -509,6 +512,7 @@ impl ChatStreamService {
     ///     ],
     ///     tools: Vec::new(),
     ///     max_tokens: None,
+    ///     effort: None,
     ///     reuse_prompt: true,
     ///     cancel_token: cancel_token.clone(),
     ///     stream_id: 1,
@@ -545,6 +549,7 @@ impl ChatStreamService {
                 mut api_messages,
                 tools,
                 max_tokens,
+                effort,
                 reuse_prompt,
                 cancel_token,
                 stream_id,
@@ -559,6 +564,7 @@ impl ChatStreamService {
                 stream: true,
                 tools,
                 max_tokens,
+                effort,
                 temperature: None,
                 stop: None,
             };
@@ -998,6 +1004,7 @@ mod tests {
                 stop: Some(vec!["END".into()]),
                 cache_prompt: false,
                 include_usage: false,
+                effort: None,
             },
         )
         .await;

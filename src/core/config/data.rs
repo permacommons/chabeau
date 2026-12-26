@@ -162,6 +162,12 @@ pub struct Config {
     /// Value: preset ID (e.g., "concise")
     #[serde(default)]
     pub default_presets: HashMap<String, HashMap<String, String>>,
+    /// Default reasoning effort for provider/model combinations
+    /// Outer key: provider (e.g., "openai")
+    /// Inner key: model (e.g., "gpt-5")
+    /// Value: effort level (e.g., "high")
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub default_efforts: HashMap<String, HashMap<String, String>>,
     /// User-defined personas for conversation contexts
     #[serde(default)]
     pub personas: Vec<Persona>,

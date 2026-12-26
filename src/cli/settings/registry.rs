@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use super::handlers::boolean::{builtin_presets_handler, markdown_handler, syntax_handler};
 use super::handlers::{
-    DefaultCharacterHandler, DefaultModelHandler, DefaultPersonaHandler, DefaultPresetHandler,
-    DefaultProviderHandler, McpHandler, RefineInstructionsHandler, RefinePrefixHandler,
-    ThemeHandler,
+    DefaultCharacterHandler, DefaultEffortHandler, DefaultModelHandler, DefaultPersonaHandler,
+    DefaultPresetHandler, DefaultProviderHandler, McpHandler, RefineInstructionsHandler,
+    RefinePrefixHandler, ThemeHandler,
 };
 use super::SettingHandler;
 
@@ -37,6 +37,7 @@ impl SettingRegistry {
         registry.register(Box::new(DefaultCharacterHandler));
         registry.register(Box::new(DefaultPersonaHandler));
         registry.register(Box::new(DefaultPresetHandler));
+        registry.register(Box::new(DefaultEffortHandler));
         registry.register(Box::new(McpHandler));
 
         registry

@@ -1,5 +1,6 @@
 //! Provider+model-keyed setting handlers for HashMap<String, HashMap<String, String>> settings.
 
+use crate::api::neutral::Effort;
 use crate::cli::settings::error::SettingError;
 use crate::cli::settings::helpers::{
     format_provider_model_map, mutate_config_with_message, parse_provider_model,
@@ -178,6 +179,58 @@ impl SettingHandler for DefaultPersonaHandler {
 
     fn format(&self, config: &Config) -> String {
         format_provider_model_map("default-personas", &config.default_personas)
+    }
+}
+
+/// Handler for the `default-effort` setting.
+pub struct DefaultEffortHandler;
+
+impl SettingHandler for DefaultEffortHandler {
+    fn key(&self) -> &'static str {
+        "default-effort"
+    }
+
+    fn set(&self, args: &[String], ctx: &mut SetContext<'_>) -> Result<String, SettingError> {
+        set_provider_model_value(
+            args,
+            ctx,
+            "default effort",
+            "To set a default reasoning effort, specify provider, model, and level:",
+            "chabeau set default-effort openai gpt-5 high",
+            |_, level| match Effort::parse(&level) {
+                Some(effort) => Ok(effort.as_str().to_string()),
+                None => {
+                    let levels = Effort::ALL.map(Effort::as_str).join(", ");
+                    Err(SettingError::UnknownItem {
+                        kind: "Effort level",
+                        input: level,
+                        hint: Some(format!(
+                            "Levels: {levels}. Not every model supports all of them."
+                        )),
+                    })
+                }
+            },
+            |config, provider, model, level| {
+                config.set_default_effort(&provider, &model, Effort::parse(&level));
+            },
+        )
+    }
+
+    fn unset(&self, args: Option<&str>, ctx: &mut SetContext<'_>) -> Result<String, SettingError> {
+        unset_provider_model_value(
+            args,
+            ctx,
+            "default effort",
+            "To unset a default effort, specify provider and model:",
+            "chabeau unset default-effort \"openai gpt-5\"",
+            |config, provider, model| {
+                config.set_default_effort(provider, model, None);
+            },
+        )
+    }
+
+    fn format(&self, config: &Config) -> String {
+        format_provider_model_map("default-efforts", &config.default_efforts)
     }
 }
 

@@ -45,6 +45,15 @@ pub(crate) fn needs_cache_request(adapter: AdapterKind, base_url: &str, model: &
     }
 }
 
+/// Whether the provider's model list tells if a model needs to be asked to cache
+/// prompts. Qwen models on OpenRouter do if cache writes have a price. With other
+/// models, such a price doesn't mean that.
+pub(crate) fn lists_cache_requests(adapter: AdapterKind, base_url: &str, model: &str) -> bool {
+    adapter == AdapterKind::OpenaiChatCompletions
+        && is_openrouter(base_url)
+        && model.starts_with("qwen/")
+}
+
 /// The field for an ID that keeps the requests of a conversation on the same server,
 /// where its prompt is cached. OpenAI's newer models don't need it, and others may
 /// reject it.

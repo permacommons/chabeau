@@ -1193,6 +1193,7 @@ fn chat_completions_cache_ends_before_transient_notes() {
         note,
         ChatMessage::user("Next"),
     ]);
+    request.model = "anthropic/claude-opus-5.6".into();
     let encode = |request: &ChatRequest| {
         let adapter = AdapterKind::OpenaiChatCompletions.adapter();
         adapter.encode_request(request)
@@ -1215,4 +1216,13 @@ fn chat_completions_cache_ends_before_transient_notes() {
     request.messages.drain(1..4);
     let first = encode(&request);
     assert_eq!(first["messages"][0]["content"][0]["cache_control"], marker);
+
+    // Other models need a marker in the last message.
+    request.model = "qwen/qwen4-max".into();
+    let other = encode(&request);
+    assert!(other.get("cache_control").is_none());
+    for index in [0, 2] {
+        let content = &other["messages"][index]["content"];
+        assert_eq!(content[0]["cache_control"], marker);
+    }
 }

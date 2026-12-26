@@ -131,6 +131,9 @@ pub struct ModelInfo {
     pub max_model_len: Option<Value>,
     #[serde(default)]
     pub limits: Option<Value>,
+    /// Prices by kind of token, as reported by OpenRouter.
+    #[serde(default)]
+    pub pricing: Option<Value>,
     /// Provider-specific capability metadata.
     #[serde(default)]
     pub capabilities: Option<Value>,
@@ -170,6 +173,15 @@ impl EffortLevels {
 }
 
 impl ModelInfo {
+    /// Whether writing to the prompt cache has its own price.
+    pub fn has_cache_write_price(&self) -> bool {
+        let price = self
+            .pricing
+            .as_ref()
+            .map(|pricing| &pricing["input_cache_write"]);
+        price.is_some_and(|price| !price.is_null())
+    }
+
     /// Most tokens that fit into the context, if the provider reports it.
     pub fn context_limit(&self) -> Option<u64> {
         let venice = self
@@ -510,6 +522,19 @@ mod tests {
             model["id"] = json!("model");
             let model: ModelInfo = serde_json::from_value(model).expect("model");
             assert_eq!(model.image_input_limit(), expected, "{metadata}");
+        }
+    }
+
+    #[test]
+    fn cache_write_prices_are_recognized() {
+        for (pricing, expected) in [
+            (json!({"prompt":"0.1","input_cache_write":"0.2"}), true),
+            (json!({"prompt":"0.1","input_cache_read":"0.02"}), false),
+            (json!(null), false),
+        ] {
+            let info: ModelInfo =
+                serde_json::from_value(json!({"id":"m","pricing":pricing})).unwrap();
+            assert_eq!(info.has_cache_write_price(), expected, "{pricing}");
         }
     }
 

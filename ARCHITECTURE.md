@@ -472,7 +472,9 @@ requested. The Anthropic adapter ends a cached prefix at the last message. Messa
 marked `transient`, such as the image list, are missing from the next request, so
 another prefix ends before the first of them: Anthropic only finds a cached prefix where an
 earlier request ended one. For Chat Completions, a top-level field ends the prefix at the
-last message, and the other one is marked in the message itself. The Responses API only has
+last message for Claude, and other prefixes are marked in the message itself. Which Qwen
+models need markers on OpenRouter comes from its model list: those with a price for cache
+writes (`lists_cache_requests`). The Responses API only has
 the top-level field, so there a moved image list means that nothing is found.
 
 A cached prompt only helps if the next request reaches the same server.

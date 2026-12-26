@@ -392,6 +392,12 @@ impl ProviderAdapter for OpenAiAdapter {
         if !tool_images.is_empty() {
             messages.push(openai_tool_images_message(&tool_images));
         }
+        // For Claude, a field of the request ends the cached prefix at the last message,
+        // including tool results. It is only known to work with Claude.
+        let is_claude = request.model.contains("claude");
+        if request.cache_prompt && !is_claude {
+            mark_cache_end(&mut messages);
+        }
         let mut body = json!({"model":request.model,"messages":messages,"stream":request.stream});
         if !request.tools.is_empty() {
             body["tools"] = json!(request.tools.iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.input_schema}})).collect::<Vec<_>>());
@@ -405,8 +411,7 @@ impl ProviderAdapter for OpenAiAdapter {
         if let Some(stop) = &request.stop {
             body["stop"] = json!(stop);
         }
-        // Ends a cached prefix at the last message.
-        if request.cache_prompt {
+        if request.cache_prompt && is_claude {
             body["cache_control"] = json!({"type":"ephemeral"});
         }
         if let Some((field, key)) = &request.routing_key {

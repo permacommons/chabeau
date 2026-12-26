@@ -108,7 +108,8 @@ fn is_separator(c: char) -> bool {
 impl UiState {
     /// Applies an editing command to the input. Deletions and insertions replace
     /// the selection when there is one.
-    pub fn apply_input_edit(&mut self, edit: InputEdit, term_width: u16) {
+    pub fn apply_input_edit(&mut self, edit: InputEdit, chat_width: u16) {
+        let term_width = self.input_width(chat_width);
         match edit {
             InputEdit::Insert(c) => self.type_input_char(c),
             InputEdit::DeleteBack => self.delete_input_grapheme(CursorMotion::Left),

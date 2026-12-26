@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use super::handlers::boolean::{builtin_presets_handler, markdown_handler, syntax_handler};
+use super::handlers::boolean::{
+    builtin_presets_handler, markdown_handler, syntax_handler, thinking_panel_handler,
+};
 use super::handlers::{
     DefaultCharacterHandler, DefaultEffortHandler, DefaultModelHandler, DefaultPersonaHandler,
     DefaultPresetHandler, DefaultProviderHandler, McpHandler, RefineInstructionsHandler,
@@ -30,6 +32,7 @@ impl SettingRegistry {
         registry.register(Box::new(ThemeHandler));
         registry.register(Box::new(markdown_handler()));
         registry.register(Box::new(syntax_handler()));
+        registry.register(Box::new(thinking_panel_handler()));
         registry.register(Box::new(builtin_presets_handler()));
         registry.register(Box::new(RefineInstructionsHandler));
         registry.register(Box::new(RefinePrefixHandler));

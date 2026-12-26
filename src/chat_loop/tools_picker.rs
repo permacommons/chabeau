@@ -474,9 +474,10 @@ pub(crate) fn render_tools_picker_modal(
     f: &mut ratatui::Frame,
     app: &App,
     picker: &crate::ui::picker::PickerState,
+    space: Rect,
 ) {
     let theme = &app.ui.theme;
-    let layout = render_detail_modal_frame(f, &picker.title, theme);
+    let layout = render_detail_modal_frame(f, space, &picker.title, theme);
     let row_width = layout.list.width.saturating_sub(LIST_MARKER_WIDTH);
     let (rows, selected_row) = build_tools_picker_rows(app, picker, row_width as usize);
     render_detail_list(f, layout.list, rows, selected_row, theme);

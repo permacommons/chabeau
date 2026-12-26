@@ -1450,6 +1450,7 @@ pub(crate) async fn run_prompt(
         include_usage: false,
         media_as_files: false,
         effort: None,
+        show_thinking: false,
     };
     let completion = tokio::time::timeout(
         PROMPT_TIMEOUT,

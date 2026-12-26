@@ -46,6 +46,10 @@ pub fn construct_api_url(base_url: &str, endpoint: &str) -> String {
     format!("{}/{}", normalized_base, endpoint)
 }
 
+pub(crate) fn host_is(base_url: &str, expected: &str) -> bool {
+    reqwest::Url::parse(base_url).is_ok_and(|url| url.host_str() == Some(expected))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

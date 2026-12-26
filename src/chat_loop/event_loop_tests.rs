@@ -260,6 +260,7 @@ fn tool_rounds_only_append_to_the_request() {
             include_usage: false,
             media_as_files: false,
             effort: params.effort,
+            show_thinking: false,
         })
     };
 
@@ -579,4 +580,38 @@ async fn quitting_completes_the_actions_that_came_before() {
     assert!(dumped.contains("keep this"));
     let logged = std::fs::read_to_string(&log).expect("log");
     assert!(logged.contains("Logging started at"));
+}
+
+#[test]
+fn thinking_goes_to_the_panel_in_sections() {
+    let mut app = setup_app();
+    let (_, stream_id) = app.conversation().start_new_stream();
+    let (service, mut stream_rx) = setup_service();
+    let (action_tx, mut action_rx) = mpsc::unbounded_channel();
+    let dispatcher = AppActionDispatcher::new(action_tx);
+    for message in [
+        StreamMessage::Thinking,
+        StreamMessage::ThinkingText("One ".into()),
+        StreamMessage::ThinkingText("two".into()),
+        StreamMessage::Chunk("Reply".into()),
+        StreamMessage::Thinking,
+        StreamMessage::ThinkingText("Three".into()),
+    ] {
+        service.send_for_test(message, stream_id);
+    }
+    process_stream_updates(
+        &dispatcher,
+        &mut stream_rx,
+        TERM_WIDTH,
+        TERM_HEIGHT,
+        stream_id,
+    );
+    apply_actions(&mut app, std::iter::from_fn(|| action_rx.try_recv().ok()));
+    assert_eq!(
+        app.ui.thinking.visible_lines(20, 10),
+        ["One two", "", "· · ·", "", "Three"]
+    );
+
+    app.conversation().start_new_stream();
+    assert!(app.ui.thinking.is_empty());
 }

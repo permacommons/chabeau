@@ -279,9 +279,14 @@ fn footer_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     .into()
 }
 
-pub(super) fn render_session_picker_modal(f: &mut Frame, app: &App, picker: &PickerState) {
+pub(super) fn render_session_picker_modal(
+    f: &mut Frame,
+    app: &App,
+    picker: &PickerState,
+    space: Rect,
+) {
     let theme = &app.ui.theme;
-    let layout = render_detail_modal_frame(f, &picker.title, theme);
+    let layout = render_detail_modal_frame(f, space, &picker.title, theme);
     let session_for = |id: &str| app.saved_session_picker_state()?.sessions.get(id);
 
     let now = Utc::now();

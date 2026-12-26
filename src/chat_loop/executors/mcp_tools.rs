@@ -252,6 +252,7 @@ pub fn spawn_mcp_sampling_call(
             include_usage: false,
             media_as_files: false,
             effort: None,
+            show_thinking: false,
         };
 
         let mut request_context = match context

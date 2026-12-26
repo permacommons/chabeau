@@ -92,6 +92,18 @@ pub fn syntax_handler() -> BooleanHandler {
     }
 }
 
+/// Create a handler for the `thinking-panel` setting.
+pub fn thinking_panel_handler() -> BooleanHandler {
+    BooleanHandler {
+        key: "thinking-panel",
+        hint: "To show or hide the thinking panel, specify on or off:",
+        example: "chabeau set thinking-panel on",
+        default_display: "off",
+        get: |c| c.thinking_panel,
+        set_field: |c, v| c.thinking_panel = v,
+    }
+}
+
 /// Create a handler for the `builtin-presets` setting.
 pub fn builtin_presets_handler() -> BooleanHandler {
     BooleanHandler {

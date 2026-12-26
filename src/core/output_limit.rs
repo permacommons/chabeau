@@ -102,6 +102,7 @@ mod tests {
             include_usage: false,
             media_as_files: false,
             effort: None,
+            show_thinking: false,
         }
     }
 

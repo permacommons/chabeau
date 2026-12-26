@@ -14,6 +14,7 @@ use super::neutral::{
     fallback_call_id, ChatCompletionResult, ChatMessage, ChatRequest, FinishReason, ProviderError,
     Replay, Role, StreamEvent, ToolCallDelta, Usage,
 };
+use crate::api::Effort;
 use responses::{ResponsesAdapter, ResponsesStream};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +70,11 @@ pub struct StreamDecoder {
 }
 
 impl StreamDecoder {
+    /// Takes thinking in `<thought>` tags out of the answer.
+    pub fn separate_thought_tags(&mut self) {
+        self.state.thought_tags = Some(ThoughtTags::default());
+    }
+
     pub fn decode_event(&mut self, payload: &str) -> Vec<StreamEvent> {
         self.adapter.decode_stream_event(payload, &mut self.state)
     }
@@ -98,9 +104,111 @@ pub struct StreamState {
     finish_reason: Option<FinishReason>,
     openai_reasoning: OpenAiReasoning,
     openai_calls: OpenAiCalls,
+    /// Set if thinking may arrive inside the answer.
+    thought_tags: Option<ThoughtTags>,
     responses: ResponsesStream,
     anthropic_blocks: BTreeMap<u32, AnthropicBlock>,
     anthropic_unmatched_block: bool,
+}
+
+/// Gemini's settings for thinking with its text. They can't be combined with
+/// `reasoning_effort`, so they include the effort, as documented by Google.
+/// Returns `None` if there is no equivalent.
+fn gemini_thinking_config(model: &str, effort: Option<Effort>) -> Option<Value> {
+    let mut config = json!({"include_thoughts":true});
+    match effort {
+        None => {}
+        Some(Effort::Off) => return None,
+        Some(effort) if model.contains("gemini-2.5") => {
+            config["thinking_budget"] = match effort {
+                Effort::Minimal | Effort::Low => json!(1024),
+                Effort::Medium => json!(8192),
+                Effort::High => json!(24576),
+                _ => return None,
+            };
+        }
+        Some(effort) => config["thinking_level"] = json!(effort.as_str()),
+    }
+    Some(config)
+}
+
+/// Separates `<thought>…</thought>` at the start of a stream from the answer.
+/// Tags later on belong to the answer.
+#[derive(Default)]
+struct ThoughtTags {
+    position: ThoughtPosition,
+    /// Text that may be the beginning of a tag.
+    pending: String,
+}
+
+#[derive(Default, PartialEq)]
+enum ThoughtPosition {
+    #[default]
+    Start,
+    Thought,
+    AfterThought,
+    Answer,
+}
+
+impl ThoughtTags {
+    fn split(&mut self, text: &str) -> Vec<StreamEvent> {
+        const OPEN: &str = "<thought>";
+        const CLOSE: &str = "</thought>";
+        let mut out = Vec::new();
+        self.pending.push_str(text);
+        loop {
+            match self.position {
+                ThoughtPosition::Start | ThoughtPosition::AfterThought => {
+                    let trimmed = self.pending.trim_start();
+                    if let Some(rest) = trimmed.strip_prefix(OPEN) {
+                        if self.position == ThoughtPosition::AfterThought {
+                            out.push(StreamEvent::ReasoningDelta("\n\n".to_owned()));
+                        }
+                        self.pending = rest.to_owned();
+                        self.position = ThoughtPosition::Thought;
+                    } else if OPEN.starts_with(trimmed) {
+                        return out;
+                    } else {
+                        if self.position == ThoughtPosition::AfterThought {
+                            self.pending = trimmed.to_owned();
+                        }
+                        self.position = ThoughtPosition::Answer;
+                    }
+                }
+                ThoughtPosition::Thought => {
+                    if let Some((thought, rest)) = self.pending.split_once(CLOSE) {
+                        out.push(StreamEvent::ReasoningDelta(thought.to_owned()));
+                        self.pending = rest.to_owned();
+                        self.position = ThoughtPosition::AfterThought;
+                        continue;
+                    }
+                    let kept = (1..CLOSE.len())
+                        .rev()
+                        .find(|length| self.pending.ends_with(&CLOSE[..*length]))
+                        .unwrap_or(0);
+                    let rest = self.pending.split_off(self.pending.len() - kept);
+                    let thought = std::mem::replace(&mut self.pending, rest);
+                    if !thought.is_empty() {
+                        out.push(StreamEvent::ReasoningDelta(thought));
+                    }
+                    return out;
+                }
+                ThoughtPosition::Answer => {
+                    out.push(StreamEvent::TextDelta(std::mem::take(&mut self.pending)));
+                    return out;
+                }
+            }
+        }
+    }
+
+    /// What is left when the stream ends.
+    fn finish(self) -> Option<StreamEvent> {
+        match self.position {
+            _ if self.pending.is_empty() => None,
+            ThoughtPosition::Thought => Some(StreamEvent::ReasoningDelta(self.pending)),
+            _ => Some(StreamEvent::TextDelta(self.pending)),
+        }
+    }
 }
 
 /// Tells the tool calls of an OpenAI-style stream apart.
@@ -647,7 +755,13 @@ impl ProviderAdapter for OpenAiAdapter {
         if request.stream && request.include_usage {
             body["stream_options"] = json!({"include_usage":true});
         }
-        if let Some(effort) = request.effort {
+        let thinking = request
+            .show_thinking
+            .then(|| gemini_thinking_config(&request.model, request.effort))
+            .flatten();
+        if let Some(config) = thinking {
+            body["extra_body"] = json!({"google":{"thinking_config":config}});
+        } else if let Some(effort) = request.effort {
             body["reasoning_effort"] = json!(effort.as_str());
         }
         body
@@ -662,9 +776,9 @@ impl ProviderAdapter for OpenAiAdapter {
             (reasoning, _) => reasoning,
         };
         let finish_reason = state.finish_reason.take();
-        replay
-            .map(StreamEvent::Replay)
-            .into_iter()
+        let rest = state.thought_tags.take().and_then(ThoughtTags::finish);
+        rest.into_iter()
+            .chain(replay.map(StreamEvent::Replay))
             .chain([StreamEvent::Completed { finish_reason }])
             .collect()
     }
@@ -763,7 +877,10 @@ impl ProviderAdapter for OpenAiAdapter {
             }
             if let Some(content) = choice.delta.content {
                 match content {
-                    Value::String(text) => out.push(StreamEvent::TextDelta(text)),
+                    Value::String(text) => match &mut state.thought_tags {
+                        Some(tags) => out.extend(tags.split(&text)),
+                        None => out.push(StreamEvent::TextDelta(text)),
+                    },
                     Value::Array(parts) => {
                         let (text, images) = parse_openai_content_parts(&parts);
                         if !text.is_empty() {
@@ -865,6 +982,9 @@ impl ProviderAdapter for AnthropicAdapter {
         }
         if let Some(effort) = request.effort {
             body["output_config"] = json!({"effort":effort.as_str()});
+        }
+        if request.show_thinking {
+            body["thinking"] = json!({"type":"adaptive","display":"summarized"});
         }
         body
     }
@@ -1794,6 +1914,7 @@ mod tests {
             include_usage: false,
             media_as_files: false,
             effort: None,
+            show_thinking: false,
         }
     }
 
@@ -1862,7 +1983,6 @@ mod tests {
 
     #[test]
     fn effort_is_sent_in_each_protocols_field() {
-        use crate::api::neutral::Effort;
         for (kind, field, expected) in [
             (
                 AdapterKind::OpenaiChatCompletions,
@@ -1885,6 +2005,102 @@ mod tests {
             assert!(body.get(field).is_none(), "{field}");
             request.effort = Some(Effort::Off);
             assert_eq!(kind.adapter().encode_request(&request)[field], expected);
+        }
+    }
+
+    #[test]
+    fn thinking_is_requested_in_each_protocols_field() {
+        let mut request = request(vec![ChatMessage::user("Hi")]);
+        request.show_thinking = true;
+        request.effort = Some(Effort::High);
+        request.model = "gemini-3-pro".into();
+
+        let body = AnthropicAdapter.encode_request(&request);
+        assert_eq!(
+            body["thinking"],
+            json!({"type":"adaptive","display":"summarized"})
+        );
+        let body = ResponsesAdapter.encode_request(&request);
+        assert_eq!(body["reasoning"], json!({"effort":"high","summary":"auto"}));
+
+        let config = |body: &Value| body["extra_body"]["google"]["thinking_config"].clone();
+        let body = OpenAiAdapter.encode_request(&request);
+        assert_eq!(
+            config(&body),
+            json!({"include_thoughts":true,"thinking_level":"high"})
+        );
+        assert!(body.get("reasoning_effort").is_none());
+
+        request.model = "gemini-2.5-flash".into();
+        assert_eq!(
+            config(&OpenAiAdapter.encode_request(&request)),
+            json!({"include_thoughts":true,"thinking_budget":24576})
+        );
+        request.effort = Some(Effort::Max);
+        let body = OpenAiAdapter.encode_request(&request);
+        assert_eq!(body["reasoning_effort"], "max");
+        assert!(body.get("extra_body").is_none());
+
+        request.show_thinking = false;
+        for kind in [
+            AdapterKind::AnthropicMessages,
+            AdapterKind::OpenaiResponses,
+            AdapterKind::OpenaiChatCompletions,
+        ] {
+            let body = kind.adapter().encode_request(&request);
+            assert!(body.get("thinking").is_none() && body.get("extra_body").is_none());
+            assert!(body["reasoning"].get("summary").is_none());
+        }
+    }
+
+    /// Streams the parts and returns the thinking and the answer.
+    fn separate_thoughts(parts: &[&str]) -> (String, String) {
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        decoder.separate_thought_tags();
+        let mut events = Vec::new();
+        for part in parts {
+            let chunk = json!({"choices":[{"index":0,"delta":{"content":part}}]});
+            events.extend(decoder.decode_event(&chunk.to_string()));
+        }
+        events.extend(decoder.finish());
+        let (mut thinking, mut answer) = (String::new(), String::new());
+        for event in events {
+            match event {
+                StreamEvent::ReasoningDelta(text) => thinking.push_str(&text),
+                StreamEvent::TextDelta(text) => answer.push_str(&text),
+                _ => {}
+            }
+        }
+        (thinking, answer)
+    }
+
+    #[test]
+    fn thought_tags_are_separated_from_the_answer() {
+        for (text, thinking, answer) in [
+            ("<thought>a < b é</thought>\n\nYes", "a < b é", "Yes"),
+            (
+                "<thought>one</thought><thought>two</thought>Yes",
+                "one\n\ntwo",
+                "Yes",
+            ),
+            ("Use <thought>x</thought>", "", "Use <thought>x</thought>"),
+            (
+                "<thought>a</thought>See <thought>b</thought>",
+                "a",
+                "See <thought>b</thought>",
+            ),
+            ("  indented", "", "  indented"),
+            ("<thou", "", "<thou"),
+            ("<thought>cut off</tho", "cut off</tho", ""),
+        ] {
+            let expected = (thinking.to_owned(), answer.to_owned());
+            assert_eq!(separate_thoughts(&[text]), expected, "{text}");
+            let characters: Vec<_> = text.split_inclusive(|_| true).collect();
+            assert_eq!(separate_thoughts(&characters), expected, "{text}");
+            for (split, _) in text.char_indices() {
+                let (first, second) = text.split_at(split);
+                assert_eq!(separate_thoughts(&[first, second]), expected, "{text}");
+            }
         }
     }
 

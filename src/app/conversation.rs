@@ -134,6 +134,7 @@ impl<'a> ConversationController<'a> {
         self.session.has_received_assistant_message = false;
         self.session.character_greeting_shown = false;
         self.session.usage = None;
+        self.ui.thinking.clear();
         self.session.tool_pipeline.reset();
 
         // Saving what comes next must not overwrite the cleared conversation.
@@ -597,7 +598,9 @@ impl<'a> ConversationController<'a> {
     }
 
     pub fn scroll_index_into_view(&mut self, index: usize, term_width: u16, term_height: u16) {
-        let input_area_height = self.ui.calculate_input_area_height(term_width);
+        let input_area_height = self
+            .ui
+            .calculate_input_area_height(self.ui.input_width(term_width));
         let available_height = self.calculate_available_height(term_height, input_area_height);
         let message_spans = self.ui.get_prewrapped_message_spans_cached(term_width);
         let end_line = message_spans
@@ -709,6 +712,7 @@ impl<'a> ConversationController<'a> {
         self.cancel_current_stream();
         self.session.tool_pipeline.reset();
         self.session.usage = None;
+        self.ui.thinking.clear();
         self.session.mcp_tools_enabled = false;
 
         self.session.current_stream_id += 1;

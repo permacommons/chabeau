@@ -16,6 +16,7 @@
 //! `App` state and may emit [`super::AppCommand`] values such as `SpawnStream`,
 //! `RunMcpTool`, `RunMcpPrompt`, and `RunMcpSampling`.
 
+use crate::app::ui_state::UiFocus;
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -104,6 +105,19 @@ pub(super) fn handle_streaming_action(
         StreamingAction::StreamThinking { stream_id } => {
             if app.is_current_stream(stream_id) {
                 app.ui.set_thinking(true);
+            }
+            None
+        }
+        StreamingAction::StreamThinkingText {
+            text,
+            new_section,
+            stream_id,
+        } => {
+            if app.is_current_stream(stream_id) {
+                if new_section {
+                    app.ui.thinking.start_section();
+                }
+                app.ui.thinking.push(&text);
             }
             None
         }
@@ -716,6 +730,9 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
         .filter_map(|message| message.replay.as_ref())
         .any(Replay::is_bound_to_request);
 
+    // The panel shows the whole turn, and someone may be reading it.
+    let thinking = std::mem::take(&mut app.ui.thinking);
+    let focus = app.ui.focus;
     app.ui.focus_transcript();
     app.enable_auto_scroll();
 
@@ -726,6 +743,10 @@ fn spawn_stream_after_tools(app: &mut App, ctx: AppActionContext) -> Option<AppC
         app.scroll_to_latest(ctx.term_width, ctx.term_height);
         (cancel_token, stream_id)
     };
+    app.ui.thinking = thinking;
+    if focus == UiFocus::Thinking {
+        app.ui.focus = focus;
+    }
 
     let params = if keep_prefix {
         // Signed reasoning can be bound to the original request prefix.

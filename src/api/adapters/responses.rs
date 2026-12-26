@@ -25,6 +25,8 @@ pub(super) struct ResponsesStream {
     /// Position of the item that the last text came from.
     text_item: Option<u64>,
     refused: bool,
+    /// Whether the last text was reasoning.
+    after_reasoning: bool,
 }
 
 impl ResponsesStream {
@@ -35,6 +37,7 @@ impl ResponsesStream {
         };
         let item = event["output_index"].as_u64().unwrap_or(0);
         let previous = self.text_item.replace(item);
+        self.after_reasoning = false;
         let separator = if previous.is_some_and(|previous| previous != item) {
             "\n\n"
         } else {
@@ -215,6 +218,9 @@ impl ProviderAdapter for ResponsesAdapter {
         if let Some(effort) = request.effort {
             body["reasoning"] = json!({"effort":effort.as_str()});
         }
+        if request.show_thinking {
+            body["reasoning"]["summary"] = json!("auto");
+        }
         // `stop` is left out because the API has no such field, and `temperature`
         // because reasoning models reject it.
         body
@@ -277,8 +283,12 @@ impl ProviderAdapter for ResponsesAdapter {
             "response.output_item.added" if event["item"]["type"] == "reasoning" => {
                 vec![StreamEvent::ReasoningDelta(String::new())]
             }
+            "response.reasoning_summary_part.added" if stream.after_reasoning => {
+                vec![StreamEvent::ReasoningDelta("\n\n".to_owned())]
+            }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                 let text = event["delta"].as_str().unwrap_or_default();
+                stream.after_reasoning = true;
                 vec![StreamEvent::ReasoningDelta(text.to_owned())]
             }
             "response.output_item.done" => {
@@ -325,7 +335,32 @@ mod tests {
             include_usage: false,
             media_as_files: false,
             effort: None,
+            show_thinking: false,
         }
+    }
+
+    #[test]
+    fn parts_of_a_reasoning_summary_are_separate_paragraphs() {
+        let part = json!({"type":"response.reasoning_summary_part.added"});
+        let text = |text| json!({"type":"response.reasoning_summary_text.delta","delta":text});
+        let answer = json!({"type":"response.output_text.delta","delta":"Hi"});
+        let events = decode(&[
+            part.clone(),
+            text("One"),
+            part.clone(),
+            text("Two"),
+            answer,
+            part,
+            text("Three"),
+        ]);
+        let reasoning: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::ReasoningDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasoning, ["One", "\n\n", "Two", "Three"]);
     }
 
     fn encode(request: &ChatRequest) -> Value {

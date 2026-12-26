@@ -191,7 +191,8 @@ impl App {
             .update_scroll_position(available_height, term_width);
     }
 
-    pub fn input_area_height(&mut self, width: u16) -> u16 {
+    pub fn input_area_height(&mut self, chat_width: u16) -> u16 {
+        let width = self.ui.input_width(chat_width);
         self.ui.calculate_input_area_height(width)
     }
 

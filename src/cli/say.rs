@@ -367,7 +367,7 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
     };
 
     let mut params = app.build_stream_params(api_messages, cancel_token, stream_id);
-
+    params.show_thinking = false;
     params.reuse_prompt = false;
 
     // Begin streaming completions on a background task and listen for chunks

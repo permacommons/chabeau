@@ -330,6 +330,7 @@ fn restore_session(
     app.session.current_stream_id += 1;
     app.session.tool_pipeline.reset();
     app.session.usage = None;
+    app.ui.thinking.clear();
     app.conversation().forget_response_state();
     app.session.session_id = snapshot.id.clone();
     app.ui.messages = snapshot.messages.into_iter().collect();

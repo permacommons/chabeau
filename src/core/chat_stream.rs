@@ -16,15 +16,16 @@ use futures_util::StreamExt;
 use memchr::memchr2;
 use tokio::sync::mpsc;
 
-use crate::api::adapters::{AdapterKind, StreamDecoder};
+use crate::api::adapters::{error_object, provider_error, AdapterKind, StreamDecoder};
 use crate::api::neutral::{ChatCompletionResult, Effort, FinishReason, Replay, StreamEvent, Usage};
 use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
 use crate::core::input_support::{drop_unsupported_attachments, needs_media_as_files, ModelTarget};
 use crate::core::output_limit::fill_required_limit;
 use crate::core::retry::Failure;
+use crate::core::thinking_text::{needs_thinking_request, remember_refusal, sends_thought_tags};
 use crate::utils::text::collapse_whitespace;
-use crate::utils::url::construct_api_url;
+use crate::utils::url::{construct_api_url, host_is};
 
 /// Messages emitted by the SSE streaming service.
 ///
@@ -41,6 +42,9 @@ pub enum StreamMessage {
 
     /// The model started to reason. Ends with the next text, image or tool call.
     Thinking,
+
+    /// Reasoning, or a summary of it. Many models don't send any.
+    ThinkingText(String),
 
     /// A tool call delta received from the streaming API response.
     ToolCallDelta(ToolCallDelta),
@@ -115,6 +119,12 @@ struct StreamOutput<'a> {
     started: bool,
     /// Why the request should be sent again, if it should.
     failure: Option<Failure>,
+    /// Whether an error was passed on.
+    failed: bool,
+    /// Whether the request asked for thinking, which can be left out.
+    asked_for_thinking: bool,
+    /// Sent with the first message, unless the attempt fails.
+    notice: Option<String>,
 }
 
 impl<'a> StreamOutput<'a> {
@@ -124,10 +134,16 @@ impl<'a> StreamOutput<'a> {
             stream_id,
             started: false,
             failure: None,
+            failed: false,
+            asked_for_thinking: false,
+            notice: None,
         }
     }
 
     fn send(&mut self, message: StreamMessage) {
+        if let Some(notice) = self.notice.take() {
+            self.send(StreamMessage::Notice(notice));
+        }
         self.started |= match &message {
             StreamMessage::Chunk(text) => !text.is_empty(),
             StreamMessage::Image(_) | StreamMessage::ToolCallDelta(_) => true,
@@ -137,7 +153,9 @@ impl<'a> StreamOutput<'a> {
     }
 
     fn fail(&mut self, failure: Failure) {
-        if failure.is_temporary() && !self.started {
+        let can_retry =
+            failure.is_temporary() || (self.asked_for_thinking && failure.refuses_thinking);
+        if can_retry && !self.started {
             self.failure = Some(failure);
         } else {
             self.send_error(&failure.error);
@@ -145,6 +163,8 @@ impl<'a> StreamOutput<'a> {
     }
 
     fn send_error(&mut self, error: &str) {
+        self.notice = None;
+        self.failed = true;
         self.send(StreamMessage::Error(format_api_error(error)));
         self.send(StreamMessage::End);
     }
@@ -171,6 +191,7 @@ fn route_normalized_event(event: StreamEvent, output: &mut StreamOutput<'_>) -> 
             output.send(StreamMessage::End);
             return true;
         }
+        StreamEvent::ReasoningDelta(text) if !text.is_empty() => StreamMessage::ThinkingText(text),
         StreamEvent::ReasoningDelta(_) | StreamEvent::Status { .. } => return false,
     };
     output.send(message);
@@ -215,7 +236,7 @@ fn route_sse_frame(
 /// Sends a request and passes on the response. Problems are left in `output`.
 async fn stream_response(
     request: reqwest::RequestBuilder,
-    adapter: AdapterKind,
+    mut decoder: StreamDecoder,
     output: &mut StreamOutput<'_>,
 ) {
     let response = match request.send().await {
@@ -234,7 +255,6 @@ async fn stream_response(
 
     let mut stream = response.bytes_stream();
     let mut framer = SimpleSseFramer::new();
-    let mut decoder = adapter.stream_decoder();
     while let Some(chunk) = stream.next().await {
         let bytes = match chunk {
             Ok(bytes) => bytes,
@@ -422,8 +442,10 @@ pub(crate) fn format_api_error(error_text: &str) -> String {
     }
 }
 
-fn host_is(base_url: &str, expected: &str) -> bool {
-    reqwest::Url::parse(base_url).is_ok_and(|url| url.host_str() == Some(expected))
+fn thinking_refusal_notice(error: &str) -> String {
+    let value = serde_json::from_str(error).unwrap_or_default();
+    let reason = provider_error(error_object(&value), error).message;
+    format!("The provider won't show this model's thinking: {reason}")
 }
 
 /// Whether the provider only caches prompts on request. Others do it on their
@@ -501,6 +523,9 @@ pub struct StreamParams {
 
     /// How much the model should reason. `None` leaves it to the provider.
     pub effort: Option<Effort>,
+
+    /// Whether to ask for the text of the model's thinking where that is needed.
+    pub show_thinking: bool,
 
     /// Whether later requests are likely to repeat this one's messages.
     pub reuse_prompt: bool,
@@ -591,6 +616,7 @@ impl ChatStreamService {
     ///     tools: Vec::new(),
     ///     max_tokens: None,
     ///     effort: None,
+    ///     show_thinking: false,
     ///     reuse_prompt: true,
     ///     cancel_token: cancel_token.clone(),
     ///     stream_id: 1,
@@ -604,7 +630,7 @@ impl ChatStreamService {
     ///         StreamMessage::Chunk(content) => println!("{}", content),
     ///         StreamMessage::Image(_image) => {}
     ///         StreamMessage::ToolCallDelta(_delta) => {}
-    ///         StreamMessage::Thinking => {}
+    ///         StreamMessage::Thinking | StreamMessage::ThinkingText(_) => {}
     ///         StreamMessage::Usage(_) | StreamMessage::Replay(_) => {}
     ///         StreamMessage::Notice(_notice) => {}
     ///         StreamMessage::Retrying(_status) => {}
@@ -630,6 +656,7 @@ impl ChatStreamService {
                 tools,
                 max_tokens,
                 effort,
+                show_thinking,
                 reuse_prompt,
                 cancel_token,
                 stream_id,
@@ -640,6 +667,9 @@ impl ChatStreamService {
                 cache_prompt: reuse_prompt && needs_cache_request(adapter, &base_url, &model),
                 include_usage: needs_usage_request(&base_url),
                 media_as_files: needs_media_as_files(&base_url),
+                show_thinking: show_thinking
+                    && effort != Some(Effort::Off)
+                    && needs_thinking_request(adapter, &base_url, &model),
                 model,
                 messages: api_messages,
                 stream: true,
@@ -674,10 +704,17 @@ impl ChatStreamService {
                     )
                     .await;
                     let chat_url = construct_api_url(&base_url, adapter.adapter().endpoint());
-                    let body = adapter.adapter().encode_request(&request);
+                    let mut body = adapter.adapter().encode_request(&request);
                     let mut retries = 0;
+                    let mut refusal = None;
                     loop {
                         let mut output = StreamOutput::new(&tx_clone, stream_id);
+                        output.asked_for_thinking = request.show_thinking;
+                        output.notice = refusal.clone();
+                        let mut decoder = adapter.stream_decoder();
+                        if request.show_thinking && sends_thought_tags(&base_url) {
+                            decoder.separate_thought_tags();
+                        }
                         match crate::utils::auth::provider_request(
                             &client,
                             reqwest::Method::POST,
@@ -686,13 +723,24 @@ impl ChatStreamService {
                             &api_key,
                         ) {
                             Ok(request) => {
-                                stream_response(request.json(&body), adapter, &mut output).await;
+                                stream_response(request.json(&body), decoder, &mut output).await;
                             }
                             Err(error) => output.fail(Failure::permanent(error)),
                         }
                         let Some(failure) = output.failure.take() else {
+                            // The notice was sent if the provider accepted the request.
+                            if refusal.is_some() && output.notice.is_none() && !output.failed {
+                                remember_refusal(&base_url, &request.model);
+                            }
                             return;
                         };
+                        if request.show_thinking && failure.refuses_thinking {
+                            tracing::warn!(error = %failure.error, "Asking again without thinking");
+                            refusal = Some(thinking_refusal_notice(&failure.error));
+                            request.show_thinking = false;
+                            body = adapter.adapter().encode_request(&request);
+                            continue;
+                        }
                         let Some(retry) = failure.next_retry(retries) else {
                             return output.send_error(&failure.error);
                         };
@@ -848,6 +896,7 @@ mod tests {
             let messages: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
                 .map(|(message, _)| message)
                 .filter(|message| !matches!(message, StreamMessage::Chunk(text) if text.is_empty()))
+                .filter(|message| !matches!(message, StreamMessage::ThinkingText(_)))
                 .collect();
             assert!(
                 matches!(messages.as_slice(), [StreamMessage::Thinking, StreamMessage::Chunk(text)] if text == "Hi"),
@@ -1071,6 +1120,7 @@ mod tests {
                 include_usage: false,
                 media_as_files: false,
                 effort: None,
+                show_thinking: false,
             },
         )
         .await;
@@ -1260,6 +1310,7 @@ mod tests {
         let mut params =
             app.build_stream_params(vec![ChatMessage::user("Hi")], CancellationToken::new(), 1);
         params.adapter = adapter;
+        params.show_thinking = true;
         params.max_tokens = Some(64);
         let (service, mut rx) = ChatStreamService::new();
         service.spawn_stream(params);
@@ -1313,6 +1364,47 @@ mod tests {
                 && text == "Hello"),
             "{messages:?}"
         );
+    }
+
+    fn mock_refusal(message: &str) -> String {
+        let body = serde_json::json!({"error":{"message":message}}).to_string();
+        format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn refused_thinking_is_left_out() {
+        let refusal = "Your organization must be verified to generate reasoning summaries.";
+        let reply = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n";
+        let (messages, requests) = mock_attempts(
+            vec![mock_refusal(refusal), mock_stream(reply)],
+            AdapterKind::OpenaiResponses,
+        )
+        .await;
+        assert_eq!(requests, 2);
+        assert!(
+            matches!(&messages[..], [
+                StreamMessage::Notice(notice), StreamMessage::Chunk(text), ..,
+            ] if notice.ends_with(refusal) && text == "Hello"),
+            "{messages:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn other_errors_are_not_blamed_on_thinking() {
+        for (replies, expected) in [
+            (vec![mock_refusal("Unknown model"); 3], 1),
+            (vec![mock_refusal("Invalid reasoning effort"); 3], 2),
+        ] {
+            let (messages, requests) = mock_attempts(replies, AdapterKind::OpenaiResponses).await;
+            assert_eq!(requests, expected);
+            assert!(
+                matches!(&messages[..], [StreamMessage::Error(_), StreamMessage::End]),
+                "{messages:?}"
+            );
+        }
     }
 
     #[tokio::test]

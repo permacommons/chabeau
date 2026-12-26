@@ -26,6 +26,9 @@ pub struct ChatRequest {
     pub media_as_files: bool,
     /// How much to reason. `None` leaves it to the provider.
     pub effort: Option<Effort>,
+    /// Ask for the text of the model's thinking. Only for models that think anyway
+    /// and providers that need to be asked. Chat Completions uses Gemini's field.
+    pub show_thinking: bool,
 }
 
 /// How much a model reasons before it answers, from least to most.

@@ -155,6 +155,7 @@ impl App {
                 .max_output_tokens
                 .map(i64::from),
             effort,
+            show_thinking: self.ui.thinking.enabled,
             reuse_prompt: true,
             cancel_token,
             stream_id,

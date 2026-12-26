@@ -8,7 +8,8 @@
 //! Scroll state and OSC hyperlink metadata are recomputed only when necessary
 //! to keep redraws responsive.
 
-use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt};
+use crate::app::thinking::PanelPlacement;
+use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt, UiFocus};
 use crate::app::{App, ExitPrompt, InspectMode};
 use crate::chat_loop::session_picker::render_session_picker_modal;
 use crate::chat_loop::title::build_main_title;
@@ -23,7 +24,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, List, ListItem, Padding, Paragraph, Wrap},
     Frame,
 };
 use std::borrow::Cow;
@@ -38,15 +39,32 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     f.render_widget(bg_block, f.area());
 
     // Calculate dynamic input area height based on content
+    let placement = app.ui.thinking_placement(f.area().as_size());
+    let chat_size = PanelPlacement::chat_size(placement, f.area().as_size());
     let input_area_height = app.ui.calculate_input_area_height(f.area().width);
 
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(input_area_height + 2), // +2 for borders
-        ])
-        .split(f.area());
+    let [above_input, input_area] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(input_area_height + 2), // +2 for borders
+    ])
+    .areas(f.area());
+    let transcript_area = match placement {
+        None => above_input,
+        Some(PanelPlacement::Side { width }) => {
+            let [transcript, panel] =
+                Layout::horizontal([Constraint::Min(0), Constraint::Length(width)])
+                    .areas(above_input);
+            render_thinking_panel(f, app, panel, Borders::LEFT);
+            transcript
+        }
+        Some(PanelPlacement::Below { height }) => {
+            let [transcript, panel] =
+                Layout::vertical([Constraint::Min(0), Constraint::Length(height)])
+                    .areas(above_input);
+            render_thinking_panel(f, app, panel, Borders::TOP);
+            transcript
+        }
+    };
 
     // Use cached prewrapped lines in normal mode for faster redraws.
     // Otherwise, build lines with selection/highlight and prewrap on the fly.
@@ -56,7 +74,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
 
     let (mut lines, mut span_metadata, message_spans) = if use_prompt_layout {
         let layout_cfg = LayoutConfig {
-            width: Some(chunks[0].width as usize),
+            width: Some(transcript_area.width as usize),
             markdown_enabled: app.ui.markdown_enabled,
             syntax_enabled: app.ui.syntax_enabled,
             table_overflow_policy: TableOverflowPolicy::WrapCells,
@@ -70,18 +88,22 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             Some(layout.message_spans),
         )
     } else if !app.ui.in_edit_select_mode() && !app.ui.in_block_select_mode() {
-        let lines = app.get_prewrapped_lines_cached(chunks[0].width).clone();
+        let lines = app
+            .get_prewrapped_lines_cached(transcript_area.width)
+            .clone();
         let metadata = app
-            .get_prewrapped_span_metadata_cached(chunks[0].width)
+            .get_prewrapped_span_metadata_cached(transcript_area.width)
             .clone();
         (lines, metadata, None)
     } else if app.ui.in_edit_select_mode() {
-        let mut lines = app.get_prewrapped_lines_cached(chunks[0].width).clone();
+        let mut lines = app
+            .get_prewrapped_lines_cached(transcript_area.width)
+            .clone();
         let metadata = app
-            .get_prewrapped_span_metadata_cached(chunks[0].width)
+            .get_prewrapped_span_metadata_cached(transcript_area.width)
             .clone();
         let message_spans = app
-            .get_prewrapped_message_spans_cached(chunks[0].width)
+            .get_prewrapped_message_spans_cached(transcript_area.width)
             .clone();
         let selected_index = app.ui.selected_edit_message_index().filter(|&sel| {
             app.ui.messages.get(sel).is_some_and(|message| {
@@ -95,15 +117,17 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             &message_spans,
             selected_index,
             Style::default(),
-            Some(chunks[0].width as usize),
+            Some(transcript_area.width as usize),
             &app.ui.theme,
         );
         (lines, metadata, None)
     } else if app.ui.in_block_select_mode() {
         // Use cache with highlighting applied in-place
-        let mut lines = app.get_prewrapped_lines_cached(chunks[0].width).clone();
+        let mut lines = app
+            .get_prewrapped_lines_cached(transcript_area.width)
+            .clone();
         let metadata = app
-            .get_prewrapped_span_metadata_cached(chunks[0].width)
+            .get_prewrapped_span_metadata_cached(transcript_area.width)
             .clone();
 
         if let Some(selected_idx) = app.ui.selected_block_index() {
@@ -112,7 +136,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
                 &metadata,
                 selected_idx,
                 &app.ui.theme,
-                chunks[0].width as usize,
+                transcript_area.width as usize,
             );
         }
 
@@ -142,21 +166,21 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     let available_height = {
         // Delegate available-height computation to the conversation controller
         let conversation = app.conversation();
-        conversation.calculate_available_height(f.area().height, input_area_height)
+        conversation.calculate_available_height(chat_size.height, input_area_height)
     };
 
     // Compute maximum scroll via UiState helper
     let max_offset = app
         .ui
-        .calculate_max_scroll_offset(available_height, chunks[0].width);
+        .calculate_max_scroll_offset(available_height, transcript_area.width);
 
     // Clamp the user-controlled scroll offset
     let scroll_offset = app.ui.scroll_offset.min(max_offset);
 
     // Create enhanced title with version, provider, model name and logging status
-    let title_text = build_main_title(app, chunks[0].width);
+    let title_text = build_main_title(app, transcript_area.width);
     let block = Block::default().title(Span::styled(title_text, app.ui.theme.title_style));
-    let inner_area = block.inner(chunks[0]);
+    let inner_area = block.inner(transcript_area);
     let suppress_links = suppress_link_rendering(app);
 
     let mut messages_lines = lines.clone();
@@ -177,7 +201,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         .block(block)
         .scroll((scroll_offset, app.ui.horizontal_scroll_offset));
 
-    f.render_widget(messages_paragraph, chunks[0]);
+    f.render_widget(messages_paragraph, transcript_area);
 
     if suppress_links {
         set_render_state(OscRenderState::default());
@@ -207,15 +231,15 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         ""
     };
     let rejected = app.rejected_attachments();
-    let warning = attachment_warning(app, &rejected, chunks[1].width);
+    let warning = attachment_warning(app, &rejected, input_area.width);
     let title_style = if warning.is_some() {
         app.ui.theme.error_text_style
     } else {
         app.ui.theme.input_title_style
     };
-    let base_title = warning.map_or_else(|| input_title_base(app, chunks[1].width), Cow::Owned);
+    let base_title = warning.map_or_else(|| input_title_base(app, input_area.width), Cow::Owned);
     let indicator_label =
-        fitting_label(activity_indicator_label(app), &base_title, chunks[1].width);
+        fitting_label(activity_indicator_label(app), &base_title, input_area.width);
 
     // Build a styled title with theme styling on base title and indicator
     let input_title: Line = if indicator.is_empty() {
@@ -239,7 +263,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     // Prepare optional bottom-left status message, shortened and left-aligned
     let status_bottom: Option<Line> = if let Some(status) = &app.ui.status {
         // Limit to available width minus borders and a small margin
-        let input_area_width = chunks[1].width;
+        let input_area_width = input_area.width;
         let inner_width = input_area_width.saturating_sub(2) as usize; // exclude borders
         if inner_width < 8 {
             None
@@ -320,7 +344,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         input_block = input_block.title_bottom(bottom);
     }
 
-    let area = chunks[1];
+    let area = input_area;
     let inner = input_block.inner(area);
     f.render_widget(input_block, area);
 
@@ -374,7 +398,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     // Wrap one character earlier to avoid cursor touching the border
     let available_width = text_area.width.saturating_sub(1);
     if available_width > 0 && text_area.height > 0 {
-        let terminal_width = chunks[1].width;
+        let terminal_width = input_area.width;
         app.ui.update_input_scroll(text_area.height, terminal_width);
         let layout = app.ui.input_layout(terminal_width);
         let scroll = app.ui.input_scroll_offset;
@@ -425,13 +449,14 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     }
 
     // Render modal picker or inspect overlay if present
+    let modal_space = Rect::from((f.area().as_position(), chat_size));
     if app.inspect_state().is_some() {
         let theme = app.ui.theme.clone();
         let inspect_title = app
             .inspect_state()
             .map(|state| state.title.clone())
             .unwrap_or_else(|| "Inspect".to_string());
-        let area = centered_rect(80, 80, f.area());
+        let area = centered_rect(80, 80, modal_space);
 
         f.render_widget(Clear, area);
         let modal_bg = Block::default().style(Style::default().bg(theme.background_color));
@@ -521,14 +546,14 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     } else if let Some(picker) = app.picker_state() {
         match app.current_picker_mode() {
             Some(crate::app::PickerMode::Tools) => {
-                return render_tools_picker_modal(f, app, picker);
+                return render_tools_picker_modal(f, app, picker, modal_space);
             }
             Some(crate::app::PickerMode::SavedSession) => {
-                return render_session_picker_modal(f, app, picker);
+                return render_session_picker_modal(f, app, picker, modal_space);
             }
             _ => {}
         }
-        let area = centered_rect(60, 60, f.area());
+        let area = centered_rect(60, 60, modal_space);
 
         // Clear any content under the modal
         f.render_widget(Clear, area);
@@ -599,6 +624,47 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         let help = Paragraph::new(help_text.as_str()).style(app.ui.theme.system_text_style);
         f.render_widget(help, help_area);
     }
+}
+
+fn render_thinking_panel(f: &mut Frame, app: &mut App, area: Rect, border: Borders) {
+    let theme = &app.ui.theme;
+    let background = Style::default().bg(theme.background_color);
+    let focus = if app.ui.focus == UiFocus::Thinking {
+        "›"
+    } else {
+        "·"
+    };
+    let position = if app.ui.thinking.is_scrolled_up() {
+        " (scrolled up)"
+    } else {
+        ""
+    };
+    let block = Block::default()
+        .borders(border)
+        .border_style(theme.input_border_style)
+        .style(background)
+        .padding(Padding::horizontal(1))
+        .title(Span::styled(
+            format!("{focus} Thinking, not saved{position} "),
+            theme.title_style,
+        ));
+    let style = theme.system_text_style.patch(background);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if app.ui.thinking.is_empty() {
+        let hint = Paragraph::new(vec![
+            Line::raw("The model's thinking appears here if the provider sends it."),
+            Line::default(),
+            Line::raw("Type /thinking to hide this panel."),
+        ])
+        .style(style.add_modifier(Modifier::DIM))
+        .wrap(Wrap { trim: true });
+        f.render_widget(hint, inner);
+        return;
+    }
+    let lines = app.ui.thinking.visible_lines(inner.width, inner.height);
+    let lines: Vec<Line> = lines.iter().map(|line| Line::raw(line.as_str())).collect();
+    f.render_widget(Paragraph::new(lines).style(style), inner);
 }
 
 fn suppress_link_rendering(app: &App) -> bool {
@@ -1412,6 +1478,17 @@ mod tests {
         app.conversation().set_status("Something newer");
         app.ui.set_retry_status(None);
         assert_eq!(app.ui.status.as_deref(), Some("Something newer"));
+    }
+
+    #[test]
+    fn empty_thinking_panel_says_how_to_hide_it() {
+        let mut app = create_test_app();
+        app.ui.thinking.enabled = true;
+        let backend = ratatui::backend::TestBackend::new(120, 20);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui(f, &mut app)).unwrap();
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains("Type /thinking to hide"), "{screen}");
     }
 
     #[test]

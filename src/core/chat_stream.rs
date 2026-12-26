@@ -12,9 +12,6 @@
 //!
 //! See also: [`spawn_stream`](ChatStreamService::spawn_stream), [`StreamParams`]
 
-use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex, PoisonError};
-
 use futures_util::StreamExt;
 use memchr::memchr2;
 use tokio::sync::mpsc;
@@ -23,13 +20,16 @@ use crate::api::adapters::{error_object, provider_error, AdapterKind, StreamDeco
 use crate::api::neutral::{ChatCompletionResult, Effort, FinishReason, Replay, StreamEvent, Usage};
 use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
-use crate::core::input_support::{drop_unsupported_attachments, needs_media_as_files, ModelTarget};
-use crate::core::output_limit::fill_required_limit;
+use crate::core::input_support::drop_unsupported_attachments;
+use crate::core::model_info::{self, ModelTarget};
+use crate::core::provider_quirks::{
+    accepts_reasoning_text, needs_cache_request, needs_media_as_files, needs_thinking_request,
+    needs_usage_request, sends_thought_tags,
+};
 use crate::core::retry::Failure;
-use crate::core::thinking_text::{needs_thinking_request, remember_refusal, sends_thought_tags};
 use crate::core::usage::{RequestUsage, UsageLog};
 use crate::utils::text::collapse_whitespace;
-use crate::utils::url::{construct_api_url, host_is};
+use crate::utils::url::construct_api_url;
 
 /// Messages emitted by the SSE streaming service.
 ///
@@ -76,27 +76,18 @@ pub enum StreamMessage {
 }
 
 /// Request a non-streaming completion. Anthropic authentication uses the shared
-/// same-origin client. Bearer authentication uses the supplied client.
-pub async fn request_chat_completion(
-    client: &reqwest::Client,
-    base_url: &str,
-    api_key: &str,
-    auth_mode: &str,
-    adapter: AdapterKind,
+/// same-origin client. Bearer authentication uses the client of `target`.
+pub(crate) async fn request_chat_completion(
+    target: &ModelTarget,
     mut request: ChatRequest,
     mut usage: RequestUsage,
 ) -> Result<ChatCompletionResult, String> {
-    fill_required_limit(client, base_url, api_key, auth_mode, adapter, &mut request).await;
-    let adapter = adapter.adapter();
-    let chat_url = construct_api_url(base_url, adapter.endpoint());
-    let http_request = crate::utils::auth::provider_request(
-        client,
-        reqwest::Method::POST,
-        chat_url,
-        auth_mode,
-        api_key,
-    )
-    .map_err(|error| error.to_string())?;
+    target.fill_required_limit(&mut request).await;
+    let adapter = target.adapter.adapter();
+    let chat_url = construct_api_url(&target.base_url, adapter.endpoint());
+    let http_request = target
+        .request(reqwest::Method::POST, chat_url)
+        .map_err(|error| error.to_string())?;
 
     let response = http_request
         .json(&adapter.encode_request(&request))
@@ -468,47 +459,10 @@ fn thinking_refusal_notice(error: &str) -> String {
     format!("The provider won't show this model's thinking: {reason}")
 }
 
-/// Whether the provider only caches prompts on request. Others do it on their
-/// own or not at all, and may reject the field.
-fn needs_cache_request(adapter: AdapterKind, base_url: &str, model: &str) -> bool {
-    match adapter {
-        AdapterKind::AnthropicMessages => true,
-        AdapterKind::OpenaiChatCompletions | AdapterKind::OpenaiResponses => {
-            host_is(base_url, "openrouter.ai")
-                && model.trim_start_matches('~').starts_with("anthropic/")
-        }
-    }
-}
-
-/// Base URLs of providers that rejected requests for the usage of a stream.
-static REJECTED_USAGE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
-
-/// Whether to ask for the usage of a stream. Most providers only report it on
-/// request, but some don't know the field. OpenRouter and Mistral always report it.
-fn needs_usage_request(adapter: AdapterKind, base_url: &str) -> bool {
-    adapter == AdapterKind::OpenaiChatCompletions
-        && !host_is(base_url, "openrouter.ai")
-        && !host_is(base_url, "api.mistral.ai")
-        && !REJECTED_USAGE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(base_url)
-}
-
-fn reject_usage_requests(base_url: &str) {
-    REJECTED_USAGE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(base_url.to_owned());
-}
-
 /// Leaves out reasoning that the provider may not accept. The other forms are
 /// only used by providers that take them back.
 fn drop_unsupported_replay(base_url: &str, messages: &mut [ChatMessage]) {
-    if ["openrouter.ai", "api.cerebras.ai"]
-        .iter()
-        .any(|host| host_is(base_url, host))
-    {
+    if accepts_reasoning_text(base_url) {
         return;
     }
     for message in messages {
@@ -701,14 +655,24 @@ impl ChatStreamService {
                 stream_id,
             } = params;
 
+            let target = ModelTarget {
+                client,
+                base_url: base_url.clone(),
+                api_key,
+                auth_mode,
+                adapter,
+                model: model.clone(),
+            };
             drop_unsupported_replay(&base_url, &mut api_messages);
             let mut request = ChatRequest {
                 cache_prompt: reuse_prompt && needs_cache_request(adapter, &base_url, &model),
-                include_usage: needs_usage_request(adapter, &base_url),
+                include_usage: needs_usage_request(adapter, &base_url)
+                    && !model_info::rejects_usage_requests(&base_url),
                 media_as_files: needs_media_as_files(&base_url),
                 show_thinking: show_thinking
                     && effort != Some(Effort::Off)
-                    && needs_thinking_request(adapter, &base_url, &model),
+                    && needs_thinking_request(adapter, &base_url, &model)
+                    && !target.hides_thinking(),
                 model,
                 messages: api_messages,
                 stream: true,
@@ -721,27 +685,11 @@ impl ChatStreamService {
 
             tokio::select! {
                 _ = async {
-                    let target = ModelTarget {
-                        client: client.clone(),
-                        base_url: base_url.clone(),
-                        api_key: api_key.clone(),
-                        auth_mode: auth_mode.clone(),
-                        adapter,
-                        model: request.model.clone(),
-                    };
                     let dropped = drop_unsupported_attachments(&target, &mut request.messages);
                     if let Some(notice) = dropped.await {
                         let _ = tx_clone.send((StreamMessage::Notice(notice), stream_id));
                     }
-                    fill_required_limit(
-                        &client,
-                        &base_url,
-                        &api_key,
-                        &auth_mode,
-                        adapter,
-                        &mut request,
-                    )
-                    .await;
+                    target.fill_required_limit(&mut request).await;
                     let chat_url = construct_api_url(&base_url, adapter.adapter().endpoint());
                     let mut body = adapter.adapter().encode_request(&request);
                     let mut retries = 0;
@@ -757,13 +705,7 @@ impl ChatStreamService {
                         if request.show_thinking && sends_thought_tags(&base_url) {
                             decoder.separate_thought_tags();
                         }
-                        match crate::utils::auth::provider_request(
-                            &client,
-                            reqwest::Method::POST,
-                            chat_url.clone(),
-                            &auth_mode,
-                            &api_key,
-                        ) {
+                        match target.request(reqwest::Method::POST, chat_url.clone()) {
                             Ok(request) => {
                                 stream_response(request.json(&body), decoder, &mut output).await;
                             }
@@ -772,10 +714,10 @@ impl ChatStreamService {
                         let Some(failure) = output.failure.take() else {
                             // The notice was sent if the provider accepted the request.
                             if refusal.is_some() && output.notice.is_none() && !output.failed {
-                                remember_refusal(&base_url, &request.model);
+                                target.remember_hidden_thinking();
                             }
                             if usage_was_rejected && !output.failed {
-                                reject_usage_requests(&base_url);
+                                model_info::remember_rejected_usage(&base_url);
                             }
                             return;
                         };
@@ -976,46 +918,6 @@ mod tests {
     }
 
     #[test]
-    fn optional_fields_are_only_sent_where_needed() {
-        let openai = AdapterKind::OpenaiChatCompletions;
-        let openrouter = "https://openrouter.ai/api/v1";
-        assert!(needs_cache_request(
-            AdapterKind::AnthropicMessages,
-            "https://gateway.example/v1",
-            "model"
-        ));
-        assert!(needs_cache_request(
-            openai,
-            openrouter,
-            "anthropic/claude-opus-5.6"
-        ));
-        assert!(needs_cache_request(
-            openai,
-            openrouter,
-            "~anthropic/claude-sonnet-latest"
-        ));
-        assert!(needs_cache_request(
-            AdapterKind::OpenaiResponses,
-            openrouter,
-            "anthropic/claude-opus-5.6"
-        ));
-        assert!(!needs_cache_request(openai, openrouter, "openai/gpt-oss"));
-        assert!(!needs_cache_request(
-            openai,
-            "https://gateway.example/v1",
-            "anthropic/claude"
-        ));
-        assert!(needs_usage_request(
-            AdapterKind::OpenaiChatCompletions,
-            "https://api.openai.com/v1"
-        ));
-        assert!(!needs_usage_request(
-            AdapterKind::OpenaiChatCompletions,
-            "https://api.mistral.ai/v1"
-        ));
-    }
-
-    #[test]
     fn multiline_sse_payload_is_decoded_once_after_its_blank_line() {
         let (service, mut rx) = ChatStreamService::new();
         let mut framer = SimpleSseFramer::new();
@@ -1161,11 +1063,14 @@ mod tests {
         }"#).await;
         let log = UsageLog::default();
         let completion = request_chat_completion(
-            &reqwest::Client::new(),
-            &base_url,
-            "test-key",
-            "anthropic",
-            AdapterKind::AnthropicMessages,
+            &ModelTarget {
+                client: reqwest::Client::new(),
+                base_url,
+                api_key: "test-key".into(),
+                auth_mode: "anthropic".into(),
+                adapter: AdapterKind::AnthropicMessages,
+                model: "sampling-model".into(),
+            },
             ChatRequest {
                 model: "sampling-model".into(),
                 messages: vec![ChatMessage::user("Hi")],
@@ -1475,10 +1380,6 @@ mod tests {
             matches!(&messages[..], [StreamMessage::Chunk(text), StreamMessage::End] if text == "Hello"),
             "{messages:?}"
         );
-        let chat = AdapterKind::OpenaiChatCompletions;
-        assert!(needs_usage_request(chat, "https://usage.example/v1"));
-        reject_usage_requests("https://usage.example/v1");
-        assert!(!needs_usage_request(chat, "https://usage.example/v1"));
     }
 
     #[tokio::test]

@@ -213,16 +213,11 @@ pub fn spawn_mcp_sampling_call(
         let start = std::time::Instant::now();
         let ctx = context.action_context();
 
-        let (client, base_url, api_key, auth_mode, adapter, model, usage) = context
+        let (target, usage) = context
             .app
             .read(|app| {
                 (
-                    app.session.client.clone(),
-                    app.session.base_url.clone(),
-                    app.session.api_key.clone(),
-                    app.session.provider_protocol.auth_mode.clone(),
-                    app.session.provider_protocol.adapter,
-                    app.session.model.clone(),
+                    app.model_target(),
                     app.usage_log
                         .track(&app.session.provider_name, &app.session.model),
                 )
@@ -243,7 +238,7 @@ pub fn spawn_mcp_sampling_call(
         };
 
         let chat_request = ChatRequest {
-            model: model.clone(),
+            model: target.model.clone(),
             messages,
             max_tokens: Some(request.request.params.max_tokens),
             temperature: request.request.params.temperature,
@@ -272,15 +267,7 @@ pub fn spawn_mcp_sampling_call(
 
         let completion = match tokio::time::timeout(
             sampling_timeout,
-            crate::core::chat_stream::request_chat_completion(
-                &client,
-                &base_url,
-                &api_key,
-                &auth_mode,
-                adapter,
-                chat_request,
-                usage,
-            ),
+            crate::core::chat_stream::request_chat_completion(&target, chat_request, usage),
         )
         .await
         {
@@ -320,7 +307,7 @@ pub fn spawn_mcp_sampling_call(
                     let create_result = CreateMessageResult {
                         content,
                         meta: None,
-                        model: model.clone(),
+                        model: target.model.clone(),
                         role: Role::Assistant,
                         stop_reason: map_finish_reason(result.finish_reason),
                     };

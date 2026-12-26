@@ -512,4 +512,38 @@ mod tests {
             assert_eq!(model.image_input_limit(), expected, "{metadata}");
         }
     }
+
+    #[test]
+    fn limits_are_read_from_each_providers_model_list() {
+        for (fields, expected) in [
+            (json!({"context_length": 1000}), Some(1000)),
+            (
+                json!({"max_input_tokens": 1000, "max_tokens": 5}),
+                Some(1000),
+            ),
+            (json!({"context_window": 1000}), Some(1000)),
+            (
+                json!({"context_window": {"context_length": 1000}, "context_length": 1000}),
+                Some(1000),
+            ),
+            (
+                json!({"context_window": null, "context_length": null}),
+                None,
+            ),
+            (json!({"max_context_length": 1000}), Some(1000)),
+            (json!({"max_model_len": 1000}), Some(1000)),
+            (json!({"limits": {"max_context_length": 1000}}), Some(1000)),
+            (
+                json!({"model_spec": {"availableContextTokens": 1000}}),
+                Some(1000),
+            ),
+            (json!({"context_length": 0}), None),
+            (json!({}), None),
+        ] {
+            let mut model = fields.clone();
+            model["id"] = json!("m");
+            let info: ModelInfo = serde_json::from_value(model).unwrap();
+            assert_eq!(info.context_limit(), expected, "{fields}");
+        }
+    }
 }

@@ -45,7 +45,7 @@ pub async fn fetch_models_for_provider(
     if let Some(image_protocol) = image_protocol {
         image_protocol.annotate_models(&mut models_response.data);
     }
-    crate::core::context_limit::remember(base_url, &models_response.data);
+    crate::core::model_info::remember_models(base_url, &models_response.data);
     Ok(models_response)
 }
 

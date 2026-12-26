@@ -749,9 +749,9 @@ mod tests {
         storage.borrow_mut().clear();
         backend.draw(before.diff_iter(&after)).unwrap();
         let output = String::from_utf8(storage.borrow().clone()).unwrap();
-        // The second half of the emoji can be in columns 4 and 5.
+        // The emoji can take columns 2 to 5. The rest depends on the size of the terminal.
         assert!(
-            output.starts_with(&format!("\x1b[1;2H{}", " ".repeat(6))),
+            output.starts_with(&format!("\x1b[1;2H{}", " ".repeat(4))),
             "{output:?}"
         );
     }

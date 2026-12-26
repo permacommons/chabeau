@@ -372,8 +372,8 @@ tool calls from finished output items when the response completes. Requests are
 stateless (`store: false`) and carry the whole conversation. Tools are sent with
 `strict: false`, because the API otherwise makes optional parameters required. The
 `phase` of assistant messages is part of the replayed items, so earlier turns are sent
-without it. Built-in providers stay on Chat Completions until the adapter has been
-used with OpenAI's own servers.
+without it. Of the built-in providers, only OpenAI uses this protocol. An
+OpenAI-compatible server set with `OPENAI_BASE_URL` gets Chat Completions.
 
 ### Reasoning replay
 Models continue from tool results better with the reasoning that led to the calls, and

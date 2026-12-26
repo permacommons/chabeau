@@ -5,7 +5,7 @@
 id = "openai"
 display_name = "OpenAI"
 base_url = "https://api.openai.com/v1"
-api_protocol = "openai-chat-completions"
+api_protocol = "openai-responses"
 image_protocol = "openai-images"
 
 [[providers]]

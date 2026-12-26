@@ -43,7 +43,7 @@ use rust_mcp_schema::{
     PaginatedRequestParams, RpcError, ServerCapabilities,
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -306,7 +306,9 @@ impl McpServerState {
 /// - **streamable-http** is preferred for remote hosted MCP endpoints where
 ///   bearer tokens and custom headers must be attached to HTTP requests.
 pub struct McpClientManager {
-    servers: HashMap<String, McpServerState>,
+    /// Sorted by id, so that requests list tools and resources in the same order
+    /// every time and the provider can reuse its prompt cache.
+    servers: BTreeMap<String, McpServerState>,
     server_request_tx: Option<mpsc::UnboundedSender<McpServerRequest>>,
 }
 
@@ -509,7 +511,7 @@ impl McpClientManager {
         ])
         .map(|operation| {
             let mut manager = Self {
-                servers: HashMap::from([(server_id.to_ascii_lowercase(), server.clone())]),
+                servers: BTreeMap::from([(server_id.to_ascii_lowercase(), server.clone())]),
                 server_request_tx: request_tx.clone(),
             };
             let server_id = server_id.clone();

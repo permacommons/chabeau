@@ -24,6 +24,9 @@ pub struct ImageAttachment {
     pub data: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alt: Option<String>,
+    /// The placeholder that stands for it in a user message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(skip)]
     cached_info: OnceLock<Result<ImageInfo, ImageError>>,
 }
@@ -60,6 +63,7 @@ impl ImageAttachment {
             mime_type: mime_type.into(),
             data: data.into(),
             alt: None,
+            label: None,
             cached_info: OnceLock::new(),
         }
     }
@@ -76,6 +80,7 @@ impl ImageAttachment {
             mime_type: mime_type.into(),
             data: data.into(),
             alt,
+            label: None,
             cached_info,
         }
     }
@@ -85,6 +90,11 @@ impl ImageAttachment {
         if !alt.trim().is_empty() {
             self.alt = Some(alt);
         }
+        self
+    }
+
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
         self
     }
 

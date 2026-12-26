@@ -121,7 +121,7 @@ fn input_items(message: &ChatMessage) -> Vec<Value> {
         return vec![json!({
             "type": "function_call_output",
             "call_id": message.tool_call_id.as_deref().unwrap_or_default(),
-            "output": tool_output(message),
+            "output": content_with_images(message),
         })];
     }
     let mut items = Vec::new();
@@ -129,7 +129,7 @@ fn input_items(message: &ChatMessage) -> Vec<Value> {
         items.push(json!({
             "type": "message",
             "role": message.role.as_str(),
-            "content": message.content,
+            "content": content_with_images(message),
         }));
     }
     items.extend(message.tool_calls.iter().map(|call| {
@@ -143,14 +143,23 @@ fn input_items(message: &ChatMessage) -> Vec<Value> {
     items
 }
 
-fn tool_output(message: &ChatMessage) -> Value {
+/// Plain text if there are no images. Images come before the text of a user, and
+/// after that of a tool.
+fn content_with_images(message: &ChatMessage) -> Value {
     if message.images.is_empty() {
         return json!(message.content);
     }
-    let mut parts = vec![json!({"type":"input_text","text":message.content})];
+    let text = json!({"type":"input_text","text":message.content});
+    let mut parts = Vec::new();
+    if message.role == Role::Tool {
+        parts.push(text.clone());
+    }
     for image in &message.images {
         parts.push(json!({"type":"input_text","text":image_label(image)}));
         parts.push(json!({"type":"input_image","detail":"auto","image_url":image.to_data_uri()}));
+    }
+    if message.role != Role::Tool {
+        parts.push(text);
     }
     json!(parts)
 }

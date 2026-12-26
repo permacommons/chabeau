@@ -2,6 +2,7 @@ use super::App;
 use crate::commands::matching_commands;
 use crate::core::message::{Message, TranscriptRole};
 use crate::ui::span::SpanKind;
+use crate::utils::text::longest_common_prefix;
 use ratatui::text::Line;
 
 impl App {
@@ -37,6 +38,24 @@ impl App {
         }
 
         self.ui.focus_input();
+
+        let input = self.ui.get_input_text().to_string();
+        let leading = self.ui.leading_placeholders(&input);
+        if leading > 0 {
+            let (placeholders, command) = input.split_at(leading);
+            let width = placeholders.chars().count();
+            let cursor = self.ui.get_input_cursor_position();
+            if cursor < width {
+                return false;
+            }
+            self.ui
+                .set_input_text_with_cursor(command.to_string(), cursor - width);
+            let handled = self.complete_slash_command();
+            let completed = format!("{placeholders}{}", self.ui.get_input_text());
+            let cursor = width + self.ui.get_input_cursor_position();
+            self.ui.set_input_text_with_cursor(completed, cursor);
+            return handled;
+        }
 
         let input = self.ui.get_input_text().to_string();
         if !input.starts_with('/') {
@@ -120,6 +139,11 @@ impl App {
             return;
         }
 
+        if role.is_user() {
+            let (images, files) = self.ui.take_attachments(&new_text);
+            self.ui.messages[actual_index].images = images;
+            self.ui.messages[actual_index].files = files;
+        }
         self.ui.messages[actual_index].content = new_text;
         self.invalidate_prewrap_cache();
         let user_display_name = self.persona_manager.get_display_name();
@@ -364,31 +388,6 @@ fn apply_argument_completion(
     }
 
     ui.set_input_text_with_cursor(new_input, cursor_chars);
-}
-
-fn longest_common_prefix(names: &[&str]) -> String {
-    if names.is_empty() {
-        return String::new();
-    }
-
-    let mut prefix: Vec<char> = names[0].chars().collect();
-
-    for name in &names[1..] {
-        let mut new_len = 0;
-        for (a, b) in prefix.iter().copied().zip(name.chars()) {
-            if a == b {
-                new_len += 1;
-            } else {
-                break;
-            }
-        }
-        prefix.truncate(new_len);
-        if prefix.is_empty() {
-            break;
-        }
-    }
-
-    prefix.into_iter().collect()
 }
 
 fn format_command_suggestions(names: &[&str]) -> String {

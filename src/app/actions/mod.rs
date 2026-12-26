@@ -123,6 +123,11 @@ pub enum StreamingAction {
         stream_id: u64,
     },
     /// The response ended early. `StreamCompleted` follows.
+    /// Something the user should know about a request that was sent.
+    StreamNotice {
+        message: String,
+        stream_id: u64,
+    },
     StreamIncomplete {
         reason: FinishReason,
         stream_id: u64,

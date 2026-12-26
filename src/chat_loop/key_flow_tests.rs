@@ -394,6 +394,136 @@ async fn tab_autocompletes_slash_commands() {
     assert!(flow.read(|app| app.ui.is_input_focused()).await);
 }
 
+/// A directory with an image, `my chart.png`, and a text file, `notes.txt`.
+fn files_to_attach() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let png = crate::utils::test_utils::test_png_bytes(4, 4);
+    std::fs::write(dir.path().join("my chart.png"), png).expect("write");
+    std::fs::write(dir.path().join("notes.txt"), "remember").expect("write");
+    let path = dir.path().to_str().expect("path").to_string();
+    (dir, path)
+}
+
+async fn input_text(flow: &KeyFlow) -> String {
+    flow.app
+        .read(|app| app.ui.get_input_text().to_string())
+        .await
+}
+
+#[tokio::test]
+async fn files_are_attached_completed_and_sent() {
+    let (_dir, path) = files_to_attach();
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text(&format!("/attach {path}/my")).await;
+    flow.press(KeyCode::Tab).await;
+    assert_eq!(
+        input_text(&flow).await,
+        format!("/attach {path}/my chart.png")
+    );
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(input_text(&flow).await, "[Image #1] ");
+
+    // A command can follow what is already attached.
+    flow.type_text("/att").await;
+    flow.press(KeyCode::Tab).await;
+    assert_eq!(input_text(&flow).await, "[Image #1] /attach ");
+    flow.type_text(&format!("{path}/n")).await;
+    flow.press(KeyCode::Tab).await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(input_text(&flow).await, "[Image #1] [File #1: notes.txt] ");
+
+    flow.type_text("explain").await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(flow.commands, ["SpawnStream"]);
+    flow.app
+        .update(|app| {
+            let messages = app.conversation().api_messages_from_history();
+            let message = messages
+                .iter()
+                .rfind(|message| message.role == crate::api::Role::User)
+                .expect("user message");
+            assert_eq!(message.images.len(), 1);
+            assert_eq!(
+                message.content,
+                "[Image #1] [File #1: notes.txt] explain\n\n\
+                 <attached_file placeholder=\"[File #1: notes.txt]\">\nremember\n</attached_file>"
+            );
+            assert!(app.ui.get_input_text().is_empty());
+        })
+        .await;
+}
+
+/// Terminals send an empty paste when the clipboard holds an image.
+#[tokio::test]
+async fn empty_paste_attaches_a_clipboard_image() {
+    for (mode, mut flow) in text_mode_flows("see", 3).await {
+        flow.paste("").await;
+        let expected = if mode.contains("prompt") {
+            "see"
+        } else {
+            "see [Image #1] "
+        };
+        assert_eq!(input_text(&flow).await, expected, "{mode}");
+    }
+
+    let mut flow = KeyFlow::with_default_app();
+    open_theme_picker(&mut flow).await;
+    flow.paste("").await;
+    assert_eq!(input_text(&flow).await, "");
+}
+
+#[tokio::test]
+async fn deleted_placeholders_are_not_sent() {
+    let (_dir, path) = files_to_attach();
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text(&format!("/attach {path}/notes.txt")).await;
+    flow.press(KeyCode::Enter).await;
+    flow.press(KeyCode::Backspace).await;
+    flow.press(KeyCode::Backspace).await;
+    assert_eq!(input_text(&flow).await, "");
+    flow.type_text("hi").await;
+    flow.press(KeyCode::Enter).await;
+    let files = flow.app.read(|app| app.ui.messages[0].files.len()).await;
+    assert_eq!(files, 0);
+}
+
+#[tokio::test]
+async fn editing_a_message_keeps_only_the_remaining_attachments() {
+    let (_dir, path) = files_to_attach();
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text(&format!("/attach \"{path}/my chart.png\" {path}/notes.txt"))
+        .await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("hi").await;
+    flow.press(KeyCode::Enter).await;
+
+    flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .await;
+    flow.press(KeyCode::Char('e')).await;
+    flow.press(KeyCode::Home).await;
+    flow.press(KeyCode::Delete).await;
+    assert_eq!(input_text(&flow).await, " [File #1: notes.txt] hi");
+    flow.press(KeyCode::Enter).await;
+    flow.app
+        .update(|app| {
+            let message = &app.ui.messages[0];
+            assert_eq!((message.images.len(), message.files.len()), (0, 1));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn unreadable_files_are_reported() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text("/attach /no/such/file.png").await;
+    flow.press(KeyCode::Enter).await;
+    let status = flow.app.read(|app| app.ui.status.clone()).await;
+    assert!(status
+        .expect("status")
+        .starts_with("Can't attach /no/such/file.png"));
+    assert_eq!(input_text(&flow).await, "");
+}
+
 #[tokio::test]
 async fn tab_toggles_focus_without_slash_prefix() {
     let mut flow = KeyFlow::with_default_app();
@@ -1001,8 +1131,16 @@ async fn editing_keys_work_in_every_text_mode() {
             KeyModifiers::NONE,
             "one two\nthree four\nfive six|",
         ),
-        (KeyCode::Char('v'), CTRL, "one two\nthree fo|ur\nfive six"),
-        (KeyCode::Char('v'), ALT, "one two\nthree fo|ur\nfive six"),
+        (
+            KeyCode::Char('v'),
+            CTRL,
+            "one two\nthree foclip|ur\nfive six",
+        ),
+        (
+            KeyCode::Char('v'),
+            ALT,
+            "one two\nthree foclip|ur\nfive six",
+        ),
     ];
 
     for (code, modifiers, expected) in keys {

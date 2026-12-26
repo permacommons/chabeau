@@ -468,6 +468,16 @@ const COMMANDS: &[Command] = &[
         handler: super::handlers::config::handle_effort,
     },
     Command {
+        name: "attach",
+        usages: &[CommandUsage {
+            syntax: "/attach <file> [<file>...]",
+            description:
+                "Attach images (PNG, JPEG, WebP) or text files to your next message. Tab completes file names.",
+        }],
+        extra_help: &[],
+        handler: super::handlers::attach::handle_attach,
+    },
+    Command {
         name: "refine",
         usages: &[CommandUsage {
             syntax: "/refine <prompt>",

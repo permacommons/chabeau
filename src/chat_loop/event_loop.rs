@@ -37,6 +37,7 @@ use crate::core::tool_call::ToolCallOutput;
 use crate::ui::image_prepare;
 use crate::utils::editor::{launch_external_editor, ExternalEditorError, ExternalEditorOutcome};
 use crate::utils::interactive_command::run_interactive_command;
+use crate::utils::text::sanitize_pasted_text;
 use ratatui::crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
 use ratatui::prelude::Size;
 use tokio::sync::mpsc;
@@ -259,6 +260,15 @@ async fn handle_input_command_key(
             .await;
             return true;
         }
+        // Some terminals keep Ctrl+V for themselves, so Alt+V works too.
+        let is_alt_v = key.code == event::KeyCode::Char('v') && key.modifiers == KeyModifiers::ALT;
+        if is_ctrl('v') || is_alt_v {
+            dispatcher.dispatch_input_many(
+                [ComposeAction::PasteClipboard { image_only: false }],
+                AppActionContext::default(),
+            );
+            return true;
+        }
         return false;
     }
     if is_ctrl('c') {
@@ -369,8 +379,24 @@ async fn route_keyboard_event(
         }
 
         let should_complete = app
-            .read(|app| app.ui.is_input_active() && app.ui.get_input_text().starts_with('/'))
+            .read(|app| {
+                let input = app.ui.get_input_text();
+                app.ui.is_input_active()
+                    && input[app.ui.leading_placeholders(input)..].starts_with('/')
+            })
             .await;
+        let completes_path = app
+            .read(|app| crate::commands::path_argument(app).is_some())
+            .await;
+        if completes_path {
+            dispatcher
+                .dispatch_input_many([ComposeAction::CompletePath], AppActionContext::default());
+            return Ok(KeyboardEventOutcome {
+                request_redraw: true,
+                exit_requested: false,
+                launch_external_editor: false,
+            });
+        }
 
         if should_complete {
             let handled = app.update(|app| app.complete_slash_command()).await;
@@ -427,16 +453,6 @@ async fn route_keyboard_event(
     Ok(outcome)
 }
 
-pub(crate) fn sanitize_pasted_text(text: &str) -> String {
-    let without_crlf = text.replace("\r\n", "\n");
-    let without_cr = without_crlf.replace('\r', "\n");
-    let expanded_tabs = without_cr.replace('\t', "    ");
-    expanded_tabs
-        .chars()
-        .filter(|&c| c == '\n' || !c.is_control())
-        .collect()
-}
-
 pub(crate) async fn handle_paste_event(
     dispatcher: &AppActionDispatcher,
     term_width: u16,
@@ -444,14 +460,19 @@ pub(crate) async fn handle_paste_event(
     text: String,
 ) {
     let sanitized_text = sanitize_pasted_text(&text);
-    if sanitized_text.is_empty() {
+    let action = if text.is_empty() {
+        // Some terminals send this when the clipboard holds an image.
+        ComposeAction::PasteClipboard { image_only: true }
+    } else if sanitized_text.is_empty() {
         return;
-    }
+    } else {
+        ComposeAction::Paste {
+            text: sanitized_text,
+        }
+    };
 
     dispatcher.dispatch_input_many(
-        [ComposeAction::Paste {
-            text: sanitized_text,
-        }],
+        [action],
         AppActionContext {
             term_width,
             term_height,
@@ -502,6 +523,12 @@ fn process_stream_updates(
             StreamMessage::Usage(usage) => {
                 followup_actions.push(StreamingAction::StreamUsage {
                     usage,
+                    stream_id: msg_stream_id,
+                });
+            }
+            StreamMessage::Notice(message) => {
+                followup_actions.push(StreamingAction::StreamNotice {
+                    message,
                     stream_id: msg_stream_id,
                 });
             }

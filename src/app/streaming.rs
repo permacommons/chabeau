@@ -444,6 +444,9 @@ impl App {
         for (id, image) in images {
             note.push_str("\n- ");
             note.push_str(&id);
+            if let Some(label) = &image.label {
+                note.push_str(&format!(" ({label})"));
+            }
             if let Some(alt) = image.alt.as_deref() {
                 note.push_str(": ");
                 note.push_str(&truncate_chars(

@@ -205,9 +205,10 @@ pub async fn handle_edit_select_mode_event(
                         };
 
                         if role_matches {
-                            let content = app.ui.messages[idx].content.clone();
+                            let message = app.ui.messages[idx].clone();
                             app.ui.stash_draft();
-                            app.ui.set_input_text(content);
+                            app.ui.restore_attachments(&message);
+                            app.ui.set_input_text(message.content);
                             app.ui.start_in_place_edit(idx);
                             app.ui.exit_edit_select_mode();
                         }

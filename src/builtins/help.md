@@ -18,7 +18,7 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+B: Select code blocks (copy `c`, save `s`)
 - Ctrl+L: Clear status message
 - Ctrl+O: Inspect tool calls/results (Esc=Close, Tab=Toggle request/response, D=Decode, C=Copy payload, S=Save attachments)
-- Tab: Switch focus between transcript and input (`›` marks the active area, `·` the inactive) unless the current input starts with `/`, in which case it autocompletes slash commands. Tab stays on the transcript while you're in message-select (Ctrl+P/Ctrl+X) or block-select (Ctrl+B) mode until you exit or finish selecting.
+- Tab: Switch focus between transcript and input (`›` marks the active area, `·` the inactive) unless the current input starts with `/`, in which case it autocompletes slash commands and `/attach` file names. Tab stays on the transcript while you're in message-select (Ctrl+P/Ctrl+X) or block-select (Ctrl+B) mode until you exit or finish selecting.
 - Ctrl+T: Open in external editor (requires `$EDITOR` to be set)
 - Esc: Interrupt streaming / cancel modes (commands that write to the chat, such as `/help`, also interrupt)
 - Arrow keys: Move within the focused area; Up/Down scroll when the transcript is focused
@@ -34,6 +34,8 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+U/Ctrl+K: Delete to the start/end of the line
 - Ctrl+Z/Ctrl+Y: Undo/redo, one word at a time while typing
 - Shift with any movement key: Select text; typing or deleting replaces the selection
+- Ctrl+V or Alt+V: Paste the system clipboard, including images and copied files
+- Attached files appear as placeholders such as `[Image #1]`, which can be deleted but not edited
 - Ctrl+G, then a key: `c` copies the selection, `x` cuts it, `v` pastes the last copied or cut text, `a` selects everything
 
 Some terminals keep certain combinations for themselves, or send Ctrl+Backspace as a plain Backspace. Alt+Backspace and Ctrl+W work in most of them.

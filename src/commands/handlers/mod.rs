@@ -1,3 +1,4 @@
+pub(crate) mod attach;
 pub(super) mod config;
 pub(super) mod core;
 pub(super) mod io;

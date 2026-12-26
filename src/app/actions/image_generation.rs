@@ -24,6 +24,7 @@ fn generate_image(
     app: &App,
     protocol: ImageGenerationProtocol,
     prompt: String,
+    input_images: Vec<ImageAttachment>,
     cancel_token: CancellationToken,
     stream_id: u64,
 ) -> AppCommand {
@@ -35,7 +36,7 @@ fn generate_image(
         protocol,
         model: app.session.model.clone(),
         prompt,
-        input_images: Vec::new(),
+        input_images,
         cancel_token,
         stream_id,
     })
@@ -56,15 +57,19 @@ pub(super) fn submit_description(
     let (cancel_token, stream_id) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_image_generation();
-        let _ = conversation.add_user_message(description.clone());
+        let _ = conversation.add_user_message(description);
         app.scroll_to_latest(term_width, term_height);
         (cancel_token, stream_id)
     };
+    let index = app.ui.last_user_message_index()?;
+    let message = &app.ui.messages[index];
+    let (prompt, input_images) = (message.text_with_files(), message.images.clone());
 
     Some(generate_image(
         app,
         protocol,
-        description,
+        prompt,
+        input_images,
         cancel_token,
         stream_id,
     ))
@@ -80,7 +85,7 @@ pub(super) fn submit_retry(app: &mut App, ctx: AppActionContext) -> Option<AppCo
         let mut conversation = app.conversation();
         conversation.prepare_image_retry(available_height, term_width)
     };
-    let Some(prompt) = prompt else {
+    let Some((prompt, input_images)) = prompt else {
         app.conversation()
             .set_status("No previous image prompt to retry.");
         return None;
@@ -99,6 +104,7 @@ pub(super) fn submit_retry(app: &mut App, ctx: AppActionContext) -> Option<AppCo
         app,
         protocol,
         prompt,
+        input_images,
         cancel_token,
         stream_id,
     ))
@@ -188,6 +194,24 @@ mod tests {
         app.session.base_url = "https://api.venice.ai/api/v1".into();
         app.session.provider_protocol.image_protocol = Some(ImageGenerationProtocol::Venice);
         app
+    }
+
+    #[test]
+    fn attached_images_are_edited_and_retried() {
+        let mut app = image_app();
+        let file = crate::core::user_attachments::LoadedFile::Image(test_png_attachment(4, 4));
+        let label = app.ui.attach(file);
+        let command = submit_description(&mut app, format!("{label} at night"), ctx());
+        let Some(AppCommand::GenerateImage(params)) = command else {
+            panic!("expected GenerateImage");
+        };
+        assert_eq!(params.prompt, "[Image #1] at night");
+        assert_eq!(params.input_images.len(), 1);
+
+        let Some(AppCommand::GenerateImage(retry)) = submit_retry(&mut app, ctx()) else {
+            panic!("expected GenerateImage");
+        };
+        assert_eq!(retry.input_images, params.input_images);
     }
 
     fn submit(app: &mut App) -> (u64, String) {

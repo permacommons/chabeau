@@ -13,6 +13,42 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+pub fn longest_common_prefix(names: &[&str]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+
+    let mut prefix: Vec<char> = names[0].chars().collect();
+
+    for name in &names[1..] {
+        let mut new_len = 0;
+        for (a, b) in prefix.iter().copied().zip(name.chars()) {
+            if a == b {
+                new_len += 1;
+            } else {
+                break;
+            }
+        }
+        prefix.truncate(new_len);
+        if prefix.is_empty() {
+            break;
+        }
+    }
+
+    prefix.into_iter().collect()
+}
+
+/// Text that can go into the input: no control characters, and spaces for tabs.
+pub fn sanitize_pasted_text(text: &str) -> String {
+    let without_crlf = text.replace("\r\n", "\n");
+    let without_cr = without_crlf.replace('\r', "\n");
+    let expanded_tabs = without_cr.replace('\t', "    ");
+    expanded_tabs
+        .chars()
+        .filter(|&c| c == '\n' || !c.is_control())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

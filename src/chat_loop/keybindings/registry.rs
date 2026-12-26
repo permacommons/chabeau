@@ -152,6 +152,8 @@ pub enum KeyContext {
     McpPromptInput,
     /// Picker is open (model/theme selection)
     Picker,
+    /// A form is open on top of everything else
+    Form,
 }
 
 impl KeyContext {

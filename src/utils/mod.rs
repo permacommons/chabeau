@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod browser;
 pub mod clipboard;
 pub mod color;
 pub mod editor;

@@ -13,14 +13,13 @@ use crate::mcp::events::{McpEventSink, McpList};
 use crate::mcp::message::ServerMessage;
 use crate::mcp::tools::McpToolResult;
 use crate::mcp::transport::McpTransportKind;
-use rust_mcp_schema::schema_utils::{
-    ClientMessage, FromMessage, MessageFromClient, RequestFromClient, ResultFromClient,
-};
+use rust_mcp_schema::schema_utils::RequestFromClient;
 use rust_mcp_schema::{
     CallToolRequestParams, GetPromptRequestParams, GetPromptResult, ListResourceTemplatesResult,
     ListResourcesResult, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResult,
     RequestId, RpcError,
 };
+use serde_json::{json, Value};
 use tracing::debug;
 
 /// A limit for servers that never finish their list of tools.
@@ -246,53 +245,35 @@ impl McpServerRequestContext {
         let version = self.negotiated_protocol_version.as_deref();
         version.is_some_and(is_modern)
     }
-}
 
-pub async fn send_client_result(
-    context: &mut McpServerRequestContext,
-    request_id: RequestId,
-    result: ResultFromClient,
-) -> Result<(), String> {
-    debug!(server_id = %context.server_id, request_id = ?request_id, transport = ?context.transport_kind, "Sending MCP client result");
-    if context.is_modern() {
-        let result = serde_json::to_value(result).map_err(|err| err.to_string())?;
-        context.open_questions.answer(&request_id, Ok(result));
-        return Ok(());
-    }
-    match context.transport_kind {
-        McpTransportKind::Stdio => {
-            transport_stdio::send_result(context.client.clone(), request_id, result).await
-        }
-        McpTransportKind::StreamableHttp => {
-            let message = ClientMessage::from_message(
-                MessageFromClient::ResultFromClient(result),
-                Some(request_id),
-            )
-            .map_err(|err| err.to_string())?;
-            transport_http::send_server_result_message(context, message).await
-        }
+    /// Passes on an answer. Returns it if it has to go over the connection.
+    fn answer_question(
+        &self,
+        request_id: &RequestId,
+        answer: Result<Value, RpcError>,
+    ) -> Option<Result<Value, RpcError>> {
+        debug!(server_id = %self.server_id, request_id = ?request_id, transport = ?self.transport_kind, is_error = answer.is_err(), "Answering MCP server");
+        let answer = self.open_questions.answer(request_id, answer)?;
+        (!self.is_modern()).then_some(answer)
     }
 }
 
-pub async fn send_client_error(
+/// Answers a request that a server made.
+pub async fn send_answer(
     context: &mut McpServerRequestContext,
     request_id: RequestId,
-    error: RpcError,
+    answer: Result<Value, RpcError>,
 ) -> Result<(), String> {
-    debug!(server_id = %context.server_id, request_id = ?request_id, transport = ?context.transport_kind, "Sending MCP client error");
-    if context.is_modern() {
-        context.open_questions.answer(&request_id, Err(error));
+    let Some(answer) = context.answer_question(&request_id, answer) else {
         return Ok(());
+    };
+    let mut message = json!({"jsonrpc": "2.0", "id": request_id});
+    match answer {
+        Ok(result) => message["result"] = result,
+        Err(error) => message["error"] = json!(error),
     }
     match context.transport_kind {
-        McpTransportKind::Stdio => {
-            transport_stdio::send_error(context.client.clone(), request_id, error).await
-        }
-        McpTransportKind::StreamableHttp => {
-            let message =
-                ClientMessage::from_message(MessageFromClient::Error(error), Some(request_id))
-                    .map_err(|err| err.to_string())?;
-            transport_http::send_server_result_message(context, message).await
-        }
+        McpTransportKind::Stdio => transport_stdio::send_message(&context.client, &message).await,
+        McpTransportKind::StreamableHttp => transport_http::send_message(context, &message).await,
     }
 }

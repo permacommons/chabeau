@@ -5,6 +5,7 @@
 //!   wrapped lines.
 //! - [`theme`], [`appearance`], and [`builtin_themes`]: color/style policy.
 //! - [`image`], [`sixel`], and [`osc_backend`]: inline images and hyperlinks.
+//! - [`form`]: windows that ask for values. [`input_edit`]: keys for editing text.
 //! - [`picker`] and [`help`]: selection and discoverability UI affordances.
 //!
 //! Ownership boundary: these modules draw what they are given. The screen as a
@@ -13,10 +14,12 @@
 pub mod appearance;
 pub mod builtin_themes;
 pub(crate) mod detail_modal;
+pub mod form;
 pub mod help;
 pub mod image;
 pub mod image_graphics;
 pub(crate) mod image_prepare;
+pub mod input_edit;
 pub mod layout;
 pub mod markdown;
 pub mod osc;

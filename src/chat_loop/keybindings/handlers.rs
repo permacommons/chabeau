@@ -12,7 +12,7 @@ use crate::app::ui_state::EditSelectTarget;
 use crate::app::ui_state::UiFocus;
 use crate::app::{
     App, AppAction, AppActionContext, AppActionDispatcher, CommandAction, ComposeAction,
-    ExitPrompt, InputAction, InspectAction, InspectMode, PickerAction, StatusAction,
+    ExitPrompt, FormAction, InputAction, InspectAction, InspectMode, PickerAction, StatusAction,
     StreamingAction,
 };
 use crate::chat_loop::keybindings::registry::{KeyHandler, KeyResult};
@@ -292,7 +292,8 @@ pub async fn handle_exit_prompt_key(
                 let continues_typing = key.code != KeyCode::Esc
                     && app.ui.accepts_text()
                     && app.active_picker().is_none()
-                    && app.inspect_state().is_none();
+                    && app.inspect_state().is_none()
+                    && !app.forms.is_open();
                 if continues_typing {
                     return None;
                 }
@@ -914,6 +915,35 @@ impl KeyHandler for PickerHandler {
         } else {
             KeyResult::NotHandled
         }
+    }
+}
+
+/// Handler for the form that is open.
+pub struct FormHandler;
+
+#[async_trait::async_trait]
+impl KeyHandler for FormHandler {
+    async fn handle(
+        &self,
+        _app: &AppHandle,
+        dispatcher: &AppActionDispatcher,
+        key: &KeyEvent,
+        term_width: u16,
+        term_height: u16,
+    ) -> KeyResult {
+        let ctx = AppActionContext {
+            term_width,
+            term_height,
+        };
+        let pastes = key.code == KeyCode::Char('v')
+            && matches!(key.modifiers, KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if pastes {
+            let paste = ComposeAction::PasteClipboard { image_only: false };
+            dispatcher.dispatch_input_many([paste], ctx);
+        } else {
+            dispatcher.dispatch_many([FormAction::Key(*key)], ctx);
+        }
+        KeyResult::Handled
     }
 }
 

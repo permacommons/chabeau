@@ -21,7 +21,9 @@ pub mod actions;
 pub mod blocking;
 pub mod conversation;
 mod effort;
-pub mod input_edit;
+pub mod elicitation;
+pub mod forms;
+mod input_edit;
 pub mod inspect;
 pub mod picker;
 mod placeholders;
@@ -42,15 +44,15 @@ mod tests;
 mod ui_helpers;
 pub mod unsaved;
 
+pub use crate::ui::input_edit::{CursorMotion, InputEdit};
 #[cfg(test)]
 pub use actions::apply_actions;
 pub use actions::{
     ActionQueue, AppAction, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
-    BlockingAction, CommandAction, ComposeAction, FilePromptAction, InputAction, InspectAction,
-    McpPromptAction, PickerAction, PromptAction, StatusAction, StreamingAction,
+    BlockingAction, CommandAction, ComposeAction, FilePromptAction, FormAction, InputAction,
+    InspectAction, McpPromptAction, PickerAction, PromptAction, StatusAction, StreamingAction,
 };
 pub use blocking::BlockingJob;
-pub use input_edit::{CursorMotion, InputEdit};
 pub use inspect::{InspectController, InspectMode, InspectState, ToolInspectKind, ToolInspectView};
 #[cfg(test)]
 pub use picker::PickerData;
@@ -115,6 +117,8 @@ fn build_app(
         ui,
         picker,
         inspect: InspectController::new(),
+        forms: Default::default(),
+        elicitations: Default::default(),
         character_service,
         persona_manager,
         preset_manager,
@@ -411,6 +415,12 @@ pub struct App {
 
     /// Inspect overlay controller for full-screen metadata views.
     pub inspect: InspectController,
+
+    /// Open forms, shown on top of everything else.
+    pub forms: forms::FormController,
+
+    /// Questions from MCP servers that are shown as forms.
+    pub elicitations: elicitation::Elicitations,
 
     /// Character card service for loading and caching character cards.
     pub character_service: CharacterService,

@@ -147,7 +147,7 @@ mod tests {
         );
         assert_eq!(
             meta["io.modelcontextprotocol/clientCapabilities"],
-            json!({"sampling": {}})
+            json!({"sampling": {}, "elicitation": {"form": {}, "url": {}}})
         );
         assert_eq!(
             read.headers(MODERN_PROTOCOL_VERSION),

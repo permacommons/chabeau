@@ -469,6 +469,8 @@ Chabeau lets you connect MCP servers (HTTP or stdio) and use their tools/resourc
 - If a reasoning model calls tools, Chabeau sends its reasoning back with the results so it can pick up where it left off. This works with Anthropic, Google Gemini, OpenRouter, Venice AI, Cerebras and Mistral, and with providers that use the Responses API. Reasoning is kept only until your next message: it is not shown, saved, or sent in later turns.
 - Images and other binary files in a tool result are kept as attachments, and the model sees a placeholder with an id. Press Ctrl+O to inspect tool calls and `s` to save the attachments of the one shown.
 - Servers can ask your chat model for text while they run a tool ("sampling"). Chabeau asks you first, and tells the model if you decline.
+- Servers can also ask you questions while they run a tool ("elicitation"). A form opens, and your answers go only to the server, not to the chat or the log. Move with `Tab` and the arrow keys, choose with `←`/`→` and `Space` (typing finds an option), and send with `Enter` on the last field or with `Ctrl+S`. `Ctrl+D` declines, `Esc` cancels. `/yolo` never answers for you. Don't enter passwords: servers aren't allowed to ask for them in a form.
+- Instead of a form, a server can ask you to open a web page, for example to sign in. Chabeau shows the full address, warns about suspicious ones, and opens nothing until you press `O`. `C` copies the link instead.
 - If a tool requires approval, Chabeau prompts you; use `/yolo <server-id> on|off` (or `chabeau set mcp <server-id> yolo on|off`) for per-server auto-approve.
 - `--disable-mcp` turns MCP off for a session. `--debug-mcp` writes verbose MCP logs to `mcp.log`.
 

@@ -91,7 +91,7 @@ pub(super) fn handle_input_action(
     }
 }
 
-fn copy_text(text: String, copied: String, failed: String) -> AppCommand {
+pub(crate) fn copy_text(text: String, copied: String, failed: String) -> AppCommand {
     BlockingJob::new(
         "Copying to clipboard",
         move || crate::utils::clipboard::copy_to_clipboard(&text),

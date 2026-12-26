@@ -1,0 +1,234 @@
+//! Windows that ask for values.
+//!
+//! A [`Form`] shows text and [`Field`]s, takes keys and pasted text, and checks the
+//! values. It knows nothing about who asks or what happens with the answers: keys lead to
+//! a [`FormOutcome`], which [`crate::app::forms`] passes on to whoever opened the form.
+
+mod field;
+mod render;
+mod text;
+
+pub use field::{Choice, Field, FieldValue, TextFormat};
+pub use render::render_form;
+
+use crate::ui::input_edit::{input_edit_for_key, CursorMotion, InputEdit};
+use crate::utils::text::sanitize_pasted_text;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+/// How a form ends.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormOutcome {
+    /// The IDs of the fields and their values, in order. Optional fields without a value
+    /// are missing.
+    Submitted(Vec<(String, FieldValue)>),
+    Declined,
+    /// Closed without a decision.
+    Cancelled,
+    /// The key of a [`Form::shortcut`].
+    Shortcut(char),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoteKind {
+    Text,
+    Hint,
+    Strong,
+    Warning,
+}
+
+#[derive(Debug, Clone)]
+struct Note {
+    kind: NoteKind,
+    text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Form {
+    title: String,
+    notes: Vec<Note>,
+    fields: Vec<Field>,
+    /// The field that takes keys, if there are any fields.
+    focus: usize,
+    submit: Option<String>,
+    decline: Option<String>,
+    shortcuts: Vec<(char, String)>,
+    /// The first line shown. Kept in range when the form is drawn.
+    scroll: usize,
+    /// Whether the field with the focus must be visible. Otherwise, a form with a long
+    /// text would open at the end of it.
+    follows_focus: bool,
+}
+
+impl Form {
+    pub fn new(title: impl AsRef<str>) -> Self {
+        Self {
+            title: one_line(title),
+            notes: Vec::new(),
+            fields: Vec::new(),
+            focus: 0,
+            submit: Some("send".into()),
+            decline: None,
+            shortcuts: Vec::new(),
+            scroll: 0,
+            follows_focus: false,
+        }
+    }
+
+    fn note(mut self, kind: NoteKind, text: &str) -> Self {
+        let text = visible_text(text).trim_end().to_owned();
+        if !text.is_empty() {
+            self.notes.push(Note { kind, text });
+        }
+        self
+    }
+
+    /// Adds a paragraph above the fields.
+    pub fn text(self, text: &str) -> Self {
+        self.note(NoteKind::Text, text)
+    }
+
+    /// Adds a paragraph in the background, such as advice.
+    pub fn hint(self, text: &str) -> Self {
+        self.note(NoteKind::Hint, text)
+    }
+
+    /// Adds a paragraph that stands out.
+    pub fn strong(self, text: &str) -> Self {
+        self.note(NoteKind::Strong, text)
+    }
+
+    pub fn warning(self, text: &str) -> Self {
+        self.note(NoteKind::Warning, text)
+    }
+
+    pub fn field(mut self, field: Field) -> Self {
+        self.fields.push(field);
+        self
+    }
+
+    /// Names what Enter does at the end, such as "save". `None` turns it off.
+    pub fn submit_label(mut self, label: Option<&str>) -> Self {
+        self.submit = label.map(one_line);
+        self
+    }
+
+    /// Lets the user refuse, which is different from closing the form.
+    pub fn decline_label(mut self, label: &str) -> Self {
+        self.decline = Some(one_line(label));
+        self
+    }
+
+    /// Adds a letter that ends the form. Only for forms without fields, as letters are
+    /// input otherwise.
+    pub fn shortcut(mut self, key: char, label: &str) -> Self {
+        self.shortcuts.push((key, one_line(label)));
+        self
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Handles a key, and returns how the form ends if it does.
+    pub fn handle_key(&mut self, key: &KeyEvent) -> Option<FormOutcome> {
+        let modifiers = key.modifiers - KeyModifiers::SHIFT;
+        let is_ctrl = modifiers == KeyModifiers::CONTROL;
+        match key.code {
+            KeyCode::Esc => return Some(FormOutcome::Cancelled),
+            KeyCode::Char('d') if is_ctrl && self.decline.is_some() => {
+                return Some(FormOutcome::Declined);
+            }
+            KeyCode::Char('s') if is_ctrl => return self.submit(),
+            KeyCode::Enter if self.focus + 1 < self.fields.len() => self.focus_next(),
+            KeyCode::Enter => return self.submit(),
+            KeyCode::Tab if self.focus + 1 < self.fields.len() => self.focus_next(),
+            KeyCode::Tab => self.set_focus(0),
+            KeyCode::BackTab if self.focus == 0 => {
+                self.set_focus(self.fields.len().saturating_sub(1));
+            }
+            KeyCode::BackTab => self.set_focus(self.focus - 1),
+            KeyCode::PageUp => self.scroll_by(-5),
+            KeyCode::PageDown => self.scroll_by(5),
+            KeyCode::Up if self.fields.is_empty() => self.scroll_by(-1),
+            KeyCode::Down if self.fields.is_empty() => self.scroll_by(1),
+            KeyCode::Up => self.set_focus(self.focus.saturating_sub(1)),
+            KeyCode::Down => self.focus_next(),
+            KeyCode::Char(c) if self.fields.is_empty() && modifiers.is_empty() => {
+                return self.handle_letter(c.to_ascii_lowercase());
+            }
+            _ => {
+                if let Some(field) = self.fields.get_mut(self.focus) {
+                    self.follows_focus = true;
+                    if let Some(edit) = input_edit_for_key(key) {
+                        field.edit(edit);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn handle_letter(&self, letter: char) -> Option<FormOutcome> {
+        if self.shortcuts.iter().any(|(key, _)| *key == letter) {
+            return Some(FormOutcome::Shortcut(letter));
+        }
+        (letter == 'd' && self.decline.is_some()).then_some(FormOutcome::Declined)
+    }
+
+    /// Adds text to the field with the focus, if it takes text.
+    pub fn paste(&mut self, text: &str) {
+        if let Some(field) = self.fields.get_mut(self.focus) {
+            self.follows_focus = true;
+            field.paste(text);
+        }
+    }
+
+    /// Checks all values, and returns them if they are valid. Otherwise, the first field
+    /// with a problem gets the focus.
+    pub fn submit(&mut self) -> Option<FormOutcome> {
+        self.submit.as_ref()?;
+        let mut values = Vec::new();
+        for field in &mut self.fields {
+            if let Some(value) = field.check() {
+                values.push((field.id.clone(), value));
+            }
+        }
+        if let Some(problem) = self.fields.iter().position(|f| f.problem.is_some()) {
+            self.focus = problem;
+            self.follows_focus = true;
+            return None;
+        }
+        Some(FormOutcome::Submitted(values))
+    }
+
+    fn focus_next(&mut self) {
+        self.set_focus((self.focus + 1).min(self.fields.len().saturating_sub(1)));
+    }
+
+    fn set_focus(&mut self, focus: usize) {
+        self.follows_focus = true;
+        if focus != self.focus {
+            self.fields[self.focus].check();
+            self.focus = focus;
+        }
+    }
+
+    fn scroll_by(&mut self, lines: isize) {
+        self.follows_focus = false;
+        self.scroll = self.scroll.saturating_add_signed(lines);
+    }
+}
+
+/// Text without characters that are invisible or change the order of others, as it can
+/// come from elsewhere and shouldn't look different from what it is.
+fn visible_text(text: &str) -> String {
+    let is_hidden = |c: char| matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    sanitize_pasted_text(text).replace(is_hidden, "")
+}
+
+fn one_line(text: impl AsRef<str>) -> String {
+    crate::utils::text::collapse_whitespace(&visible_text(text.as_ref()))
+}
+
+#[cfg(test)]
+mod tests;

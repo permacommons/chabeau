@@ -25,7 +25,7 @@ use super::request::{is_modern, Request};
 use super::{
     apply_streamable_http_client_post_headers, apply_streamable_http_protocol_version_header,
     client_details_for, require_http_base_url, McpServerRequestContext,
-    MCP_HTTP_REQUEST_TIMEOUT_SECONDS, SAMPLING_TIMEOUT_MULTIPLIER,
+    MCP_HTTP_REQUEST_TIMEOUT_SECONDS,
 };
 use crate::core::config::data::McpServerConfig;
 use crate::core::oauth::BearerChallenge;
@@ -39,7 +39,8 @@ use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, NotificationFromClient, RequestFromClient,
 };
 use rust_mcp_schema::{InitializeResult, RequestId};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use serde::Serialize;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -48,18 +49,15 @@ use tracing::debug;
 
 pub(super) const LISTENER_MIN_PAUSE: Duration = Duration::from_secs(1);
 pub(super) const LISTENER_MAX_PAUSE: Duration = Duration::from_secs(300);
-/// The listener stays open for as long as the server wants. TCP notices if the
-/// connection is lost.
-const LISTENER_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+/// For connections that stay open for as long as the server wants, or that have their own
+/// limit. TCP notices if the connection is lost.
+const NO_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// How long a server may take to show that it works without a handshake.
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const TIMED_OUT: &str = "Timed out waiting for MCP HTTP response.";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(MCP_HTTP_REQUEST_TIMEOUT_SECONDS);
-/// For requests during which the server asks for something, such as sampling.
-const EXTENDED_REQUEST_TIMEOUT: Duration =
-    Duration::from_secs(MCP_HTTP_REQUEST_TIMEOUT_SECONDS * SAMPLING_TIMEOUT_MULTIPLIER);
 
 /// Where and how to reach a server.
 #[derive(Clone)]
@@ -345,9 +343,9 @@ impl Post {
     }
 }
 
-pub(crate) async fn send_server_result_message(
+pub(crate) async fn send_message(
     context: &mut McpServerRequestContext,
-    message: ClientMessage,
+    message: &impl Serialize,
 ) -> Result<(), String> {
     send_client_message_with_context(context, message).await
 }
@@ -449,7 +447,7 @@ async fn connect_listener(
                 endpoint.add_headers(request, token.as_deref())
             }
         }
-        .timeout(LISTENER_TIMEOUT);
+        .timeout(NO_TIMEOUT);
         if let Some(id) = last_event_id {
             request = request.header("Last-Event-ID", id);
         }
@@ -542,7 +540,7 @@ async fn send_notification<C: StreamableHttpContext>(
         None,
     )
     .map_err(|err| err.to_string())?;
-    send_client_message_with_context(context, message).await
+    send_client_message_with_context(context, &message).await
 }
 
 /// Posts a message, with a new access token if the server rejects the current one. The
@@ -623,11 +621,11 @@ fn insufficient_scope_message(server_id: &str, scope: Option<String>) -> String 
 
 async fn send_client_message_with_context<C: StreamableHttpContext>(
     context: &mut C,
-    message: ClientMessage,
+    message: &impl Serialize,
 ) -> Result<(), String> {
     let endpoint = HttpEndpoint::from_context(context)?;
     let message = Post {
-        payload: serde_json::to_string(&message).map_err(|err| err.to_string())?,
+        payload: serde_json::to_string(message).map_err(|err| err.to_string())?,
         headers: Vec::new(),
     };
     let response = post(&endpoint, &context.config().id, &message, REQUEST_TIMEOUT).await?;
@@ -652,30 +650,27 @@ async fn exchange_in_time<C: StreamableHttpContext>(
     message: &Post,
 ) -> Result<(ServerMessage, Option<String>), Failure> {
     debug!(server_id = %context.config().id, "Sending MCP HTTP request");
-    let started = Instant::now();
-    let was_asked = AtomicBool::new(false);
-    let exchange = exchange_message(context, endpoint, message, &was_asked);
-    tokio::pin!(exchange);
-    let result = match tokio::time::timeout_at(started + REQUEST_TIMEOUT, &mut exchange).await {
-        // The user may have to approve what the server asks for.
-        Err(_) if was_asked.load(Ordering::Relaxed) => {
-            tokio::time::timeout_at(started + EXTENDED_REQUEST_TIMEOUT, exchange).await
+    let exchange = exchange_message(context, endpoint, message);
+    let result = match context.events() {
+        Some(events) => {
+            events
+                .open_questions
+                .within(REQUEST_TIMEOUT, exchange)
+                .await
         }
-        result => result,
+        None => tokio::time::timeout(REQUEST_TIMEOUT, exchange).await.ok(),
     };
-    result.map_err(|_| Failure::Other(TIMED_OUT.to_string()))?
+    result.ok_or_else(|| Failure::Other(TIMED_OUT.to_string()))?
 }
 
 /// Posts a message and returns the response with the session ID, if it has one.
-/// `was_asked` tells whether the server sent requests of its own in the meantime.
 async fn exchange_message<C: StreamableHttpContext>(
     context: &C,
     endpoint: &HttpEndpoint,
     message: &Post,
-    was_asked: &AtomicBool,
 ) -> Result<(ServerMessage, Option<String>), Failure> {
     let server_id = &context.config().id;
-    let response = post(endpoint, server_id, message, EXTENDED_REQUEST_TIMEOUT).await?;
+    let response = post(endpoint, server_id, message, NO_TIMEOUT).await?;
     let status = response.status();
     if !status.is_success() {
         if endpoint.is_modern() {
@@ -701,9 +696,6 @@ async fn exchange_message<C: StreamableHttpContext>(
 
     let server_message = if is_event_stream_content_type(&content_type) {
         next_sse_server_message(response, |message| {
-            if matches!(message, ServerMessage::Request(_)) && message.ping_id().is_none() {
-                was_asked.store(true, Ordering::Relaxed);
-            }
             if let Some(events) = context.events() {
                 endpoint.handle_message(message, events);
             }

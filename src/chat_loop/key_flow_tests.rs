@@ -191,6 +191,7 @@ fn command_name(cmd: &AppCommand) -> &'static str {
         AppCommand::RunMcpPrompt(_) => "RunMcpPrompt",
         AppCommand::RunMcpSampling(_) => "RunMcpSampling",
         AppCommand::SendMcpServerError { .. } => "SendMcpServerError",
+        AppCommand::AnswerMcpServer { .. } => "AnswerMcpServer",
         AppCommand::ReloadMcpLists { .. } => "ReloadMcpLists",
         AppCommand::RefreshMcp { .. } => "RefreshMcp",
     }
@@ -2037,4 +2038,41 @@ async fn modals_keep_their_text_inside_with_the_thinking_panel_open() {
     app.close_picker();
     app.open_inspect("Details".to_string(), "Inspected text".to_string());
     boxed(&draw(&mut app), "Inspected text");
+}
+
+#[tokio::test]
+async fn open_forms_take_all_input_and_leave_the_draft_alone() {
+    use crate::ui::form::{Field, Form};
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text("My draft").await;
+    flow.app
+        .update(|app| {
+            let form = Form::new("Alpha asks").field(Field::text("name", "Name", ""));
+            app.forms.open_unexpected(form, |app, outcome, _| {
+                app.ui.status = Some(format!("{outcome:?}"));
+                None
+            });
+        })
+        .await;
+    flow.type_text(" goes on").await;
+    flow.app.update(|app| app.forms.skip_pause()).await;
+    flow.type_text("Ada").await;
+    flow.press(KeyCode::Tab).await;
+    flow.paste(" L.").await;
+    let screen = flow.render().await;
+    assert!(
+        screen.contains("Alpha asks") && screen.contains("Ada L."),
+        "{screen}"
+    );
+
+    flow.press_with(KeyCode::Char('c'), KeyModifiers::CONTROL)
+        .await;
+    assert!(flow.exit_requested);
+    flow.press(KeyCode::Enter).await;
+    let (status, draft) = flow
+        .app
+        .read(|app| (app.ui.status.clone(), app.ui.get_input_text().to_string()))
+        .await;
+    assert_eq!(status.unwrap(), r#"Submitted([("name", Text("Ada L."))])"#);
+    assert_eq!(draft, "My draft");
 }

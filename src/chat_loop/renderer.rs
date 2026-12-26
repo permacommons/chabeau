@@ -17,6 +17,7 @@ use crate::chat_loop::tools_picker::render_tools_picker_modal;
 use crate::core::attachments::Attachment;
 use crate::core::message::{AppMessageKind, TranscriptRole};
 use crate::core::text_wrapping::{display_text, TextWrapper, VisualLine, WrapConfig};
+use crate::ui::form::render_form;
 use crate::ui::layout::{LayoutConfig, LayoutEngine, TableOverflowPolicy};
 use crate::ui::osc_state::{compute_render_state, set_render_state, OscRenderState};
 use crate::ui::span::SpanKind;
@@ -429,7 +430,11 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         f.render_widget(Paragraph::new(lines).style(style), text_area);
 
         // Suppress cursor when picker is open (like Ctrl+B/Ctrl+P modes)
-        if app.ui.is_input_active() && app.ui.is_input_focused() && app.active_picker().is_none() {
+        if app.ui.is_input_active()
+            && app.ui.is_input_focused()
+            && app.active_picker().is_none()
+            && !app.forms.is_open()
+        {
             let (line, col) = app.ui.input_cursor_coordinates(terminal_width);
             f.set_cursor_position((
                 text_area.x.saturating_add(col as u16),
@@ -448,9 +453,11 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         return;
     }
 
-    // Render modal picker or inspect overlay if present
+    // Render a form, the inspect overlay or a modal picker if present
     let modal_space = Rect::from((f.area().as_position(), chat_size));
-    if app.inspect_state().is_some() {
+    if let Some(form) = app.forms.current_mut() {
+        render_form(f, modal_space, form, &app.ui.theme);
+    } else if app.inspect_state().is_some() {
         let theme = app.ui.theme.clone();
         let inspect_title = app
             .inspect_state()
@@ -668,7 +675,7 @@ fn render_thinking_panel(f: &mut Frame, app: &mut App, area: Rect, border: Borde
 }
 
 fn suppress_link_rendering(app: &App) -> bool {
-    app.picker_state().is_some() || app.inspect_state().is_some()
+    app.picker_state().is_some() || app.inspect_state().is_some() || app.forms.is_open()
 }
 
 fn activity_indicator_label(app: &App) -> &'static str {
@@ -771,7 +778,10 @@ fn attachment_warning(
     input_width: u16,
 ) -> Option<String> {
     let (first, reason) = rejected.first()?;
-    if app.ui.exit_prompt.is_some() || app.ui.input_command_pending || app.active_picker().is_some()
+    if app.ui.exit_prompt.is_some()
+        || app.ui.input_command_pending
+        || app.active_picker().is_some()
+        || app.forms.is_open()
     {
         return None;
     }
@@ -787,6 +797,8 @@ fn attachment_warning(
 fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
     if let Some(prompt) = app.ui.exit_prompt {
         Cow::Borrowed(exit_prompt_title(prompt, input_width))
+    } else if app.forms.is_open() {
+        Cow::Borrowed("Answer in the window (Esc=cancel • Ctrl+C=quit)")
     } else if app.ui.input_command_pending
         && app.active_picker().is_none()
         && app.ui.tool_prompt().is_none()

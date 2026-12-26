@@ -17,6 +17,8 @@ use ratatui::{
     style::{Color, Modifier},
 };
 
+use unicode_width::UnicodeWidthChar;
+
 use crate::ui::image::{detect_image_protocol, ImageProtocol};
 use crate::ui::image_graphics::ImageGraphics;
 use crate::ui::osc_state::{take_render_state, OscRenderState};
@@ -100,6 +102,41 @@ where
         }
     }
 
+    /// Adds unchanged cells that a glyph covers, or may have covered before it was replaced,
+    /// if the terminal draws it wider than expected.
+    fn add_cells_near_spills(
+        &self,
+        replaced: &[(u16, u16, u16)],
+        changed_cells: &mut Vec<(u16, u16, Cell)>,
+        changed_positions: &mut HashSet<(u16, u16)>,
+    ) {
+        let mut added = Vec::new();
+        if !replaced.is_empty() {
+            let columns = self.inner.size().map_or(0, |size| size.width);
+            for (x, y, width) in replaced {
+                // Multiplexers can also misplace the text after such a glyph.
+                let end = x.saturating_add(*width).max(columns);
+                added.extend((x + 1..end).map(|column| (column, *y)));
+            }
+        }
+        for (x, y, cell) in changed_cells.iter().filter(|(_, _, cell)| can_spill(cell)) {
+            let covered = x.saturating_add(cell.cell_width())..x.saturating_add(drawn_width(cell));
+            let has_text = |position: &(u16, u16)| {
+                let cell = self.cached_cells.get(position);
+                cell.is_some_and(|cell| cell.symbol() != " ")
+            };
+            added.extend(covered.map(|column| (column, *y)).filter(has_text));
+        }
+        for position in added {
+            // Writing to the second column of a wide glyph would erase it.
+            if self.lead_position(position) == position && changed_positions.insert(position) {
+                let cell = self.cached_cells.get(&position);
+                let cell = cell.cloned().unwrap_or_default();
+                changed_cells.push((position.0, position.1, cell));
+            }
+        }
+    }
+
     fn queue_prefix(&mut self, href: &str) -> io::Result<()> {
         queue!(self.inner, Print("\x1b]8;;"))?;
         queue!(self.inner, Print(href))?;
@@ -114,6 +151,17 @@ where
     pub fn cleanup_graphics(&mut self) -> io::Result<()> {
         self.graphics.cleanup(&mut self.inner)
     }
+}
+
+/// The columns that a glyph takes in terminals that draw the parts of a joined emoji, such as
+/// a family, next to each other.
+fn drawn_width(cell: &Cell) -> u16 {
+    let widths = cell.symbol().chars().filter_map(UnicodeWidthChar::width);
+    widths.sum::<usize>() as u16
+}
+
+fn can_spill(cell: &Cell) -> bool {
+    cell.symbol().len() > 1 && drawn_width(cell) > cell.cell_width()
 }
 
 impl<W> Write for OscBackend<W>
@@ -220,11 +268,15 @@ where
         }
         pre_prefix_closures.retain(|_, count| *count > 0);
 
+        // Where glyphs that may have been wider than expected were replaced.
+        let mut spills: Vec<(u16, u16, u16)> = Vec::new();
         let mut changed_cells: Vec<(u16, u16, Cell)> = content
             .map(|(x, y, cell)| {
-                let cell_clone = cell.clone();
-                self.cached_cells.insert((x, y), cell_clone.clone());
-                (x, y, cell_clone)
+                let previous = self.cached_cells.insert((x, y), cell.clone());
+                if let Some(previous) = previous.filter(can_spill) {
+                    spills.push((x, y, drawn_width(&previous)));
+                }
+                (x, y, cell.clone())
             })
             .collect();
 
@@ -243,7 +295,14 @@ where
             }
         }
 
+        self.add_cells_near_spills(&spills, &mut changed_cells, &mut changed_positions);
         changed_cells.sort_by_key(|a| (a.1, a.0));
+
+        let has_link_event = |position: &(u16, u16)| {
+            events.starts.contains_key(position)
+                || events.ends.contains_key(position)
+                || pre_prefix_closures.contains_key(position)
+        };
 
         let mut pen = Pen::default();
         let mut last_pos: Option<Position> = None;
@@ -264,13 +323,17 @@ where
         while let Some((x, y, cell)) = cells.next() {
             let (x, y) = (*x, *y);
             let covered = x..x.saturating_add(cell.cell_width().max(1));
+            let drawn = x..x.saturating_add(drawn_width(cell).max(cell.cell_width()));
 
             // Terminals disagree on how far emoji presentation sequences advance the
             // cursor, and writing to the second column of a wide glyph can erase it.
             // Clear covered columns first so that the glyph is always drawn last.
-            while let Some((trailing_x, _, trailing)) =
-                cells.next_if(|(next_x, next_y, _)| *next_y == y && covered.contains(next_x))
-            {
+            while let Some((trailing_x, _, trailing)) = cells.next_if(|(next_x, next_y, next)| {
+                let is_blank = drawn.contains(next_x)
+                    && next.symbol() == " "
+                    && !has_link_event(&(*next_x, *next_y));
+                *next_y == y && (covered.contains(next_x) || is_blank)
+            }) {
                 if !matches!(last_pos, Some(p) if *trailing_x == p.x + 1 && y == p.y) {
                     queue!(self.inner, MoveTo(*trailing_x, y))?;
                 }
@@ -334,11 +397,15 @@ where
 
     fn clear(&mut self) -> io::Result<()> {
         self.cleanup_graphics()?;
+        self.cached_cells.clear();
         self.inner.clear()
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
         self.graphics.clear_placements(&mut self.inner)?;
+        if matches!(clear_type, ClearType::All) {
+            self.cached_cells.clear();
+        }
         execute!(
             self.inner,
             Clear(match clear_type {
@@ -663,6 +730,46 @@ mod tests {
         let output = draw_rows("xxxxxx", "|⚠️ab|", Vec::new());
         assert!(
             output.starts_with("\x1b[1;1H|\x1b[1;3H \x1b[1;2H⚠️\x1b[1;4Hab|"),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn removes_what_wide_emoji_cover_in_some_terminals() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        set_render_state(OscRenderState::default());
+        let (mut backend, storage) = backend_with_recorder();
+        let rows = |text: &str| {
+            let mut buffer = Buffer::empty(ratatui::layout::Rect::new(0, 0, 8, 1));
+            buffer.set_string(0, 0, text, Style::new());
+            buffer
+        };
+        let (empty, before, after) = (rows(""), rows("a👩‍💻   b"), rows("a"));
+        backend.draw(empty.diff_iter(&before)).unwrap();
+        storage.borrow_mut().clear();
+        backend.draw(before.diff_iter(&after)).unwrap();
+        let output = String::from_utf8(storage.borrow().clone()).unwrap();
+        // The second half of the emoji can be in columns 4 and 5.
+        assert!(
+            output.starts_with(&format!("\x1b[1;2H{}", " ".repeat(6))),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn redraws_text_that_wide_emoji_cover_in_some_terminals() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        set_render_state(OscRenderState::default());
+        let (mut backend, storage) = backend_with_recorder();
+        let empty = Buffer::with_lines(["      "]);
+        let before = Buffer::with_lines(["xxxxab"]);
+        let after = Buffer::with_lines(["xx👩‍💻ab"]);
+        backend.draw(empty.diff_iter(&before)).unwrap();
+        storage.borrow_mut().clear();
+        backend.draw(before.diff_iter(&after)).unwrap();
+        let output = String::from_utf8(storage.borrow().clone()).unwrap();
+        assert!(
+            output.ends_with("\x1b[1;5Hab\x1b[39m\x1b[49m\x1b[0m"),
             "{output:?}"
         );
     }

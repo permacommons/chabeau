@@ -1039,6 +1039,10 @@ is repositioned explicitly. Terminals disagree on how far emoji presentation
 sequences (U+FE0F) advance the cursor, and writing to a glyph's second column can
 erase it, so output must not depend on either behavior.
 
+Some terminals draw the parts of a joined emoji, such as a family, next to each other, so it
+takes more columns than ratatui knows. When such a glyph is replaced, the backend redraws the
+rest of the row, as parts of it would otherwise stay on screen.
+
 `ui::osc_backend::OscBackend` delegates image lifecycle handling to
 `ui::image_graphics::ImageGraphics`, keyed by the selected `ImageProtocol`:
 

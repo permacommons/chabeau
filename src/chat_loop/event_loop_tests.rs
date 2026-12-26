@@ -237,6 +237,121 @@ fn openai_tool_rounds_keep_reasoning_until_the_next_user_message() {
 }
 
 #[test]
+fn tool_rounds_only_append_to_the_request() {
+    use crate::api::adapters::AdapterKind;
+    use crate::api::neutral::Replay;
+    use crate::api::{ChatRequest, ToolCallDelta};
+    use crate::core::chat_stream::StreamParams;
+    use crate::core::tool_history::{
+        ToolCallRecord, ToolEntry, ToolResultRecord, ToolResultStatus,
+    };
+    use serde_json::{json, Value};
+
+    let encode = |params: &StreamParams| -> Value {
+        params.adapter.adapter().encode_request(&ChatRequest {
+            model: params.model.clone(),
+            messages: params.api_messages.clone(),
+            stream: true,
+            tools: params.tools.clone(),
+            max_tokens: Some(1024),
+            temperature: None,
+            stop: None,
+            cache_prompt: false,
+            include_usage: false,
+            media_as_files: false,
+            effort: params.effort,
+        })
+    };
+
+    for adapter in [
+        AdapterKind::OpenaiChatCompletions,
+        AdapterKind::AnthropicMessages,
+    ] {
+        let mut app = setup_app();
+        app.session.mcp_init.complete = true;
+        app.session.provider_protocol.adapter = adapter;
+        app.config.builtin_tools.enabled = vec!["read_file".into()];
+        let earlier_call = ToolCallRecord {
+            id: "earlier".into(),
+            name: "lookup".into(),
+            arguments: "{}".into(),
+            provider: app.session.provider_name.clone(),
+        };
+        let earlier_result = ToolResultRecord {
+            tool_name: "lookup".into(),
+            server_name: None,
+            server_id: Some("alpha".into()),
+            status: ToolResultStatus::Success,
+            failure_kind: None,
+            content: "long result ".repeat(500),
+            tool_call_id: Some("earlier".into()),
+            files: Vec::new(),
+        };
+        app.ui.messages.extend([
+            Message::new(TranscriptRole::User, "First question"),
+            Message::tool_call("").with_tool(ToolEntry::Call(earlier_call)),
+            Message::tool_result("").with_tool(ToolEntry::Result(earlier_result)),
+            Message::new(TranscriptRole::Assistant, "First answer"),
+        ]);
+
+        let submit = StreamingAction::SubmitMessage {
+            message: "Second question".into(),
+        };
+        let Some(AppCommand::SpawnStream(mut params)) =
+            apply_action(&mut app, submit.into(), default_context())
+        else {
+            panic!("expected a stream")
+        };
+        let mut previous = encode(&params);
+        let shortened = |body: &Value| body.to_string().matches("to read it]").count();
+        assert_eq!(shortened(&previous), 1);
+
+        for round in 1..=3 {
+            let stream_id = params.stream_id;
+            let id = format!("call_{round}");
+            let mut actions = vec![StreamingAction::StreamToolCallDelta {
+                delta: ToolCallDelta {
+                    index: 0,
+                    id: Some(id.clone()),
+                    name: Some("missing_tool".into()),
+                    arguments: Some("{}".into()),
+                },
+                stream_id,
+            }];
+            if adapter == AdapterKind::AnthropicMessages {
+                actions.push(StreamingAction::StreamReplay {
+                    replay: Replay::AnthropicBlocks(vec![
+                        json!({"type":"thinking","thinking":"","signature":"signed"}),
+                        json!({"type":"tool_use","id":id,"name":"missing_tool","input":{}}),
+                    ]),
+                    stream_id,
+                });
+            }
+            for action in actions {
+                apply_action(&mut app, action.into(), default_context());
+            }
+            let done = StreamingAction::StreamCompleted { stream_id };
+            let Some(AppCommand::SpawnStream(next)) =
+                apply_action(&mut app, done.into(), default_context())
+            else {
+                panic!("expected a continuation")
+            };
+            params = next;
+
+            let body = encode(&params);
+            let messages = body["messages"].as_array().unwrap();
+            let earlier = previous["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), earlier.len() + 2, "one call and its result");
+            assert_eq!(&messages[..earlier.len()], earlier);
+            assert_eq!(body["system"], previous["system"]);
+            assert_eq!(body["tools"], previous["tools"]);
+            assert_eq!(shortened(&body), 1);
+            previous = body;
+        }
+    }
+}
+
+#[test]
 fn sanitize_paste_text_removes_control_characters() {
     let input = "Hello\tworld\r\nThis is\x01fine";
     let sanitized = sanitize_pasted_text(input);

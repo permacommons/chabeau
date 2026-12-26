@@ -1895,6 +1895,57 @@ fn builtin_tools_are_advertised_only_when_enabled_and_not_disabled_for_session()
 }
 
 #[test]
+fn requests_list_mcp_servers_in_a_fixed_order() {
+    use crate::core::config::data::McpServerConfig;
+    use serde_json::{from_value, json};
+
+    let ids = ["delta", "Alpha", "echo", "charlie", "bravo"];
+    let build = |ids: &mut dyn Iterator<Item = &str>| {
+        let mut app = create_test_app();
+        app.config.mcp_servers = ids
+            .map(|id| McpServerConfig {
+                id: id.to_string(),
+                display_name: id.to_string(),
+                base_url: Some("https://mcp.example.com".to_string()),
+                command: None,
+                args: None,
+                env: None,
+                headers: None,
+                transport: Some("streamable-http".to_string()),
+                allowed_tools: None,
+                protocol_version: None,
+                enabled: Some(true),
+                tool_payloads: None,
+                tool_payload_window: None,
+                yolo: None,
+            })
+            .collect();
+        app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
+        for id in ["delta", "Alpha", "echo", "charlie", "bravo"] {
+            let server = app.mcp.server_mut(id).expect("server");
+            let tool = |name: &str| json!({"name": format!("{id}_{name}"), "inputSchema": {"type": "object"}});
+            let tools = json!({"tools": [tool("second"), tool("first")]});
+            server.set_cached_tools(from_value(tools).expect("tools"));
+            let resources = json!({"resources": [{"name": id, "uri": format!("test://{id}")}]});
+            server.cached_resources = Some(from_value(resources).expect("resources"));
+        }
+        let messages = vec![crate::api::ChatMessage::system("Be kind.".to_string())];
+        app.build_stream_params(messages, CancellationToken::new(), 1)
+    };
+
+    let params = build(&mut ids.into_iter());
+    let reversed = build(&mut ids.into_iter().rev());
+    assert_eq!(params.tools, reversed.tools);
+    assert_eq!(
+        params.api_messages[0].content,
+        reversed.api_messages[0].content
+    );
+    let names: Vec<_> = params.tools.iter().map(|tool| tool.name.as_str()).collect();
+    let expected = ["Alpha_second", "Alpha_first", "bravo_second", "bravo_first"];
+    assert_eq!(names[..4], expected);
+}
+
+#[test]
 fn builtin_tools_combine_with_mcp_tools() {
     let mut app = create_test_app();
     app.config

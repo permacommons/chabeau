@@ -43,6 +43,7 @@ pub mod services;
 pub mod session_store;
 mod shared_selection;
 pub mod text_wrapping;
+pub(crate) mod thinking_text;
 pub mod tool_call;
 pub mod tool_history;
 pub mod user_attachments;

@@ -28,6 +28,8 @@ pub(crate) struct Failure {
     reason: Option<&'static str>,
     /// How long the provider asks to wait.
     requested_pause: Option<Duration>,
+    /// Whether the provider seems to object to being asked for thinking.
+    pub refuses_thinking: bool,
 }
 
 /// An attempt to make after a pause.
@@ -44,6 +46,7 @@ impl Failure {
             error: error.to_string(),
             reason: None,
             requested_pause: None,
+            refuses_thinking: false,
         }
     }
 
@@ -84,10 +87,16 @@ impl Failure {
             .and_then(|ms| seconds(ms, 1000.0))
             .or_else(|| header("retry-after").and_then(parse_retry_after))
             .or_else(|| retry_info(value));
+        let text = body.to_lowercase();
+        let refuses_thinking = matches!(status, 400 | 422)
+            && ["reasoning", "thinking", "thought", "extra_body"]
+                .iter()
+                .any(|word| text.contains(word));
         Self {
             error: body,
             reason,
             requested_pause,
+            refuses_thinking,
         }
     }
 

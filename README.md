@@ -383,13 +383,23 @@ replies. Chabeau remembers the choice; you can also use
 `chabeau set thinking-panel on`. In terminals with at least 110 columns, the panel is
 next to the chat. In narrower ones, it opens above the input while the model thinks.
 
-Press Tab to move to the panel (or Shift+Tab, which goes the other way round), and scroll with the arrow keys, PgUp/PgDn, Home and
-End. In a narrow terminal, this also reopens it after the reply has started. The panel
+Press Tab to move to the panel (or Shift+Tab, which goes the other way round), and
+scroll with the arrow keys, PgUp/PgDn, Home and End. In a narrow terminal, this also reopens it after the reply has started. The panel
 holds the thinking of the current turn, until you send the next message. It is not
 logged or saved with the conversation.
 
-Many models on OpenRouter and other providers send their thinking. Others send a
-summary, or nothing.
+Many models on OpenRouter and other providers send their thinking, or a summary of it.
+While the panel is open, Chabeau also asks for summaries from:
+
+- Anthropic, for Claude 5 and later. Older models only think if asked to, so Chabeau
+  leaves that off.
+- OpenAI, with `api_protocol = "openai-responses"`. OpenAI may require a verified
+  organization for this.
+- Gemini
+
+If a provider refuses, Chabeau says why once and sends the request without asking.
+Answers can start a little later while summaries are on. Opening the panel takes effect
+with the next request.
 
 ### Reasoning effort
 

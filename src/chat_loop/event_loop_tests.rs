@@ -260,6 +260,7 @@ fn tool_rounds_only_append_to_the_request() {
             include_usage: false,
             media_as_files: false,
             effort: params.effort,
+            show_thinking: false,
         })
     };
 

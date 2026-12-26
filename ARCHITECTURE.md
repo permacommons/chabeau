@@ -428,6 +428,14 @@ The text of the reasoning arrives as `StreamMessage::ThinkingText` and is kept i
 hidden. It is never part of the messages. Only the last paragraph is wrapped again when
 text arrives.
 
+Some providers only send the text on request. `src/core/thinking_text.rs` decides who is
+asked while the panel is open. Asking must not change how a model answers, so Claude
+models that don't think by default are left alone. If a provider rejects the request with
+an error about thinking, `spawn_stream` sends it again without asking and remembers this
+for the model until Chabeau exits. Gemini's compatible API puts thoughts into the answer,
+in `<thought>` tags at its start, which `ThoughtTags` takes out. It also can't combine its
+thinking settings with `reasoning_effort`, so `gemini_thinking_config` translates the effort.
+
 The rest of the UI treats the space left by the panel as the size of the terminal:
 `UiState::last_term_size` excludes the panel, and the main loop updates it before each
 frame. Use `current_terminal_size` where the real size matters. The input keeps the full
@@ -1169,6 +1177,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `providers.rs` – Provider selection and shared provider utilities
   - `recall.rs` – Reads ranges or search matches from stored tool results
   - `retry.rs` – Decides which failed chat requests are sent again, and when
+  - `thinking_text.rs` – Decides which requests ask for the text of the model's thinking
   - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
   - `session_store.rs` – Saved chat session bundle persistence (`session.json` + attachments)
   - `shared_selection.rs` – Active and default selection state shared by personas and presets

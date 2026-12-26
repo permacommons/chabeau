@@ -1136,7 +1136,12 @@ async fn asking_server() -> McpServerConfig {
                 assert!(answers.is_null(), "answers are only for one repetition");
                 json!({"resultType": "complete", "content": []})
             }
-            (Some("elicit"), _) => ask("elicitation/create", "one"),
+            (Some("elicit"), None) => ask("elicitation/create", "one"),
+            (Some("elicit"), Some(_)) => {
+                assert_eq!(answers["q"], json!({"action": "decline"}));
+                json!({"resultType": "complete", "content": []})
+            }
+            (Some("roots"), _) => ask("roots/list", "one"),
             _ => json!({"resultType": "input_required", "requestState": "again"}),
         };
         Some((200, json!({"result": result})))
@@ -1146,7 +1151,6 @@ async fn asking_server() -> McpServerConfig {
 
 #[tokio::test]
 async fn requests_are_repeated_with_the_input_that_servers_need() {
-    use rust_mcp_schema::schema_utils::ResultFromClient;
     let (manager, mut events) = connect_with_events(asking_server().await).await;
     let mut call = manager.tool_call_context("alpha").unwrap();
     let mut answer = manager.server_request_context("alpha").unwrap();
@@ -1158,21 +1162,19 @@ async fn requests_are_repeated_with_the_input_that_servers_need() {
                 panic!("expected a request");
             };
             assert_eq!(asked.request.method(), "sampling/createMessage");
-            let id = asked.request.request_id().clone();
+            let id = asked.request.id().clone();
             if is_allowed {
                 let message = serde_json::json!({
                     "role": "assistant", "model": "m", "content": {"type": "text", "text": "Hi"}
                 });
-                let message =
-                    ResultFromClient::CreateMessageResult(serde_json::from_value(message).unwrap());
-                send_client_result(&mut answer, id, message).await.unwrap();
+                send_answer(&mut answer, id, Ok(message)).await.unwrap();
             } else {
                 let error = RpcError {
                     code: crate::mcp::MCP_DECLINED_BY_USER,
                     message: "Denied".into(),
                     data: None,
                 };
-                send_client_error(&mut answer, id, error).await.unwrap();
+                send_answer(&mut answer, id, Err(error)).await.unwrap();
             }
         };
         let (result, ()) = tokio::join!(call, user);
@@ -1183,11 +1185,31 @@ async fn requests_are_repeated_with_the_input_that_servers_need() {
 }
 
 #[tokio::test]
+async fn users_can_decline_questions_without_ending_the_request() {
+    let (manager, mut events) = connect_with_events(asking_server().await).await;
+    let mut call = manager.tool_call_context("alpha").unwrap();
+    let mut answer = manager.server_request_context("alpha").unwrap();
+    let request = tool_call("elicit");
+    let call = execute_tool_call(&mut call, &request);
+    let user = async {
+        let McpServerEvent::Request(asked) = next_event(&mut events).await else {
+            panic!("expected a request");
+        };
+        assert_eq!(asked.request.method(), "elicitation/create");
+        let declined = serde_json::json!({"action": "decline"});
+        let id = asked.request.id().clone();
+        send_answer(&mut answer, id, Ok(declined)).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(call, user);
+    assert_eq!(result.unwrap().is_error, None);
+}
+
+#[tokio::test]
 async fn unusable_questions_end_the_request() {
     let (manager, events) = connect_with_events(asking_server().await).await;
     let mut call = manager.tool_call_context("alpha").unwrap();
     for (tool, expected) in [
-        ("elicit", "can't give: elicitation/create"),
+        ("roots", "can't give: roots/list"),
         ("endless", "keeps asking for input"),
     ] {
         let result = execute_tool_call(&mut call, &tool_call(tool)).await;

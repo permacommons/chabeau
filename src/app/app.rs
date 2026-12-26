@@ -106,6 +106,8 @@ impl App {
             ui,
             picker: PickerController::new(),
             inspect: InspectController::new(),
+            forms: Default::default(),
+            elicitations: Default::default(),
             character_service: CharacterService::new(),
             persona_manager,
             preset_manager,

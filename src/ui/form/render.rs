@@ -1,0 +1,367 @@
+//! Drawing of forms.
+
+use super::field::FieldKind;
+use super::text::TextInput;
+use super::{Field, Form, NoteKind};
+use crate::core::message::AppMessageKind;
+use crate::core::text_wrapping::{display_text, TextWrapper, WrapConfig};
+use crate::ui::theme::Theme;
+use ratatui::{
+    layout::{Alignment, Constraint, Layout, Margin, Position, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph},
+    Frame,
+};
+use std::ops::Range;
+use unicode_width::UnicodeWidthStr;
+
+const MAX_WIDTH: u16 = 100;
+/// Labels go above the values if less than this is left for values.
+const MIN_VALUE_WIDTH: usize = 24;
+/// The marker of the field with the focus.
+const MARKER_WIDTH: usize = 2;
+const MAX_HELP_HEIGHT: usize = 4;
+
+struct Styles {
+    text: Style,
+    dim: Style,
+    strong: Style,
+    warning: Style,
+    error: Style,
+    value: Style,
+}
+
+impl Styles {
+    fn new(theme: &Theme) -> Self {
+        let background = Style::default().bg(theme.background_color);
+        let text = background.patch(theme.assistant_text_style);
+        let message = |kind| background.patch(theme.app_messages.style(kind).text_style);
+        Self {
+            text,
+            dim: background.patch(theme.system_text_style),
+            strong: text.add_modifier(Modifier::BOLD),
+            warning: message(AppMessageKind::Warning),
+            error: message(AppMessageKind::Error),
+            value: background.patch(theme.input_text_style),
+        }
+    }
+}
+
+/// The part of a form that scrolls.
+#[derive(Default)]
+struct Body {
+    lines: Vec<Line<'static>>,
+    focused: Range<usize>,
+    /// Line and column of the text cursor.
+    cursor: Option<(usize, usize)>,
+}
+
+/// Draws the form in the middle of `space`, as large as it needs to be.
+pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Theme) {
+    let styles = Styles::new(theme);
+    let width = space.width.saturating_sub(2).min(MAX_WIDTH);
+    // Borders and a column of space on both sides.
+    let inner_width = usize::from(width.saturating_sub(4)).max(1);
+    let body = build_body(form, inner_width, &styles);
+
+    let help = form.fields.get(form.focus).map(Field::help);
+    let help = wrap(&help.unwrap_or_default(), inner_width);
+    // Stays the same for all fields, so that the window doesn't change its size.
+    let help_heights = form
+        .fields
+        .iter()
+        .map(|f| wrap(&f.help(), inner_width).len());
+    let help_height = help_heights.max().unwrap_or(0).min(MAX_HELP_HEIGHT);
+
+    let max_height = usize::from(space.height.saturating_sub(2));
+    let mut footer = footer_lines(form, false, inner_width);
+    let fixed_height = |footer: &[String]| footer.len() + help_height + 3;
+    let mut body_height = max_height.saturating_sub(fixed_height(&footer));
+    if body.lines.len() > body_height {
+        footer = footer_lines(form, true, inner_width);
+        body_height = max_height.saturating_sub(fixed_height(&footer));
+    }
+    body_height = body_height.min(body.lines.len()).max(1);
+
+    let height = (body_height + fixed_height(&footer)).min(max_height) as u16;
+    let area = Rect {
+        x: space.x + (space.width - width) / 2,
+        y: space.y + (space.height - height) / 2,
+        width,
+        height,
+    };
+
+    let max_scroll = body.lines.len().saturating_sub(body_height);
+    if form.follows_focus {
+        // The first field comes with the text above it if possible.
+        let earliest = body.focused.end.saturating_sub(body_height);
+        let latest = if form.focus == 0 && earliest == 0 {
+            0
+        } else {
+            body.focused.start
+        };
+        form.scroll = form.scroll.min(latest).max(earliest);
+    }
+    form.scroll = form.scroll.min(max_scroll);
+    let scroll = form.scroll;
+
+    frame.render_widget(Clear, area);
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .style(Style::default().bg(theme.background_color))
+        .border_style(theme.input_border_style)
+        .title(Span::styled(form.title.clone(), theme.title_style));
+    if scroll > 0 {
+        block = block.title_top(Line::styled("↑ more", styles.dim).alignment(Alignment::Right));
+    }
+    if scroll < max_scroll {
+        block = block.title_bottom(Line::styled("↓ more", styles.dim).alignment(Alignment::Right));
+    }
+    frame.render_widget(block, area);
+
+    let [body_area, _, help_area, footer_area] = Layout::vertical([
+        Constraint::Length(body_height as u16),
+        Constraint::Length(1),
+        Constraint::Length(help_height as u16),
+        Constraint::Length(footer.len() as u16),
+    ])
+    .areas(area.inner(Margin::new(2, 1)));
+    if let Some((line, column)) = body.cursor {
+        if let Some(row) = line.checked_sub(scroll).filter(|row| *row < body_height) {
+            frame.set_cursor_position(Position {
+                x: body_area.x + column as u16,
+                y: body_area.y + row as u16,
+            });
+        }
+    }
+    let lines = body.lines.into_iter().skip(scroll).take(body_height);
+    frame.render_widget(Paragraph::new(lines.collect::<Vec<_>>()), body_area);
+    let dimmed = |lines: Vec<String>| Paragraph::new(lines.join("\n")).style(styles.dim);
+    frame.render_widget(dimmed(help), help_area);
+    frame.render_widget(dimmed(footer), footer_area);
+}
+
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let wrapped = TextWrapper::wrap_text(text, &WrapConfig::new(width));
+    wrapped.split('\n').map(str::to_owned).collect()
+}
+
+fn footer_lines(form: &Form, scrolls: bool, width: usize) -> Vec<String> {
+    let has_fields = !form.fields.is_empty();
+    let is_last = form.focus + 1 >= form.fields.len();
+    let mut items = Vec::new();
+    for (key, label) in &form.shortcuts {
+        items.push(format!("{}={label}", key.to_ascii_uppercase()));
+    }
+    if let Some(submit) = &form.submit {
+        if is_last {
+            items.push(format!("Enter={submit}"));
+        } else {
+            items.push("Enter=next".to_owned());
+            items.push(format!("Ctrl+S={submit}"));
+        }
+    }
+    if let Some(decline) = &form.decline {
+        let key = if has_fields { "Ctrl+D" } else { "D" };
+        items.push(format!("{key}={decline}"));
+    }
+    items.push("Esc=cancel".to_owned());
+    if scrolls {
+        items.push("PgUp/PgDn=scroll".to_owned());
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    for item in items {
+        match lines.last_mut() {
+            Some(line) if line.width() + item.width() + 3 <= width => {
+                line.push_str(" • ");
+                line.push_str(&item);
+            }
+            _ => lines.push(item),
+        }
+    }
+    lines
+}
+
+fn build_body(form: &Form, width: usize, styles: &Styles) -> Body {
+    let mut body = Body::default();
+    for note in &form.notes {
+        let style = match note.kind {
+            NoteKind::Text => styles.text,
+            NoteKind::Hint => styles.dim,
+            NoteKind::Strong => styles.strong,
+            NoteKind::Warning => styles.warning,
+        };
+        let lines = wrap(&note.text, width);
+        body.lines
+            .extend(lines.into_iter().map(|line| Line::styled(line, style)));
+        body.lines.push(Line::default());
+    }
+    if form.fields.is_empty() {
+        body.lines.pop();
+    }
+
+    let labels: Vec<String> = form.fields.iter().map(label).collect();
+    let label_width = labels.iter().map(|label| label.width()).max().unwrap_or(0);
+    let label_width = label_width.min(width * 2 / 5);
+    let value_width = width.saturating_sub(MARKER_WIDTH + label_width + 2);
+    let is_stacked = value_width < MIN_VALUE_WIDTH;
+    let (label_width, value_width, indent) = if is_stacked {
+        let width = width.saturating_sub(MARKER_WIDTH).max(1);
+        (width, width, MARKER_WIDTH)
+    } else {
+        (label_width, value_width, MARKER_WIDTH + label_width + 2)
+    };
+
+    for (index, (field, label)) in form.fields.iter().zip(&labels).enumerate() {
+        let has_focus = index == form.focus;
+        let start = body.lines.len();
+        let label_style = if has_focus {
+            styles.strong
+        } else {
+            styles.text
+        };
+        let mut label_lines = wrap(label, label_width);
+        if is_stacked {
+            let marker = |line| if has_focus && line == 0 { "› " } else { "  " };
+            for (line, text) in label_lines.drain(..).enumerate() {
+                let text = format!("{}{text}", marker(line));
+                body.lines.push(Line::styled(text, label_style));
+            }
+        }
+
+        let (mut value_lines, cursor) = value_lines(field, has_focus, value_width, styles);
+        if has_focus {
+            body.cursor = cursor.map(|(line, column)| (body.lines.len() + line, indent + column));
+        }
+        if let Some(problem) = &field.problem {
+            let lines = wrap(problem, value_width).into_iter();
+            value_lines.extend(lines.map(|line| Line::styled(line, styles.error)));
+        }
+        let height = value_lines.len().max(label_lines.len());
+        let mut value_lines = value_lines.into_iter();
+        for line in 0..height {
+            let label = label_lines.get(line).map_or("", String::as_str);
+            let marker = if has_focus && line == 0 && !is_stacked {
+                "› "
+            } else {
+                "  "
+            };
+            let padding = indent.saturating_sub(MARKER_WIDTH + label.width());
+            let text = format!("{marker}{label}{}", " ".repeat(padding));
+            let mut spans = vec![Span::styled(text, label_style)];
+            spans.extend(value_lines.next().unwrap_or_default().spans);
+            body.lines.push(Line::from(spans));
+        }
+        if has_focus {
+            body.focused = start..body.lines.len();
+        }
+    }
+    body
+}
+
+fn label(field: &Field) -> String {
+    let mark = if field.required { " *" } else { "" };
+    format!("{}{mark}", field.label)
+}
+
+type Cursor = Option<(usize, usize)>;
+
+/// The value of a field, with the place of the text cursor in it.
+fn value_lines(
+    field: &Field,
+    has_focus: bool,
+    width: usize,
+    styles: &Styles,
+) -> (Vec<Line<'static>>, Cursor) {
+    // What the keys act on next.
+    let active = if has_focus {
+        styles.value.add_modifier(Modifier::REVERSED)
+    } else {
+        styles.value
+    };
+    let line = |text: String, style| {
+        let lines = wrap(&text, width).into_iter();
+        lines
+            .map(|line| Line::from(Span::styled(line, style)))
+            .collect()
+    };
+    match &field.kind {
+        FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => {
+            text_lines(input, has_focus, width, styles)
+        }
+        FieldKind::Toggle(true) => (line("[x] yes".into(), active), None),
+        FieldKind::Toggle(false) => (line("[ ] no".into(), active), None),
+        FieldKind::Choice { choices, selected } => {
+            let text = match selected {
+                Some(selected) => format!("‹ {} ›", choices[*selected].label),
+                None => "‹ nothing selected ›".to_owned(),
+            };
+            (line(text, active), None)
+        }
+        FieldKind::Choices {
+            choices, cursor, ..
+        } => {
+            let mut lines: Vec<Line<'static>> = Vec::new();
+            for (index, (choice, is_checked)) in choices.iter().enumerate() {
+                let mark = if *is_checked { 'x' } else { ' ' };
+                let text = format!("[{mark}] {}", choice.label);
+                let style = if index == *cursor {
+                    active
+                } else {
+                    styles.value
+                };
+                match lines.last_mut() {
+                    Some(line) if line.width() + text.width() + 2 <= width => {
+                        line.push_span(Span::styled("  ", styles.value));
+                        line.push_span(Span::styled(text, style));
+                    }
+                    _ => lines.extend::<Vec<Line<'static>>>(line(text, style)),
+                }
+            }
+            (lines, None)
+        }
+    }
+}
+
+fn text_lines(
+    input: &TextInput,
+    has_focus: bool,
+    width: usize,
+    styles: &Styles,
+) -> (Vec<Line<'static>>, Cursor) {
+    let text = input.text();
+    // The cursor can be behind the last character.
+    let config = WrapConfig::new(width.saturating_sub(1).max(1));
+    let layout = TextWrapper::cursor_layout(&text, &config);
+    let selection = input.selection().filter(|_| has_focus);
+    let byte_of = |index: usize| {
+        let mut starts = text.char_indices().map(|(byte, _)| byte);
+        starts.nth(index).unwrap_or(text.len())
+    };
+    let selection = selection.map(|range| byte_of(range.start)..byte_of(range.end));
+
+    let lines = layout.lines().iter().map(|line| {
+        let Range { start, end } = line.bytes;
+        let (from, to) = match &selection {
+            Some(range) => (range.start.clamp(start, end), range.end.clamp(start, end)),
+            None => (end, end),
+        };
+        let selected = styles.value.add_modifier(Modifier::REVERSED);
+        Line::from(vec![
+            Span::styled(display_text(&text[start..from]), styles.value),
+            Span::styled(display_text(&text[from..to]), selected),
+            Span::styled(display_text(&text[to..end]), styles.value),
+        ])
+    });
+    let mut lines: Vec<_> = lines.collect();
+    if text.is_empty() && !has_focus {
+        lines = vec![Line::styled("–", styles.dim)];
+    }
+    let cursor = has_focus.then(|| layout.coordinates_for_index(input.cursor()));
+    (lines, cursor)
+}

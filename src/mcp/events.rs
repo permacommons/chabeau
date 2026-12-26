@@ -1,7 +1,9 @@
 //! What connected servers tell Chabeau on their own initiative.
 
-use super::message::ServerMessage;
-use rust_mcp_schema::schema_utils::{ServerJsonrpcNotification, ServerJsonrpcRequest};
+use super::client::OpenQuestions;
+use super::message::{ServerMessage, ServerRequest};
+use rust_mcp_schema::schema_utils::ServerJsonrpcNotification;
+use rust_mcp_schema::RequestId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -19,12 +21,17 @@ const MAX_LIFETIME: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 #[derive(Debug, Clone)]
 pub struct McpServerRequest {
     pub server_id: String,
-    pub request: ServerJsonrpcRequest,
+    pub request: ServerRequest,
 }
 
 #[derive(Debug, Clone)]
 pub enum McpServerEvent {
     Request(Box<McpServerRequest>),
+    /// The server doesn't need the answer to a request any more.
+    RequestCancelled {
+        server_id: String,
+        request_id: RequestId,
+    },
     /// Some of the lists in the server's [`StaleLists`] are out of date.
     ListsChanged {
         server_id: String,
@@ -163,6 +170,7 @@ impl StaleLists {
 pub(crate) struct McpEventSink {
     pub server_id: String,
     pub stale_lists: Arc<StaleLists>,
+    pub open_questions: Arc<OpenQuestions>,
     pub event_tx: Option<mpsc::UnboundedSender<McpServerEvent>>,
 }
 
@@ -174,10 +182,20 @@ impl McpEventSink {
         let list = match message {
             _ if message.ping_id().is_some() => return,
             ServerMessage::Request(request) => {
-                self.send(McpServerEvent::Request(Box::new(McpServerRequest {
-                    server_id: self.server_id.clone(),
-                    request: request.clone(),
-                })));
+                if self.is_connected() {
+                    self.open_questions.add(request);
+                    self.pass_on(request.clone());
+                }
+                return;
+            }
+            ServerMessage::Notification(Notification::CancelledNotification(cancelled)) => {
+                if let Some(request_id) = &cancelled.params.request_id {
+                    self.open_questions.remove(request_id);
+                    self.send(McpServerEvent::RequestCancelled {
+                        server_id: self.server_id.clone(),
+                        request_id: request_id.clone(),
+                    });
+                }
                 return;
             }
             ServerMessage::Notification(Notification::ToolListChangedNotification(_)) => {
@@ -192,6 +210,14 @@ impl McpEventSink {
             _ => return,
         };
         self.report_changes(&[list]);
+    }
+
+    /// Hands a request to the app.
+    pub(crate) fn pass_on(&self, request: ServerRequest) {
+        self.send(McpServerEvent::Request(Box::new(McpServerRequest {
+            server_id: self.server_id.clone(),
+            request,
+        })));
     }
 
     /// Whether the app receives what is reported here.
@@ -235,6 +261,7 @@ mod tests {
         let sink = McpEventSink {
             server_id: "alpha".into(),
             stale_lists: Arc::default(),
+            open_questions: Arc::default(),
             event_tx: Some(event_tx),
         };
         let notify = |method: &str, params: serde_json::Value| {

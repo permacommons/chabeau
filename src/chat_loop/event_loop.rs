@@ -52,8 +52,8 @@ use super::executors::builtin_tools::{
 use super::executors::image_generation::spawn_image_generation;
 use super::executors::mcp_init::spawn_mcp_initializer;
 use super::executors::mcp_tools::{
-    spawn_mcp_list_reload, spawn_mcp_prompt_call, spawn_mcp_refresh, spawn_mcp_sampling_call,
-    spawn_mcp_server_error, spawn_mcp_tool_call,
+    spawn_mcp_answer, spawn_mcp_list_reload, spawn_mcp_prompt_call, spawn_mcp_refresh,
+    spawn_mcp_sampling_call, spawn_mcp_server_error, spawn_mcp_tool_call,
 };
 use super::executors::model_loader::{
     spawn_effort_loader, spawn_model_picker_loader, spawn_model_selection_loader,
@@ -339,10 +339,28 @@ async fn route_keyboard_event(
 
     let context = app
         .read(|app| {
+            if app.forms.is_open() {
+                return KeyContext::Form;
+            }
             let picker_open = app.active_picker().is_some();
             KeyContext::from_ui_mode(&app.ui.mode, picker_open)
         })
         .await;
+    if context == KeyContext::Form {
+        let execution = KeyExecutionContext { app, dispatcher };
+        let handling = KeyHandlingContext {
+            term_width: term_size.width,
+            term_height: term_size.height,
+        };
+        let result = mode_registry
+            .handle_key_event(&key, context, execution, handling)
+            .await;
+        return Ok(KeyboardEventOutcome {
+            request_redraw: true,
+            exit_requested: result == KeyResult::Exit,
+            launch_external_editor: false,
+        });
+    }
 
     let inspect_mode = app
         .read(|app| app.inspect_state().map(|state| state.mode))
@@ -731,6 +749,14 @@ async fn drain_action_queue(
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
                 spawn_mcp_server_error(context, server_id, request_id, error);
             }
+            AppCommand::AnswerMcpServer {
+                server_id,
+                request_id,
+                answer,
+            } => {
+                let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
+                spawn_mcp_answer(context, server_id, request_id, answer);
+            }
             AppCommand::ReloadMcpLists { server_id, delay } => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
                 spawn_mcp_list_reload(context, server_id, delay);
@@ -971,6 +997,13 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
                         McpServerEvent::Request(request) => {
                             StreamingAction::McpServerRequestReceived { request }
                         }
+                        McpServerEvent::RequestCancelled {
+                            server_id,
+                            request_id,
+                        } => StreamingAction::McpServerRequestCancelled {
+                            server_id,
+                            request_id,
+                        },
                         McpServerEvent::ListsChanged { server_id } => {
                             StreamingAction::McpListsChanged { server_id }
                         }

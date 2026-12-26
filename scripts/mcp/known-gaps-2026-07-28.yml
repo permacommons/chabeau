@@ -1,8 +1,6 @@
 # Tests that Chabeau is expected to fail. scripts/mcp-conformance fails if one of them
 # passes, so remove it then.
 client:
-  # Uses elicitation, which isn't supported
-  - sep-2322-client-request-state
   # Needs a publicly hosted file that describes Chabeau
   - auth/basic-cimd
   # Clients with a secret aren't supported

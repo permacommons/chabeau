@@ -39,13 +39,13 @@ use futures_util::{stream, StreamExt};
 use jsonschema::Validator as JsonSchemaValidator;
 pub use operations::{
     execute_prompt, execute_resource_list, execute_resource_read, execute_resource_template_list,
-    execute_tool_call, send_client_error, send_client_result,
+    execute_tool_call, send_answer,
 };
 use rust_mcp_schema::schema_utils::RequestFromClient;
 use rust_mcp_schema::{
-    ClientCapabilities, ClientSampling, Implementation, InitializeRequestParams, InitializeResult,
-    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
-    RpcError, ServerCapabilities,
+    ClientCapabilities, ClientElicitation, ClientSampling, Implementation, InitializeRequestParams,
+    InitializeResult, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
+    PaginatedRequestParams, RpcError, ServerCapabilities,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -65,7 +65,7 @@ mod transport_http;
 mod transport_stdio;
 
 pub use auth::McpHttpAuth;
-use input::OpenQuestions;
+pub(crate) use input::OpenQuestions;
 use request::{is_modern, Request};
 use tool_headers::ToolHeaders;
 use transport_http::{StreamableHttpContext, Subscription};
@@ -152,9 +152,6 @@ fn apply_streamable_http_protocol_version_header(
 
 /// Base timeout for stdio request/response round-trips.
 const STDIO_REQUEST_TIMEOUT_SECONDS: u64 = 60;
-
-/// Timeout multiplier while server-initiated requests are inflight.
-const SAMPLING_TIMEOUT_MULTIPLIER: u64 = 5;
 
 /// Mutable runtime state for one configured MCP server.
 ///
@@ -579,6 +576,7 @@ impl McpClientManager {
         McpEventSink {
             server_id: server.config.id.clone(),
             stale_lists: server.stale_lists.clone(),
+            open_questions: server.open_questions.clone(),
             event_tx: self.event_tx.clone(),
         }
     }
@@ -1398,6 +1396,10 @@ fn client_details_for(config: &McpServerConfig) -> InitializeRequestParams {
 fn client_capabilities() -> ClientCapabilities {
     ClientCapabilities {
         sampling: Some(ClientSampling::default()),
+        elicitation: Some(ClientElicitation {
+            form: Some(Default::default()),
+            url: None,
+        }),
         ..ClientCapabilities::default()
     }
 }

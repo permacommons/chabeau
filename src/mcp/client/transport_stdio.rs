@@ -19,26 +19,27 @@ use super::protocol::{self, Discovery};
 use super::request::{is_modern, Request};
 use super::transport_http::{LISTENER_MAX_PAUSE, LISTENER_MIN_PAUSE};
 use super::{
-    client_details_for, require_stdio_command, stdio_args, stdio_env, SAMPLING_TIMEOUT_MULTIPLIER,
-    STDIO_REQUEST_TIMEOUT_SECONDS,
+    client_details_for, require_stdio_command, stdio_args, stdio_env, STDIO_REQUEST_TIMEOUT_SECONDS,
 };
 use crate::core::config::data::McpServerConfig;
 use crate::mcp::events::{McpEventSink, McpList};
 use crate::mcp::message::ServerMessage;
 use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, NotificationFromClient, RequestFromClient,
-    ResultFromClient, ServerJsonrpcNotification,
+    ServerJsonrpcNotification,
 };
-use rust_mcp_schema::{InitializeResult, RequestId, RpcError};
+use rust_mcp_schema::{InitializeResult, RequestId};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{oneshot, Mutex, Notify};
+use tokio::sync::{oneshot, Mutex};
 use tracing::debug;
 
+const REQUEST_TIMEOUT: tokio::time::Duration =
+    tokio::time::Duration::from_secs(STDIO_REQUEST_TIMEOUT_SECONDS);
 const STDIN_LOCK_TIMEOUT: tokio::time::Duration = tokio::time::Duration::from_secs(10);
 const STDIN_WRITE_TIMEOUT: tokio::time::Duration = tokio::time::Duration::from_secs(10);
 /// How long to wait for a sign that the server works without a handshake, before trying
@@ -157,9 +158,6 @@ async fn find_version(
 }
 
 /// Stateful stdio transport client with pending-request correlation.
-///
-/// This client tracks inflight server-initiated work so request timeouts can be
-/// extended while the application is processing callbacks such as sampling.
 pub(crate) struct StdioClient {
     stdin: Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
     pending: PendingRequests,
@@ -168,8 +166,6 @@ pub(crate) struct StdioClient {
     protocol_version: OnceLock<String>,
     has_exited: Arc<AtomicBool>,
     events: McpEventSink,
-    activity_notify: Arc<Notify>,
-    inflight_server_requests: Arc<AtomicI64>,
 }
 
 impl StdioClient {
@@ -211,8 +207,6 @@ impl StdioClient {
             protocol_version: OnceLock::new(),
             has_exited: Arc::default(),
             events,
-            activity_notify: Arc::new(Notify::new()),
-            inflight_server_requests: Arc::new(AtomicI64::new(0)),
         });
 
         Self::spawn_stdout_reader(Arc::downgrade(&client), stdout);
@@ -346,72 +340,18 @@ impl StdioClient {
         self.send_client_message(&message).await?;
         pending_guard.can_cancel = !is_initialize;
 
-        let wait_timeout = self.timeout_for_wait();
-        match tokio::time::timeout(wait_timeout, rx).await {
-            Ok(Ok(message)) => {
+        let questions = &self.events.open_questions;
+        match questions.within(REQUEST_TIMEOUT, rx).await {
+            Some(Ok(message)) => {
                 pending_guard.disarm();
                 Ok(message)
             }
-            Ok(Err(_)) => {
+            Some(Err(_)) => {
                 pending_guard.disarm();
                 Err("MCP stdio response channel closed.".to_string())
             }
-            Err(_) => Err("Timed out waiting for MCP stdio response.".to_string()),
+            None => Err("Timed out waiting for MCP stdio response.".to_string()),
         }
-    }
-
-    pub(crate) async fn send_result(
-        &self,
-        request_id: RequestId,
-        result: ResultFromClient,
-    ) -> Result<(), String> {
-        debug!(
-            server_id = %self.events.server_id,
-            request_id = ?request_id,
-            "Preparing MCP stdio result"
-        );
-        let message = ClientMessage::from_message(
-            MessageFromClient::ResultFromClient(result),
-            Some(request_id.clone()),
-        )
-        .map_err(|err| err.to_string())?;
-        let result = self.send_client_message(&message).await;
-        if result.is_ok() {
-            let inflight = self.decrement_inflight();
-            debug!(
-                request_id = ?request_id,
-                inflight_server_requests = inflight,
-                "Sent MCP stdio result"
-            );
-            self.activity_notify.notify_waiters();
-        }
-        result
-    }
-
-    pub(crate) async fn send_error(
-        &self,
-        request_id: RequestId,
-        error: RpcError,
-    ) -> Result<(), String> {
-        debug!(
-            server_id = %self.events.server_id,
-            request_id = ?request_id,
-            "Preparing MCP stdio error response"
-        );
-        let message =
-            ClientMessage::from_message(MessageFromClient::Error(error), Some(request_id.clone()))
-                .map_err(|err| err.to_string())?;
-        let result = self.send_client_message(&message).await;
-        if result.is_ok() {
-            let inflight = self.decrement_inflight();
-            debug!(
-                request_id = ?request_id,
-                inflight_server_requests = inflight,
-                "Sent MCP stdio error response"
-            );
-            self.activity_notify.notify_waiters();
-        }
-        result
     }
 
     async fn send_notification(&self, notification: NotificationFromClient) -> Result<(), String> {
@@ -453,32 +393,6 @@ impl StdioClient {
                 let _ = client.send_client_message(&message).await;
             }
         });
-    }
-
-    fn timeout_for_wait(&self) -> tokio::time::Duration {
-        let inflight = self.inflight_server_requests.load(Ordering::SeqCst);
-        let multiplier = if inflight > 0 {
-            SAMPLING_TIMEOUT_MULTIPLIER
-        } else {
-            1
-        };
-        tokio::time::Duration::from_secs(STDIO_REQUEST_TIMEOUT_SECONDS * multiplier)
-    }
-
-    fn decrement_inflight(&self) -> i64 {
-        let mut current = self.inflight_server_requests.load(Ordering::SeqCst);
-        while current > 0 {
-            match self.inflight_server_requests.compare_exchange(
-                current,
-                current - 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return current - 1,
-                Err(next) => current = next,
-            }
-        }
-        current
     }
 
     fn next_request_id(&self) -> RequestId {
@@ -530,21 +444,11 @@ impl StdioClient {
         let request_id = match &message {
             ServerMessage::Response(response) => Some(&response.id),
             ServerMessage::Error(error) => error.id.as_ref(),
-            ServerMessage::Request(_) => {
-                let _ = self.inflight_server_requests.fetch_add(1, Ordering::SeqCst);
-                self.activity_notify.notify_waiters();
-                None
-            }
-            ServerMessage::Notification(notification) => {
-                self.activity_notify.notify_waiters();
-                match notification {
-                    // Ends a subscription.
-                    ServerJsonrpcNotification::CancelledNotification(cancelled) => {
-                        cancelled.params.request_id.as_ref()
-                    }
-                    _ => None,
-                }
-            }
+            // Ends a subscription.
+            ServerMessage::Notification(ServerJsonrpcNotification::CancelledNotification(
+                cancelled,
+            )) => cancelled.params.request_id.as_ref(),
+            ServerMessage::Request(_) | ServerMessage::Notification(_) => None,
         };
         if let Some(request_id) = request_id {
             if let Some(tx) = self.pending.lock().await.remove(request_id) {
@@ -564,26 +468,14 @@ pub(crate) async fn send_request(
     client.send_request(request).await
 }
 
-pub(crate) async fn send_result(
-    client: Option<Arc<StdioClient>>,
-    request_id: RequestId,
-    result: ResultFromClient,
+pub(crate) async fn send_message(
+    client: &Option<Arc<StdioClient>>,
+    message: &impl Serialize,
 ) -> Result<(), String> {
     let Some(client) = client else {
         return Err("MCP client not connected.".to_string());
     };
-    client.send_result(request_id, result).await
-}
-
-pub(crate) async fn send_error(
-    client: Option<Arc<StdioClient>>,
-    request_id: RequestId,
-    error: RpcError,
-) -> Result<(), String> {
-    let Some(client) = client else {
-        return Err("MCP client not connected.".to_string());
-    };
-    client.send_error(request_id, error).await
+    client.send_client_message(message).await
 }
 
 #[cfg(test)]
@@ -654,10 +546,9 @@ mod tests {
             events: McpEventSink {
                 server_id: "test-server".to_string(),
                 stale_lists: Arc::default(),
+                open_questions: Arc::default(),
                 event_tx: None,
             },
-            activity_notify: Arc::new(Notify::new()),
-            inflight_server_requests: Arc::new(AtomicI64::new(0)),
         })
     }
 

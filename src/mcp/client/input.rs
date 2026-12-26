@@ -5,41 +5,113 @@
 //! input. The app sees these questions as if the server had sent requests.
 
 use crate::mcp::events::McpEventSink;
-use crate::mcp::message::ServerMessage;
+use crate::mcp::message::{ServerMessage, ServerRequest, ELICITATION_METHOD};
 use crate::mcp::{MCP_DECLINED_BY_USER, MCP_SAMPLING_TOOL};
 use rust_mcp_schema::{RequestId, RpcError};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 /// How often a server may ask for input until it has to answer a request.
 pub(super) const MAX_ROUNDS: usize = 10;
 
-/// How long the app may take, including the time until the user has decided.
-const TIMEOUT: Duration = Duration::from_secs(300);
+/// How long the app may take to answer, unless the user has to fill in something.
+const PATIENCE: Duration = Duration::from_secs(300);
+
+/// How often to check whether a time limit has to pause.
+const LIMIT_STEP: Duration = Duration::from_secs(1);
 
 type Answer = Result<Value, RpcError>;
 
-/// Questions that the app hasn't answered yet.
+/// Questions of a server that the app hasn't answered yet.
 #[derive(Debug, Default)]
 pub(crate) struct OpenQuestions {
     next_id: AtomicU64,
-    answers: Mutex<HashMap<RequestId, oneshot::Sender<Answer>>>,
+    questions: Mutex<HashMap<RequestId, OpenQuestion>>,
+}
+
+#[derive(Debug)]
+struct OpenQuestion {
+    /// Gets the answer if the server doesn't expect it over the connection.
+    sender: Option<oneshot::Sender<Answer>>,
+    /// Until when the server can blame the app for being slow. `None` stands for as long
+    /// as the user takes.
+    excused_until: Option<Instant>,
 }
 
 impl OpenQuestions {
-    fn lock(&self) -> MutexGuard<'_, HashMap<RequestId, oneshot::Sender<Answer>>> {
-        self.answers.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, HashMap<RequestId, OpenQuestion>> {
+        self.questions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Passes on the app's answer. It is dropped if nothing waits for it any more.
-    pub(super) fn answer(&self, id: &RequestId, answer: Answer) {
-        if let Some(sender) = self.lock().remove(id) {
-            let _ = sender.send(answer);
+    /// Notes a question that the server gets an answer to over the connection.
+    pub(crate) fn add(&self, request: &ServerRequest) {
+        self.insert(request, None);
+    }
+
+    fn insert(&self, request: &ServerRequest, sender: Option<oneshot::Sender<Answer>>) {
+        let question = OpenQuestion {
+            sender,
+            excused_until: patience(request).map(|patience| Instant::now() + patience),
+        };
+        self.lock().insert(request.id().clone(), question);
+    }
+
+    pub(crate) fn remove(&self, id: &RequestId) {
+        self.lock().remove(id);
+    }
+
+    /// Passes on the app's answer, or returns it if it has to go over the connection.
+    pub(super) fn answer(&self, id: &RequestId, answer: Answer) -> Option<Answer> {
+        match self.lock().remove(id).and_then(|question| question.sender) {
+            Some(sender) => {
+                let _ = sender.send(answer);
+                None
+            }
+            None => Some(answer),
         }
+    }
+
+    fn excuses_server(&self) -> bool {
+        let now = Instant::now();
+        let questions = self.lock();
+        let mut limits = questions.values().map(|question| question.excused_until);
+        limits.any(|until| until.is_none_or(|until| now < until))
+    }
+
+    /// Waits for something that the server does, such as answering a request. The time
+    /// during which the server waits for the app doesn't count.
+    pub(super) async fn within<T>(
+        &self,
+        limit: Duration,
+        work: impl Future<Output = T>,
+    ) -> Option<T> {
+        tokio::pin!(work);
+        let mut remaining = limit;
+        while !remaining.is_zero() {
+            let step = remaining.min(LIMIT_STEP);
+            if let Ok(output) = tokio::time::timeout(step, &mut work).await {
+                return Some(output);
+            }
+            if !self.excuses_server() {
+                remaining -= step;
+            }
+        }
+        None
+    }
+}
+
+fn patience(request: &ServerRequest) -> Option<Duration> {
+    match request {
+        ServerRequest::Elicitation { .. } => None,
+        ServerRequest::Other(_) => Some(PATIENCE),
     }
 }
 
@@ -51,7 +123,7 @@ struct Question<'a> {
 
 impl Drop for Question<'_> {
     fn drop(&mut self) {
-        self.questions.lock().remove(&self.id);
+        self.questions.remove(&self.id);
     }
 }
 
@@ -126,7 +198,7 @@ async fn ask(
     events: &McpEventSink,
 ) -> Result<Value, Stopped> {
     let method = request["method"].as_str().unwrap_or_default();
-    if method != MCP_SAMPLING_TOOL {
+    if ![MCP_SAMPLING_TOOL, ELICITATION_METHOD].contains(&method) {
         let problem = format!("The server needs input that Chabeau can't give: {method}");
         return Err(problem.into());
     }
@@ -137,17 +209,22 @@ async fn ask(
     }
     let number = questions.next_id.fetch_add(1, Ordering::Relaxed);
     let id = RequestId::String(format!("input-{number}"));
-    let message = json!({
+    let request = json!({
         "jsonrpc": "2.0", "id": id, "method": method, "params": request["params"],
     });
-    let message = serde_json::from_value(message)
+    let request: ServerRequest = serde_json::from_value(request)
         .map_err(|err| format!("The server asked for input in an invalid way: {err}"))?;
 
     let (sender, answer) = oneshot::channel();
-    questions.lock().insert(id.clone(), sender);
+    questions.insert(&request, Some(sender));
     let _question = Question { questions, id };
-    events.handle(&message);
-    match tokio::time::timeout(TIMEOUT, answer).await {
+    let patience = patience(&request);
+    events.pass_on(request);
+    let answer = match patience {
+        Some(patience) => tokio::time::timeout(patience, answer).await,
+        None => Ok(answer.await),
+    };
+    match answer {
         Ok(Ok(Ok(input))) => Ok(input),
         Ok(Ok(Err(error))) if error.code == MCP_DECLINED_BY_USER => {
             Err(Stopped::Declined(error.message))
@@ -158,5 +235,49 @@ async fn ask(
             let problem = "Timed out waiting for input that the server needs.";
             Err(problem.to_owned().into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn question(method: &str) -> ServerRequest {
+        let params = json!({"messages": [], "maxTokens": 1});
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        serde_json::from_value(request).unwrap()
+    }
+
+    /// How many seconds a server gets that answers after `pause` seconds.
+    async fn time_limit(questions: &OpenQuestions, pause: u64) -> Option<()> {
+        let work = tokio::time::sleep(Duration::from_secs(pause));
+        questions.within(Duration::from_secs(60), work).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn time_limits_pause_while_the_app_has_to_answer() {
+        let questions = OpenQuestions::default();
+        assert!(time_limit(&questions, 59).await.is_some());
+        assert!(time_limit(&questions, 61).await.is_none());
+
+        questions.add(&question(ELICITATION_METHOD));
+        assert!(time_limit(&questions, 100_000).await.is_some());
+        assert!(questions
+            .answer(&RequestId::Integer(1), Ok(json!({})))
+            .is_some());
+        assert!(time_limit(&questions, 61).await.is_none());
+
+        questions.add(&question(MCP_SAMPLING_TOOL));
+        assert!(time_limit(&questions, 359).await.is_some());
+        questions.add(&question(MCP_SAMPLING_TOOL));
+        assert!(time_limit(&questions, 362).await.is_none());
+
+        questions.add(&question(ELICITATION_METHOD));
+        let answer = async {
+            tokio::time::sleep(Duration::from_secs(1000)).await;
+            questions.remove(&RequestId::Integer(1));
+        };
+        let (late, ()) = tokio::join!(time_limit(&questions, 1062), answer);
+        assert!(late.is_none());
     }
 }

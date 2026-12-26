@@ -2,48 +2,11 @@
 //!
 //! Every mode that accepts text maps keys to [`InputEdit`] and applies it here,
 //! so editing behaves the same while composing, editing a message, or answering
-//! a prompt.
+//! a prompt. Forms have their own text fields, which use the same keys.
 
 use super::ui_state::{UiState, VerticalCursorDirection};
+use crate::ui::input_edit::{CursorMotion, InputEdit};
 use ratatui_textarea::CursorMove;
-
-/// A cursor movement, in terms of the text as wrapped on screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CursorMotion {
-    Left,
-    Right,
-    WordLeft,
-    WordRight,
-    Up,
-    Down,
-    PageUp,
-    PageDown,
-    LineStart,
-    LineEnd,
-    ParagraphUp,
-    ParagraphDown,
-    TextStart,
-    TextEnd,
-}
-
-/// A change to the input text, cursor, or selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InputEdit {
-    Insert(char),
-    DeleteBack,
-    DeleteForward,
-    DeleteWordBack,
-    DeleteWordForward,
-    DeleteToLineStart,
-    DeleteToLineEnd,
-    Undo,
-    Redo,
-    /// Moves the cursor; `select` extends the selection instead of dropping it.
-    Move {
-        motion: CursorMotion,
-        select: bool,
-    },
-}
 
 /// A run of single-character edits that share an undo step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

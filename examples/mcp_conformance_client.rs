@@ -3,14 +3,18 @@
 //! `scripts/mcp-conformance` starts it for each test of the official conformance suite. It
 //! uses the same code as Chabeau, and stands in for the user and the browser.
 
+use chabeau::app::elicitation::{answer, question_form};
 use chabeau::core::config::data::{Config, McpServerConfig};
 use chabeau::core::mcp_auth::McpTokenStore;
 use chabeau::core::oauth::{authorize, discover_oauth, register_oauth_client};
 use chabeau::core::tool_call::ToolCallRequest;
-use chabeau::mcp::client::{execute_tool_call, McpClientManager};
+use chabeau::mcp::client::{execute_tool_call, send_answer, McpClientManager};
+use chabeau::mcp::events::McpServerEvent;
+use chabeau::mcp::message::ServerRequest;
 use serde_json::{json, Map, Value};
 use std::error::Error;
 use std::time::Duration;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 const SERVER_ID: &str = "conformance";
 /// How often a patient user would follow the request to sign in.
@@ -19,9 +23,14 @@ const MAX_SIGN_INS: usize = 3;
 /// doesn't do.
 const TIME_LIMIT: Duration = Duration::from_secs(8);
 
+/// Servers may ask questions over a connection that opens in the background. Nobody calls a
+/// tool before that.
+const LISTENER_PAUSE: Duration = Duration::from_millis(300);
+
 struct Client {
     server: McpServerConfig,
     manager: McpClientManager,
+    events: UnboundedReceiver<McpServerEvent>,
     store: McpTokenStore,
     /// Data that the suite passes to the client for some tests.
     context: Value,
@@ -45,11 +54,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         ..Config::default()
     };
     let mut manager = McpClientManager::from_config(&config);
-    let (sender, _events) = tokio::sync::mpsc::unbounded_channel();
+    let (sender, events) = tokio::sync::mpsc::unbounded_channel();
     manager.set_event_sender(sender);
     let mut client = Client {
         server,
         manager,
+        events,
         store: McpTokenStore::new_in_memory(),
         context: serde_json::from_str(&context)?,
         sign_ins: 0,
@@ -72,6 +82,8 @@ impl Client {
                 None => break,
             }
         }
+
+        tokio::time::sleep(LISTENER_PAUSE).await;
 
         let tools = self.manager.offered_tools().into_iter();
         let tools: Vec<_> = tools
@@ -110,7 +122,15 @@ impl Client {
         loop {
             let context = self.manager.tool_call_context(SERVER_ID);
             let mut context = context.ok_or("not connected")?;
-            match execute_tool_call(&mut context, &request).await {
+            let call = execute_tool_call(&mut context, &request);
+            tokio::pin!(call);
+            let result = loop {
+                tokio::select! {
+                    result = &mut call => break result,
+                    Some(event) = self.events.recv() => answer_form(&self.manager, event).await?,
+                }
+            };
+            match result {
                 Ok(result) => {
                     println!("{}", serde_json::to_string(&result)?);
                     return Ok(());
@@ -157,6 +177,24 @@ impl Client {
         println!("Signed in");
         Ok(())
     }
+}
+
+/// Sends forms back as they are, with the default values.
+async fn answer_form(
+    manager: &McpClientManager,
+    event: McpServerEvent,
+) -> Result<(), Box<dyn Error>> {
+    let McpServerEvent::Request(asked) = event else {
+        return Ok(());
+    };
+    let ServerRequest::Elicitation { id, params } = asked.request else {
+        return Ok(());
+    };
+    let outcome = question_form(SERVER_ID, &params)?.submit();
+    let outcome = outcome.ok_or("The form needs more than its default values.")?;
+    let context = manager.server_request_context(SERVER_ID);
+    let mut context = context.ok_or("not connected")?;
+    Ok(send_answer(&mut context, id, Ok(answer(outcome))).await?)
 }
 
 /// Makes up a value for each required parameter.

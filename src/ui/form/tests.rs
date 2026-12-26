@@ -1,0 +1,322 @@
+use super::*;
+use crate::ui::theme::Theme;
+use ratatui::{backend::TestBackend, layout::Position, Terminal};
+
+fn press(form: &mut Form, code: KeyCode) -> Option<FormOutcome> {
+    form.handle_key(&KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn press_ctrl(form: &mut Form, letter: char) -> Option<FormOutcome> {
+    form.handle_key(&KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL))
+}
+
+fn type_text(form: &mut Form, text: &str) {
+    for c in text.chars() {
+        assert_eq!(press(form, KeyCode::Char(c)), None);
+    }
+}
+
+fn screen(form: &mut Form, width: u16, height: u16) -> (String, Position) {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let theme = Theme::dark_default();
+    terminal
+        .draw(|frame| render_form(frame, frame.area(), form, &theme))
+        .unwrap();
+    let position = terminal.get_cursor_position().unwrap();
+    let buffer = terminal.backend().buffer();
+    let rows = buffer.content.chunks(usize::from(width));
+    let rows = rows.map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>());
+    (rows.collect::<Vec<_>>().join("\n"), position)
+}
+
+fn colors() -> Vec<Choice> {
+    ["Red", "Green", "Blue"]
+        .map(|label| Choice::new(label.to_lowercase(), label))
+        .into()
+}
+
+fn submitted(form: &mut Form) -> Vec<(String, FieldValue)> {
+    match form.submit() {
+        Some(FormOutcome::Submitted(values)) => values,
+        other => panic!("expected values, got {other:?}"),
+    }
+}
+
+/// What is wrong with a value, if anything.
+fn problem(field: Field, text: &str) -> Option<String> {
+    let mut field = field;
+    field.paste(text);
+    field.check();
+    field.problem
+}
+
+#[test]
+fn values_are_edited_checked_and_returned_in_order() {
+    let mut form = Form::new("Test")
+        .field(Field::text("name", "Name", "").required(true))
+        .field(Field::toggle("agree", "Agree", false))
+        .field(Field::choice("one", "One", colors(), Some("green")))
+        .field(Field::choices("many", "Many", colors(), &["blue".into()]))
+        .field(Field::text("empty", "Empty", ""))
+        .field(Field::number("n", "Number", None).range(false, None, None));
+
+    press(&mut form, KeyCode::Enter);
+    assert_eq!(form.focus, 1);
+    assert_eq!(form.fields[0].problem.as_deref(), Some("This is required"));
+    assert_eq!(press_ctrl(&mut form, 's'), None);
+    assert_eq!(form.focus, 0, "the first problem gets the focus");
+    type_text(&mut form, "Ada");
+    assert_eq!(form.fields[0].problem, None);
+
+    press(&mut form, KeyCode::Down);
+    press(&mut form, KeyCode::Char(' '));
+    press(&mut form, KeyCode::Tab);
+    press(&mut form, KeyCode::Right);
+    press(&mut form, KeyCode::Enter);
+    press(&mut form, KeyCode::Char(' '));
+    press(&mut form, KeyCode::BackTab);
+    assert_eq!(form.focus, 2);
+    press(&mut form, KeyCode::BackTab);
+    press(&mut form, KeyCode::BackTab);
+    press(&mut form, KeyCode::BackTab);
+    assert_eq!(form.focus, 5, "goes round");
+    type_text(&mut form, "2.5");
+
+    let expected = [
+        ("name", FieldValue::Text("Ada".into())),
+        ("agree", FieldValue::Bool(true)),
+        ("one", FieldValue::Choice("blue".into())),
+        (
+            "many",
+            FieldValue::Choices(vec!["red".into(), "blue".into()]),
+        ),
+        (
+            "n",
+            FieldValue::Number(serde_json::Number::from_f64(2.5).unwrap()),
+        ),
+    ];
+    let expected = expected.map(|(id, value)| (id.to_owned(), value)).to_vec();
+    let outcome = press(&mut form, KeyCode::Enter);
+    assert_eq!(outcome, Some(FormOutcome::Submitted(expected)));
+}
+
+#[test]
+fn optional_choices_can_be_removed_again() {
+    let field = |required| Field::choice("c", "Color", colors(), None).required(required);
+    let mut form = Form::new("Test").field(field(false));
+    assert_eq!(submitted(&mut form), []);
+    press(&mut form, KeyCode::Char('b'));
+    let blue = vec![("c".to_owned(), FieldValue::Choice("blue".into()))];
+    assert_eq!(submitted(&mut form), blue);
+    press(&mut form, KeyCode::Right);
+    assert_eq!(submitted(&mut form), []);
+
+    let mut form = Form::new("Test").field(field(true));
+    assert_eq!(form.submit(), None);
+    for _ in 0..4 {
+        press(&mut form, KeyCode::Right);
+        assert_eq!(submitted(&mut form).len(), 1);
+    }
+}
+
+#[test]
+fn formats_and_limits_are_checked() {
+    let formats = [
+        (TextFormat::Email, "ada@example.com", "ada@"),
+        (TextFormat::Uri, "https://example.com/a?b", "example.com"),
+        (TextFormat::Date, "2024-02-29", "2023-02-29"),
+        (
+            TextFormat::DateTime,
+            "2024-02-29T10:00:00+01:00",
+            "2024-02-29",
+        ),
+    ];
+    for (format, good, bad) in formats {
+        let field = || Field::text("t", "Text", "").format(Some(format));
+        assert_eq!(problem(field(), good), None);
+        assert!(
+            problem(field(), bad).unwrap().starts_with("Enter a"),
+            "{bad}"
+        );
+        assert_eq!(problem(field(), ""), None);
+    }
+
+    let text = || Field::text("t", "Text", "").length(Some(2), Some(3));
+    assert_eq!(problem(text(), "äö"), None);
+    let too_long = problem(text(), "abcd");
+    assert_eq!(too_long.as_deref(), Some("Enter 2 to 3 characters, not 4"));
+
+    let number = |integer| Field::number("n", "Number", None).range(integer, Some(1.0), None);
+    assert_eq!(problem(number(true), "7"), None);
+    assert_eq!(problem(number(false), "1.5"), None);
+    assert_eq!(
+        problem(number(true), "1.5").as_deref(),
+        Some("Enter a whole number")
+    );
+    assert_eq!(
+        problem(number(false), "0").as_deref(),
+        Some("Enter a number, at least 1")
+    );
+    assert_eq!(
+        problem(number(false), "nan").as_deref(),
+        Some("Enter a number")
+    );
+
+    let choices = |values: &[String]| {
+        let field = Field::choices("c", "Colors", colors(), values);
+        let mut field = field.length(Some(2), Some(2)).required(true);
+        field.check();
+        field.problem
+    };
+    assert_eq!(
+        choices(&["red".into()]).as_deref(),
+        Some("Select exactly 2")
+    );
+    assert_eq!(choices(&["red".into(), "blue".into()]), None);
+}
+
+#[test]
+fn numbers_keep_their_form() {
+    let number = |text: &str| {
+        let value = Some(text.parse().unwrap());
+        let mut form = Form::new("Test").field(Field::number("n", "Number", value));
+        let FieldValue::Number(number) = submitted(&mut form).remove(0).1 else {
+            panic!("expected a number");
+        };
+        number.to_string()
+    };
+    for text in ["42", "-3", "3.14", "9007199254740993"] {
+        assert_eq!(number(text), text);
+    }
+}
+
+#[test]
+fn forms_can_be_closed_in_different_ways() {
+    let mut form = Form::new("Test").field(Field::text("t", "Text", ""));
+    assert_eq!(
+        press_ctrl(&mut form, 'd'),
+        None,
+        "there is nothing to decline"
+    );
+    let mut form = form.decline_label("decline");
+    assert_eq!(press_ctrl(&mut form, 'd'), Some(FormOutcome::Declined));
+    assert_eq!(press(&mut form, KeyCode::Char('d')), None);
+    assert_eq!(press(&mut form, KeyCode::Esc), Some(FormOutcome::Cancelled));
+
+    let form = Form::new("Test").shortcut('o', "open");
+    let mut form = form.submit_label(None).decline_label("decline");
+    assert_eq!(press(&mut form, KeyCode::Enter), None);
+    assert_eq!(
+        press(&mut form, KeyCode::Char('O')),
+        Some(FormOutcome::Shortcut('o'))
+    );
+    assert_eq!(press(&mut form, KeyCode::Char('x')), None);
+    assert_eq!(
+        press(&mut form, KeyCode::Char('d')),
+        Some(FormOutcome::Declined)
+    );
+    for code in [KeyCode::Tab, KeyCode::BackTab, KeyCode::Up, KeyCode::Down] {
+        assert_eq!(press(&mut form, code), None);
+    }
+
+    let mut form = Form::new("Test");
+    assert_eq!(
+        press(&mut form, KeyCode::Enter),
+        Some(FormOutcome::Submitted(vec![]))
+    );
+}
+
+#[test]
+fn form_shows_values_help_and_problems() {
+    let mut form = Form::new("Server asks")
+        .text("Please fill this in.")
+        .field(Field::text("name", "Name", "Ada").required(true))
+        .field(
+            Field::text("mail", "Email", "ada@")
+                .format(Some(TextFormat::Email))
+                .description("Never shared"),
+        )
+        .field(Field::choices("many", "Many", colors(), &["red".into()]))
+        .decline_label("decline");
+    let (text, cursor) = screen(&mut form, 80, 24);
+    for part in [
+        "Server asks",
+        "Please fill this in.",
+        "› Name *  Ada",
+        "  Email   ada@",
+        "[x] Red  [ ] Green  [ ] Blue",
+        "Enter=next • Ctrl+S=send • Ctrl+D=decline • Esc=cancel",
+    ] {
+        assert!(text.contains(part), "{part} is missing:\n{text}");
+    }
+    let row = text
+        .lines()
+        .position(|line| line.contains("› Name"))
+        .unwrap();
+    let line = text.lines().nth(row).unwrap();
+    let column = line.chars().position(|c| c == 'A').unwrap() + 3;
+    assert_eq!(cursor, Position::new(column as u16, row as u16));
+
+    press(&mut form, KeyCode::Tab);
+    let (text, _) = screen(&mut form, 80, 24);
+    assert!(text.contains("Never shared"), "{text}");
+    press(&mut form, KeyCode::Tab);
+    let (text, _) = screen(&mut form, 80, 24);
+    assert!(text.contains("Enter an email address"), "{text}");
+    assert!(text.contains("Enter=send"), "{text}");
+}
+
+#[test]
+fn long_forms_start_at_the_top_and_follow_the_focus() {
+    let paragraph = (0..20).map(|n| format!("Line {n}\n")).collect::<String>();
+    let mut form = Form::new("Test").text(&paragraph);
+    for n in 0..20 {
+        form = form.field(Field::text(n.to_string(), format!("Field {n}"), ""));
+    }
+    let (text, _) = screen(&mut form, 60, 16);
+    assert!(
+        text.contains("Line 0 ") && text.contains("↓ more"),
+        "{text}"
+    );
+    assert!(!text.contains("↑ more"));
+    press(&mut form, KeyCode::PageDown);
+    let (text, _) = screen(&mut form, 60, 16);
+    assert!(
+        text.contains("Line 6 ") && text.contains("↑ more"),
+        "{text}"
+    );
+    for n in 0..20 {
+        type_text(&mut form, "x");
+        let (text, _) = screen(&mut form, 60, 16);
+        assert!(text.contains(&format!("› Field {n} ")), "{n}:\n{text}");
+        press(&mut form, KeyCode::Tab);
+    }
+    let (text, _) = screen(&mut form, 60, 16);
+    assert!(text.contains("› Field 0 "), "{text}");
+}
+
+#[test]
+fn small_terminals_do_not_break_forms() {
+    let mut form = Form::new("Test")
+        .text("Some text that is longer than a line")
+        .field(Field::text(
+            "a",
+            "A label that takes a lot of space",
+            "A long value of a field",
+        ))
+        .field(Field::choices("b", "Colors", colors(), &[]));
+    let (text, _) = screen(&mut form, 34, 20);
+    assert!(text.contains("› A label that takes a lot "), "{text}");
+    for width in 0..40 {
+        for height in 0..12 {
+            screen(&mut form, width.max(1), height.max(1));
+        }
+    }
+}
+
+#[test]
+fn text_from_elsewhere_cannot_hide_anything() {
+    let form = Form::new("a\u{202e}b\nc").text("x\u{1b}[31my\u{200b}z");
+    assert_eq!(form.title(), "ab c");
+    assert_eq!(form.notes[0].text, "x[31myz");
+}

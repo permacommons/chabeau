@@ -56,6 +56,7 @@ pub enum AppAction {
     Picker(PickerAction),
     Prompt(PromptAction),
     Blocking(BlockingAction),
+    Form(FormAction),
 }
 
 /// Actions that drive stream lifecycle, tool calls, and MCP callbacks.
@@ -123,6 +124,11 @@ pub enum StreamingAction {
     },
     McpServerRequestReceived {
         request: Box<McpServerRequest>,
+    },
+    /// The server doesn't need the answer to a request any more.
+    McpServerRequestCancelled {
+        server_id: String,
+        request_id: rust_mcp_schema::RequestId,
     },
     /// Some lists of a server may be out of date.
     McpListsChanged {
@@ -239,6 +245,11 @@ pub enum BlockingAction {
     },
 }
 
+/// Actions for the open [form](super::forms).
+pub enum FormAction {
+    Key(ratatui::crossterm::event::KeyEvent),
+}
+
 /// Actions for modal prompt flows (file and MCP argument prompts).
 pub enum PromptAction {
     File(FilePromptAction),
@@ -293,6 +304,12 @@ impl From<PickerAction> for AppAction {
 impl From<BlockingAction> for AppAction {
     fn from(value: BlockingAction) -> Self {
         Self::Blocking(value)
+    }
+}
+
+impl From<FormAction> for AppAction {
+    fn from(value: FormAction) -> Self {
+        Self::Form(value)
     }
 }
 
@@ -411,6 +428,12 @@ pub enum AppCommand {
         request_id: rust_mcp_schema::RequestId,
         error: rust_mcp_schema::RpcError,
     },
+    /// Sends the user's answer to a question from an MCP server.
+    AnswerMcpServer {
+        server_id: String,
+        request_id: rust_mcp_schema::RequestId,
+        answer: Result<serde_json::Value, rust_mcp_schema::RpcError>,
+    },
     /// Loads the lists again that a server reported as changed.
     ReloadMcpLists {
         server_id: String,
@@ -443,6 +466,7 @@ pub fn apply_action(app: &mut App, action: AppAction, ctx: AppActionContext) -> 
         AppAction::Input(action) => input::handle_input_action(app, action, ctx),
         AppAction::Picker(action) => picker::handle_picker_action(app, action, ctx),
         AppAction::Blocking(action) => handle_blocking_action(app, action, ctx),
+        AppAction::Form(FormAction::Key(key)) => app.handle_form_key(&key, ctx),
         AppAction::Prompt(PromptAction::File(action)) => {
             file_prompt::handle_file_prompt_action(app, action, ctx)
         }

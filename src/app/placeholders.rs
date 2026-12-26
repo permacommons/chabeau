@@ -283,7 +283,7 @@ fn byte_offset(text: &str, position: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::input_edit::{CursorMotion, InputEdit};
+    use crate::app::{CursorMotion, InputEdit};
     use crate::core::message::TranscriptRole;
     use crate::ui::theme::Theme;
     use crate::utils::test_utils::test_png_attachment;

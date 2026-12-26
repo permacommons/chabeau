@@ -1,0 +1,480 @@
+//! Fields of a form, and the checks of their values.
+
+use super::text::TextInput;
+use super::{one_line, visible_text, CursorMotion, InputEdit};
+use serde_json::Number;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldValue {
+    Text(String),
+    Number(Number),
+    Bool(bool),
+    /// The value of the selected [`Choice`].
+    Choice(String),
+    /// The values of the checked [`Choice`]s, in the order of the choices.
+    Choices(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+}
+
+impl Choice {
+    pub fn new(value: impl Into<String>, label: impl AsRef<str>) -> Self {
+        Self {
+            value: value.into(),
+            label: one_line(label),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextFormat {
+    Email,
+    Uri,
+    /// Such as 2026-12-31.
+    Date,
+    /// Such as 2026-12-31T18:30:00Z.
+    DateTime,
+}
+
+impl TextFormat {
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Email => "An email address",
+            Self::Uri => "A full address, such as https://example.com",
+            Self::Date => "A date, such as 2026-12-31",
+            Self::DateTime => "A date and time, such as 2026-12-31T18:30:00Z",
+        }
+    }
+
+    fn accepts(self, text: &str) -> bool {
+        match self {
+            Self::Email => text.split_once('@').is_some_and(|(name, domain)| {
+                let is_valid = |c: char| !c.is_whitespace() && c != '@';
+                !name.is_empty()
+                    && !domain.is_empty()
+                    && (name.chars().chain(domain.chars())).all(is_valid)
+            }),
+            Self::Uri => reqwest::Url::parse(text).is_ok() && !text.contains(char::is_whitespace),
+            // The parser also takes dates without leading zeros.
+            Self::Date => {
+                text.len() == 10 && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
+            }
+            Self::DateTime => chrono::DateTime::parse_from_rfc3339(text).is_ok(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum FieldKind {
+    Text {
+        input: TextInput,
+        min_length: Option<u64>,
+        max_length: Option<u64>,
+        format: Option<TextFormat>,
+    },
+    Number {
+        input: TextInput,
+        is_integer: bool,
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    Toggle(bool),
+    Choice {
+        choices: Vec<Choice>,
+        selected: Option<usize>,
+    },
+    Choices {
+        /// With whether they are checked.
+        choices: Vec<(Choice, bool)>,
+        cursor: usize,
+        min: Option<u64>,
+        max: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub(super) id: String,
+    pub(super) label: String,
+    description: String,
+    pub(super) required: bool,
+    pub(super) kind: FieldKind,
+    /// What is wrong with the value, found when the focus left the field.
+    pub(super) problem: Option<String>,
+}
+
+impl Field {
+    fn new(id: impl Into<String>, label: impl AsRef<str>, kind: FieldKind) -> Self {
+        Self {
+            id: id.into(),
+            label: one_line(label),
+            description: String::new(),
+            required: false,
+            kind,
+            problem: None,
+        }
+    }
+
+    pub fn text(id: impl Into<String>, label: impl AsRef<str>, value: &str) -> Self {
+        let kind = FieldKind::Text {
+            input: TextInput::new(value),
+            min_length: None,
+            max_length: None,
+            format: None,
+        };
+        Self::new(id, label, kind)
+    }
+
+    pub fn number(id: impl Into<String>, label: impl AsRef<str>, value: Option<Number>) -> Self {
+        let value = value.map(|value| value.to_string()).unwrap_or_default();
+        let kind = FieldKind::Number {
+            input: TextInput::new(&value),
+            is_integer: false,
+            min: None,
+            max: None,
+        };
+        Self::new(id, label, kind)
+    }
+
+    pub fn toggle(id: impl Into<String>, label: impl AsRef<str>, value: bool) -> Self {
+        Self::new(id, label, FieldKind::Toggle(value))
+    }
+
+    /// A list of which one is selected. `value` is ignored if it isn't one of them.
+    pub fn choice(
+        id: impl Into<String>,
+        label: impl AsRef<str>,
+        choices: Vec<Choice>,
+        value: Option<&str>,
+    ) -> Self {
+        let selected = choices.iter().position(|c| Some(c.value.as_str()) == value);
+        Self::new(id, label, FieldKind::Choice { choices, selected })
+    }
+
+    /// A list of which any number can be checked.
+    pub fn choices(
+        id: impl Into<String>,
+        label: impl AsRef<str>,
+        choices: Vec<Choice>,
+        values: &[String],
+    ) -> Self {
+        let with_state = choices.into_iter().map(|choice| {
+            let is_checked = values.contains(&choice.value);
+            (choice, is_checked)
+        });
+        let kind = FieldKind::Choices {
+            choices: with_state.collect(),
+            cursor: 0,
+            min: None,
+            max: None,
+        };
+        Self::new(id, label, kind)
+    }
+
+    pub fn description(mut self, description: &str) -> Self {
+        self.description = visible_text(description).trim().to_owned();
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
+    }
+
+    pub fn format(mut self, value: Option<TextFormat>) -> Self {
+        if let FieldKind::Text { format, .. } = &mut self.kind {
+            *format = value;
+        }
+        self
+    }
+
+    /// Limits the length of a text, or how many choices may be checked.
+    pub fn length(mut self, shortest: Option<u64>, longest: Option<u64>) -> Self {
+        match &mut self.kind {
+            FieldKind::Text {
+                min_length: min,
+                max_length: max,
+                ..
+            }
+            | FieldKind::Choices { min, max, .. } => (*min, *max) = (shortest, longest),
+            _ => {}
+        }
+        self
+    }
+
+    /// Limits a number.
+    pub fn range(mut self, integer: bool, lowest: Option<f64>, highest: Option<f64>) -> Self {
+        if let FieldKind::Number {
+            is_integer,
+            min,
+            max,
+            ..
+        } = &mut self.kind
+        {
+            (*is_integer, *min, *max) = (integer, lowest, highest);
+        }
+        self
+    }
+
+    /// Explains the field while it has the focus.
+    pub(super) fn help(&self) -> String {
+        let hint = match &self.kind {
+            FieldKind::Text {
+                min_length,
+                max_length,
+                format,
+                ..
+            } => {
+                let format = format.map(|format| format.hint().to_owned());
+                let length = limits(*min_length, *max_length);
+                let length = length.map(|limits| format!("{limits} characters"));
+                [format, length]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+            FieldKind::Number {
+                is_integer,
+                min,
+                max,
+                ..
+            } => {
+                let kind = if *is_integer {
+                    "A whole number"
+                } else {
+                    "A number"
+                };
+                match limits(*min, *max) {
+                    Some(limits) => format!("{kind}, {}", limits.to_lowercase()),
+                    None => kind.to_owned(),
+                }
+            }
+            FieldKind::Toggle(_) => "Space=change".to_owned(),
+            FieldKind::Choice { choices, .. } => {
+                let labels: Vec<_> = choices.iter().map(|c| c.label.as_str()).collect();
+                format!("←/→=choose: {}", labels.join(", "))
+            }
+            FieldKind::Choices { min, max, .. } => {
+                let keys = "←/→=move, Space=select";
+                match limits(*min, *max) {
+                    Some(limits) => format!("{keys}. {limits} can be selected"),
+                    None => keys.to_owned(),
+                }
+            }
+        };
+        let parts = [self.description.as_str(), &hint];
+        let parts = parts.into_iter().filter(|part| !part.is_empty());
+        parts.collect::<Vec<_>>().join("\n")
+    }
+
+    /// Returns the value if there is one, and notes what is wrong with it.
+    pub(super) fn check(&mut self) -> Option<FieldValue> {
+        let result = self.value();
+        self.problem = match &result {
+            Ok(None) if self.required => Some("This is required".to_owned()),
+            Ok(_) => None,
+            Err(problem) => Some(problem.clone()),
+        };
+        result.ok().flatten()
+    }
+
+    fn value(&self) -> Result<Option<FieldValue>, String> {
+        Ok(Some(match &self.kind {
+            FieldKind::Text {
+                input,
+                min_length,
+                max_length,
+                format,
+            } => {
+                let text = input.text();
+                if text.is_empty() {
+                    return Ok(None);
+                }
+                if let Some(format) = format.filter(|format| !format.accepts(&text)) {
+                    return Err(format!("Enter {}", lower_first(format.hint())));
+                }
+                let length = text.chars().count() as u64;
+                if let Some(limits) = broken_limits(length, *min_length, *max_length) {
+                    return Err(format!("Enter {limits} characters, not {length}"));
+                }
+                FieldValue::Text(text)
+            }
+            FieldKind::Number {
+                input,
+                is_integer,
+                min,
+                max,
+            } => {
+                let text = input.text();
+                let text = text.trim();
+                if text.is_empty() {
+                    return Ok(None);
+                }
+                let whole = text.parse::<i64>().ok().map(Number::from);
+                let number = whole.or_else(|| {
+                    let number = text.parse::<f64>().ok().filter(|_| !is_integer)?;
+                    Number::from_f64(number)
+                });
+                let Some(number) = number else {
+                    let kind = if *is_integer {
+                        "whole number"
+                    } else {
+                        "number"
+                    };
+                    return Err(format!("Enter a {kind}"));
+                };
+                let value = number.as_f64().unwrap_or_default();
+                if let Some(limits) = broken_limits(value, *min, *max) {
+                    return Err(format!("Enter a number, {limits}"));
+                }
+                FieldValue::Number(number)
+            }
+            FieldKind::Toggle(value) => FieldValue::Bool(*value),
+            FieldKind::Choice { choices, selected } => match selected {
+                Some(selected) => FieldValue::Choice(choices[*selected].value.clone()),
+                None => return Ok(None),
+            },
+            FieldKind::Choices {
+                choices, min, max, ..
+            } => {
+                let checked = choices.iter().filter(|(_, is_checked)| *is_checked);
+                let values: Vec<_> = checked.map(|(choice, _)| choice.value.clone()).collect();
+                if values.is_empty() && !self.required {
+                    return Ok(None);
+                }
+                if let Some(limits) = broken_limits(values.len() as u64, *min, *max) {
+                    return Err(format!("Select {limits}"));
+                }
+                FieldValue::Choices(values)
+            }
+        }))
+    }
+
+    pub(super) fn paste(&mut self, text: &str) {
+        if let FieldKind::Text { input, .. } | FieldKind::Number { input, .. } = &mut self.kind {
+            input.paste(text);
+            self.problem = None;
+        }
+    }
+
+    pub(super) fn edit(&mut self, edit: InputEdit) {
+        let step = match edit {
+            InputEdit::Move { motion, .. } => match motion {
+                CursorMotion::Left => Some(-1),
+                CursorMotion::Right => Some(1),
+                _ => None,
+            },
+            _ => None,
+        };
+        match &mut self.kind {
+            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => input.edit(edit),
+            FieldKind::Toggle(value) => match edit {
+                InputEdit::Insert(' ') => *value = !*value,
+                _ if step.is_some() => *value = !*value,
+                InputEdit::Insert('y' | 'Y') => *value = true,
+                InputEdit::Insert('n' | 'N') => *value = false,
+                _ => return,
+            },
+            FieldKind::Choice { choices, .. } if choices.is_empty() => return,
+            FieldKind::Choices { choices, .. } if choices.is_empty() => return,
+            FieldKind::Choice { choices, selected } => match (edit, step) {
+                (_, Some(step)) => {
+                    // An optional field can go back to having no value.
+                    let has_none = !self.required || selected.is_none();
+                    let count = choices.len() + usize::from(has_none);
+                    let current = selected.unwrap_or(choices.len());
+                    let next = moved(current, step, count);
+                    *selected = (next < choices.len()).then_some(next);
+                }
+                (InputEdit::Insert(' '), _) => {
+                    *selected = Some(moved(
+                        selected.unwrap_or(choices.len() - 1),
+                        1,
+                        choices.len(),
+                    ));
+                }
+                (InputEdit::Insert(letter), _) => {
+                    let start = selected.map_or(0, |selected| selected + 1);
+                    let labels = choices.iter().map(|choice| choice.label.as_str());
+                    match find_letter(labels, start, letter) {
+                        Some(found) => *selected = Some(found),
+                        None => return,
+                    }
+                }
+                (InputEdit::DeleteBack | InputEdit::DeleteForward, _) => *selected = None,
+                _ => return,
+            },
+            FieldKind::Choices {
+                choices, cursor, ..
+            } => match (edit, step) {
+                (_, Some(step)) => {
+                    *cursor = moved(*cursor, step, choices.len());
+                    return;
+                }
+                (InputEdit::Insert(' '), _) => choices[*cursor].1 ^= true,
+                (InputEdit::Insert(letter), _) => {
+                    let labels = choices.iter().map(|(choice, _)| choice.label.as_str());
+                    if let Some(found) = find_letter(labels, *cursor + 1, letter) {
+                        *cursor = found;
+                    }
+                    return;
+                }
+                _ => return,
+            },
+        }
+        if !matches!(edit, InputEdit::Move { .. }) || step.is_some() {
+            self.problem = None;
+        }
+    }
+}
+
+fn moved(position: usize, step: isize, count: usize) -> usize {
+    (position + count).saturating_add_signed(step) % count
+}
+
+/// The next label that starts with a letter, from `start` on and then from the top.
+fn find_letter<'a>(
+    labels: impl ExactSizeIterator<Item = &'a str> + Clone,
+    start: usize,
+    letter: char,
+) -> Option<usize> {
+    let count = labels.len();
+    let mut labels = labels.enumerate().cycle().skip(start).take(count);
+    let letter = letter.to_lowercase().to_string();
+    labels
+        .find(|(_, label)| label.to_lowercase().starts_with(&letter))
+        .map(|(position, _)| position)
+}
+
+fn limits<T: ToString + PartialEq>(min: Option<T>, max: Option<T>) -> Option<String> {
+    Some(match (min, max) {
+        (Some(min), Some(max)) if min == max => format!("Exactly {}", min.to_string()),
+        (Some(min), Some(max)) => format!("{} to {}", min.to_string(), max.to_string()),
+        (Some(min), None) => format!("At least {}", min.to_string()),
+        (None, Some(max)) => format!("At most {}", max.to_string()),
+        (None, None) => return None,
+    })
+}
+
+/// Describes the limits if the value is outside of them.
+fn broken_limits<T: ToString + PartialOrd>(
+    value: T,
+    min: Option<T>,
+    max: Option<T>,
+) -> Option<String> {
+    let is_low = min.as_ref().is_some_and(|min| value < *min);
+    let is_high = max.as_ref().is_some_and(|max| value > *max);
+    let limits = (is_low || is_high).then(|| limits(min, max))?;
+    limits.as_deref().map(lower_first)
+}
+
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().map(|c| c.to_ascii_lowercase());
+    first.into_iter().chain(chars).collect()
+}

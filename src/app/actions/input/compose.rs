@@ -46,6 +46,10 @@ pub(super) fn handle_compose_action(
         }
         ComposeAction::CompletePath => crate::commands::complete_path_job(app).map(Into::into),
         ComposeAction::Paste { text } => {
+            if app.forms.is_open() {
+                app.forms.paste(&text);
+                return None;
+            }
             if app.active_picker().is_some() {
                 return picker::handle_picker_action(app, PickerAction::PickerPaste { text }, ctx);
             }
@@ -61,9 +65,12 @@ pub(super) fn handle_compose_action(
 /// it holds an image.
 fn paste_clipboard_job(app: &App, image_only: bool) -> Option<BlockingJob> {
     let accepts = |app: &App| {
-        app.ui.accepts_text() && app.active_picker().is_none() && app.inspect_state().is_none()
+        app.forms.is_open()
+            || (app.ui.accepts_text()
+                && app.active_picker().is_none()
+                && app.inspect_state().is_none())
     };
-    let attachable = app.ui.accepts_attachments();
+    let attachable = app.ui.accepts_attachments() && !app.forms.is_open();
     if !accepts(app) || (image_only && !attachable) {
         return None;
     }
@@ -92,6 +99,8 @@ fn paste_clipboard_job(app: &App, image_only: bool) -> Option<BlockingJob> {
                 return None;
             }
             match pasted {
+                Pasted::Text(text) if app.forms.is_open() => app.forms.paste(&text),
+                Pasted::Files(_) if app.forms.is_open() => {}
                 Pasted::Text(text) => app.insert_into_input(&text),
                 Pasted::Files(files) => attach_files(app, files),
                 Pasted::Nothing(Some(error)) => app.conversation().set_status(error),

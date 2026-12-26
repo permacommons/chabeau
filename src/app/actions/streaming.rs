@@ -42,6 +42,8 @@ use rust_mcp_schema::{ContentBlock, PromptMessage, Role, RpcError};
 use serde_json::{Map, Value};
 use tracing::debug;
 
+#[path = "elicitation.rs"]
+mod elicitation;
 #[path = "mcp_gate.rs"]
 mod mcp_gate;
 #[path = "sampling.rs"]
@@ -145,6 +147,13 @@ pub(super) fn handle_streaming_action(
         }
         StreamingAction::McpServerRequestReceived { request } => {
             sampling::handle_mcp_server_request(app, *request, ctx)
+        }
+        StreamingAction::McpServerRequestCancelled {
+            server_id,
+            request_id,
+        } => {
+            elicitation::handle_cancelled_request(app, &server_id, &request_id, ctx);
+            None
         }
         StreamingAction::McpListsChanged { server_id } => {
             mcp_gate::handle_mcp_lists_changed(app, server_id)

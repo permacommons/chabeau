@@ -1,6 +1,7 @@
 use super::{App, AppActionContext, AppCommand};
 use crate::app::session::McpSamplingRequest;
 use crate::core::mcp_sampling::build_sampling_messages;
+use crate::mcp::message::ServerRequest;
 use crate::mcp::permissions::ToolPermissionDecision;
 use rust_mcp_schema::schema_utils::ServerJsonrpcRequest;
 use rust_mcp_schema::{ClientCapabilities, ClientSampling, RpcError};
@@ -13,32 +14,44 @@ pub(super) fn handle_mcp_server_request(
 ) -> Option<AppCommand> {
     debug!(
         server_id = %request.server_id,
-        request_id = ?request.request.request_id(),
+        request_id = ?request.request.id(),
         method = %request.request.method(),
         "Received MCP server request"
     );
     if app.session.mcp_disabled {
         return Some(AppCommand::SendMcpServerError {
             server_id: request.server_id,
-            request_id: request.request.request_id().clone(),
+            request_id: request.request.id().clone(),
             error: RpcError::internal_error().with_message("MCP is disabled."),
         });
     }
+
+    let request_id = request.request.id().clone();
+    let incoming = match request.request {
+        ServerRequest::Elicitation { params, .. } => {
+            return super::elicitation::handle_elicitation(
+                app,
+                request.server_id,
+                request_id,
+                &params,
+            );
+        }
+        ServerRequest::Other(incoming) => incoming,
+    };
 
     let capabilities = ClientCapabilities {
         sampling: Some(ClientSampling::default()),
         ..ClientCapabilities::default()
     };
-    if let Err(err) = capabilities.can_handle_request(&request.request) {
+    if let Err(err) = capabilities.can_handle_request(&incoming) {
         return Some(AppCommand::SendMcpServerError {
             server_id: request.server_id,
-            request_id: request.request.request_id().clone(),
+            request_id,
             error: err,
         });
     }
 
-    let request_id = request.request.request_id().clone();
-    let ServerJsonrpcRequest::CreateMessageRequest(create_request) = request.request else {
+    let ServerJsonrpcRequest::CreateMessageRequest(create_request) = *incoming else {
         return Some(AppCommand::SendMcpServerError {
             server_id: request.server_id,
             request_id,

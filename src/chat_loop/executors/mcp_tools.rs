@@ -10,9 +10,8 @@ use crate::chat_loop::AppHandle;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::mcp_sampling::{build_sampling_result_content, map_finish_reason};
 use crate::core::tool_call::{ToolCallOutput, ToolCallRequest};
-use crate::mcp::client::McpServerState;
-use rust_mcp_schema::schema_utils::ResultFromClient;
-use rust_mcp_schema::{CreateMessageResult, Role};
+use crate::mcp::client::{send_answer, McpServerState};
+use rust_mcp_schema::{CreateMessageResult, RequestId, Role, RpcError};
 
 use super::ExecutorContext;
 
@@ -323,12 +322,9 @@ pub fn spawn_mcp_sampling_call(
                         role: Role::Assistant,
                         stop_reason: map_finish_reason(result.finish_reason),
                     };
-                    crate::mcp::client::send_client_result(
-                        &mut request_context,
-                        request.request.id.clone(),
-                        ResultFromClient::CreateMessageResult(create_result),
-                    )
-                    .await
+                    let answer = serde_json::to_value(create_result)
+                        .map_err(|err| RpcError::internal_error().with_message(err.to_string()));
+                    send_answer(&mut request_context, request.request.id.clone(), answer).await
                 }
                 Err(error) => {
                     debug!(
@@ -338,12 +334,9 @@ pub fn spawn_mcp_sampling_call(
                         elapsed_ms = start.elapsed().as_millis(),
                         "MCP sampling completion failed"
                     );
-                    crate::mcp::client::send_client_error(
-                        &mut request_context,
-                        request.request.id.clone(),
-                        rust_mcp_schema::RpcError::internal_error().with_message(&error),
-                    )
-                    .await
+                    let error = RpcError::internal_error().with_message(&error);
+                    let request_id = request.request.id.clone();
+                    send_answer(&mut request_context, request_id, Err(error)).await
                 }
             }
         });
@@ -387,45 +380,52 @@ pub fn spawn_mcp_sampling_call(
 pub fn spawn_mcp_server_error(
     context: ExecutorContext,
     server_id: String,
-    request_id: rust_mcp_schema::RequestId,
-    error: rust_mcp_schema::RpcError,
+    request_id: RequestId,
+    error: RpcError,
 ) {
     tokio::spawn(async move {
-        let ctx = context.action_context();
-
-        let mut request_context = match context
-            .app
-            .read(|app| app.mcp.server_request_context(&server_id))
-            .await
-        {
-            Some(request_context) => request_context,
-            None => {
-                context
-                    .dispatcher
-                    .dispatch_many([StreamingAction::McpSamplingFinished], ctx);
-                return;
-            }
-        };
-
-        let send_result =
-            crate::mcp::client::send_client_error(&mut request_context, request_id, error).await;
-        let session_id = request_context.session_id.clone();
-        let error = send_result.err();
-        context
-            .app
-            .update(|app| {
-                app.mcp.update_server_request_session(
-                    &request_context.server_id,
-                    session_id,
-                    error,
-                );
-            })
-            .await;
-
-        context
-            .dispatcher
-            .dispatch_many([StreamingAction::McpSamplingFinished], ctx);
+        answer_server(&context, &server_id, request_id, Err(error)).await;
+        context.dispatcher.dispatch_many(
+            [StreamingAction::McpSamplingFinished],
+            context.action_context(),
+        );
     });
+}
+
+/// Sends the user's answer to a question.
+pub fn spawn_mcp_answer(
+    context: ExecutorContext,
+    server_id: String,
+    request_id: RequestId,
+    answer: Result<serde_json::Value, RpcError>,
+) {
+    tokio::spawn(async move { answer_server(&context, &server_id, request_id, answer).await });
+}
+
+async fn answer_server(
+    context: &ExecutorContext,
+    server_id: &str,
+    request_id: RequestId,
+    answer: Result<serde_json::Value, RpcError>,
+) {
+    let request_context = context
+        .app
+        .read(|app| app.mcp.server_request_context(server_id))
+        .await;
+    let Some(mut request_context) = request_context else {
+        return;
+    };
+    let error = send_answer(&mut request_context, request_id, answer)
+        .await
+        .err();
+    let session_id = request_context.session_id.clone();
+    context
+        .app
+        .update(|app| {
+            app.mcp
+                .update_server_request_session(server_id, session_id, error);
+        })
+        .await;
 }
 
 /// Loads the lists again that a server reported as changed.

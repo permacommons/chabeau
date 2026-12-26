@@ -4,7 +4,7 @@
 //! - The configured command must exist and support newline-delimited JSON-RPC
 //!   messages on stdin/stdout.
 //! - Optional env overrides are applied only to the child process.
-//! - Server-initiated requests are forwarded through `McpServerRequest` so the
+//! - Server-initiated requests are forwarded through `McpEventSink` so the
 //!   app can answer sampling/tool callbacks while regular requests are pending.
 //!
 //! Failure semantics:
@@ -14,11 +14,11 @@
 //!   per-request failures without panicking the runtime.
 
 use super::{
-    protocol, require_stdio_command, stdio_args, stdio_env, STDIO_REQUEST_TIMEOUT_SECONDS,
-    STDIO_SAMPLING_TIMEOUT_MULTIPLIER,
+    protocol, require_stdio_command, stdio_args, stdio_env, SAMPLING_TIMEOUT_MULTIPLIER,
+    STDIO_REQUEST_TIMEOUT_SECONDS,
 };
 use crate::core::config::data::McpServerConfig;
-use crate::mcp::events::McpServerRequest;
+use crate::mcp::events::McpEventSink;
 use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, NotificationFromClient, RequestFromClient,
     ResultFromClient, ServerMessage,
@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{mpsc, oneshot, Mutex, Notify, RwLock};
+use tokio::sync::{oneshot, Mutex, Notify, RwLock};
 use tracing::debug;
 
 const STDIN_LOCK_TIMEOUT: tokio::time::Duration = tokio::time::Duration::from_secs(10);
@@ -80,8 +80,7 @@ pub(crate) struct StdioClient {
     pending: PendingRequests,
     next_request_id: AtomicI64,
     server_details: RwLock<Option<rust_mcp_schema::InitializeResult>>,
-    server_id: String,
-    request_tx: Option<mpsc::UnboundedSender<McpServerRequest>>,
+    events: McpEventSink,
     activity_notify: Arc<Notify>,
     inflight_server_requests: Arc<AtomicI64>,
 }
@@ -89,9 +88,8 @@ pub(crate) struct StdioClient {
 impl StdioClient {
     /// Starts the configured MCP server process and wires async readers.
     pub(crate) async fn connect(
-        server_id: String,
         config: &McpServerConfig,
-        request_tx: Option<mpsc::UnboundedSender<McpServerRequest>>,
+        events: McpEventSink,
     ) -> Result<Arc<Self>, String> {
         let command = require_stdio_command(config)?;
         let args = stdio_args(config);
@@ -127,8 +125,7 @@ impl StdioClient {
             pending: pending.clone(),
             next_request_id: AtomicI64::new(0),
             server_details: RwLock::new(None),
-            server_id,
-            request_tx,
+            events,
             activity_notify: Arc::new(Notify::new()),
             inflight_server_requests: Arc::new(AtomicI64::new(0)),
         });
@@ -136,8 +133,7 @@ impl StdioClient {
         Self::spawn_stdout_reader(
             pending.clone(),
             stdout,
-            client.server_id.clone(),
-            client.request_tx.clone(),
+            client.events.clone(),
             client.activity_notify.clone(),
             client.inflight_server_requests.clone(),
         );
@@ -205,7 +201,7 @@ impl StdioClient {
         result: ResultFromClient,
     ) -> Result<(), String> {
         debug!(
-            server_id = %self.server_id,
+            server_id = %self.events.server_id,
             request_id = ?request_id,
             "Preparing MCP stdio result"
         );
@@ -233,7 +229,7 @@ impl StdioClient {
         error: RpcError,
     ) -> Result<(), String> {
         debug!(
-            server_id = %self.server_id,
+            server_id = %self.events.server_id,
             request_id = ?request_id,
             "Preparing MCP stdio error response"
         );
@@ -287,7 +283,7 @@ impl StdioClient {
     fn timeout_for_wait(&self) -> tokio::time::Duration {
         let inflight = self.inflight_server_requests.load(Ordering::SeqCst);
         let multiplier = if inflight > 0 {
-            STDIO_SAMPLING_TIMEOUT_MULTIPLIER
+            SAMPLING_TIMEOUT_MULTIPLIER
         } else {
             1
         };
@@ -318,8 +314,7 @@ impl StdioClient {
     fn spawn_stdout_reader(
         pending: Arc<Mutex<HashMap<RequestId, oneshot::Sender<ServerMessage>>>>,
         stdout: tokio::process::ChildStdout,
-        server_id: String,
-        request_tx: Option<mpsc::UnboundedSender<McpServerRequest>>,
+        events: McpEventSink,
         activity_notify: Arc<Notify>,
         inflight_server_requests: Arc<AtomicI64>,
     ) {
@@ -336,8 +331,7 @@ impl StdioClient {
                             Self::dispatch_message(
                                 &pending,
                                 message,
-                                &server_id,
-                                request_tx.as_ref(),
+                                &events,
                                 &activity_notify,
                                 &inflight_server_requests,
                             )
@@ -348,8 +342,7 @@ impl StdioClient {
                     Self::dispatch_message(
                         &pending,
                         message,
-                        &server_id,
-                        request_tx.as_ref(),
+                        &events,
                         &activity_notify,
                         &inflight_server_requests,
                     )
@@ -369,11 +362,11 @@ impl StdioClient {
     async fn dispatch_message(
         pending: &Arc<Mutex<HashMap<RequestId, oneshot::Sender<ServerMessage>>>>,
         message: ServerMessage,
-        server_id: &str,
-        request_tx: Option<&mpsc::UnboundedSender<McpServerRequest>>,
+        events: &McpEventSink,
         activity_notify: &Notify,
         inflight_server_requests: &AtomicI64,
     ) {
+        events.handle(&message);
         match &message {
             ServerMessage::Response(response) => {
                 if let Some(tx) = pending.lock().await.remove(&response.id) {
@@ -387,15 +380,9 @@ impl StdioClient {
                     }
                 }
             }
-            ServerMessage::Request(request) => {
+            ServerMessage::Request(_) => {
                 let _ = inflight_server_requests.fetch_add(1, Ordering::SeqCst);
                 activity_notify.notify_waiters();
-                if let Some(tx) = request_tx {
-                    let _ = tx.send(McpServerRequest {
-                        server_id: server_id.to_string(),
-                        request: request.clone(),
-                    });
-                }
             }
             ServerMessage::Notification(_) => {
                 activity_notify.notify_waiters();
@@ -500,8 +487,11 @@ mod tests {
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_request_id: AtomicI64::new(0),
             server_details: RwLock::new(None),
-            server_id: "test-server".to_string(),
-            request_tx: None,
+            events: McpEventSink {
+                server_id: "test-server".to_string(),
+                stale_lists: Arc::default(),
+                event_tx: None,
+            },
             activity_notify: Arc::new(Notify::new()),
             inflight_server_requests: Arc::new(AtomicI64::new(0)),
         }

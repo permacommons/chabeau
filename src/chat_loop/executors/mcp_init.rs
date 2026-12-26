@@ -8,7 +8,7 @@ use super::super::AppHandle;
 pub fn spawn_mcp_initializer(
     app: AppHandle,
     dispatcher: AppActionDispatcher,
-    request_tx: mpsc::UnboundedSender<crate::mcp::events::McpServerRequest>,
+    event_tx: mpsc::UnboundedSender<crate::mcp::events::McpServerEvent>,
 ) {
     tokio::spawn(async move {
         let mcp_disabled = app.read(|app| app.session.mcp_disabled).await;
@@ -41,7 +41,7 @@ pub fn spawn_mcp_initializer(
 
         let config = app.read(|app| app.config.clone()).await;
         let mut mcp = crate::mcp::client::McpClientManager::from_config(&config);
-        mcp.set_request_sender(request_tx.clone());
+        mcp.set_event_sender(event_tx);
         mcp.connect_all(&token_store).await;
 
         let server_ids: Vec<String> = mcp
@@ -58,8 +58,12 @@ pub fn spawn_mcp_initializer(
             .iter()
             .filter_map(|id| mcp.server(id).cloned())
             .collect();
+        // Lists may have changed after they were loaded.
+        let changes = server_ids
+            .into_iter()
+            .map(|server_id| StreamingAction::McpListsChanged { server_id });
         dispatcher.dispatch_many(
-            [StreamingAction::McpInitCompleted { servers }],
+            std::iter::once(StreamingAction::McpInitCompleted { servers }).chain(changes),
             AppActionContext::default(),
         );
     });

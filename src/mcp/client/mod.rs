@@ -11,6 +11,9 @@
 //! - **Cache behavior:** metadata lists are cached per server in
 //!   [`McpServerState`] and refreshed via `refresh_*` helpers; partial refreshes
 //!   update only the successful cache slots.
+//! - **Changed lists:** when a server reports that a list changed, its connection marks
+//!   the list in [`StaleLists`] and wakes the app, which loads it again in the
+//!   background. The old list stays in use until then.
 //! - **Reset/clear semantics:** [`McpServerState::clear_runtime_state`] drops
 //!   transport clients, session/auth headers, and cached lists so reconnects
 //!   start from a clean protocol state.
@@ -26,7 +29,7 @@
 
 use crate::core::config::data::{Config, McpServerConfig};
 use crate::core::mcp_auth::McpTokenStore;
-use crate::mcp::events::McpServerRequest;
+use crate::mcp::events::{McpEventSink, McpList, McpServerEvent, StaleLists};
 pub use crate::mcp::transport::McpTransportKind;
 use crate::mcp::transport::{self, ListFetch};
 use futures_util::{stream, StreamExt};
@@ -42,10 +45,12 @@ use rust_mcp_schema::{
     PaginatedRequestParams, RpcError, ServerCapabilities,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio_util::sync::DropGuard;
 
 mod auth;
 mod operations;
@@ -140,7 +145,7 @@ fn apply_streamable_http_protocol_version_header(
 const STDIO_REQUEST_TIMEOUT_SECONDS: u64 = 60;
 
 /// Timeout multiplier while server-initiated requests are inflight.
-const STDIO_SAMPLING_TIMEOUT_MULTIPLIER: u64 = 5;
+const SAMPLING_TIMEOUT_MULTIPLIER: u64 = 5;
 
 /// Mutable runtime state for one configured MCP server.
 ///
@@ -184,8 +189,12 @@ pub struct McpServerState {
     pub auth: Option<McpHttpAuth>,
     pub server_details: Option<InitializeResult>,
     pub negotiated_protocol_version: Option<String>,
-    pub streamable_http_request_id: u64,
-    pub event_listener_started: bool,
+    pub(crate) http_request_ids: Arc<AtomicI64>,
+    /// Stops the listener when the last copy of this state is gone.
+    pub(crate) http_listener: Option<Arc<DropGuard>>,
+    pub(crate) stale_lists: Arc<StaleLists>,
+    /// How often lists were replaced after the server reported a change.
+    list_reloads: u64,
     http_client: Option<reqwest::Client>,
     client: Option<Arc<StdioClient>>,
 }
@@ -206,8 +215,10 @@ impl McpServerState {
             auth: None,
             server_details: None,
             negotiated_protocol_version: None,
-            streamable_http_request_id: 0,
-            event_listener_started: false,
+            http_request_ids: Arc::default(),
+            http_listener: None,
+            stale_lists: Arc::default(),
+            list_reloads: 0,
             http_client: None,
             client: None,
         }
@@ -218,7 +229,16 @@ impl McpServerState {
         self.config.allowed_tools.as_deref()
     }
 
+    /// Keeps the current tools if nothing changed, so that their schemas don't have to
+    /// be compiled again and requests stay the same.
     pub fn set_cached_tools(&mut self, list: ListToolsResult) {
+        if self.cached_tools.as_ref().is_some_and(|current| {
+            current.next_cursor == list.next_cursor
+                && serde_json::to_value(&current.tools).ok()
+                    == serde_json::to_value(&list.tools).ok()
+        }) {
+            return;
+        }
         self.cached_tool_validators = compile_tool_schema_validators(&list);
         self.cached_tools = Some(list);
     }
@@ -243,6 +263,22 @@ impl McpServerState {
                     .map(|error| (tool.name.as_str(), error))
             })
             .collect()
+    }
+
+    fn take_lists(&mut self, from: &mut Self, lists: &BTreeSet<McpList>) {
+        for list in lists {
+            match list {
+                McpList::Tools => {
+                    self.cached_tools = from.cached_tools.take();
+                    self.cached_tool_validators = std::mem::take(&mut from.cached_tool_validators);
+                }
+                McpList::Resources => {
+                    self.cached_resources = from.cached_resources.take();
+                    self.cached_resource_templates = from.cached_resource_templates.take();
+                }
+                McpList::Prompts => self.cached_prompts = from.cached_prompts.take(),
+            }
+        }
     }
 
     fn server_capabilities(&self) -> Option<&ServerCapabilities> {
@@ -285,8 +321,10 @@ impl McpServerState {
         self.auth = None;
         self.server_details = None;
         self.negotiated_protocol_version = None;
-        self.streamable_http_request_id = 0;
-        self.event_listener_started = false;
+        self.http_request_ids = Arc::default();
+        self.http_listener = None;
+        self.stale_lists = Arc::default();
+        self.list_reloads = 0;
         self.http_client = None;
         self.client = None;
     }
@@ -310,7 +348,7 @@ pub struct McpClientManager {
     /// Sorted by id, so that requests list tools and resources in the same order
     /// every time and the provider can reuse its prompt cache.
     servers: BTreeMap<String, McpServerState>,
-    server_request_tx: Option<mpsc::UnboundedSender<McpServerRequest>>,
+    event_tx: Option<mpsc::UnboundedSender<McpServerEvent>>,
 }
 
 macro_rules! paginate_tools_list_with {
@@ -363,8 +401,8 @@ macro_rules! paginate_tools_list_with {
 }
 
 impl McpClientManager {
-    pub fn set_request_sender(&mut self, sender: mpsc::UnboundedSender<McpServerRequest>) {
-        self.server_request_tx = Some(sender);
+    pub fn set_event_sender(&mut self, sender: mpsc::UnboundedSender<McpServerEvent>) {
+        self.event_tx = Some(sender);
     }
 
     fn ensure_http_client(&mut self, id: &str) -> Result<(), String> {
@@ -416,7 +454,7 @@ impl McpClientManager {
             .collect();
         Self {
             servers,
-            server_request_tx: None,
+            event_tx: None,
         }
     }
 
@@ -443,15 +481,56 @@ impl McpClientManager {
         if !current.config.is_enabled() {
             return false;
         }
-        *current = McpServerState {
+        let mut refreshed = McpServerState {
             config: current.config.clone(),
             ..refreshed
         };
+        if Arc::ptr_eq(&current.stale_lists, &refreshed.stale_lists)
+            && current.list_reloads > refreshed.list_reloads
+        {
+            refreshed.take_lists(current, &McpList::ALL.into());
+            refreshed.list_reloads = current.list_reloads;
+        }
+        *current = refreshed;
         true
     }
 
+    /// Takes over the lists that were loaded again on a copy of this manager, unless
+    /// the connection has been replaced since.
+    pub(crate) fn adopt_lists(&mut self, mut reloaded: McpServerState, lists: &BTreeSet<McpList>) {
+        let Some(current) = self.server_mut(&reloaded.config.id) else {
+            return;
+        };
+        if !Arc::ptr_eq(&current.stale_lists, &reloaded.stale_lists) {
+            return;
+        }
+        current.take_lists(&mut reloaded, lists);
+        current.list_reloads += 1;
+        current.last_error = reloaded.last_error;
+        if reloaded.session_id.is_some() {
+            current.session_id = reloaded.session_id;
+        }
+    }
+
+    /// A manager with a copy of only this server, to work on in the background.
+    pub(crate) fn copy_with_server(&self, id: &str) -> Option<Self> {
+        let server = self.server(id)?.clone();
+        Some(Self {
+            servers: BTreeMap::from([(id.to_ascii_lowercase(), server)]),
+            event_tx: self.event_tx.clone(),
+        })
+    }
+
+    fn event_sink(&self, server: &McpServerState) -> McpEventSink {
+        McpEventSink {
+            server_id: server.config.id.clone(),
+            stale_lists: server.stale_lists.clone(),
+            event_tx: self.event_tx.clone(),
+        }
+    }
+
     pub async fn connect_all(&mut self, token_store: &McpTokenStore) {
-        let request_tx = self.server_request_tx.clone();
+        let event_tx = self.event_tx.clone();
         let enabled_server_configs: Vec<McpServerConfig> = self
             .servers
             .values()
@@ -461,15 +540,15 @@ impl McpClientManager {
 
         let connected_states: Vec<McpServerState> = stream::iter(enabled_server_configs)
             .map(|server_config| {
-                let request_tx = request_tx.clone();
+                let event_tx = event_tx.clone();
                 async move {
                     let server_id = server_config.id.clone();
                     let mut manager = McpClientManager::from_config(&Config {
                         mcp_servers: vec![server_config],
                         ..Config::default()
                     });
-                    if let Some(tx) = request_tx {
-                        manager.set_request_sender(tx);
+                    if let Some(tx) = event_tx {
+                        manager.set_event_sender(tx);
                     }
                     manager.connect_server(&server_id, token_store).await;
                     manager.server(&server_id).cloned()
@@ -502,7 +581,7 @@ impl McpClientManager {
         }
 
         let server_id = server.config.id.clone();
-        let request_tx = self.server_request_tx.clone();
+        let event_tx = self.event_tx.clone();
 
         let operation_results: Vec<McpServerState> = stream::iter([
             RefreshOperation::Tools,
@@ -513,7 +592,7 @@ impl McpClientManager {
         .map(|operation| {
             let mut manager = Self {
                 servers: BTreeMap::from([(server_id.to_ascii_lowercase(), server.clone())]),
-                server_request_tx: request_tx.clone(),
+                event_tx: event_tx.clone(),
             };
             let server_id = server_id.clone();
             async move {
@@ -672,8 +751,6 @@ impl McpClientManager {
             (server.config.clone(), transport_kind, oauth_refresh_warning)
         };
 
-        let request_tx = self.server_request_tx.clone();
-
         match transport_kind {
             McpTransportKind::StreamableHttp => {
                 match self.ensure_streamable_http_session(id).await {
@@ -682,47 +759,7 @@ impl McpClientManager {
                             server.connected = true;
                             server.last_error = oauth_refresh_warning.clone();
                         }
-                        if let Some(tx) = request_tx.clone() {
-                            if let Some(server) = self.server_mut(id) {
-                                if !server.event_listener_started {
-                                    server.event_listener_started = true;
-                                    transport_http::spawn_streamable_http_listener(
-                                        server
-                                            .http_client
-                                            .clone()
-                                            .expect("HTTP client should be available"),
-                                        tx,
-                                        transport_http::StreamableHttpListenerConfig {
-                                            server_id: server.config.id.clone(),
-                                            base_url: server.config.base_url.clone(),
-                                            token: server
-                                                .auth
-                                                .as_ref()
-                                                .and_then(McpHttpAuth::token),
-                                            custom_headers: server.config.headers.clone(),
-                                            session_id: server.session_id.clone(),
-                                            protocol_version: Some(
-                                                protocol::effective_protocol_version(
-                                                    &server.config,
-                                                    server
-                                                        .negotiated_protocol_version
-                                                        .as_deref()
-                                                        .or_else(|| {
-                                                            server.server_details.as_ref().map(
-                                                                |details| {
-                                                                    details
-                                                                        .protocol_version
-                                                                        .as_str()
-                                                                },
-                                                            )
-                                                        }),
-                                                ),
-                                            ),
-                                        },
-                                    );
-                                }
-                            }
-                        }
+                        self.start_http_listener(id);
                     }
                     Err(err) => {
                         if let Some(server) = self.server_mut(id) {
@@ -738,13 +775,10 @@ impl McpClientManager {
                 }
             }
             McpTransportKind::Stdio => {
-                let client = match StdioClient::connect(
-                    config.id.clone(),
-                    &config,
-                    request_tx.clone(),
-                )
-                .await
-                {
+                let Some(events) = self.server(id).map(|server| self.event_sink(server)) else {
+                    return;
+                };
+                let client = match StdioClient::connect(&config, events).await {
                     Ok(client) => client,
                     Err(err) => {
                         if let Some(server) = self.server_mut(id) {
@@ -781,6 +815,55 @@ impl McpClientManager {
                     server.last_error = None;
                 }
             }
+        }
+    }
+
+    fn start_http_listener(&mut self, id: &str) {
+        let Some(server) = self.server(id) else {
+            return;
+        };
+        if self.event_tx.is_none() || server.http_listener.is_some() {
+            return;
+        }
+        let (Some(client), Some(base_url)) =
+            (server.http_client.clone(), server.config.base_url.clone())
+        else {
+            return;
+        };
+        let listener = transport_http::StreamableHttpListenerConfig {
+            base_url,
+            auth: server.auth.clone(),
+            custom_headers: server.config.headers.clone(),
+            session_id: server.session_id.clone(),
+            protocol_version: protocol::effective_protocol_version(
+                &server.config,
+                server.negotiated_protocol_version.as_deref(),
+            ),
+            events: self.event_sink(server),
+        };
+        let guard = transport_http::spawn_streamable_http_listener(client, listener);
+        if let Some(server) = self.server_mut(id) {
+            server.http_listener = Some(Arc::new(guard));
+        }
+    }
+
+    /// Loads only some of the lists. Those that can't be loaded stay as they are.
+    pub(crate) async fn refresh_lists(&mut self, id: &str, lists: &BTreeSet<McpList>) {
+        let mut errors = Vec::new();
+        for list in lists {
+            match list {
+                McpList::Tools => self.refresh_tools(id).await,
+                McpList::Resources => {
+                    self.refresh_resources(id).await;
+                    errors.extend(self.server_mut(id).and_then(|s| s.last_error.take()));
+                    self.refresh_resource_templates(id).await;
+                }
+                McpList::Prompts => self.refresh_prompts(id).await,
+            }
+            errors.extend(self.server_mut(id).and_then(|s| s.last_error.take()));
+        }
+        if let Some(server) = self.server_mut(id) {
+            server.last_error = errors.into_iter().next();
         }
     }
 
@@ -1021,12 +1104,7 @@ impl McpClientManager {
             return Err("Unknown MCP server".to_string());
         };
 
-        let response = transport_http::send_request_with_context(
-            &mut context,
-            request,
-            self.server_request_tx.clone(),
-        )
-        .await?;
+        let response = transport_http::send_request_with_context(&mut context, request).await?;
         self.update_tool_call_session(id, context.session_id.clone(), None);
         if let Some(server) = self.server_mut(id) {
             server.negotiated_protocol_version = context.negotiated_protocol_version.clone();
@@ -1044,7 +1122,8 @@ pub struct McpToolCallContext {
     pub(crate) session_id: Option<String>,
     http_client: Option<reqwest::Client>,
     client: Option<Arc<StdioClient>>,
-    streamable_http_request_id: u64,
+    http_request_ids: Arc<AtomicI64>,
+    events: McpEventSink,
     negotiated_protocol_version: Option<String>,
 }
 
@@ -1056,7 +1135,8 @@ pub struct McpPromptContext {
     pub(crate) session_id: Option<String>,
     http_client: Option<reqwest::Client>,
     client: Option<Arc<StdioClient>>,
-    streamable_http_request_id: u64,
+    http_request_ids: Arc<AtomicI64>,
+    events: McpEventSink,
     negotiated_protocol_version: Option<String>,
 }
 
@@ -1070,6 +1150,13 @@ pub struct McpServerRequestContext {
     http_client: Option<reqwest::Client>,
     client: Option<Arc<StdioClient>>,
     negotiated_protocol_version: Option<String>,
+}
+
+impl McpToolCallContext {
+    /// Waits until the tools are loaded again if the server reported a change.
+    pub(crate) async fn wait_for_tools(&self) {
+        self.events.stale_lists.wait_for_tools().await;
+    }
 }
 
 impl StreamableHttpContext for McpToolCallContext {
@@ -1093,10 +1180,12 @@ impl StreamableHttpContext for McpToolCallContext {
         self.session_id = session_id;
     }
 
-    fn next_request_id(&mut self) -> i64 {
-        let request_id = self.streamable_http_request_id as i64;
-        self.streamable_http_request_id = self.streamable_http_request_id.saturating_add(1);
-        request_id
+    fn next_request_id(&self) -> i64 {
+        self.http_request_ids.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn events(&self) -> Option<&McpEventSink> {
+        Some(&self.events)
     }
 
     fn negotiated_protocol_version(&self) -> Option<&str> {
@@ -1129,10 +1218,12 @@ impl StreamableHttpContext for McpPromptContext {
         self.session_id = session_id;
     }
 
-    fn next_request_id(&mut self) -> i64 {
-        let request_id = self.streamable_http_request_id as i64;
-        self.streamable_http_request_id = self.streamable_http_request_id.saturating_add(1);
-        request_id
+    fn next_request_id(&self) -> i64 {
+        self.http_request_ids.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn events(&self) -> Option<&McpEventSink> {
+        Some(&self.events)
     }
 
     fn negotiated_protocol_version(&self) -> Option<&str> {
@@ -1165,8 +1256,12 @@ impl StreamableHttpContext for McpServerRequestContext {
         self.session_id = session_id;
     }
 
-    fn next_request_id(&mut self) -> i64 {
+    fn next_request_id(&self) -> i64 {
         0
+    }
+
+    fn events(&self) -> Option<&McpEventSink> {
+        None
     }
 
     fn negotiated_protocol_version(&self) -> Option<&str> {
@@ -1193,7 +1288,8 @@ impl McpClientManager {
             session_id: server.session_id.clone(),
             http_client: server.http_client.clone(),
             client: server.client.clone(),
-            streamable_http_request_id: 0,
+            http_request_ids: server.http_request_ids.clone(),
+            events: self.event_sink(server),
             negotiated_protocol_version: server.negotiated_protocol_version.clone(),
         })
     }
@@ -1212,7 +1308,8 @@ impl McpClientManager {
             session_id: server.session_id.clone(),
             http_client: server.http_client.clone(),
             client: server.client.clone(),
-            streamable_http_request_id: 0,
+            http_request_ids: server.http_request_ids.clone(),
+            events: self.event_sink(server),
             negotiated_protocol_version: server.negotiated_protocol_version.clone(),
         })
     }

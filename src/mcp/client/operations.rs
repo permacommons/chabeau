@@ -30,7 +30,7 @@ where
         McpTransportKind::Stdio => transport_stdio::send_request(context.client(), request).await?,
         McpTransportKind::StreamableHttp => {
             transport_http::ensure_session_context(context).await?;
-            transport_http::send_request_with_context(context, request, None).await?
+            transport_http::send_request_with_context(context, request).await?
         }
     };
     parse(response)

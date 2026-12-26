@@ -2,6 +2,8 @@ use super::{App, AppActionContext, AppCommand};
 use crate::app::ActivityKind;
 use crate::core::message::AppMessageKind;
 use crate::mcp::client::McpServerState;
+use crate::mcp::events::McpList;
+use std::collections::BTreeSet;
 
 pub(super) fn handle_mcp_init_completed(
     app: &mut App,
@@ -20,16 +22,37 @@ pub(super) fn handle_mcp_init_completed(
     }
 }
 
+/// Starts to load the lists that the server reported as changed, unless that is already
+/// under way. Changes reported while connecting are dealt with once that is done.
+pub(super) fn handle_mcp_lists_changed(app: &mut App, server_id: String) -> Option<AppCommand> {
+    let server = app.mcp.server(&server_id).filter(|s| s.connected)?;
+    let delay = server.stale_lists.begin_reload()?;
+    Some(AppCommand::ReloadMcpLists { server_id, delay })
+}
+
+pub(super) fn handle_mcp_lists_reloaded(
+    app: &mut App,
+    server: McpServerState,
+    lists: &BTreeSet<McpList>,
+) -> Option<AppCommand> {
+    let server_id = server.config.id.clone();
+    let stale_lists = server.stale_lists.clone();
+    app.mcp.adopt_lists(server, lists);
+    stale_lists.finish_reload();
+    handle_mcp_lists_changed(app, server_id)
+}
+
 pub(super) fn handle_mcp_refresh_completed(
     app: &mut App,
     server: Option<Box<McpServerState>>,
     report: String,
     ctx: AppActionContext,
-) {
+) -> Option<AppCommand> {
+    let server_id = server.as_ref().map(|server| server.config.id.clone());
     app.ui.end_activity(ActivityKind::McpRefresh);
     if server.is_some_and(|server| !app.mcp.adopt(*server)) {
         // Turned off in the meantime, which set a status of its own.
-        return;
+        return None;
     }
     app.clear_status();
     app.conversation()
@@ -38,6 +61,7 @@ pub(super) fn handle_mcp_refresh_completed(
     if ctx.term_width > 0 && ctx.term_height > 0 {
         app.scroll_to_latest(ctx.term_width, ctx.term_height);
     }
+    handle_mcp_lists_changed(app, server_id?)
 }
 
 pub(super) fn handle_mcp_send_without_tools(

@@ -34,6 +34,7 @@ use crate::character::CharacterService;
 use crate::chat_loop::renderer::ui;
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
 use crate::core::tool_call::ToolCallOutput;
+use crate::core::user_attachments::LoadedFile;
 use crate::ui::image_prepare;
 use crate::utils::editor::{launch_external_editor, ExternalEditorError, ExternalEditorOutcome};
 use crate::utils::interactive_command::run_interactive_command;
@@ -82,6 +83,8 @@ pub struct RunChatOptions {
     pub session: Option<String>,
     /// Open the saved-session picker on startup.
     pub resume: bool,
+    /// Files to put into the input, for the first message.
+    pub attachments: Vec<LoadedFile>,
 }
 
 async fn is_exit_requested(app: &AppHandle) -> bool {

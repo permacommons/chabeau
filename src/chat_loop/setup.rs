@@ -37,6 +37,7 @@ pub async fn bootstrap_app(
         character_service,
         session,
         resume,
+        attachments,
     } = options;
     let config = Config::load()?;
     let auth_manager = AuthManager::from_config(config.clone(), true);
@@ -197,6 +198,10 @@ pub async fn bootstrap_app(
             eprintln!("{}", startup_session_load_error(session_id, &e));
             std::process::exit(1);
         }
+    }
+
+    if !attachments.is_empty() {
+        crate::commands::attach_files(&mut app, attachments.into_iter().map(Ok).collect());
     }
 
     // Replaces a startup picker, which comes back afterwards if still needed.

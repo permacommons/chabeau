@@ -155,6 +155,19 @@ pub enum LoadedFile {
 }
 
 impl UserAttachment {
+    /// Gives it a placeholder with a number that `existing` labels don't use.
+    pub fn relabel<'a>(self, existing: impl Iterator<Item = &'a str>) -> Self {
+        let file = match self {
+            Self::Image(image) => LoadedFile::Image(image),
+            Self::Media(file) => LoadedFile::Media(file),
+            Self::Text(file) => LoadedFile::Text {
+                name: label_name(&file.label).to_string(),
+                text: file.text,
+            },
+        };
+        file.into_attachment(existing)
+    }
+
     /// The placeholder that stands for it. Unique among a conversation's
     /// attachments.
     pub fn label(&self) -> &str {
@@ -286,6 +299,13 @@ fn label_number(label: &str, kind: &str) -> Option<u32> {
     let rest = rest.strip_prefix(" #")?;
     let end = rest.find([':', ']'])?;
     rest[..end].parse().ok()
+}
+
+/// The file name in a label such as `[File #1: notes.txt]`.
+fn label_name(label: &str) -> &str {
+    label
+        .split_once(": ")
+        .map_or(label, |(_, name)| name.trim_end_matches(']'))
 }
 
 /// Byte ranges of the placeholders in a text, in order.

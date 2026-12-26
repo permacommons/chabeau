@@ -46,6 +46,27 @@ impl UiState {
         label
     }
 
+    /// Gives unsent attachments new placeholders if the conversation, which was just
+    /// replaced, already uses theirs.
+    pub fn renumber_attachments(&mut self) {
+        for index in 0..self.attachments.len() {
+            let old = self.attachments[index].label().to_string();
+            let sent = || self.messages.iter().flat_map(message_labels);
+            if !sent().any(|label| label == old) {
+                continue;
+            }
+            let unsent = self.attachments.iter().map(UserAttachment::label);
+            let renamed = self.attachments[index]
+                .clone()
+                .relabel(sent().chain(unsent));
+            let input = self.get_input_text().replace(&old, renamed.label());
+            self.attachments[index] = renamed;
+            if input != self.get_input_text() {
+                self.set_input_text(input);
+            }
+        }
+    }
+
     /// Makes the attachments of a message available for editing it.
     pub fn restore_attachments(&mut self, message: &Message) {
         for attachment in message.attachments() {
@@ -328,6 +349,27 @@ mod tests {
         ui.restore_attachments(&message);
         ui.set_input_text(message.content.clone());
         assert_eq!(ui.input_placeholders().len(), 2);
+    }
+
+    #[test]
+    fn prepared_attachments_are_renumbered_for_a_loaded_conversation() {
+        let mut other = ui();
+        other.attach(image());
+        other.attach(file());
+        let text = other.get_input_text().to_string();
+        let attachments = other.take_attachments(&text);
+
+        let mut ui = ui();
+        ui.attach(file());
+        ui.attach(image());
+        ui.attach(image());
+        ui.insert_input_text("compare");
+        ui.messages
+            .push_back(Message::new(TranscriptRole::User, text).with_attachments(attachments));
+        ui.renumber_attachments();
+        let input = ui.get_input_text().to_string();
+        assert_eq!(input, "[File #2: notes.txt] [Image #3] [Image #2] compare");
+        assert_eq!(ui.take_attachments(&input).len(), 3);
     }
 
     #[test]

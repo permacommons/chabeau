@@ -197,6 +197,14 @@ chabeau say "What is the capital of France?"
 
 This command sends a single-turn message to the configured model, streams the response directly to your terminal, and exits. It respects your markdown settings, emits OSC8 hyperlinks when your terminal supports them, and uses a monochrome theme for clean, readable output. Image responses are printed as descriptive `[Image ...]` captions instead of terminal graphics. Image-generation models are not supported in `say` mode yet.
 
+To ask about a file, attach it with `--attach` (or `-a`), once for each file:
+
+```bash
+chabeau say -a report.pdf -a chart.png "Do these agree?"
+```
+
+See [Attaching Files](#attaching-files) for the supported types.
+
 MCP and built-in tools are disabled in `chabeau say` mode.
 
 When you omit the prompt argument, `chabeau say` will read from piped or redirected stdin (trimming trailing whitespace) before showing the usage message, so `cat prompt.txt | chabeau say` works as expected.
@@ -683,6 +691,8 @@ Force a mode when needed with `CHABEAU_COLOR=truecolor|256|16`.
 `/attach <file>` adds a file to the message you are writing. Tab completes the file
 name, and you can name several files at once; put names with spaces in quotes then.
 To add more later, type another `/attach` right after what is already attached.
+You can also start Chabeau with a file ready for your first message:
+`chabeau --attach report.pdf`. This also works with `chabeau resume`.
 
 - **Images** (PNG, JPEG, WebP, and GIF without animation) are sent for the model to view. Large ones are scaled down to 1568 pixels on the longer side. If the provider reports that the model doesn't accept images, or accepts fewer, Chabeau leaves out the excess and says so.
 - **Text files** of up to 256 KB are added to the text of your message, so they work with every model.

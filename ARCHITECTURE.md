@@ -449,6 +449,8 @@ input and in `Message.content`. `UiState::attachments` holds the files that unse
 can refer to, and the text alone decides which of them are sent:
 `ConversationController::add_user_message` takes the ones whose labels it contains. This
 way undo, drafts, queued messages and the external editor need no special handling.
+Files given with `--attach` are put into the input the same way. If a session is loaded
+afterwards, `UiState::renumber_attachments` resolves labels that it already uses.
 `app/placeholders.rs` keeps the cursor out of the labels, so they can only be deleted
 whole.
 

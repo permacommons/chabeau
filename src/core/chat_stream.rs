@@ -34,6 +34,9 @@ pub enum StreamMessage {
     /// An image returned by the streaming API response.
     Image(ImageAttachment),
 
+    /// The model started to reason. Ends with the next text, image or tool call.
+    Thinking,
+
     /// A tool call delta received from the streaming API response.
     ToolCallDelta(ToolCallDelta),
 
@@ -146,10 +149,12 @@ fn process_sse_payload(
     tx: &mpsc::UnboundedSender<(StreamMessage, u64)>,
     stream_id: u64,
 ) -> bool {
-    decoder
-        .decode_event(payload)
-        .into_iter()
-        .any(|event| route_normalized_event(event, tx, stream_id))
+    decoder.decode_event(payload).into_iter().any(|event| {
+        if decoder.starts_reasoning(&event) {
+            let _ = tx.send((StreamMessage::Thinking, stream_id));
+        }
+        route_normalized_event(event, tx, stream_id)
+    })
 }
 
 fn route_sse_frame(
@@ -517,6 +522,7 @@ impl ChatStreamService {
     ///         StreamMessage::Chunk(content) => println!("{}", content),
     ///         StreamMessage::Image(_image) => {}
     ///         StreamMessage::ToolCallDelta(_delta) => {}
+    ///         StreamMessage::Thinking => {}
     ///         StreamMessage::Usage(_) | StreamMessage::Replay(_) => {}
     ///         StreamMessage::Incomplete(_reason) => {}
     ///         StreamMessage::End => break,
@@ -705,6 +711,84 @@ mod tests {
                 finish_reason: Some(FinishReason::Length)
             }]
         );
+    }
+
+    #[test]
+    fn thinking_is_announced_once_per_stretch() {
+        let openai = |delta: serde_json::Value| {
+            serde_json::json!({"choices":[{"index":0,"delta":delta}]}).to_string()
+        };
+        let thinking =
+            serde_json::json!({"type":"thinking","thinking":[{"type":"text","text":"a"}]});
+        let text = serde_json::json!({"type":"text","text":"Hi"});
+        let anthropic = |event: &str| event.to_string();
+        for (kind, payloads) in [
+            (
+                AdapterKind::OpenaiChatCompletions,
+                vec![
+                    openai(serde_json::json!({"role":"assistant","content":"","reasoning":"a"})),
+                    openai(serde_json::json!({"content":"","reasoning":"b"})),
+                    openai(serde_json::json!({"content":"Hi","reasoning":""})),
+                ],
+            ),
+            (
+                AdapterKind::OpenaiChatCompletions,
+                vec![
+                    openai(serde_json::json!({"reasoning_content":"a"})),
+                    openai(serde_json::json!({"content":"Hi","reasoning_content":null})),
+                ],
+            ),
+            (
+                AdapterKind::OpenaiChatCompletions,
+                vec![
+                    openai(
+                        serde_json::json!({"reasoning_details":[{"type":"reasoning.summary","summary":"a"}]}),
+                    ),
+                    openai(serde_json::json!({"content":"Hi"})),
+                    openai(
+                        serde_json::json!({"reasoning_details":[{"type":"reasoning.encrypted","data":"x"}]}),
+                    ),
+                ],
+            ),
+            (
+                AdapterKind::OpenaiChatCompletions,
+                vec![
+                    openai(serde_json::json!({"content":[thinking]})),
+                    openai(serde_json::json!({"content":[thinking, text]})),
+                ],
+            ),
+            (
+                AdapterKind::AnthropicMessages,
+                vec![
+                    anthropic(
+                        r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+                    ),
+                    anthropic(
+                        r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#,
+                    ),
+                    anthropic(
+                        r#"{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"x"}}"#,
+                    ),
+                    anthropic(
+                        r#"{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Hi"}}"#,
+                    ),
+                ],
+            ),
+        ] {
+            let mut decoder = kind.stream_decoder();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            for payload in &payloads {
+                process_sse_payload(payload, &mut decoder, &tx, 1);
+            }
+            let messages: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .map(|(message, _)| message)
+                .filter(|message| !matches!(message, StreamMessage::Chunk(text) if text.is_empty()))
+                .collect();
+            assert!(
+                matches!(messages.as_slice(), [StreamMessage::Thinking, StreamMessage::Chunk(text)] if text == "Hi"),
+                "{payloads:?}: {messages:?}"
+            );
+        }
     }
 
     #[test]

@@ -383,6 +383,11 @@ The first two may be signed, and a signature can cover everything before it. Whi
 are in use, requests keep the original prefix instead of refreshing the system notes,
 tools and image list.
 
+Reasoning text is not shown, but `StreamDecoder::starts_reasoning` finds where each
+stretch of it begins. The transport then sends `StreamMessage::Thinking`, and the
+activity indicator is labeled `[thinking]` until the next text, image or tool call.
+Providers that don't stream any sign of reasoning get the plain indicator.
+
 Limitation: replay covers the current turn only. It stays in memory
 (`ToolPipelineState`, `StreamContinuation`) and is dropped at the next user message, or
 if the provider connection or model changes. It is not shown, saved or available through

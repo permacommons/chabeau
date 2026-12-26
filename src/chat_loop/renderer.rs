@@ -206,9 +206,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     } else {
         ""
     };
-    let indicator_label = activity_indicator_label(app);
-
     let base_title = input_title_base(app, chunks[1].width);
+    let indicator_label =
+        fitting_label(activity_indicator_label(app), &base_title, chunks[1].width);
+
     // Build a styled title with theme styling on base title and indicator
     let input_title: Line = if indicator.is_empty() {
         Line::from(Span::styled(
@@ -591,10 +592,22 @@ fn suppress_link_rendering(app: &App) -> bool {
 
 fn activity_indicator_label(app: &App) -> &'static str {
     match app.ui.activity_kind() {
+        Some(crate::app::ActivityKind::Thinking) => " [thinking]",
         Some(crate::app::ActivityKind::McpOperation) => " [MCP]",
         Some(crate::app::ActivityKind::BuiltinOperation) => " [tool]",
         Some(crate::app::ActivityKind::ImageGeneration) => " [image]",
         _ => "",
+    }
+}
+
+/// Leaves the label out if it would be cut off after the title and indicator.
+fn fitting_label<'a>(label: &'a str, title: &str, input_width: u16) -> &'a str {
+    // Two border corners, and the indicator with the space before it.
+    let used = UnicodeWidthStr::width(title) + UnicodeWidthStr::width(label) + 4;
+    if used <= usize::from(input_width) {
+        label
+    } else {
+        ""
     }
 }
 
@@ -1288,6 +1301,31 @@ mod tests {
 
         app.end_tool_operation_if_active();
         assert_eq!(activity_indicator_label(&app), "");
+    }
+
+    #[test]
+    fn activity_indicator_label_marks_thinking_only_while_streaming() {
+        let mut app = create_test_app();
+        app.ui.set_thinking(true);
+        assert_eq!(activity_indicator_label(&app), "");
+
+        app.ui.begin_streaming();
+        let started = app.ui.pulse_start;
+        app.ui.set_thinking(true);
+        assert_eq!(activity_indicator_label(&app), " [thinking]");
+        assert_eq!(app.ui.pulse_start, started);
+        app.ui.set_thinking(false);
+        assert_eq!(activity_indicator_label(&app), "");
+
+        app.ui.set_thinking(true);
+        app.ui.end_streaming();
+        assert!(!app.ui.is_activity_indicator_visible());
+    }
+
+    #[test]
+    fn activity_label_is_left_out_if_it_does_not_fit() {
+        assert_eq!(fitting_label(" [thinking]", "Title", 20), " [thinking]");
+        assert_eq!(fitting_label(" [thinking]", "Title", 19), "");
     }
 
     #[test]

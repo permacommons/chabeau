@@ -3,7 +3,7 @@ use crate::app::actions::{
     apply_action, apply_actions, AppAction, AppActionContext, AppActionDispatcher,
     AppActionEnvelope, AppCommand, InputAction, StreamingAction,
 };
-use crate::app::App;
+use crate::app::{ActivityKind, App};
 use crate::core::message::{Message, TranscriptRole};
 use crate::ui::theme::Theme;
 use std::time::{Duration, Instant};
@@ -300,6 +300,51 @@ fn process_stream_updates_dispatches_actions() {
 
     let last_message = app.ui.messages.iter().rev().find(|msg| msg.role.is_app());
     assert!(last_message.is_none(), "non-matching error message ignored");
+}
+
+#[test]
+fn thinking_ends_with_the_next_output() {
+    let (service, mut rx) = setup_service();
+    let mut app = setup_app();
+    let (action_tx, mut action_rx) = mpsc::unbounded_channel::<AppActionEnvelope>();
+    let dispatcher = AppActionDispatcher::new(action_tx);
+    app.session.current_stream_id = 42;
+    app.ui
+        .messages
+        .push_back(Message::new(TranscriptRole::Assistant, String::new()));
+    app.ui.begin_streaming();
+
+    let call = StreamMessage::ToolCallDelta(crate::api::ToolCallDelta {
+        index: 0,
+        id: None,
+        name: None,
+        arguments: None,
+    });
+    let text = || StreamMessage::Chunk("Hi".into());
+    for (batch, expected) in [
+        (vec![StreamMessage::Thinking], ActivityKind::Thinking),
+        (
+            vec![StreamMessage::Chunk(String::new())],
+            ActivityKind::Thinking,
+        ),
+        (vec![text()], ActivityKind::ChatStream),
+        (
+            vec![StreamMessage::Thinking, text()],
+            ActivityKind::ChatStream,
+        ),
+        (
+            vec![text(), StreamMessage::Thinking],
+            ActivityKind::Thinking,
+        ),
+        (vec![call], ActivityKind::ChatStream),
+    ] {
+        for message in batch {
+            service.send_for_test(message, 42);
+        }
+        process_stream_updates(&dispatcher, &mut rx, TERM_WIDTH, TERM_HEIGHT, 42);
+        apply_actions(&mut app, std::iter::from_fn(|| action_rx.try_recv().ok()));
+        assert_eq!(app.ui.activity_kind(), Some(expected));
+    }
 }
 
 #[test]

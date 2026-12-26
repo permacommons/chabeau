@@ -101,6 +101,12 @@ pub(super) fn handle_streaming_action(
             stream_lifecycle::append_tool_call_delta(app, delta);
             None
         }
+        StreamingAction::StreamThinking { stream_id } => {
+            if app.is_current_stream(stream_id) {
+                app.ui.set_thinking(true);
+            }
+            None
+        }
         StreamingAction::StreamReplay { replay, stream_id } => {
             if app.is_current_stream(stream_id) {
                 app.session.tool_pipeline.replay = Some(replay);

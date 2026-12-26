@@ -468,6 +468,8 @@ fn process_stream_updates(
     let mut coalesced_chunks = String::new();
     let mut followup_actions = Vec::new();
     let mut chunk_stream_id = None;
+    // Only the latest state matters for messages that arrive together.
+    let mut thinking = false;
 
     while let Ok((message, msg_stream_id)) = rx.try_recv() {
         if msg_stream_id != current_stream_id {
@@ -475,17 +477,21 @@ fn process_stream_updates(
         }
 
         match message {
+            StreamMessage::Thinking => thinking = true,
             StreamMessage::Chunk(content) => {
+                thinking &= content.is_empty();
                 coalesced_chunks.push_str(&content);
                 chunk_stream_id = Some(msg_stream_id);
             }
             StreamMessage::Image(image) => {
+                thinking = false;
                 followup_actions.push(StreamingAction::AppendResponseImage {
                     image,
                     stream_id: msg_stream_id,
                 });
             }
             StreamMessage::ToolCallDelta(delta) => {
+                thinking = false;
                 followup_actions.push(StreamingAction::StreamToolCallDelta {
                     delta,
                     stream_id: msg_stream_id,
@@ -543,6 +549,11 @@ fn process_stream_updates(
         }
     }
     actions.extend(followup_actions);
+    if thinking {
+        actions.push(StreamingAction::StreamThinking {
+            stream_id: current_stream_id,
+        });
+    }
 
     if !actions.is_empty() {
         dispatcher.dispatch_streaming_many(actions, ctx);

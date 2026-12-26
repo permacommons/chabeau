@@ -84,18 +84,21 @@ pub(super) fn append_response_chunk(app: &mut App, chunk: &str, ctx: AppActionCo
         return;
     }
 
+    app.ui.set_thinking(false);
     let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
     let mut conversation = app.conversation();
     conversation.append_to_response(chunk, available_height, ctx.term_width);
 }
 
 pub(super) fn append_response_image(app: &mut App, image: ImageAttachment, ctx: AppActionContext) {
+    app.ui.set_thinking(false);
     let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
     let mut conversation = app.conversation();
     conversation.append_image_to_response(image, available_height, ctx.term_width);
 }
 
 pub(super) fn append_tool_call_delta(app: &mut App, delta: crate::api::ToolCallDelta) {
+    app.ui.set_thinking(false);
     let entry = app
         .session
         .tool_pipeline

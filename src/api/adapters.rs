@@ -32,6 +32,7 @@ impl AdapterKind {
         StreamDecoder {
             adapter: self.adapter(),
             state: StreamState::default(),
+            reasoning: false,
         }
     }
 }
@@ -57,11 +58,27 @@ pub trait ProviderAdapter: Send + Sync {
 pub struct StreamDecoder {
     adapter: &'static dyn ProviderAdapter,
     state: StreamState,
+    /// Whether the last output was reasoning.
+    reasoning: bool,
 }
 
 impl StreamDecoder {
     pub fn decode_event(&mut self, payload: &str) -> Vec<StreamEvent> {
         self.adapter.decode_stream_event(payload, &mut self.state)
+    }
+
+    /// Whether an event begins a stretch of reasoning. Must see every event in
+    /// order. Other output ends a stretch.
+    pub fn starts_reasoning(&mut self, event: &StreamEvent) -> bool {
+        match event {
+            StreamEvent::ReasoningDelta(_) => !std::mem::replace(&mut self.reasoning, true),
+            StreamEvent::TextDelta(text) if text.is_empty() => false,
+            StreamEvent::TextDelta(_) | StreamEvent::Image(_) | StreamEvent::ToolCallDelta(_) => {
+                self.reasoning = false;
+                false
+            }
+            _ => false,
+        }
     }
 
     pub fn finish(mut self) -> Vec<StreamEvent> {
@@ -180,6 +197,32 @@ impl OpenAiReasoning {
             None
         }
     }
+}
+
+/// The readable reasoning in a delta. Providers may send several forms of the
+/// same text, and empty ones along with the answer.
+fn openai_reasoning_text(delta: &Value) -> Option<String> {
+    let join = |parts: &Value, fields: &[&str]| -> String {
+        let parts = parts.as_array().into_iter().flatten();
+        parts
+            .filter_map(|part| fields.iter().find_map(|field| part[*field].as_str()))
+            .collect()
+    };
+    let thinking = delta["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|chunk| join(&chunk["thinking"], &["text"]))
+        .collect();
+    [
+        delta["reasoning_content"].as_str().map(str::to_owned),
+        delta["reasoning"].as_str().map(str::to_owned),
+        Some(join(&delta["reasoning_details"], &["text", "summary"])),
+        Some(thinking),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|text| !text.is_empty())
 }
 
 fn append_text(value: &mut Value, fragment: &str) {
@@ -558,14 +601,15 @@ impl ProviderAdapter for OpenAiAdapter {
             }
         });
         if let Some(choice) = choice {
-            let reasoning = choice
-                .get("delta")
-                .and_then(|delta| delta.get("reasoning_content"))
-                .and_then(Value::as_str);
+            let reasoning = openai_reasoning_text(&choice["delta"]);
             state.openai_reasoning.add_delta(&choice["delta"]);
             let Ok(choice) = OpenAiChoice::deserialize(choice) else {
                 return vec![stream_error(payload)];
             };
+            // A delta with both ends the reasoning and starts the answer.
+            if let Some(text) = reasoning {
+                out.push(StreamEvent::ReasoningDelta(text));
+            }
             if let Some(content) = choice.delta.content {
                 match content {
                     Value::String(text) => out.push(StreamEvent::TextDelta(text)),
@@ -580,9 +624,6 @@ impl ProviderAdapter for OpenAiAdapter {
                     }
                     _ => {}
                 }
-            }
-            if let Some(text) = reasoning {
-                out.push(StreamEvent::ReasoningDelta(text.into()));
             }
             for call in choice.delta.tool_calls.into_iter().flatten() {
                 let (name, arguments) = call
@@ -724,6 +765,13 @@ impl ProviderAdapter for AnthropicAdapter {
                     if let Some(text) = content["text"].as_str().filter(|text| !text.is_empty()) {
                         return vec![StreamEvent::TextDelta(text.into())];
                     }
+                }
+                // The text may never follow: current models leave it out by default.
+                if matches!(
+                    content["type"].as_str(),
+                    Some("thinking" | "redacted_thinking")
+                ) {
+                    return vec![StreamEvent::ReasoningDelta(String::new())];
                 }
                 if let Some(image) = parse_anthropic_image_block(content) {
                     return vec![StreamEvent::Image(image)];

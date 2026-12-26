@@ -918,13 +918,14 @@ fn usage_counts_cached_tokens_as_input() {
     let expected = Usage {
         input_tokens: Some(100),
         cached_input_tokens: Some(80),
+        cache_write_tokens: Some(10),
         output_tokens: Some(7),
         ..Default::default()
     };
     assert_eq!(usage, expected);
 
     let events = AdapterKind::OpenaiChatCompletions.adapter().decode_event(
-        r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80}}}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":10}}}"#,
     );
     assert_eq!(events, [StreamEvent::Usage(expected)]);
 }

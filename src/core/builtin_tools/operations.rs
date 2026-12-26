@@ -18,6 +18,7 @@ use crate::core::image::{fit_image_for_model, inspect_image, ImageAttachment};
 use crate::core::image_generation::{request_image_generation, ImageGenerationParams};
 use crate::core::model_info::ModelTarget;
 use crate::core::tool_call::ToolCallOutput;
+use crate::core::usage::RequestKind;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
 use tokio_util::sync::CancellationToken;
 
@@ -1455,7 +1456,13 @@ pub(crate) async fn run_prompt(
     };
     let completion = tokio::time::timeout(
         PROMPT_TIMEOUT,
-        request_chat_completion(&target, request, context.usage_log.track(&provider, model)),
+        request_chat_completion(
+            &target,
+            request,
+            context
+                .usage_log
+                .track(&provider, model, RequestKind::RunPrompt),
+        ),
     )
     .await
     .map_err(|_| format!("Timed out waiting for {provider}/{model}."))?

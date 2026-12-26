@@ -293,6 +293,8 @@ pub struct Usage {
     pub input_tokens: Option<u64>,
     /// Input tokens read from the provider's prompt cache.
     pub cached_input_tokens: Option<u64>,
+    /// Input tokens written to the cache, which may cost more than others.
+    pub cache_write_tokens: Option<u64>,
     /// All output tokens, including those for reasoning.
     pub output_tokens: Option<u64>,
     pub reasoning_tokens: Option<u64>,
@@ -306,6 +308,7 @@ impl Usage {
     pub fn update(&mut self, later: Usage) {
         self.input_tokens = later.input_tokens.or(self.input_tokens);
         self.cached_input_tokens = later.cached_input_tokens.or(self.cached_input_tokens);
+        self.cache_write_tokens = later.cache_write_tokens.or(self.cache_write_tokens);
         self.output_tokens = later.output_tokens.or(self.output_tokens);
         self.reasoning_tokens = later.reasoning_tokens.or(self.reasoning_tokens);
         self.total_tokens = later.total_tokens.or(self.total_tokens);
@@ -322,6 +325,7 @@ impl Usage {
         }
         self.input_tokens = sum(self.input_tokens, other.input_tokens);
         self.cached_input_tokens = sum(self.cached_input_tokens, other.cached_input_tokens);
+        self.cache_write_tokens = sum(self.cache_write_tokens, other.cache_write_tokens);
         self.output_tokens = sum(self.output_tokens, other.output_tokens);
         self.reasoning_tokens = sum(self.reasoning_tokens, other.reasoning_tokens);
         self.total_tokens = sum(self.total_tokens, other.total_tokens);

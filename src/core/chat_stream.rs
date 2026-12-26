@@ -28,7 +28,7 @@ use crate::core::provider_quirks::{
     needs_thinking_request, needs_usage_request, routing_key_field, sends_thought_tags,
 };
 use crate::core::retry::Failure;
-use crate::core::usage::{RequestUsage, UsageLog};
+use crate::core::usage::{RequestKind, RequestUsage, UsageLog};
 use crate::utils::text::collapse_whitespace;
 use crate::utils::url::construct_api_url;
 
@@ -580,9 +580,9 @@ impl StreamRequest {
     async fn attempt(&self) -> StreamOutput<'_> {
         let mut output = StreamOutput::new(&self.tx, self.stream_id);
         output.notice = self.thinking_refusal.clone();
-        output.usage = self
-            .usage_log
-            .track(&self.provider_name, &self.request.model);
+        output.usage =
+            self.usage_log
+                .track(&self.provider_name, &self.request.model, RequestKind::Chat);
         let mut decoder = self.target.adapter.stream_decoder();
         if self.request.show_thinking && sends_thought_tags(&self.target.base_url) {
             decoder.separate_thought_tags();
@@ -1140,7 +1140,7 @@ mod tests {
                 stop: Some(vec!["END".into()]),
                 ..Default::default()
             },
-            log.track("p", "sampling-model"),
+            log.track("p", "sampling-model", RequestKind::Sampling),
         )
         .await;
         let (head, body) = server.await.unwrap();
@@ -1164,8 +1164,11 @@ mod tests {
             Some("stopSequence")
         );
         let models = log.models();
-        assert_eq!((models[0].requests, models[0].incomplete), (1, 0));
-        assert_eq!(models[0].usage.output_tokens, Some(3));
+        assert_eq!(
+            (models[0].totals.requests, models[0].totals.incomplete),
+            (1, 0)
+        );
+        assert_eq!(models[0].totals.usage.output_tokens, Some(3));
     }
 
     #[test]

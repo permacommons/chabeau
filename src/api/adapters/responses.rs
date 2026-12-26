@@ -113,6 +113,7 @@ fn usage(usage: &Value) -> Usage {
     Usage {
         input_tokens: usage["input_tokens"].as_u64(),
         cached_input_tokens: usage["input_tokens_details"]["cached_tokens"].as_u64(),
+        cache_write_tokens: usage["input_tokens_details"]["cache_write_tokens"].as_u64(),
         output_tokens: usage["output_tokens"].as_u64(),
         reasoning_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
         total_tokens: usage["total_tokens"].as_u64(),
@@ -413,7 +414,7 @@ mod tests {
                     output_tokens: Some(40),
                     total_tokens: Some(120),
                     reasoning_tokens: Some(12),
-                    cost: None,
+                    ..Default::default()
                 }),
                 call(2, "call_a", "weather", r#"{"city":"Paris"}"#),
                 call(3, "call_b", "clock", "{}"),

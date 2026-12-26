@@ -27,6 +27,7 @@ pub(crate) fn handle_usage(app: &mut App, _invocation: CommandInvocation<'_>) ->
 }
 
 pub(crate) fn handle_clear(app: &mut App, _invocation: CommandInvocation<'_>) -> CommandResult {
+    app.usage_log.start_turn();
     let mut conversation = app.conversation();
     conversation.clear_transcript();
     conversation.show_character_greeting_if_needed();

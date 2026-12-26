@@ -332,6 +332,7 @@ fn restore_session(
     app.session.tool_pipeline.reset();
     app.session.conversation_key = generate_id();
     app.session.usage = None;
+    app.usage_log.start_turn();
     app.ui.thinking.clear();
     app.conversation().forget_response_state();
     app.session.session_id = snapshot.id.clone();

@@ -592,6 +592,7 @@ fn openai_usage(usage: &Value) -> Usage {
     Usage {
         input_tokens,
         cached_input_tokens: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
+        cache_write_tokens: usage["prompt_tokens_details"]["cache_write_tokens"].as_u64(),
         output_tokens,
         reasoning_tokens,
         total_tokens,

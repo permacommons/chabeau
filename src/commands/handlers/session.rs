@@ -327,6 +327,7 @@ fn restore_session(
     app.ui.cancel_tool_prompt();
     app.session.current_stream_id += 1;
     app.session.tool_pipeline.reset();
+    app.session.usage = None;
     app.conversation().forget_response_state();
     app.session.session_id = snapshot.id.clone();
     app.ui.messages = snapshot.messages.into_iter().collect();
@@ -364,7 +365,10 @@ fn restore_session(
                 base_url: snapshot.base_url,
                 provider_id: snapshot.provider,
                 provider_display_name: auth.provider_display_name,
-                protocol: snapshot.provider_protocol.unwrap_or(auth.protocol),
+                protocol: ProviderProtocol {
+                    max_output_tokens: auth.protocol.max_output_tokens,
+                    ..snapshot.provider_protocol.unwrap_or(auth.protocol)
+                },
             });
             app.session.model = snapshot.model;
             app.session.model_kind = snapshot.model_kind;

@@ -375,6 +375,25 @@ OpenAI-style `[DONE]` sentinel. Provider-specific events that do not mutate the
 conversation remain typed status, reasoning, or usage events until the
 consumer decides how to expose them.
 
+### Output limits, caching and usage
+Requests normally carry no output limit. For protocols that require one
+(`ProviderAdapter::requires_max_tokens`), `core/output_limit.rs` reads the model's
+maximum from the provider and remembers it for the life of the process. Failed
+lookups are remembered too, as `FALLBACK_MAX_TOKENS`, so a gateway without a model
+endpoint delays one request at most. A custom provider's `max_output_tokens` takes
+precedence.
+
+`Completed` carries a `FinishReason`. If the response is incomplete, the transport
+sends `StreamMessage::Incomplete` before `End`. The reducer shows a warning and
+drops the response's tool calls, because their arguments may be incomplete.
+
+`ChatRequest::cache_prompt` is set only for chats, and only where caching has to be
+requested. The Anthropic adapter ends a cached prefix at the last message. Messages
+marked `transient`, such as the image list, are missing from the next request, so
+another prefix ends before the first of them. OpenRouter gets its single top-level
+field instead. `Usage::input_tokens` always includes cached tokens, although
+Anthropic reports them separately.
+
 ### Message types
 A message has a different type in each place it lives, because each holds things the
 others must not:
@@ -1014,6 +1033,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `message.rs` – Message data structures
   - `mod.rs` – Core module declarations and shared constants
   - `oauth.rs` – Shared MCP OAuth discovery, browser flow, callback handling, and token refresh helpers
+  - `output_limit.rs` – Output token limits for protocols that require one
   - `persona.rs` – Persona management and variable substitution
   - `preset.rs` – System instruction preset management
   - `providers.rs` – Provider selection and shared provider utilities

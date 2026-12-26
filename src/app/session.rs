@@ -14,6 +14,7 @@ use reqwest::Client;
 use rust_mcp_schema::CreateMessageRequest;
 use tokio_util::sync::CancellationToken;
 
+use crate::api::neutral::Usage;
 use crate::api::{ChatMessage, ModelKind, Tool, ToolCall};
 use crate::auth::AuthManager;
 use crate::character::card::CharacterCard;
@@ -69,6 +70,8 @@ pub struct SessionContext {
     pub tool_pipeline: ToolPipelineState,
     pub mcp_init: McpInitState,
     pub active_assistant_message_index: Option<usize>,
+    /// Token usage of the latest chat request, as far as it was reported.
+    pub usage: Option<Usage>,
     pub mcp_tools_enabled: bool,
     pub mcp_tools_unsupported: bool,
     /// UUID for the current conversation session. Used for save/load operations.
@@ -271,6 +274,7 @@ impl SessionContext {
             tool_pipeline: ToolPipelineState::default(),
             mcp_init: McpInitState::default(),
             active_assistant_message_index: None,
+            usage: None,
             mcp_tools_enabled: false,
             mcp_tools_unsupported: false,
             session_id: String::new(),
@@ -559,6 +563,7 @@ pub(crate) async fn prepare_with_auth(
         tool_pipeline: ToolPipelineState::default(),
         mcp_init: McpInitState::default(),
         active_assistant_message_index: None,
+        usage: None,
         mcp_tools_enabled: false,
         mcp_tools_unsupported: false,
         session_id: generate_session_id(),
@@ -611,6 +616,7 @@ pub(crate) async fn prepare_uninitialized(
         tool_pipeline: ToolPipelineState::default(),
         mcp_init: McpInitState::default(),
         active_assistant_message_index: None,
+        usage: None,
         mcp_tools_enabled: false,
         mcp_tools_unsupported: false,
         session_id: generate_session_id(),
@@ -1036,6 +1042,7 @@ mod tests {
                 auth_mode: "openai".to_string(),
                 adapter: crate::api::adapters::AdapterKind::OpenaiChatCompletions,
                 image_protocol: Some(ImageGenerationProtocol::Venice),
+                max_output_tokens: None,
             },
         };
         let mut config = Config::default();

@@ -81,6 +81,7 @@ impl App {
             tool_pipeline: crate::app::session::ToolPipelineState::default(),
             mcp_init: crate::app::session::McpInitState::default(),
             active_assistant_message_index: None,
+            usage: None,
             mcp_tools_enabled: false,
             mcp_tools_unsupported: false,
             session_id: String::new(),

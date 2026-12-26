@@ -38,6 +38,9 @@ pub struct ProviderProtocol {
     pub adapter: AdapterKind,
     #[serde(default)]
     pub image_protocol: Option<ImageGenerationProtocol>,
+    /// Always comes from the current configuration, not from a saved session.
+    #[serde(skip)]
+    pub max_output_tokens: Option<u32>,
 }
 
 impl ProviderProtocol {
@@ -46,6 +49,7 @@ impl ProviderProtocol {
             auth_mode: config.provider_auth_mode(provider_id),
             adapter: config.provider_adapter(provider_id),
             image_protocol: config.provider_image_protocol(provider_id),
+            max_output_tokens: config.provider_max_output_tokens(provider_id),
         }
     }
 }
@@ -56,6 +60,7 @@ impl Default for ProviderProtocol {
             auth_mode: "openai".into(),
             adapter: AdapterKind::default(),
             image_protocol: None,
+            max_output_tokens: None,
         }
     }
 }

@@ -61,6 +61,8 @@ async fn anthropic_continuation_replays_signed_blocks_and_marks_tool_failure() {
     let mut app = setup_app();
     app.session = crate::app::session::SessionContext::for_test("anthropic", "claude");
     app.session.base_url = base_url;
+    // The mock servers don't answer a lookup of the model's limit.
+    app.session.provider_protocol.max_output_tokens = Some(1024);
     app.session.mcp_init.complete = true;
     let Some(AppCommand::SpawnStream(params)) = apply_action(
         &mut app,
@@ -104,11 +106,22 @@ async fn anthropic_continuation_replays_signed_blocks_and_marks_tool_failure() {
         mock_json_http("text/event-stream", "data: {\"type\":\"message_stop\"}\n\n").await;
     params.base_url = base_url;
     service.spawn_stream(params);
-    let (_, initial_body) = initial_server.await.unwrap();
-    let (_, body) = tokio::time::timeout(Duration::from_secs(5), continuation_server)
+    let (_, mut initial_body) = initial_server.await.unwrap();
+    let (_, mut body) = tokio::time::timeout(Duration::from_secs(5), continuation_server)
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(body["max_tokens"], 1024);
+    // Cache markers move to the newest message and are not part of the content.
+    for body in [&mut initial_body, &mut body] {
+        let last = body["messages"].as_array_mut().unwrap().last_mut().unwrap();
+        let block = last["content"].as_array_mut().unwrap().last_mut().unwrap();
+        assert!(block
+            .as_object_mut()
+            .unwrap()
+            .remove("cache_control")
+            .is_some());
+    }
     let initial_messages = initial_body["messages"].as_array().unwrap();
     let messages = body["messages"].as_array().unwrap();
     let followup = &messages[messages.len() - 2..];

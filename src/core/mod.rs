@@ -32,6 +32,7 @@ pub mod mcp_auth;
 pub mod mcp_sampling;
 pub mod message;
 pub mod oauth;
+pub mod output_limit;
 pub mod persona;
 pub mod preset;
 pub mod providers;

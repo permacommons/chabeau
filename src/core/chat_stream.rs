@@ -14,9 +14,10 @@ use memchr::memchr2;
 use tokio::sync::mpsc;
 
 use crate::api::adapters::{AdapterKind, StreamDecoder};
-use crate::api::neutral::{ChatCompletionResult, StreamEvent, Usage};
+use crate::api::neutral::{ChatCompletionResult, FinishReason, StreamEvent, Usage};
 use crate::api::{ChatMessage, ChatRequest, Tool, ToolCallDelta};
 use crate::core::image::ImageAttachment;
+use crate::core::output_limit::fill_required_limit;
 use crate::utils::text::collapse_whitespace;
 use crate::utils::url::construct_api_url;
 
@@ -42,6 +43,9 @@ pub enum StreamMessage {
     /// Original assistant content needed by Anthropic tool continuations.
     AnthropicReplay(Vec<serde_json::Value>),
 
+    /// The response is incomplete. Followed by [`StreamMessage::End`].
+    Incomplete(FinishReason),
+
     /// An error occurred during streaming (e.g., API error, network failure).
     Error(String),
 
@@ -57,8 +61,9 @@ pub async fn request_chat_completion(
     api_key: &str,
     auth_mode: &str,
     adapter: AdapterKind,
-    request: ChatRequest,
+    mut request: ChatRequest,
 ) -> Result<ChatCompletionResult, String> {
+    fill_required_limit(client, base_url, api_key, auth_mode, adapter, &mut request).await;
     let adapter = adapter.adapter();
     let chat_url = construct_api_url(base_url, adapter.endpoint());
     let http_request = crate::utils::auth::provider_request(
@@ -107,7 +112,14 @@ fn route_normalized_event(
             );
             return true;
         }
-        StreamEvent::Completed { .. } => Some(StreamMessage::End),
+        StreamEvent::Completed { finish_reason } => {
+            if let Some(reason) =
+                finish_reason.filter(|reason| reason.incomplete_notice().is_some())
+            {
+                let _ = tx.send((StreamMessage::Incomplete(reason), stream_id));
+            }
+            Some(StreamMessage::End)
+        }
         StreamEvent::ReasoningDelta(_) | StreamEvent::Status { .. } => None,
     };
     if let Some(message) = message {
@@ -327,6 +339,30 @@ pub(crate) fn format_api_error(error_text: &str) -> String {
     }
 }
 
+fn host_is(base_url: &str, expected: &str) -> bool {
+    reqwest::Url::parse(base_url).is_ok_and(|url| url.host_str() == Some(expected))
+}
+
+/// Whether the provider only caches prompts on request. Others do it on their
+/// own or not at all, and may reject the field.
+fn needs_cache_request(adapter: AdapterKind, base_url: &str, model: &str) -> bool {
+    match adapter {
+        AdapterKind::AnthropicMessages => true,
+        AdapterKind::OpenaiChatCompletions => {
+            host_is(base_url, "openrouter.ai")
+                && model.trim_start_matches('~').starts_with("anthropic/")
+        }
+    }
+}
+
+/// Whether the provider only reports the usage of a stream on request. Others
+/// may reject the field.
+fn needs_usage_request(base_url: &str) -> bool {
+    ["api.openai.com", "api.venice.ai"]
+        .iter()
+        .any(|host| host_is(base_url, host))
+}
+
 /// Parameters for initiating a chat completion stream.
 ///
 /// This struct packages all the necessary information to start a streaming
@@ -360,6 +396,12 @@ pub struct StreamParams {
 
     /// Optional tool definitions to include with the request.
     pub tools: Vec<Tool>,
+
+    /// Output limit from the configuration, if any.
+    pub max_tokens: Option<i64>,
+
+    /// Whether later requests are likely to repeat this one's messages.
+    pub reuse_prompt: bool,
 
     /// Cancellation token to allow aborting the stream mid-flight.
     pub cancel_token: tokio_util::sync::CancellationToken,
@@ -445,6 +487,8 @@ impl ChatStreamService {
     ///         ChatMessage::user("Hello!"),
     ///     ],
     ///     tools: Vec::new(),
+    ///     max_tokens: None,
+    ///     reuse_prompt: true,
     ///     cancel_token: cancel_token.clone(),
     ///     stream_id: 1,
     /// };
@@ -458,6 +502,7 @@ impl ChatStreamService {
     ///         StreamMessage::Image(_image) => {}
     ///         StreamMessage::ToolCallDelta(_delta) => {}
     ///         StreamMessage::Usage(_) | StreamMessage::AnthropicReplay(_) => {}
+    ///         StreamMessage::Incomplete(_reason) => {}
     ///         StreamMessage::End => break,
     ///         StreamMessage::Error(err) => eprintln!("Error: {}", err),
     ///     }
@@ -477,22 +522,35 @@ impl ChatStreamService {
                 model,
                 api_messages,
                 tools,
+                max_tokens,
+                reuse_prompt,
                 cancel_token,
                 stream_id,
             } = params;
 
-            let request = ChatRequest {
+            let mut request = ChatRequest {
+                cache_prompt: reuse_prompt && needs_cache_request(adapter, &base_url, &model),
+                include_usage: needs_usage_request(&base_url),
                 model,
                 messages: api_messages,
                 stream: true,
                 tools,
-                max_tokens: None,
+                max_tokens,
                 temperature: None,
                 stop: None,
             };
 
             tokio::select! {
                 _ = async {
+                    fill_required_limit(
+                        &client,
+                        &base_url,
+                        &api_key,
+                        &auth_mode,
+                        adapter,
+                        &mut request,
+                    )
+                    .await;
                     let chat_url = construct_api_url(&base_url, adapter.adapter().endpoint());
                     let http_request = match crate::utils::auth::provider_request(
                         &client,
@@ -574,6 +632,90 @@ impl ChatStreamService {
 mod tests {
     use super::*;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn incomplete_responses_are_reported_before_the_end() {
+        for (kind, payloads, expected) in [
+            (
+                AdapterKind::OpenaiChatCompletions,
+                [
+                    r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+                    "[DONE]",
+                ],
+                Some(FinishReason::Length),
+            ),
+            (
+                AdapterKind::OpenaiChatCompletions,
+                [
+                    r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+                    "[DONE]",
+                ],
+                None,
+            ),
+            (
+                AdapterKind::AnthropicMessages,
+                [
+                    r#"{"type":"message_delta","delta":{"stop_reason":"refusal"}}"#,
+                    r#"{"type":"message_stop"}"#,
+                ],
+                Some(FinishReason::ContentFilter),
+            ),
+        ] {
+            let (service, mut rx) = ChatStreamService::new();
+            let mut decoder = kind.stream_decoder();
+            for payload in payloads {
+                process_sse_payload(payload, &mut decoder, &service.tx, 1);
+            }
+            if let Some(expected) = expected {
+                assert!(
+                    matches!(rx.try_recv().unwrap().0, StreamMessage::Incomplete(reason) if reason == expected)
+                );
+            }
+            assert!(matches!(rx.try_recv().unwrap().0, StreamMessage::End));
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn finish_reason_survives_a_stream_without_done() {
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        decoder.decode_event(r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#);
+        assert_eq!(
+            decoder.finish(),
+            StreamEvent::Completed {
+                finish_reason: Some(FinishReason::Length)
+            }
+        );
+    }
+
+    #[test]
+    fn optional_fields_are_only_sent_where_needed() {
+        let openai = AdapterKind::OpenaiChatCompletions;
+        let openrouter = "https://openrouter.ai/api/v1";
+        assert!(needs_cache_request(
+            AdapterKind::AnthropicMessages,
+            "https://gateway.example/v1",
+            "model"
+        ));
+        assert!(needs_cache_request(
+            openai,
+            openrouter,
+            "anthropic/claude-opus-5.6"
+        ));
+        assert!(needs_cache_request(
+            openai,
+            openrouter,
+            "~anthropic/claude-sonnet-latest"
+        ));
+        assert!(!needs_cache_request(openai, openrouter, "openai/gpt-oss"));
+        assert!(!needs_cache_request(
+            openai,
+            "https://gateway.example/v1",
+            "anthropic/claude"
+        ));
+        assert!(needs_usage_request("https://api.openai.com/v1"));
+        assert!(!needs_usage_request("https://api.mistral.ai/v1"));
+    }
 
     #[test]
     fn multiline_sse_payload_is_decoded_once_after_its_blank_line() {
@@ -727,6 +869,8 @@ mod tests {
                 max_tokens: Some(64),
                 temperature: Some(0.5),
                 stop: Some(vec!["END".into()]),
+                cache_prompt: false,
+                include_usage: false,
             },
         )
         .await;
@@ -739,7 +883,10 @@ mod tests {
             serde_json::json!([{"type":"text","text":"Hi"}])
         );
         assert_eq!(body["max_tokens"], 64);
-        assert_eq!(body["temperature"], 0.5);
+        assert!(body.get("temperature").is_none());
+        assert!(body["messages"][0]["content"][0]
+            .get("cache_control")
+            .is_none());
         assert_eq!(body["stop_sequences"], serde_json::json!(["END"]));
         let completion = completion.unwrap();
         assert_eq!(completion.content, "Hello world");

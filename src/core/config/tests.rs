@@ -984,3 +984,20 @@ fn directories_default_to_test_locations() {
         assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
     }
 }
+
+#[test]
+fn output_limit_comes_from_custom_providers() {
+    let config: Config = toml::from_str(
+        r#"
+        [[custom_providers]]
+        id = "gateway"
+        display_name = "Gateway"
+        base_url = "https://gateway.example/v1"
+        api_protocol = "anthropic-messages"
+        max_output_tokens = 8192
+        "#,
+    )
+    .unwrap();
+    assert_eq!(config.provider_max_output_tokens("gateway"), Some(8192));
+    assert_eq!(config.provider_max_output_tokens("anthropic"), None);
+}

@@ -491,7 +491,18 @@ fn process_stream_updates(
                     stream_id: msg_stream_id,
                 });
             }
-            StreamMessage::Usage(_) => {}
+            StreamMessage::Usage(usage) => {
+                followup_actions.push(StreamingAction::StreamUsage {
+                    usage,
+                    stream_id: msg_stream_id,
+                });
+            }
+            StreamMessage::Incomplete(reason) => {
+                followup_actions.push(StreamingAction::StreamIncomplete {
+                    reason,
+                    stream_id: msg_stream_id,
+                });
+            }
             StreamMessage::AnthropicReplay(blocks) => {
                 followup_actions.push(StreamingAction::StreamAnthropicReplay {
                     blocks,

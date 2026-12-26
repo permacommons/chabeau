@@ -248,6 +248,8 @@ pub fn spawn_mcp_sampling_call(
             max_tokens: Some(request.request.params.max_tokens),
             temperature: request.request.params.temperature,
             stop,
+            cache_prompt: false,
+            include_usage: false,
         };
 
         let mut request_context = match context

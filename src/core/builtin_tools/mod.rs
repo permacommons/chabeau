@@ -640,6 +640,8 @@ pub struct BuiltinToolContext {
     pub input_images: Vec<ImageAttachment>,
     /// Images the next request to the current model already carries.
     pub images_in_context: usize,
+    /// Where to add what requests to models use.
+    pub usage_log: crate::core::usage::UsageLog,
 }
 
 /// Argument through which a tool accepts ids of images in the conversation.

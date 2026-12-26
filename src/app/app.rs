@@ -111,6 +111,7 @@ impl App {
             config: test_config,
             mcp,
             mcp_permissions: crate::mcp::permissions::ToolPermissionStore::default(),
+            usage_log: Default::default(),
         }
     }
 

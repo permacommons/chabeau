@@ -6,7 +6,8 @@ use crate::core::user_attachments::MediaKind;
 use serde_json::{json, Value};
 
 use super::{
-    image_label, missing_content, provider_error, stream_error, ProviderAdapter, StreamState,
+    image_label, missing_content, provider_error, reported_cost, stream_error, ProviderAdapter,
+    StreamState,
 };
 use crate::api::neutral::{
     ChatCompletionResult, ChatMessage, ChatRequest, FinishReason, Replay, Role, StreamEvent,
@@ -113,7 +114,9 @@ fn usage(usage: &Value) -> Usage {
         input_tokens: usage["input_tokens"].as_u64(),
         cached_input_tokens: usage["input_tokens_details"]["cached_tokens"].as_u64(),
         output_tokens: usage["output_tokens"].as_u64(),
+        reasoning_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
         total_tokens: usage["total_tokens"].as_u64(),
+        cost: reported_cost(usage),
     }
 }
 
@@ -230,6 +233,10 @@ impl ProviderAdapter for ResponsesAdapter {
         vec![stream_error(
             "The response stream ended before the response was complete.",
         )]
+    }
+
+    fn decode_usage(&self, value: &Value) -> Usage {
+        usage(value)
     }
 
     fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String> {
@@ -410,6 +417,8 @@ mod tests {
                     cached_input_tokens: Some(64),
                     output_tokens: Some(40),
                     total_tokens: Some(120),
+                    reasoning_tokens: Some(12),
+                    cost: None,
                 }),
                 call(2, "call_a", "weather", r#"{"city":"Paris"}"#),
                 call(3, "call_b", "clock", "{}"),

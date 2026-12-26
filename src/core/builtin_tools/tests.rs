@@ -48,6 +48,7 @@ pub(super) fn test_context(config: Config) -> BuiltinToolContext {
         },
         input_images: Vec::new(),
         images_in_context: 0,
+        usage_log: Default::default(),
     }
 }
 

@@ -40,6 +40,9 @@ pub struct CustomProvider {
     /// Output token limit to send with chat requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
+    /// How many tokens fit into the context, to show how much of it is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_tokens: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -254,6 +257,14 @@ impl Config {
             .and_then(|provider| provider.max_output_tokens)
     }
 
+    pub fn provider_max_context_tokens(&self, provider_id: &str) -> Option<u32> {
+        if crate::core::builtin_providers::find_builtin_provider(provider_id).is_some() {
+            return None;
+        }
+        self.get_custom_provider(provider_id)
+            .and_then(|provider| provider.max_context_tokens)
+    }
+
     pub fn provider_auth_mode(&self, provider_id: &str) -> String {
         crate::core::builtin_providers::find_builtin_provider(provider_id)
             .map(|provider| provider.auth_mode().to_string())
@@ -354,6 +365,7 @@ impl CustomProvider {
             adapter: AdapterKind::default(),
             image_protocol: None,
             max_output_tokens: None,
+            max_context_tokens: None,
         }
     }
 }

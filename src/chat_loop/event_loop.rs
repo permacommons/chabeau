@@ -1034,7 +1034,11 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             break 'main_loop Ok(());
         }
 
-        app.read(|app| app.check_drafted_attachments()).await;
+        app.read(|app| {
+            app.check_drafted_attachments();
+            app.check_context_limit();
+        })
+        .await;
         let support_generation = input_support::generation();
         if support_generation != last_support_generation {
             last_support_generation = support_generation;

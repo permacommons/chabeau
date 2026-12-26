@@ -1461,6 +1461,7 @@ pub(crate) async fn run_prompt(
             &session.protocol.auth_mode,
             session.protocol.adapter,
             request,
+            context.usage_log.track(&provider, model),
         ),
     )
     .await
@@ -1647,6 +1648,7 @@ mod tests {
                     crate::core::image_generation::ImageGenerationProtocol::OpenAiImages,
                 ),
                 max_output_tokens: None,
+                max_context_tokens: None,
             },
         };
 

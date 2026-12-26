@@ -1015,9 +1015,11 @@ fn output_limit_comes_from_custom_providers() {
         base_url = "https://gateway.example/v1"
         api_protocol = "anthropic-messages"
         max_output_tokens = 8192
+        max_context_tokens = 32768
         "#,
     )
     .unwrap();
     assert_eq!(config.provider_max_output_tokens("gateway"), Some(8192));
     assert_eq!(config.provider_max_output_tokens("anthropic"), None);
+    assert_eq!(config.provider_max_context_tokens("gateway"), Some(32768));
 }

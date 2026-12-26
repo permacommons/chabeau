@@ -1058,6 +1058,7 @@ mod tests {
                 adapter: crate::api::adapters::AdapterKind::OpenaiChatCompletions,
                 image_protocol: Some(ImageGenerationProtocol::Venice),
                 max_output_tokens: None,
+                max_context_tokens: None,
             },
         };
         let mut config = Config::default();

@@ -12,6 +12,9 @@
 //!
 //! See also: [`spawn_stream`](ChatStreamService::spawn_stream), [`StreamParams`]
 
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex, PoisonError};
+
 use futures_util::StreamExt;
 use memchr::memchr2;
 use tokio::sync::mpsc;
@@ -24,6 +27,7 @@ use crate::core::input_support::{drop_unsupported_attachments, needs_media_as_fi
 use crate::core::output_limit::fill_required_limit;
 use crate::core::retry::Failure;
 use crate::core::thinking_text::{needs_thinking_request, remember_refusal, sends_thought_tags};
+use crate::core::usage::{RequestUsage, UsageLog};
 use crate::utils::text::collapse_whitespace;
 use crate::utils::url::{construct_api_url, host_is};
 
@@ -80,6 +84,7 @@ pub async fn request_chat_completion(
     auth_mode: &str,
     adapter: AdapterKind,
     mut request: ChatRequest,
+    mut usage: RequestUsage,
 ) -> Result<ChatCompletionResult, String> {
     fill_required_limit(client, base_url, api_key, auth_mode, adapter, &mut request).await;
     let adapter = adapter.adapter();
@@ -107,7 +112,11 @@ pub async fn request_chat_completion(
         return Err(format_api_error(&error_text));
     }
 
+    usage.accept();
     let body = response.text().await.map_err(|err| err.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    usage.update(adapter.decode_usage(&value["usage"]));
+    usage.finish();
     adapter.decode_completion(&body)
 }
 
@@ -123,8 +132,11 @@ struct StreamOutput<'a> {
     failed: bool,
     /// Whether the request asked for thinking, which can be left out.
     asked_for_thinking: bool,
+    /// Whether the request asked for usage, which the provider may not know.
+    asked_for_usage: bool,
     /// Sent with the first message, unless the attempt fails.
     notice: Option<String>,
+    usage: RequestUsage,
 }
 
 impl<'a> StreamOutput<'a> {
@@ -136,7 +148,9 @@ impl<'a> StreamOutput<'a> {
             failure: None,
             failed: false,
             asked_for_thinking: false,
+            asked_for_usage: false,
             notice: None,
+            usage: RequestUsage::default(),
         }
     }
 
@@ -153,8 +167,9 @@ impl<'a> StreamOutput<'a> {
     }
 
     fn fail(&mut self, failure: Failure) {
-        let can_retry =
-            failure.is_temporary() || (self.asked_for_thinking && failure.refuses_thinking);
+        let can_retry = failure.is_temporary()
+            || (self.asked_for_thinking && failure.refuses_thinking)
+            || (self.asked_for_usage && failure.is_rejection);
         if can_retry && !self.started {
             self.failure = Some(failure);
         } else {
@@ -176,13 +191,17 @@ fn route_normalized_event(event: StreamEvent, output: &mut StreamOutput<'_>) -> 
         StreamEvent::TextDelta(text) => StreamMessage::Chunk(text),
         StreamEvent::Image(image) => StreamMessage::Image(image),
         StreamEvent::ToolCallDelta(delta) => StreamMessage::ToolCallDelta(delta),
-        StreamEvent::Usage(usage) => StreamMessage::Usage(usage),
+        StreamEvent::Usage(usage) => {
+            output.usage.update(usage.clone());
+            StreamMessage::Usage(usage)
+        }
         StreamEvent::Replay(replay) => StreamMessage::Replay(replay),
         StreamEvent::Failed(error) => {
             output.fail(Failure::from_provider_error(error));
             return true;
         }
         StreamEvent::Completed { finish_reason } => {
+            output.usage.finish();
             if let Some(reason) =
                 finish_reason.filter(|reason| reason.incomplete_notice().is_some())
             {
@@ -253,6 +272,7 @@ async fn stream_response(
         return output.fail(Failure::from_response(status.as_u16(), &headers, body));
     }
 
+    output.usage.accept();
     let mut stream = response.bytes_stream();
     let mut framer = SimpleSseFramer::new();
     while let Some(chunk) = stream.next().await {
@@ -460,12 +480,26 @@ fn needs_cache_request(adapter: AdapterKind, base_url: &str, model: &str) -> boo
     }
 }
 
-/// Whether the provider only reports the usage of a stream on request. Others
-/// may reject the field.
-fn needs_usage_request(base_url: &str) -> bool {
-    ["api.openai.com", "api.venice.ai"]
-        .iter()
-        .any(|host| host_is(base_url, host))
+/// Base URLs of providers that rejected requests for the usage of a stream.
+static REJECTED_USAGE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+/// Whether to ask for the usage of a stream. Most providers only report it on
+/// request, but some don't know the field. OpenRouter and Mistral always report it.
+fn needs_usage_request(adapter: AdapterKind, base_url: &str) -> bool {
+    adapter == AdapterKind::OpenaiChatCompletions
+        && !host_is(base_url, "openrouter.ai")
+        && !host_is(base_url, "api.mistral.ai")
+        && !REJECTED_USAGE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(base_url)
+}
+
+fn reject_usage_requests(base_url: &str) {
+    REJECTED_USAGE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(base_url.to_owned());
 }
 
 /// Leaves out reasoning that the provider may not accept. The other forms are
@@ -529,6 +563,9 @@ pub struct StreamParams {
 
     /// Whether later requests are likely to repeat this one's messages.
     pub reuse_prompt: bool,
+
+    /// Where to add what the request used.
+    pub usage_log: UsageLog,
 
     /// Cancellation token to allow aborting the stream mid-flight.
     pub cancel_token: tokio_util::sync::CancellationToken,
@@ -618,6 +655,7 @@ impl ChatStreamService {
     ///     effort: None,
     ///     show_thinking: false,
     ///     reuse_prompt: true,
+    ///     usage_log: Default::default(),
     ///     cancel_token: cancel_token.clone(),
     ///     stream_id: 1,
     /// };
@@ -648,7 +686,7 @@ impl ChatStreamService {
                 client,
                 base_url,
                 api_key,
-                provider_name: _,
+                provider_name,
                 auth_mode,
                 adapter,
                 model,
@@ -658,6 +696,7 @@ impl ChatStreamService {
                 effort,
                 show_thinking,
                 reuse_prompt,
+                usage_log,
                 cancel_token,
                 stream_id,
             } = params;
@@ -665,7 +704,7 @@ impl ChatStreamService {
             drop_unsupported_replay(&base_url, &mut api_messages);
             let mut request = ChatRequest {
                 cache_prompt: reuse_prompt && needs_cache_request(adapter, &base_url, &model),
-                include_usage: needs_usage_request(&base_url),
+                include_usage: needs_usage_request(adapter, &base_url),
                 media_as_files: needs_media_as_files(&base_url),
                 show_thinking: show_thinking
                     && effort != Some(Effort::Off)
@@ -707,10 +746,13 @@ impl ChatStreamService {
                     let mut body = adapter.adapter().encode_request(&request);
                     let mut retries = 0;
                     let mut refusal = None;
+                    let mut usage_was_rejected = false;
                     loop {
                         let mut output = StreamOutput::new(&tx_clone, stream_id);
                         output.asked_for_thinking = request.show_thinking;
+                        output.asked_for_usage = request.include_usage;
                         output.notice = refusal.clone();
+                        output.usage = usage_log.track(&provider_name, &request.model);
                         let mut decoder = adapter.stream_decoder();
                         if request.show_thinking && sends_thought_tags(&base_url) {
                             decoder.separate_thought_tags();
@@ -732,12 +774,21 @@ impl ChatStreamService {
                             if refusal.is_some() && output.notice.is_none() && !output.failed {
                                 remember_refusal(&base_url, &request.model);
                             }
+                            if usage_was_rejected && !output.failed {
+                                reject_usage_requests(&base_url);
+                            }
                             return;
                         };
                         if request.show_thinking && failure.refuses_thinking {
                             tracing::warn!(error = %failure.error, "Asking again without thinking");
                             refusal = Some(thinking_refusal_notice(&failure.error));
                             request.show_thinking = false;
+                            body = adapter.adapter().encode_request(&request);
+                            continue;
+                        }
+                        if request.include_usage && failure.is_rejection {
+                            request.include_usage = false;
+                            usage_was_rejected = true;
                             body = adapter.adapter().encode_request(&request);
                             continue;
                         }
@@ -954,8 +1005,14 @@ mod tests {
             "https://gateway.example/v1",
             "anthropic/claude"
         ));
-        assert!(needs_usage_request("https://api.openai.com/v1"));
-        assert!(!needs_usage_request("https://api.mistral.ai/v1"));
+        assert!(needs_usage_request(
+            AdapterKind::OpenaiChatCompletions,
+            "https://api.openai.com/v1"
+        ));
+        assert!(!needs_usage_request(
+            AdapterKind::OpenaiChatCompletions,
+            "https://api.mistral.ai/v1"
+        ));
     }
 
     #[test]
@@ -1100,8 +1157,9 @@ mod tests {
         use crate::utils::test_utils::mock_json_http;
         let (base_url, server) = mock_json_http("application/json", r#"{
             "content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"Hello"},{"type":"text","text":" world"}],
-            "stop_reason":"stop_sequence"
+            "stop_reason":"stop_sequence","usage":{"input_tokens":2,"output_tokens":3}
         }"#).await;
+        let log = UsageLog::default();
         let completion = request_chat_completion(
             &reqwest::Client::new(),
             &base_url,
@@ -1122,6 +1180,7 @@ mod tests {
                 effort: None,
                 show_thinking: false,
             },
+            log.track("p", "sampling-model"),
         )
         .await;
         let (head, body) = server.await.unwrap();
@@ -1144,6 +1203,9 @@ mod tests {
             crate::core::mcp_sampling::map_finish_reason(completion.finish_reason).as_deref(),
             Some("stopSequence")
         );
+        let models = log.models();
+        assert_eq!((models[0].requests, models[0].incomplete), (1, 0));
+        assert_eq!(models[0].usage.output_tokens, Some(3));
     }
 
     #[test]
@@ -1405,6 +1467,24 @@ mod tests {
                 "{messages:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_usage_requests_are_left_out() {
+        let (messages, requests) = mock_attempts(
+            vec![mock_refusal("Unknown field"), mock_stream(HELLO)],
+            AdapterKind::OpenaiChatCompletions,
+        )
+        .await;
+        assert_eq!(requests, 2);
+        assert!(
+            matches!(&messages[..], [StreamMessage::Chunk(text), StreamMessage::End] if text == "Hello"),
+            "{messages:?}"
+        );
+        let chat = AdapterKind::OpenaiChatCompletions;
+        assert!(needs_usage_request(chat, "https://usage.example/v1"));
+        reject_usage_requests("https://usage.example/v1");
+        assert!(!needs_usage_request(chat, "https://usage.example/v1"));
     }
 
     #[tokio::test]

@@ -48,6 +48,8 @@ pub trait ProviderAdapter: Send + Sync {
     fn endpoint(&self) -> &'static str;
     fn encode_request(&self, request: &ChatRequest) -> Value;
     fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String>;
+    /// Reads the `usage` of a response.
+    fn decode_usage(&self, value: &Value) -> Usage;
     fn decode_stream_event(&self, payload: &str, state: &mut StreamState) -> Vec<StreamEvent>;
 
     /// Whether requests must state an output limit.
@@ -783,6 +785,10 @@ impl ProviderAdapter for OpenAiAdapter {
             .collect()
     }
 
+    fn decode_usage(&self, value: &Value) -> Usage {
+        openai_usage(value)
+    }
+
     fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String> {
         let value: Value = serde_json::from_str(payload).map_err(|err| err.to_string())?;
         let first = value["choices"]
@@ -837,14 +843,7 @@ impl ProviderAdapter for OpenAiAdapter {
         }
         let mut out = Vec::new();
         if let Some(usage) = usage {
-            out.push(StreamEvent::Usage(Usage {
-                input_tokens: usage.get("prompt_tokens").and_then(Value::as_u64),
-                cached_input_tokens: usage
-                    .pointer("/prompt_tokens_details/cached_tokens")
-                    .and_then(Value::as_u64),
-                output_tokens: usage.get("completion_tokens").and_then(Value::as_u64),
-                total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
-            }));
+            out.push(StreamEvent::Usage(openai_usage(usage)));
         }
         let choice = choices.and_then(|choices| {
             let (first, rest) = choices.split_first()?;
@@ -987,6 +986,10 @@ impl ProviderAdapter for AnthropicAdapter {
             body["thinking"] = json!({"type":"adaptive","display":"summarized"});
         }
         body
+    }
+
+    fn decode_usage(&self, value: &Value) -> Usage {
+        anthropic_usage(value)
     }
 
     fn decode_completion(&self, payload: &str) -> Result<ChatCompletionResult, String> {
@@ -1148,6 +1151,40 @@ fn mark_cache_end(messages: &mut [(Role, Vec<Value>)]) {
 }
 
 /// Anthropic counts cached tokens separately from the other input tokens.
+/// Gemini and xAI leave reasoning out of `completion_tokens`, but not out of the
+/// total. Gemini doesn't mention it otherwise.
+fn openai_usage(usage: &Value) -> Usage {
+    let input_tokens = usage["prompt_tokens"].as_u64();
+    let mut output_tokens = usage["completion_tokens"].as_u64();
+    let mut reasoning_tokens = usage["completion_tokens_details"]["reasoning_tokens"].as_u64();
+    let total_tokens = usage["total_tokens"].as_u64();
+    if let (Some(input), Some(output), Some(total)) = (input_tokens, output_tokens, total_tokens) {
+        let missing = total.saturating_sub(input + output);
+        if missing > 0 {
+            output_tokens = Some(output + missing);
+            reasoning_tokens = reasoning_tokens.or(Some(missing));
+        }
+    }
+    Usage {
+        input_tokens,
+        cached_input_tokens: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
+        output_tokens,
+        reasoning_tokens,
+        total_tokens,
+        cost: reported_cost(usage),
+    }
+}
+
+/// The cost as reported by OpenRouter. With the user's own key for the upstream
+/// provider, `cost` is only OpenRouter's fee.
+fn reported_cost(usage: &Value) -> Option<f64> {
+    let cost = usage["cost"].as_f64()?;
+    let upstream = usage["cost_details"]["upstream_inference_cost"]
+        .as_f64()
+        .filter(|_| usage["is_byok"] == true);
+    Some(cost + upstream.unwrap_or(0.0))
+}
+
 fn anthropic_usage(usage: &Value) -> Usage {
     let count = |name: &str| usage.get(name).and_then(Value::as_u64);
     let cached_input_tokens = count("cache_read_input_tokens");
@@ -1159,7 +1196,9 @@ fn anthropic_usage(usage: &Value) -> Usage {
         }),
         cached_input_tokens,
         output_tokens: count("output_tokens"),
+        reasoning_tokens: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
         total_tokens: None,
+        cost: None,
     }
 }
 
@@ -2186,7 +2225,7 @@ mod tests {
             input_tokens: Some(100),
             cached_input_tokens: Some(80),
             output_tokens: Some(7),
-            total_tokens: None,
+            ..Default::default()
         };
         assert_eq!(usage, expected);
 
@@ -2194,6 +2233,49 @@ mod tests {
             r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80}}}"#,
         );
         assert_eq!(events, [StreamEvent::Usage(expected)]);
+    }
+
+    #[test]
+    fn reasoning_and_cost_are_read_from_each_format() {
+        let read = |kind: AdapterKind, value| {
+            let usage = kind.adapter().decode_usage(&value);
+            (usage.output_tokens, usage.reasoning_tokens, usage.cost)
+        };
+        for (value, expected) in [
+            (
+                json!({"prompt_tokens":10,"completion_tokens":15,"total_tokens":25,
+                    "completion_tokens_details":{"reasoning_tokens":5},"cost":0.5}),
+                (Some(15), Some(5), Some(0.5)),
+            ),
+            (
+                json!({"prompt_tokens":758,"completion_tokens":102,"total_tokens":1725}),
+                (Some(967), Some(865), None),
+            ),
+            (
+                json!({"prompt_tokens":10,"completion_tokens":5,"total_tokens":35,
+                    "completion_tokens_details":{"reasoning_tokens":20}}),
+                (Some(25), Some(20), None),
+            ),
+            (
+                json!({"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"cost":0.25,
+                    "is_byok":true,"cost_details":{"upstream_inference_cost":1.0}}),
+                (Some(1), None, Some(1.25)),
+            ),
+        ] {
+            assert_eq!(read(AdapterKind::OpenaiChatCompletions, value), expected);
+        }
+        let value = json!({"input_tokens":1,"output_tokens":9,
+            "output_tokens_details":{"thinking_tokens":4}});
+        assert_eq!(
+            read(AdapterKind::AnthropicMessages, value),
+            (Some(9), Some(4), None)
+        );
+        let value = json!({"input_tokens":1,"output_tokens":9,"cost":0.5,
+            "output_tokens_details":{"reasoning_tokens":4}});
+        assert_eq!(
+            read(AdapterKind::OpenaiResponses, value),
+            (Some(9), Some(4), Some(0.5))
+        );
     }
 
     #[test]

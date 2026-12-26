@@ -41,6 +41,9 @@ pub struct ProviderProtocol {
     /// Always comes from the current configuration, not from a saved session.
     #[serde(skip)]
     pub max_output_tokens: Option<u32>,
+    /// Comes from the current configuration too.
+    #[serde(skip)]
+    pub max_context_tokens: Option<u32>,
 }
 
 impl ProviderProtocol {
@@ -50,6 +53,7 @@ impl ProviderProtocol {
             adapter: config.provider_adapter(provider_id),
             image_protocol: config.provider_image_protocol(provider_id),
             max_output_tokens: config.provider_max_output_tokens(provider_id),
+            max_context_tokens: config.provider_max_context_tokens(provider_id),
         }
     }
 }
@@ -61,6 +65,7 @@ impl Default for ProviderProtocol {
             adapter: AdapterKind::default(),
             image_protocol: None,
             max_output_tokens: None,
+            max_context_tokens: None,
         }
     }
 }

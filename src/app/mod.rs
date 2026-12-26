@@ -29,6 +29,7 @@ pub mod session;
 pub mod settings;
 pub mod thinking;
 pub mod ui_state;
+mod usage;
 
 #[allow(clippy::module_inception)]
 mod app;
@@ -120,6 +121,7 @@ fn build_app(
         config,
         mcp,
         mcp_permissions: ToolPermissionStore::default(),
+        usage_log: Default::default(),
     };
 
     app.ui.set_input_text(String::new());
@@ -427,4 +429,5 @@ pub struct App {
 
     /// Tool permission decisions for MCP tools.
     pub mcp_permissions: ToolPermissionStore,
+    pub usage_log: crate::core::usage::UsageLog,
 }

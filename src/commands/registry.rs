@@ -415,6 +415,15 @@ const COMMANDS: &[Command] = &[
         handler: super::handlers::config::handle_thinking,
     },
     Command {
+        name: "usage",
+        usages: &[CommandUsage {
+            syntax: "/usage",
+            description: "Show how full the context is, and the tokens used since Chabeau started.",
+        }],
+        extra_help: &[],
+        handler: super::handlers::core::handle_usage,
+    },
+    Command {
         name: "character",
         usages: &[
             CommandUsage {

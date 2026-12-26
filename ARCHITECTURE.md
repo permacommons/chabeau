@@ -472,7 +472,17 @@ requested. The Anthropic adapter ends a cached prefix at the last message. Messa
 marked `transient`, such as the image list, are missing from the next request, so
 another prefix ends before the first of them. OpenRouter gets its single top-level
 field instead. `Usage::input_tokens` always includes cached tokens, although
-Anthropic reports them separately.
+Anthropic reports them separately. `Usage::output_tokens` always includes reasoning,
+which Gemini's compatible API and xAI only include in the total.
+
+`UsageLog` (`src/core/usage.rs`) holds the totals for `/usage`. Every attempt to send a
+chat request gets a `RequestUsage`, which adds itself to the totals when it is dropped, so
+interrupted requests count too. `SessionContext::usage` only holds the latest request, and
+shows how full the context is. `context_limit.rs` keeps the context sizes from every model
+list that is fetched. Chat Completions streams only report usage if asked with
+`stream_options`, which some providers reject. They then get the request again without it,
+and aren't asked again until Chabeau exits. If the current model's size is missing once its usage is known, the
+main loop looks it up in the background, once.
 
 ### User attachments
 A file attached with `/attach` becomes a `UserAttachment` with a label, such as
@@ -1055,6 +1065,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `input_edit.rs` – Editing commands for the text input
   - `thinking.rs` – Panel with the model's thinking: its text, scrolling, and place on screen
   - `ui_state.rs` – UI state management and text input helpers
+  - `usage.rs` – `/usage` and how full the context is
   - `unsaved.rs` – Detects conversation changes since the last save or load
 - `auth/` – Authentication and provider management
   - `mod.rs` – Authentication manager implementation
@@ -1156,6 +1167,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
   - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, scaling, data-URI parsing, and MCP image extraction helpers
   - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
+  - `context_limit.rs` – Context sizes of models, from their providers' model lists
   - `input_support.rs` – Leaves out attachments that the current model doesn't accept
   - `config/` – Configuration data, defaults, caching, and persistence
     - `data.rs` – Configuration data types and pure helpers
@@ -1178,6 +1190,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `recall.rs` – Reads ranges or search matches from stored tool results
   - `retry.rs` – Decides which failed chat requests are sent again, and when
   - `thinking_text.rs` – Decides which requests ask for the text of the model's thinking
+  - `usage.rs` – Tokens used by chat requests since Chabeau started
   - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
   - `session_store.rs` – Saved chat session bundle persistence (`session.json` + attachments)
   - `shared_selection.rs` – Active and default selection state shared by personas and presets

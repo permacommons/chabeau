@@ -54,7 +54,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Image editing in chat: with the **Run prompt** built-in tool enabled, ask your chat model to change or combine images already in the conversation
 - Image viewing in chat: with the **View image** built-in tool enabled, chat models that accept images can look at generated images and images from MCP tools
 - Modal pickers and inspectors temporarily suspend hyperlink rendering to keep the screen clean
-- Built-in support for many common providers (OpenAI, OpenRouter, Poe, Anthropic, Venice AI, Groq, Mistral, Cerebras)
+- Built-in support for many common providers (OpenAI, OpenRouter, Poe, Anthropic, Google Gemini, Venice AI, Groq, Mistral, Cerebras)
 - Support for quick custom configuration of new OpenAI-compatible providers
 - Interactive dialogs for selecting models and providers
 - Character card support (v2 format) with in-app picker and defaults per provider/model
@@ -304,7 +304,7 @@ Each provider selects an `auth_mode` for its authentication headers and an
 - `openai-responses` (OpenAI) is OpenAI's current API. Some of its models need it to
   use tools and reasoning together. Chabeau asks the provider not to store
   responses, and sends the conversation with each request instead.
-- `openai-chat-completions` (OpenRouter, Poe, Venice, Groq, Mistral, and Cerebras) is
+- `openai-chat-completions` (OpenRouter, Poe, Google Gemini, Venice, Groq, Mistral, and Cerebras) is
   the older format that most other providers offer.
 - `anthropic-messages` (Anthropic) is Anthropic's native protocol.
 
@@ -398,7 +398,7 @@ Chabeau lets you connect MCP servers (HTTP or stdio) and use their tools/resourc
 - Stdio servers run a local command with optional `args` and `env`.
 - In the TUI, `/mcp` lists servers and `/mcp <server-id>` shows server info, including whether cached MCP tool schemas have client-side validation available. Toggle with `/mcp <server-id> on|off` (or `chabeau set mcp <server-id> on|off`). To also clear session runtime MCP state, use `/mcp <server-id> forget` instead.
 - By default, the model sees the full text of a tool result only during the turn that produced it. After that, longer results are replaced by a short note, and the model can call them up again when needed. Set `tool_payloads = "all"` in `[[mcp_servers]]` to always send a server's results in full, or `tool_payloads = "window"` with `tool_payload_window = <count>` for its most recent ones.
-- If a reasoning model calls tools, Chabeau sends its reasoning back with the results so it can pick up where it left off. This works with Anthropic, OpenRouter, Venice AI, Cerebras and Mistral, and with providers that use the Responses API. Reasoning is kept only until your next message: it is not shown, saved, or sent in later turns.
+- If a reasoning model calls tools, Chabeau sends its reasoning back with the results so it can pick up where it left off. This works with Anthropic, Google Gemini, OpenRouter, Venice AI, Cerebras and Mistral, and with providers that use the Responses API. Reasoning is kept only until your next message: it is not shown, saved, or sent in later turns.
 - Images and other binary files in a tool result are kept as attachments, and the model sees a placeholder with an id. Press Ctrl+O to inspect tool calls and `s` to save the attachments of the one shown.
 - If a tool requires approval, Chabeau prompts you; use `/yolo <server-id> on|off` (or `chabeau set mcp <server-id> yolo on|off`) for per-server auto-approve.
 - `--disable-mcp` turns MCP off for a session. `--debug-mcp` writes verbose MCP logs to `mcp.log`.

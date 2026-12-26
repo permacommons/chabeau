@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 use crate::core::image::{parse_data_uri_image, ImageAttachment};
 
 use super::neutral::{
-    ChatCompletionResult, ChatMessage, ChatRequest, FinishReason, ProviderError, Replay, Role,
-    StreamEvent, ToolCallDelta, Usage,
+    fallback_call_id, ChatCompletionResult, ChatMessage, ChatRequest, FinishReason, ProviderError,
+    Replay, Role, StreamEvent, ToolCallDelta, Usage,
 };
 use responses::{ResponsesAdapter, ResponsesStream};
 
@@ -96,9 +96,64 @@ pub struct StreamState {
     selected_choice: Option<u64>,
     finish_reason: Option<FinishReason>,
     openai_reasoning: OpenAiReasoning,
+    openai_calls: OpenAiCalls,
     responses: ResponsesStream,
     anthropic_blocks: BTreeMap<u32, AnthropicBlock>,
     anthropic_unmatched_block: bool,
+}
+
+/// Tells the tool calls of an OpenAI-style stream apart.
+#[derive(Default)]
+struct OpenAiCalls {
+    ids: BTreeMap<u32, Option<String>>,
+    extras: BTreeMap<u32, Value>,
+    latest: u32,
+}
+
+impl OpenAiCalls {
+    /// Finds the index of the call that a delta belongs to. Gemini leaves it out
+    /// and sends each call whole, with an id.
+    fn locate(&mut self, delta: &OpenAiToolCallDelta) -> u32 {
+        let index = delta.index.unwrap_or_else(|| {
+            let known = |id| {
+                self.ids
+                    .iter()
+                    .find(|(_, known)| known.as_ref() == Some(id))
+            };
+            let name = delta.function.as_ref().and_then(|f| f.name.as_deref());
+            let is_named = name.is_some_and(|name| !name.is_empty());
+            match &delta.id {
+                Some(id) => known(id).map(|(index, _)| *index),
+                None if is_named => None,
+                None => self.ids.contains_key(&self.latest).then_some(self.latest),
+            }
+            .unwrap_or_else(|| self.ids.last_key_value().map_or(0, |(last, _)| last + 1))
+        });
+        let id = self.ids.entry(index).or_default();
+        if delta.id.is_some() {
+            id.clone_from(&delta.id);
+        }
+        if let Some(extra) = &delta.extra_content {
+            self.extras.insert(index, extra.clone());
+        }
+        self.latest = index;
+        index
+    }
+
+    fn take_replay(&mut self) -> Option<Replay> {
+        let Self {
+            mut ids, extras, ..
+        } = std::mem::take(self);
+        let extras: Vec<Value> = extras
+            .into_iter()
+            .map(|(index, extra)| {
+                let id = ids.remove(&index).flatten();
+                let id = id.unwrap_or_else(|| fallback_call_id(index));
+                json!({"id": id, "extra_content": extra})
+            })
+            .collect();
+        (!extras.is_empty()).then_some(Replay::CallExtras(extras))
+    }
 }
 
 /// Collects the reasoning of an OpenAI-style stream, which has no standard form.
@@ -249,6 +304,14 @@ pub const FALLBACK_MAX_TOKENS: i64 = 64_000;
 
 struct OpenAiAdapter;
 struct AnthropicAdapter;
+
+/// Unwraps errors that come in an array, as Gemini's do.
+pub(crate) fn error_object(value: &Value) -> &Value {
+    match value.as_array().map(Vec::as_slice) {
+        Some([only]) => only,
+        _ => value,
+    }
+}
 
 fn provider_error(value: &Value, payload: &str) -> ProviderError {
     let error = value.get("error").unwrap_or(value);
@@ -449,8 +512,15 @@ struct OpenAiDelta {
 #[derive(Deserialize)]
 struct OpenAiToolCallDelta {
     index: Option<u32>,
+    #[serde(default, deserialize_with = "non_empty")]
     id: Option<String>,
     function: Option<OpenAiFunctionDelta>,
+    extra_content: Option<Value>,
+}
+
+fn non_empty<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    let text = Option::<String>::deserialize(value)?;
+    Ok(text.filter(|text| !text.is_empty()))
 }
 
 #[derive(Deserialize)]
@@ -496,6 +566,14 @@ impl ProviderAdapter for OpenAiAdapter {
                     }
                     value["content"] = json!(content);
                 }
+                Some(Replay::CallExtras(extras)) => {
+                    let calls = value["tool_calls"].as_array_mut().into_iter().flatten();
+                    for call in calls {
+                        if let Some(extra) = extras.iter().find(|extra| extra["id"] == call["id"]) {
+                            call["extra_content"] = extra["extra_content"].clone();
+                        }
+                    }
+                }
                 Some(Replay::AnthropicBlocks(_) | Replay::ResponseItems(_)) | None => {}
             }
             if let Some(id) = &m.tool_call_id {
@@ -536,7 +614,14 @@ impl ProviderAdapter for OpenAiAdapter {
         body
     }
     fn finish_stream(&self, state: &mut StreamState) -> Vec<StreamEvent> {
-        let replay = state.openai_reasoning.take_replay();
+        // Signatures are required, unlike reasoning as plain text.
+        let replay = match (
+            state.openai_reasoning.take_replay(),
+            state.openai_calls.take_replay(),
+        ) {
+            (None | Some(Replay::ReasoningText(_)), Some(extras)) => Some(extras),
+            (reasoning, _) => reasoning,
+        };
         let finish_reason = state.finish_reason.take();
         replay
             .map(StreamEvent::Replay)
@@ -584,6 +669,7 @@ impl ProviderAdapter for OpenAiAdapter {
         let Ok(v) = serde_json::from_str::<Value>(payload) else {
             return vec![stream_error(payload)];
         };
+        let v = error_object(&v);
         let choices = v.get("choices").and_then(Value::as_array);
         let usage = v.get("usage").filter(|usage| usage.is_object());
         if v.get("error").is_some_and(|error| !error.is_null())
@@ -591,7 +677,7 @@ impl ProviderAdapter for OpenAiAdapter {
                 && choices.is_none_or(Vec::is_empty)
                 && v.get("message").and_then(Value::as_str).is_some())
         {
-            return vec![StreamEvent::Failed(provider_error(&v, payload))];
+            return vec![StreamEvent::Failed(provider_error(v, payload))];
         }
         if choices.is_none() && usage.is_none() {
             return vec![stream_error(payload)];
@@ -652,11 +738,12 @@ impl ProviderAdapter for OpenAiAdapter {
                 }
             }
             for call in choice.delta.tool_calls.into_iter().flatten() {
+                let index = state.openai_calls.locate(&call);
                 let (name, arguments) = call
                     .function
                     .map_or((None, None), |f| (f.name, f.arguments));
                 out.push(StreamEvent::ToolCallDelta(ToolCallDelta {
-                    index: call.index.unwrap_or(0),
+                    index,
                     id: call.id,
                     name,
                     arguments,
@@ -1045,6 +1132,93 @@ mod tests {
             .encode_request(&request(vec![message]));
         assert_eq!(body["messages"][0]["tool_calls"][0]["id"], "call-1");
         body["messages"][0].take()
+    }
+
+    /// Decodes streamed tool calls into the request that sends them back.
+    fn replay_openai_calls(calls: &[Value]) -> Vec<Value> {
+        let mut decoder = AdapterKind::OpenaiChatCompletions.stream_decoder();
+        let mut merged: BTreeMap<u32, ToolCall> = BTreeMap::new();
+        for call in calls {
+            let chunk = json!({"choices":[{"index":0,"delta":{"tool_calls":[call]}}]});
+            for event in decoder.decode_event(&chunk.to_string()) {
+                let StreamEvent::ToolCallDelta(delta) = event else {
+                    panic!("unexpected event: {event:?}");
+                };
+                let call = merged.entry(delta.index).or_insert_with(|| ToolCall {
+                    id: fallback_call_id(delta.index),
+                    name: String::new(),
+                    arguments: String::new(),
+                });
+                call.id = delta.id.unwrap_or(call.id.clone());
+                call.name.push_str(&delta.name.unwrap_or_default());
+                call.arguments
+                    .push_str(&delta.arguments.unwrap_or_default());
+            }
+        }
+        let replay = decoder
+            .decode_event("[DONE]")
+            .into_iter()
+            .find_map(|event| match event {
+                StreamEvent::Replay(replay) => Some(replay),
+                _ => None,
+            });
+        let message = ChatMessage {
+            replay,
+            ..ChatMessage::assistant("").with_tool_calls(merged.into_values().collect())
+        };
+        let body = AdapterKind::OpenaiChatCompletions
+            .adapter()
+            .encode_request(&request(vec![message]));
+        body["messages"][0]["tool_calls"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn gemini_tool_calls_stay_apart_and_keep_their_signatures() {
+        let signature = json!({"google":{"thought_signature":"signed"}});
+        let function =
+            |city: &str| json!({"name":"weather","arguments":format!("{{\"city\":\"{city}\"}}")});
+        let mut calls = vec![
+            json!({"id":"call-1","type":"function","function":function("Paris"),"extra_content":signature}),
+            json!({"id":"call-2","type":"function","function":function("London")}),
+        ];
+        assert_eq!(replay_openai_calls(&calls), calls);
+
+        // Without ids, and with the signature in a delta of its own
+        calls[0]["id"] = json!("");
+        calls[0]["extra_content"].take();
+        calls[1].as_object_mut().unwrap().remove("id");
+        calls.insert(1, json!({"extra_content":signature}));
+        let sent = replay_openai_calls(&calls);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["extra_content"], signature);
+        assert_eq!(sent[0]["function"], function("Paris"));
+        assert_eq!(sent[1]["function"], function("London"));
+        assert!(sent[1].get("extra_content").is_none());
+    }
+
+    #[test]
+    fn openai_tool_call_fragments_are_joined() {
+        for index in [json!({"index":3}), json!({})] {
+            let with_index = |mut delta: Value| {
+                for (field, value) in index.as_object().unwrap() {
+                    delta[field] = value.clone();
+                }
+                delta
+            };
+            let sent = replay_openai_calls(&[
+                with_index(json!({"id":"a","function":{"name":"lookup","arguments":""}})),
+                with_index(json!({"function":{"arguments":"{\"q\":"}})),
+                with_index(json!({"id":"a","function":{"arguments":"1}"}})),
+            ]);
+            let function = json!({"name":"lookup","arguments":"{\"q\":1}"});
+            assert_eq!(
+                sent,
+                [json!({"id":"a","type":"function","function":function})]
+            );
+        }
     }
 
     #[test]

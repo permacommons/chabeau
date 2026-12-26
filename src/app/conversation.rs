@@ -21,7 +21,7 @@
 use super::{
     session::PendingToolCall, session::SessionContext, ui_state::ActivityKind, ui_state::UiState,
 };
-use crate::api::neutral::Replay;
+use crate::api::neutral::{fallback_call_id, Replay};
 use crate::character::card::CharacterCard;
 use crate::core::config::data::McpToolPayloadRetention;
 use crate::core::image::ImageAttachment;
@@ -363,7 +363,7 @@ impl<'a> ConversationController<'a> {
             let mut id = tool_call
                 .id
                 .take()
-                .unwrap_or_else(|| format!("tool-call-{index}"));
+                .unwrap_or_else(|| fallback_call_id(*index));
             if !ids_are_fixed {
                 let unique = unique_call_id(id.clone(), &self.ui.messages);
                 if let Some(replay) = &mut self.session.tool_pipeline.replay {

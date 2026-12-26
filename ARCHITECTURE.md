@@ -399,11 +399,16 @@ that the next request sends back on the assistant message, next to its text:
 | `ResponseItems` | Providers with the Responses API | The original output items in order, including text and tool calls |
 | `ReasoningDetails` | OpenRouter, Venice | `reasoning_details`, with streamed fragments joined |
 | `ThinkingChunks` | Mistral | `thinking` chunks in `content`, before the text |
+| `CallExtras` | Gemini | `extra_content` on the tool calls it came with, which holds a required signature |
 | `ReasoningText` | Cerebras, some models on OpenRouter | `reasoning`, only to these two, because others may reject the field |
 
-The first three may be signed or encrypted, and that can cover everything before them. While they
+All except `ThinkingChunks` and `ReasoningText` may be signed or encrypted, and that can
+cover everything before them. While they
 are in use, requests keep the original prefix instead of refreshing the system notes,
 tools and image list.
+
+Gemini streams tool calls whole and without an `index`, so `OpenAiCalls` tells calls apart
+by their ids, or by their names if those are missing too.
 
 Reasoning text is not shown, but `StreamDecoder::starts_reasoning` finds where each
 stretch of it begins. The transport then sends `StreamMessage::Thinking`, and the

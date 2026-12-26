@@ -615,12 +615,20 @@ HTTP auth tokens and OAuth grants are stored via `McpTokenStore` in
 `src/core/mcp_auth.rs`. OAuth discovery, the browser flow, and token refresh live
 in `src/core/oauth.rs`.
 
+`McpHttpAuth` (`src/mcp/client/auth.rs`) holds the access token of a connected server.
+Every copy of the server's state and every pending request shares it. If the server
+answers 401, `transport_http` asks it for another token and repeats the request. It
+prefers a stored token that another process has replaced, and otherwise refreshes the
+grant. Refresh tokens may only work once, so renewals of a server wait for each other,
+and run to the end if the request is cancelled.
+
 ## MCP client subsystem
 The MCP client implementation is organized under `src/mcp/client/`:
 
 - `src/mcp/client/mod.rs` – `McpClientManager`, per-server runtime state,
   connect/refresh orchestration, and cached compiled JSON Schema validators for
   MCP tool input schemas.
+- `src/mcp/client/auth.rs` – shared access tokens of HTTP servers and their renewal.
 - `src/mcp/client/operations.rs` – protocol-level operations such as
   `execute_tool_call`, `execute_resource_read`, `execute_prompt`, and helpers for
   client result/error responses.
@@ -1150,6 +1158,7 @@ Paths are relative to `src/`. Every source file is listed.
 - `mcp/` – Model Context Protocol client integration
   - `client/` – MCP client orchestration, transport plumbing, protocol parsing, and operations
     - `mod.rs` – Public MCP client manager API, state, and shared context types
+    - `auth.rs` – Shared access tokens of HTTP servers and their renewal
     - `operations.rs` – MCP `execute_*` entry points and shared request flow helpers
     - `protocol.rs` – MCP response parsing and protocol-version helpers
     - `tests.rs` – Client manager and transport tests

@@ -1072,7 +1072,8 @@ fn mcp_command_toggle_off_clears_runtime_state() {
             prompts: Vec::new(),
         });
         server.session_id = Some("session".to_string());
-        server.auth_header = Some("Bearer token".to_string());
+        let token_store = crate::core::mcp_auth::McpTokenStore::new_with_keyring(false);
+        server.auth = Some(crate::mcp::client::McpHttpAuth::new("alpha", token_store));
         server.server_details = Some(InitializeResult {
             capabilities: ServerCapabilities::default(),
             instructions: None,
@@ -1105,7 +1106,7 @@ fn mcp_command_toggle_off_clears_runtime_state() {
     assert!(server.cached_resource_templates.is_none());
     assert!(server.cached_prompts.is_none());
     assert!(server.session_id.is_none());
-    assert!(server.auth_header.is_none());
+    assert!(server.auth.is_none());
     assert!(server.server_details.is_none());
     assert_eq!(server.streamable_http_request_id, 0);
     assert!(!server.event_listener_started);

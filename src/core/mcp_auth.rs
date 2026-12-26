@@ -1,5 +1,6 @@
 use crate::core::keyring::{open_entry, KeyringAccessError};
 use serde::{Deserialize, Serialize};
+use std::error::Error;
 
 const KEYRING_SERVICE: &str = "chabeau-mcp";
 const OAUTH_KEYRING_SERVICE: &str = "chabeau-mcp-oauth";
@@ -25,9 +26,15 @@ pub struct McpOAuthGrant {
     pub issuer: Option<String>,
 }
 
+#[cfg(test)]
+type TokenMemory = std::sync::Mutex<std::collections::HashMap<(String, String), String>>;
+
 #[derive(Debug, Clone, Copy)]
 pub struct McpTokenStore {
     use_keyring: bool,
+    /// Stands in for the keyring, which keeps nothing in tests.
+    #[cfg(test)]
+    memory: Option<&'static TokenMemory>,
 }
 
 impl Default for McpTokenStore {
@@ -38,70 +45,86 @@ impl Default for McpTokenStore {
 
 impl McpTokenStore {
     pub fn new() -> Self {
-        Self { use_keyring: true }
+        Self::new_with_keyring(true)
     }
 
     pub fn new_with_keyring(use_keyring: bool) -> Self {
-        Self { use_keyring }
+        Self {
+            use_keyring,
+            #[cfg(test)]
+            memory: None,
+        }
     }
 
-    pub fn get_token(&self, server_id: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    #[cfg(test)]
+    pub fn new_in_memory() -> Self {
+        Self {
+            use_keyring: true,
+            memory: Some(Box::leak(Box::default())),
+        }
+    }
+
+    fn get(&self, service: &str, server_id: &str) -> Result<Option<String>, Box<dyn Error>> {
         if !self.use_keyring {
             return Ok(None);
         }
-
-        let entry = open_entry(KEYRING_SERVICE, server_id)?;
-        match entry.get_password() {
-            Ok(token) => Ok(Some(token)),
+        #[cfg(test)]
+        if let Some(memory) = self.memory {
+            let key = (service.to_string(), server_id.to_string());
+            return Ok(memory.lock().unwrap().get(&key).cloned());
+        }
+        match open_entry(service, server_id)?.get_password() {
+            Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(err) => Err(Box::new(KeyringAccessError::from(err))),
         }
     }
 
-    pub fn set_token(
-        &self,
-        server_id: &str,
-        token: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn set(&self, service: &str, server_id: &str, value: &str) -> Result<(), Box<dyn Error>> {
         if !self.use_keyring {
             return Ok(());
         }
-
-        let entry = open_entry(KEYRING_SERVICE, server_id)?;
-        entry
-            .set_password(token)
-            .map_err(|err| Box::new(KeyringAccessError::from(err)) as Box<dyn std::error::Error>)
+        #[cfg(test)]
+        if let Some(memory) = self.memory {
+            let key = (service.to_string(), server_id.to_string());
+            memory.lock().unwrap().insert(key, value.to_string());
+            return Ok(());
+        }
+        open_entry(service, server_id)?
+            .set_password(value)
+            .map_err(|err| Box::new(KeyringAccessError::from(err)) as Box<dyn Error>)
     }
 
-    pub fn remove_token(&self, server_id: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    fn remove(&self, service: &str, server_id: &str) -> Result<bool, Box<dyn Error>> {
         if !self.use_keyring {
             return Ok(false);
         }
-
-        let entry = open_entry(KEYRING_SERVICE, server_id)?;
-        match entry.delete_credential() {
+        match open_entry(service, server_id)?.delete_credential() {
             Ok(()) => Ok(true),
             Err(keyring::Error::NoEntry) => Ok(false),
             Err(err) => Err(Box::new(KeyringAccessError::from(err))),
         }
     }
 
+    pub fn get_token(&self, server_id: &str) -> Result<Option<String>, Box<dyn Error>> {
+        self.get(KEYRING_SERVICE, server_id)
+    }
+
+    pub fn set_token(&self, server_id: &str, token: &str) -> Result<(), Box<dyn Error>> {
+        self.set(KEYRING_SERVICE, server_id, token)
+    }
+
+    pub fn remove_token(&self, server_id: &str) -> Result<bool, Box<dyn Error>> {
+        self.remove(KEYRING_SERVICE, server_id)
+    }
+
     pub fn get_oauth_grant(
         &self,
         server_id: &str,
-    ) -> Result<Option<McpOAuthGrant>, Box<dyn std::error::Error>> {
-        if !self.use_keyring {
-            return Ok(None);
-        }
-
-        let entry = open_entry(OAUTH_KEYRING_SERVICE, server_id)?;
-        match entry.get_password() {
-            Ok(raw) => {
-                let grant: McpOAuthGrant = serde_json::from_str(&raw)?;
-                Ok(Some(grant))
-            }
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(err) => Err(Box::new(KeyringAccessError::from(err))),
+    ) -> Result<Option<McpOAuthGrant>, Box<dyn Error>> {
+        match self.get(OAUTH_KEYRING_SERVICE, server_id)? {
+            Some(raw) => Ok(Some(serde_json::from_str(&raw)?)),
+            None => Ok(None),
         }
     }
 
@@ -109,28 +132,12 @@ impl McpTokenStore {
         &self,
         server_id: &str,
         grant: &McpOAuthGrant,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        if !self.use_keyring {
-            return Ok(());
-        }
-
-        let entry = open_entry(OAUTH_KEYRING_SERVICE, server_id)?;
+    ) -> Result<(), Box<dyn Error>> {
         let payload = serde_json::to_string(grant)?;
-        entry
-            .set_password(&payload)
-            .map_err(|err| Box::new(KeyringAccessError::from(err)) as Box<dyn std::error::Error>)
+        self.set(OAUTH_KEYRING_SERVICE, server_id, &payload)
     }
 
-    pub fn remove_oauth_grant(&self, server_id: &str) -> Result<bool, Box<dyn std::error::Error>> {
-        if !self.use_keyring {
-            return Ok(false);
-        }
-
-        let entry = open_entry(OAUTH_KEYRING_SERVICE, server_id)?;
-        match entry.delete_credential() {
-            Ok(()) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
-            Err(err) => Err(Box::new(KeyringAccessError::from(err))),
-        }
+    pub fn remove_oauth_grant(&self, server_id: &str) -> Result<bool, Box<dyn Error>> {
+        self.remove(OAUTH_KEYRING_SERVICE, server_id)
     }
 }

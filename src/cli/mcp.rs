@@ -357,12 +357,11 @@ async fn add_oauth_grant_for_server(
             "OAuth grant already exists for {} ({}).",
             server.display_name, server.id
         );
-        if prompt_bool_with_default("Remove existing grant now", false)? {
-            remove_oauth_grant_for_server(server).await?;
-        } else {
+        if !prompt_bool_with_default("Remove it and sign in again", false)? {
             println!("Cancelled.");
+            return Ok(());
         }
-        return Ok(());
+        remove_oauth_grant_for_server(server).await?;
     }
 
     let metadata = if let Some(metadata) = metadata {

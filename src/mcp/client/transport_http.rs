@@ -10,11 +10,14 @@
 //!
 //! Failure semantics:
 //! - Missing base URL or client wiring returns a typed `Err(String)`.
-//! - Non-2xx status codes surface as `HTTP error: <status>`.
+//! - A 401 renews the access token and repeats the request, which the server did
+//!   not run. If that isn't possible, the error says how to sign in.
+//! - Other non-2xx status codes surface as `HTTP error: <status>`.
 //! - Invalid/missing SSE terminal messages are treated as transport failures.
 //! - Listener failures (connect/read/parse) terminate quietly; reconnect logic
 //!   is owned by the manager lifecycle.
 
+use super::auth::McpHttpAuth;
 use super::{
     apply_streamable_http_client_post_headers, apply_streamable_http_protocol_version_header,
     client_details_for, protocol, require_http_base_url, McpServerRequestContext,
@@ -52,7 +55,7 @@ fn apply_mcp_http_headers(
 /// requests complete (for example when a server rotates `mcp-session-id`).
 pub(crate) trait StreamableHttpContext {
     fn config(&self) -> &McpServerConfig;
-    fn auth_header(&self) -> Option<&String>;
+    fn auth(&self) -> Option<&McpHttpAuth>;
     fn session_id(&self) -> Option<&String>;
     fn http_client(&self) -> Option<&reqwest::Client>;
     fn set_session_id(&mut self, session_id: Option<String>);
@@ -72,7 +75,7 @@ pub(crate) trait StreamableHttpContext {
 pub(crate) struct StreamableHttpListenerConfig {
     pub server_id: String,
     pub base_url: Option<String>,
-    pub auth_header: Option<String>,
+    pub token: Option<String>,
     pub custom_headers: Option<std::collections::HashMap<String, String>>,
     pub session_id: Option<String>,
     pub protocol_version: Option<String>,
@@ -139,7 +142,7 @@ pub(crate) fn spawn_streamable_http_listener(
     let StreamableHttpListenerConfig {
         server_id,
         base_url,
-        auth_header,
+        token,
         custom_headers,
         session_id,
         protocol_version,
@@ -156,8 +159,8 @@ pub(crate) fn spawn_streamable_http_listener(
         );
 
         request = apply_mcp_http_headers(request, custom_headers.as_ref());
-        if let Some(auth) = auth_header {
-            request = request.header("Authorization", auth);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
         }
         if let Some(session_id) = session_id {
             request = request.header("mcp-session-id", session_id);
@@ -238,11 +241,55 @@ async fn send_notification<C: StreamableHttpContext>(
     send_client_message_with_context(context, message).await
 }
 
-async fn send_client_message_with_context<C: StreamableHttpContext>(
-    context: &mut C,
-    message: ClientMessage,
-) -> Result<(), String> {
-    let payload = serde_json::to_string(&message).map_err(|err| err.to_string())?;
+/// Posts a message, with a new access token if the server rejects the current one.
+async fn post<C: StreamableHttpContext>(
+    context: &C,
+    message: &ClientMessage,
+) -> Result<reqwest::Response, String> {
+    let payload = serde_json::to_string(message).map_err(|err| err.to_string())?;
+    let mut token = context.auth().and_then(McpHttpAuth::token);
+    let mut response = post_with_token(context, &payload, token.as_deref()).await?;
+    let mut problem = None;
+    // The first replacement can be a stored token that has expired as well.
+    for _ in 0..2 {
+        let (reqwest::StatusCode::UNAUTHORIZED, Some(auth)) = (response.status(), context.auth())
+        else {
+            break;
+        };
+        debug!(server_id = %context.config().id, "Renewing rejected MCP access token");
+        match auth.renew(token).await {
+            Ok(Some(renewed)) => {
+                response = post_with_token(context, &payload, Some(&renewed)).await?;
+                token = Some(renewed);
+            }
+            Ok(None) => break,
+            Err(err) => {
+                problem = Some(err);
+                break;
+            }
+        }
+    }
+
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        let id = &context.config().id;
+        let problem = problem.map(|err| format!(" The access token couldn't be renewed: {err}"));
+        return Err(format!(
+            "Sign in with `chabeau mcp oauth add {id}`, or store a new token with `chabeau mcp token add {id}`. HTTP error: {status}.{}",
+            problem.unwrap_or_default()
+        ));
+    }
+    if !status.is_success() {
+        return Err(format!("HTTP error: {status}"));
+    }
+    Ok(response)
+}
+
+async fn post_with_token<C: StreamableHttpContext>(
+    context: &C,
+    payload: &str,
+    token: Option<&str>,
+) -> Result<reqwest::Response, String> {
     let client = context
         .http_client()
         .ok_or_else(|| "MCP HTTP client not connected.".to_string())?;
@@ -252,20 +299,24 @@ async fn send_client_message_with_context<C: StreamableHttpContext>(
         apply_streamable_http_client_post_headers(client.post(base_url)),
         Some(protocol_version.as_str()),
     )
-    .body(payload);
+    .body(payload.to_string());
 
     request = apply_mcp_http_headers(request, context.config().headers.as_ref());
-    if let Some(auth) = context.auth_header() {
-        request = request.header("Authorization", auth);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
     }
     if let Some(session_id) = context.session_id() {
         request = request.header("mcp-session-id", session_id);
     }
 
-    let response = request.send().await.map_err(|err| err.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP error: {}", response.status()));
-    }
+    request.send().await.map_err(|err| err.to_string())
+}
+
+async fn send_client_message_with_context<C: StreamableHttpContext>(
+    context: &mut C,
+    message: ClientMessage,
+) -> Result<(), String> {
+    let response = post(context, &message).await?;
     if let Some(session_id) = response
         .headers()
         .get("mcp-session-id")
@@ -283,31 +334,8 @@ async fn send_message<C: StreamableHttpContext>(
     message: ClientMessage,
     request_tx: Option<mpsc::UnboundedSender<McpServerRequest>>,
 ) -> Result<ServerMessage, String> {
-    let payload = serde_json::to_string(&message).map_err(|err| err.to_string())?;
-    let client = context
-        .http_client()
-        .ok_or_else(|| "MCP HTTP client not connected.".to_string())?;
-    let base_url = require_http_base_url(context.config())?;
-    debug!(server_id = %context.config().id, url = %base_url, "Sending MCP HTTP request");
-    let protocol_version = context.effective_protocol_version();
-    let mut request = apply_streamable_http_protocol_version_header(
-        apply_streamable_http_client_post_headers(client.post(base_url)),
-        Some(protocol_version.as_str()),
-    )
-    .body(payload);
-
-    request = apply_mcp_http_headers(request, context.config().headers.as_ref());
-    if let Some(auth) = context.auth_header() {
-        request = request.header("Authorization", auth);
-    }
-    if let Some(session_id) = context.session_id() {
-        request = request.header("mcp-session-id", session_id);
-    }
-
-    let response = request.send().await.map_err(|err| err.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP error: {}", response.status()));
-    }
+    debug!(server_id = %context.config().id, "Sending MCP HTTP request");
+    let response = post(context, &message).await?;
 
     let session_id = response
         .headers()
@@ -359,7 +387,7 @@ mod tests {
             fn config(&self) -> &McpServerConfig {
                 &self.config
             }
-            fn auth_header(&self) -> Option<&String> {
+            fn auth(&self) -> Option<&McpHttpAuth> {
                 None
             }
             fn session_id(&self) -> Option<&String> {

@@ -26,7 +26,6 @@
 
 use crate::core::config::data::{Config, McpServerConfig};
 use crate::core::mcp_auth::McpTokenStore;
-use crate::core::oauth::refresh_oauth_grant_if_needed;
 use crate::mcp::events::McpServerRequest;
 pub use crate::mcp::transport::McpTransportKind;
 use crate::mcp::transport::{self, ListFetch};
@@ -48,11 +47,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+mod auth;
 mod operations;
 mod protocol;
 mod transport_http;
 mod transport_stdio;
 
+pub use auth::McpHttpAuth;
 use transport_http::StreamableHttpContext;
 use transport_stdio::StdioClient;
 
@@ -180,7 +181,7 @@ pub struct McpServerState {
     pub cached_resource_templates: Option<ListResourceTemplatesResult>,
     pub cached_prompts: Option<ListPromptsResult>,
     pub session_id: Option<String>,
-    pub auth_header: Option<String>,
+    pub auth: Option<McpHttpAuth>,
     pub server_details: Option<InitializeResult>,
     pub negotiated_protocol_version: Option<String>,
     pub streamable_http_request_id: u64,
@@ -202,7 +203,7 @@ impl McpServerState {
             cached_resource_templates: None,
             cached_prompts: None,
             session_id: None,
-            auth_header: None,
+            auth: None,
             server_details: None,
             negotiated_protocol_version: None,
             streamable_http_request_id: 0,
@@ -281,7 +282,7 @@ impl McpServerState {
         self.cached_resource_templates = None;
         self.cached_prompts = None;
         self.session_id = None;
-        self.auth_header = None;
+        self.auth = None;
         self.server_details = None;
         self.negotiated_protocol_version = None;
         self.streamable_http_request_id = 0;
@@ -559,29 +560,25 @@ impl McpClientManager {
     }
 
     pub async fn connect_server(&mut self, id: &str, token_store: &McpTokenStore) {
-        let oauth_refresh_warning = {
-            let Some(server) = self.server(id) else {
-                return;
-            };
-            if !server.config.is_enabled() {
-                None
-            } else if matches!(
-                McpTransportKind::from_config(&server.config),
-                Ok(McpTransportKind::StreamableHttp)
-            ) {
-                match refresh_oauth_grant_if_needed(&server.config.id, token_store).await {
-                    Ok(_) => None,
-                    Err(err) => Some(format!(
-                        "OAuth refresh failed for {}: {}. Re-authenticate with `chabeau mcp oauth add {}`.",
-                        server.config.display_name, err, server.config.id
-                    )),
-                }
-            } else {
-                None
+        let http_auth = match self.server(id) {
+            None => return,
+            Some(server) => {
+                let is_http = matches!(
+                    McpTransportKind::from_config(&server.config),
+                    Ok(McpTransportKind::StreamableHttp)
+                );
+                (is_http && server.config.is_enabled()).then(|| {
+                    let new = || McpHttpAuth::new(&server.config.id, *token_store);
+                    server.auth.clone().unwrap_or_else(new)
+                })
             }
         };
+        let refresh_error = match &http_auth {
+            Some(auth) => auth.refresh_if_needed().await.err(),
+            None => None,
+        };
 
-        let (config, transport_kind, auth_header) = {
+        let (config, transport_kind, oauth_refresh_warning) = {
             let Some(server) = self.server_mut(id) else {
                 return;
             };
@@ -604,15 +601,26 @@ impl McpClientManager {
                 }
             };
 
+            let oauth_refresh_warning = refresh_error.map(|err| {
+                format!(
+                    "OAuth refresh failed for {}: {}. Re-authenticate with `chabeau mcp oauth add {}`.",
+                    server.config.display_name, err, server.config.id
+                )
+            });
+
             if server.connected {
                 match transport_kind {
                     McpTransportKind::Stdio if server.client.is_some() => return,
-                    McpTransportKind::StreamableHttp if server.http_client.is_some() => return,
+                    McpTransportKind::StreamableHttp if server.http_client.is_some() => {
+                        let loaded = http_auth.map_or(Ok(()), |auth| auth.load_token());
+                        server.last_error = oauth_refresh_warning.or(loaded.err());
+                        return;
+                    }
                     _ => {}
                 }
             }
 
-            let auth_header = match transport_kind {
+            server.auth = match transport_kind {
                 McpTransportKind::StreamableHttp => {
                     if let Err(err) = require_http_base_url(&server.config) {
                         server.last_error = Some(err);
@@ -637,19 +645,16 @@ impl McpClientManager {
                         },
                     };
 
-                    let token = match token_store.get_token(&server.config.id) {
-                        Ok(token) => token,
-                        Err(err) => {
-                            server.last_error = Some(format!("Token lookup failed: {}", err));
-                            server.connected = false;
-                            server.http_client = None;
-                            server.client = None;
-                            return;
-                        }
-                    };
+                    if let Some(Err(err)) = http_auth.as_ref().map(McpHttpAuth::load_token) {
+                        server.last_error = Some(err);
+                        server.connected = false;
+                        server.http_client = None;
+                        server.client = None;
+                        return;
+                    }
 
                     server.http_client = Some(http_client);
-                    token.map(|token| format!("Bearer {}", token))
+                    http_auth
                 }
                 McpTransportKind::Stdio => {
                     if let Err(err) = require_stdio_command(&server.config) {
@@ -664,8 +669,7 @@ impl McpClientManager {
                 }
             };
 
-            server.auth_header = auth_header.clone();
-            (server.config.clone(), transport_kind, auth_header)
+            (server.config.clone(), transport_kind, oauth_refresh_warning)
         };
 
         let request_tx = self.server_request_tx.clone();
@@ -677,7 +681,6 @@ impl McpClientManager {
                         if let Some(server) = self.server_mut(id) {
                             server.connected = true;
                             server.last_error = oauth_refresh_warning.clone();
-                            server.auth_header = auth_header;
                         }
                         if let Some(tx) = request_tx.clone() {
                             if let Some(server) = self.server_mut(id) {
@@ -692,7 +695,10 @@ impl McpClientManager {
                                         transport_http::StreamableHttpListenerConfig {
                                             server_id: server.config.id.clone(),
                                             base_url: server.config.base_url.clone(),
-                                            auth_header: server.auth_header.clone(),
+                                            token: server
+                                                .auth
+                                                .as_ref()
+                                                .and_then(McpHttpAuth::token),
                                             custom_headers: server.config.headers.clone(),
                                             session_id: server.session_id.clone(),
                                             protocol_version: Some(
@@ -727,7 +733,6 @@ impl McpClientManager {
                                 }
                                 None => err,
                             });
-                            server.auth_header = auth_header;
                         }
                     }
                 }
@@ -774,7 +779,6 @@ impl McpClientManager {
                     server.connected = true;
                     server.client = Some(client.clone());
                     server.last_error = None;
-                    server.auth_header = auth_header;
                 }
             }
         }
@@ -1036,7 +1040,7 @@ pub struct McpToolCallContext {
     pub(crate) server_id: String,
     config: McpServerConfig,
     transport_kind: McpTransportKind,
-    auth_header: Option<String>,
+    auth: Option<McpHttpAuth>,
     pub(crate) session_id: Option<String>,
     http_client: Option<reqwest::Client>,
     client: Option<Arc<StdioClient>>,
@@ -1048,7 +1052,7 @@ pub struct McpPromptContext {
     pub(crate) server_id: String,
     config: McpServerConfig,
     transport_kind: McpTransportKind,
-    auth_header: Option<String>,
+    auth: Option<McpHttpAuth>,
     pub(crate) session_id: Option<String>,
     http_client: Option<reqwest::Client>,
     client: Option<Arc<StdioClient>>,
@@ -1061,7 +1065,7 @@ pub struct McpServerRequestContext {
     pub(crate) server_id: String,
     config: McpServerConfig,
     transport_kind: McpTransportKind,
-    auth_header: Option<String>,
+    auth: Option<McpHttpAuth>,
     pub(crate) session_id: Option<String>,
     http_client: Option<reqwest::Client>,
     client: Option<Arc<StdioClient>>,
@@ -1073,8 +1077,8 @@ impl StreamableHttpContext for McpToolCallContext {
         &self.config
     }
 
-    fn auth_header(&self) -> Option<&String> {
-        self.auth_header.as_ref()
+    fn auth(&self) -> Option<&McpHttpAuth> {
+        self.auth.as_ref()
     }
 
     fn session_id(&self) -> Option<&String> {
@@ -1109,8 +1113,8 @@ impl StreamableHttpContext for McpPromptContext {
         &self.config
     }
 
-    fn auth_header(&self) -> Option<&String> {
-        self.auth_header.as_ref()
+    fn auth(&self) -> Option<&McpHttpAuth> {
+        self.auth.as_ref()
     }
 
     fn session_id(&self) -> Option<&String> {
@@ -1145,8 +1149,8 @@ impl StreamableHttpContext for McpServerRequestContext {
         &self.config
     }
 
-    fn auth_header(&self) -> Option<&String> {
-        self.auth_header.as_ref()
+    fn auth(&self) -> Option<&McpHttpAuth> {
+        self.auth.as_ref()
     }
 
     fn session_id(&self) -> Option<&String> {
@@ -1185,7 +1189,7 @@ impl McpClientManager {
             server_id: server.config.id.clone(),
             config: server.config.clone(),
             transport_kind,
-            auth_header: server.auth_header.clone(),
+            auth: server.auth.clone(),
             session_id: server.session_id.clone(),
             http_client: server.http_client.clone(),
             client: server.client.clone(),
@@ -1204,7 +1208,7 @@ impl McpClientManager {
             server_id: server.config.id.clone(),
             config: server.config.clone(),
             transport_kind,
-            auth_header: server.auth_header.clone(),
+            auth: server.auth.clone(),
             session_id: server.session_id.clone(),
             http_client: server.http_client.clone(),
             client: server.client.clone(),
@@ -1223,7 +1227,7 @@ impl McpClientManager {
             server_id: server.config.id.clone(),
             config: server.config.clone(),
             transport_kind,
-            auth_header: server.auth_header.clone(),
+            auth: server.auth.clone(),
             session_id: server.session_id.clone(),
             http_client: server.http_client.clone(),
             client: server.client.clone(),

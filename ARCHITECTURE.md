@@ -367,6 +367,14 @@ matching start. The decoder uses each block's initial input when the stream
 carries no argument fragments. The continuation groups the tool results in one
 user message.
 
+The Responses decoder (`adapters/responses.rs`) shows text as it arrives, but takes
+tool calls from finished output items when the response completes. Requests are
+stateless (`store: false`) and carry the whole conversation. Tools are sent with
+`strict: false`, because the API otherwise makes optional parameters required. The
+`phase` of assistant messages is part of the replayed items, so earlier turns are sent
+without it. Built-in providers stay on Chat Completions until the adapter has been
+used with OpenAI's own servers.
+
 ### Reasoning replay
 Models continue from tool results better with the reasoning that led to the calls, and
 some providers require it. When a response calls tools, its decoder emits a `Replay`
@@ -375,11 +383,12 @@ that the next request sends back on the assistant message, next to its text:
 | `Replay` | Sent by | Sent back as |
 | --- | --- | --- |
 | `AnthropicBlocks` | Anthropic | The original content blocks in order, including text and tool calls |
+| `ResponseItems` | Providers with the Responses API | The original output items in order, including text and tool calls |
 | `ReasoningDetails` | OpenRouter, Venice | `reasoning_details`, with streamed fragments joined |
 | `ThinkingChunks` | Mistral | `thinking` chunks in `content`, before the text |
 | `ReasoningText` | Cerebras, some models on OpenRouter | `reasoning`, only to these two, because others may reject the field |
 
-The first two may be signed, and a signature can cover everything before it. While they
+The first three may be signed or encrypted, and that can cover everything before them. While they
 are in use, requests keep the original prefix instead of refreshing the system notes,
 tools and image list.
 
@@ -898,7 +907,10 @@ Paths are relative to `src/`. Every source file is listed.
   - `mod.rs` – Model listings and model abilities
   - `fixtures/` – Recorded provider streams and errors for adapter tests
   - `neutral.rs` – Provider-neutral requests, messages, tools, usage, errors, and events
-  - `adapters.rs` – OpenAI-compatible and native Anthropic wire adapters
+  - `adapters.rs` – Adapter trait, stream decoder, and the OpenAI Chat Completions and
+    Anthropic wire adapters
+  - `adapters/`
+    - `responses.rs` – OpenAI Responses wire adapter
   - `models.rs` – Model fetching and sorting functionality
 - `app/` – Application state and controllers
   - `actions/` – Internal action definitions grouped by domain plus dispatcher routing

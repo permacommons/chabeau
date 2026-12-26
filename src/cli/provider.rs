@@ -80,21 +80,31 @@ fn prompt_provider_authentication_mode(
 }
 
 fn prompt_provider_api_protocol(default: AdapterKind) -> Result<AdapterKind, Box<dyn Error>> {
-    const OPENAI: &str = "openai-chat-completions";
-    const ANTHROPIC: &str = "anthropic-messages";
-    let default_name = match default {
-        AdapterKind::OpenaiChatCompletions => OPENAI,
-        AdapterKind::AnthropicMessages => ANTHROPIC,
-    };
+    const PROTOCOLS: [(&str, AdapterKind); 3] = [
+        (
+            "openai-chat-completions",
+            AdapterKind::OpenaiChatCompletions,
+        ),
+        ("openai-responses", AdapterKind::OpenaiResponses),
+        ("anthropic-messages", AdapterKind::AnthropicMessages),
+    ];
+    let names = PROTOCOLS.map(|(name, _)| name);
+    let default_name = PROTOCOLS
+        .iter()
+        .find(|(_, kind)| *kind == default)
+        .map_or("", |(name, _)| name);
     let input = prompt_optional(&format!(
-        "API protocol [{OPENAI}|{ANTHROPIC}] [{default_name}]: "
+        "API protocol [{}] [{default_name}]: ",
+        names.join("|")
     ))?;
-    match input.to_ascii_lowercase().as_str() {
-        "" => Ok(default),
-        OPENAI => Ok(AdapterKind::OpenaiChatCompletions),
-        ANTHROPIC => Ok(AdapterKind::AnthropicMessages),
-        _ => Err(format!("API protocol must be '{OPENAI}' or '{ANTHROPIC}'.").into()),
+    if input.is_empty() {
+        return Ok(default);
     }
+    PROTOCOLS
+        .iter()
+        .find(|(name, _)| input.eq_ignore_ascii_case(name))
+        .map(|(_, kind)| *kind)
+        .ok_or_else(|| format!("API protocol must be one of: {}.", names.join(", ")).into())
 }
 
 fn validate_provider_id(input: &str) -> Result<String, Box<dyn Error>> {

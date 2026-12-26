@@ -118,6 +118,8 @@ impl ChatMessage {
 pub enum Replay {
     /// Every content block of an Anthropic message, including text and tool calls.
     AnthropicBlocks(Vec<Value>),
+    /// Every output item of an OpenAI response, including text and tool calls.
+    ResponseItems(Vec<Value>),
     /// The `reasoning_details` field, used by OpenRouter and Venice.
     ReasoningDetails(Vec<Value>),
     /// The `reasoning` field, used by Cerebras and others.
@@ -129,17 +131,23 @@ pub enum Replay {
 impl Replay {
     /// Whether it may be signed, and so be tied to the request that it answered.
     pub fn is_bound_to_request(&self) -> bool {
-        matches!(self, Self::AnthropicBlocks(_) | Self::ReasoningDetails(_))
+        matches!(
+            self,
+            Self::AnthropicBlocks(_) | Self::ResponseItems(_) | Self::ReasoningDetails(_)
+        )
     }
 
-    /// Follows a change to the id of a tool call, which encrypted reasoning can
-    /// refer to.
+    /// Follows a change to the id of a tool call, which the replayed parts can
+    /// contain.
     pub fn rename_call(&mut self, from: &str, to: &str) {
-        if let Self::ReasoningDetails(details) = self {
-            for detail in details {
-                if detail["id"] == from {
-                    detail["id"] = to.into();
-                }
+        let (parts, field) = match self {
+            Self::ReasoningDetails(details) => (details, "id"),
+            Self::ResponseItems(items) => (items, "call_id"),
+            _ => return,
+        };
+        for part in parts {
+            if part[field] == from {
+                part[field] = to.into();
             }
         }
     }
@@ -261,4 +269,23 @@ pub struct ProviderError {
     pub kind: Option<String>,
     pub retryable: bool,
     pub raw_payload: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn renamed_calls_are_renamed_in_replayed_items() {
+        let items = |id: &str| {
+            Replay::ResponseItems(vec![
+                json!({"type":"reasoning","id":"rs_1"}),
+                json!({"type":"function_call","id":"fc_1","call_id":id}),
+            ])
+        };
+        let mut replay = items("call-0");
+        replay.rename_call("call-0", "call-0-2");
+        assert_eq!(replay, items("call-0-2"));
+    }
 }

@@ -320,6 +320,23 @@ async fn picker_typing_filters_instead_of_editing_input() {
 }
 
 #[tokio::test]
+async fn every_letter_can_be_searched_in_a_picker() {
+    let mut flow = KeyFlow::with_default_app();
+    open_theme_picker(&mut flow).await;
+
+    let letters: String = ('a'..='z').collect();
+    flow.type_text(&letters).await;
+
+    let filter = flow
+        .read(|app| {
+            app.theme_picker_state()
+                .map(|state| state.search_filter.clone())
+        })
+        .await;
+    assert_eq!(filter, Some(letters));
+}
+
+#[tokio::test]
 async fn delete_on_non_default_picker_item_explains_and_keeps_picker_open() {
     let mut flow = KeyFlow::with_default_app();
     open_theme_picker(&mut flow).await;

@@ -49,7 +49,7 @@ Some terminals keep certain combinations for themselves, or send Ctrl+Backspace 
 - Alt+Enter or Ctrl+J: Apply selection and save to config
 - Ctrl+O: Inspect full details (Esc=Back to picker)
 - Esc: Cancel picker
-- ↑/↓ or j/k: Navigate options
+- ↑/↓: Navigate options
 - Home/End: Jump to first/last option
 - F6: Toggle sort mode
 - Type or paste: Filter options

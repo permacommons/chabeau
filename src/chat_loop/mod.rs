@@ -11,6 +11,7 @@ mod executors;
 pub mod keybindings;
 mod lifecycle;
 pub mod modes;
+mod palette;
 pub(crate) mod renderer;
 mod session_picker;
 mod setup;

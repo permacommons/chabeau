@@ -160,16 +160,6 @@ pub fn build_mode_aware_registry(
             KeyPattern::ctrl(KeyCode::Char('b')),
             Box::new(CtrlBHandler),
         )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::ctrl(KeyCode::Char('p')),
-            Box::new(CtrlPHandler),
-        )
-        .register_for_context(
-            KeyContext::EditSelect,
-            KeyPattern::ctrl(KeyCode::Char('p')),
-            Box::new(CtrlPHandler),
-        )
         // Complex handlers that need dependencies
         .register_for_context(
             KeyContext::Typing,

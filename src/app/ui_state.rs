@@ -249,6 +249,8 @@ pub struct UiState {
     pub input_cursor_preferred_column: Option<usize>,
     editing_assistant_message: bool,
     stashed_drafts: Vec<StashedDraft>,
+    /// The input holds a command from the palette that needs more text.
+    completing_command: bool,
     input_layout_cache: Option<InputLayoutCache>,
     input_revision: u64,
     /// The cursor rests at the end of a split line rather than the start of the
@@ -688,6 +690,7 @@ impl UiState {
             input_cursor_preferred_column: None,
             editing_assistant_message: false,
             stashed_drafts: Vec::new(),
+            completing_command: false,
             input_layout_cache: None,
             input_revision: 0,
             input_cursor_at_line_end: false,
@@ -937,6 +940,7 @@ impl UiState {
     /// Sets aside unsent input before the input area is reused. Drafts nest, so a
     /// prompt opened during a message edit returns to that edit first.
     pub fn stash_draft(&mut self) {
+        self.completing_command = false;
         if self.input.is_empty() {
             return;
         }
@@ -948,9 +952,26 @@ impl UiState {
         });
     }
 
+    /// Puts the start of a slash command into the input. The draft returns when the
+    /// command is run or cancelled.
+    pub fn start_command(&mut self, command: &str) {
+        if self.completing_command {
+            self.finish_input();
+        }
+        self.stash_draft();
+        self.set_input_text(command.to_string());
+        self.completing_command = true;
+        self.focus_input();
+    }
+
+    pub fn is_completing_command(&self) -> bool {
+        self.completing_command
+    }
+
     /// Ends the current use of the input: brings back the most recently stashed
     /// draft with its cursor and undo history, or clears the input.
     pub fn finish_input(&mut self) {
+        self.completing_command = false;
         let Some(draft) = self.stashed_drafts.pop() else {
             self.clear_input();
             return;

@@ -71,7 +71,8 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Saved chat sessions with `/save`, `/load`, `/sessions`, and `chabeau resume`
 - Syntax highlighting for fenced code blocks (Python, Bash, JavaScript, and more)
 - Inline block selection (Ctrl+B) to copy or save fenced code blocks
-- User message selection (Ctrl+P) to revisit and copy prior prompts, and `/copy` for the latest reply
+- Command palette (Ctrl+P) to search and run every command and setting
+- User message selection (Ctrl+X, then `p`) to revisit and copy prior prompts, and `/copy` for the latest reply
 - Assistant message editing (Ctrl+X, then `r`) to revise or truncate assistant responses without resending; selected messages containing images can be saved with `s` (single files or numbered multi-image exports)
 - Images, PDFs, audio, video and text files in your messages with `/attach`, and pasted screenshots
 - The model's thinking in a separate panel with `/thinking`, where the provider sends it
@@ -582,7 +583,7 @@ chabeau -c hypatia                          # Start with character by name
 chabeau -c hypatia.json                     # Start with character by filename
 ```
 
-In the TUI, `/character` opens the character picker (↑↓ to navigate, Ctrl+O to inspect full definitions, Enter to select, Alt+Enter to set as default). You can also run `/character <name>` for quick switches.
+In the TUI, `/character` opens the character picker (↑↓ to navigate, Ctrl+O to inspect full definitions, Enter to select, Alt+Enter to set as default). You can also run `/character <name>` for quick switches and `/character off` to chat without one.
 
 ### Defaults and Directories
 
@@ -650,7 +651,7 @@ chabeau set default-persona openai gpt-4o developer
 chabeau --persona developer                 # Start with a specific persona
 ```
 
-In the TUI, `/persona` opens the persona picker (↑↓ to navigate, Ctrl+O to read the persona text, Enter to select, Alt+Enter to set as default). You can also run `/persona <id>` for quick switches, or select "[Turn off persona]" to return to anonymous mode.
+In the TUI, `/persona` opens the persona picker (↑↓ to navigate, Ctrl+O to read the persona text, Enter to select, Alt+Enter to set as default). You can also run `/persona <id>` for quick switches, or select "[Turn off persona]" (or run `/persona off`) to return to anonymous mode.
 
 When a persona is active:
 - Your messages are labeled with the persona's name instead of "You"
@@ -807,6 +808,7 @@ to edit.
 See [the built-in help](src/builtins/help.md) for a full list of keyboard controls. A few highlights:
 
 - Alt+Enter (or Ctrl+J) to start a new line; Enter sends. Arrow keys always act on the focused area.
+- Ctrl+P opens the command palette, which lists all commands and settings, such as turning Markdown on or off. Type to search, and press Enter to run the selected one. Its shortcut or slash command is shown next to it. A dimmed command can't be used right now, and the reason is shown instead. Commands that need more text, such as `/attach`, are placed in the input for you to complete; your unsent text returns afterwards.
 - Compose mode (F4) flips the newline/send defaults; focus behavior stays the same.
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
 - Unsent text is kept while you edit an earlier message or enter a filename. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.

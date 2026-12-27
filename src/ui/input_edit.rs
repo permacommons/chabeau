@@ -44,7 +44,7 @@ pub enum InputEdit {
 }
 
 /// Maps a key to its editing command. Keys that Chabeau uses for something else,
-/// such as Ctrl+P, are handled by the registry before this map is consulted.
+/// such as Ctrl+R, are handled by the registry before this map is consulted.
 pub fn input_edit_for_key(key: &KeyEvent) -> Option<InputEdit> {
     use CursorMotion::*;
     use InputEdit::*;

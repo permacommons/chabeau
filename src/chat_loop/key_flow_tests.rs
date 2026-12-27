@@ -515,8 +515,7 @@ async fn editing_a_message_keeps_only_the_remaining_attachments() {
     flow.type_text("hi").await;
     flow.press(KeyCode::Enter).await;
 
-    flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
-        .await;
+    compose(&mut flow, 'p', KeyModifiers::NONE).await;
     flow.press(KeyCode::Char('e')).await;
     flow.press(KeyCode::Home).await;
     flow.press(KeyCode::Delete).await;
@@ -916,8 +915,7 @@ async fn submit_keys_complete_in_place_edit_in_compose_mode() {
         })
         .await;
 
-        flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
-            .await;
+        compose(&mut flow, 'p', KeyModifiers::NONE).await;
         flow.press(KeyCode::Char('e')).await;
         flow.type_text("!").await;
         flow.press_with(code, modifiers).await;
@@ -973,8 +971,7 @@ async fn editing_a_long_message_scrolls_to_the_cursor() {
     })
     .await;
 
-    flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
-        .await;
+    compose(&mut flow, 'p', KeyModifiers::NONE).await;
     flow.press(KeyCode::Enter).await;
 
     assert_eq!(flow.input().await, numbered_lines(14));
@@ -1020,8 +1017,7 @@ async fn draft_returns_after_in_place_edit() {
         let mut flow = flow_with_draft("my draft").await;
         flow.press(KeyCode::Left).await;
 
-        flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
-            .await;
+        compose(&mut flow, 'p', KeyModifiers::NONE).await;
         flow.press(KeyCode::Char('e')).await;
         assert_eq!(flow.input().await, "question");
         flow.press(finish).await;
@@ -1387,12 +1383,10 @@ async fn compose_key_selects_and_steps_through_messages() {
         let selected = flow.read(|app| app.ui.selected_edit_message_index()).await;
         assert_eq!(selected, Some(expected));
     }
-    for modifiers in [KeyModifiers::NONE, CTRL] {
-        for (letter, expected) in [('r', 1), ('r', 3), ('p', 2), ('p', 0), ('p', 2), ('r', 3)] {
-            flow.press_with(KeyCode::Char(letter), modifiers).await;
-            let selected = flow.read(|app| app.ui.selected_edit_message_index()).await;
-            assert_eq!(selected, Some(expected), "{letter} with {modifiers:?}");
-        }
+    for (letter, expected) in [('r', 1), ('r', 3), ('p', 2), ('p', 0), ('p', 2), ('r', 3)] {
+        flow.press(KeyCode::Char(letter)).await;
+        let selected = flow.read(|app| app.ui.selected_edit_message_index()).await;
+        assert_eq!(selected, Some(expected), "{letter}");
     }
     assert!(flow.commands.is_empty());
     compose(&mut flow, 'x', CTRL).await;
@@ -1733,7 +1727,7 @@ async fn assistant_edit_survives_message_selection() {
             assert_eq!(
                 last,
                 (TranscriptRole::Assistant, "second answer!".to_string()),
-                "after Ctrl+{select}, {keys:?}"
+                "after Ctrl+X {select}, {keys:?}"
             );
             assert!(flow.commands.is_empty(), "{:?}", flow.commands);
         }
@@ -1743,7 +1737,7 @@ async fn assistant_edit_survives_message_selection() {
 #[tokio::test]
 async fn choosing_a_user_message_replaces_an_assistant_edit() {
     let mut flow = flow_with_assistant_edit().await;
-    flow.press_with(KeyCode::Char('p'), CTRL).await;
+    compose(&mut flow, 'p', KeyModifiers::NONE).await;
     flow.press(KeyCode::Enter).await;
     assert_eq!(flow.input().await, "follow-up");
     flow.press(KeyCode::Enter).await;
@@ -1970,8 +1964,7 @@ async fn late_text_of_a_deleted_answer_is_dropped() {
             .update(|app| app.conversation().start_new_stream().1)
             .await;
 
-        flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
-            .await;
+        compose(&mut flow, 'p', KeyModifiers::NONE).await;
         flow.press(code).await;
         flow.dispatcher.dispatch_streaming_many(
             [StreamingAction::AppendResponseChunk {
@@ -1998,8 +1991,7 @@ async fn retrying_after_deleting_a_refined_answer_does_not_bring_it_back() {
     })
     .await;
 
-    flow.press_with(KeyCode::Char('p'), KeyModifiers::CONTROL)
-        .await;
+    compose(&mut flow, 'p', KeyModifiers::NONE).await;
     flow.press(KeyCode::Delete).await;
     let request = flow
         .update(|app| app.conversation().prepare_retry(20, TERM_WIDTH))
@@ -2286,5 +2278,208 @@ async fn read_only_tools_have_a_key_of_their_own() {
             hint == Some(McpToolHint::ReadOnly)
         );
         assert_eq!(flow.press(KeyCode::Char('r')).await, expected);
+    }
+}
+
+/// The names of the commands in the palette, and the selected one.
+async fn palette(flow: &KeyFlow) -> (Vec<String>, String) {
+    flow.read(|app| {
+        assert_eq!(app.current_picker_mode(), Some(PickerMode::Commands));
+        let state = app.picker_state().expect("palette");
+        let labels: Vec<_> = state.items.iter().map(|item| item.label.clone()).collect();
+        let selected = labels.get(state.selected).cloned().unwrap_or_default();
+        (labels, selected)
+    })
+    .await
+}
+
+async fn run_from_palette(flow: &mut KeyFlow, search: &str) -> KeyResult {
+    flow.press_with(KeyCode::Char('p'), CTRL).await;
+    flow.type_text(search).await;
+    flow.press(KeyCode::Enter).await
+}
+
+#[tokio::test]
+async fn palette_opens_from_every_focus_and_closes_again() {
+    use crate::app::ui_state::UiFocus;
+    let mut flow = flow_with_draft("my draft").await;
+    for focus in [UiFocus::Input, UiFocus::Transcript] {
+        for close in [
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('p'), CTRL),
+        ] {
+            flow.update(|app| app.ui.focus = focus).await;
+            flow.press_with(KeyCode::Char('p'), CTRL).await;
+            assert_eq!(palette(&flow).await.1, "Load a session");
+            let screen = flow.render().await;
+            for expected in ["Commands", "Conversation", "/load", "Ctrl+R", "Enter=Run"] {
+                assert!(screen.contains(expected), "{expected}: {screen}");
+            }
+            flow.press_with(close.0, close.1).await;
+            assert!(flow.read(|app| app.active_picker().is_none()).await);
+        }
+    }
+    assert_eq!(flow.input().await, "my draft");
+
+    // The palette doesn't depend on what is being selected.
+    compose(&mut flow, 'p', KeyModifiers::NONE).await;
+    flow.press_with(KeyCode::Char('p'), CTRL).await;
+    palette(&flow).await;
+}
+
+#[tokio::test]
+async fn palette_search_prefers_names_and_usable_commands() {
+    let mut flow = flow_with_draft("").await;
+    flow.press_with(KeyCode::Char('p'), CTRL).await;
+    flow.type_text("copy").await;
+    let (labels, selected) = palette(&flow).await;
+    assert_eq!(selected, "Copy last reply");
+    assert_eq!(
+        labels[..4],
+        [
+            "Copy last reply",
+            "Copy transcript",
+            "Copy thinking",
+            "Copy selected text"
+        ]
+    );
+    assert!(labels.contains(&"Select code blocks".to_string()));
+    let screen = flow.render().await;
+    for expected in ["Commands: copy", "Ctrl+X l", "No thinking to copy"] {
+        assert!(screen.contains(expected), "{expected}: {screen}");
+    }
+
+    for (search, expected) in [
+        ("/model", "Switch the model"),
+        ("markdown", "Turn Markdown off"),
+        ("yolo tools", "Run built-in tools without asking"),
+        ("retry", "Retry the last reply"),
+    ] {
+        flow.press(KeyCode::Esc).await;
+        flow.press_with(KeyCode::Char('p'), CTRL).await;
+        flow.type_text(search).await;
+        assert_eq!(palette(&flow).await.1, expected, "{search}");
+    }
+    flow.type_text("zzz").await;
+    assert!(flow.render().await.contains("No matching commands"));
+    flow.press(KeyCode::Enter).await;
+    assert!(palette(&flow).await.0.is_empty());
+}
+
+#[tokio::test]
+async fn palette_runs_commands_and_keeps_the_draft() {
+    let mut flow = flow_with_draft("my draft").await;
+    run_from_palette(&mut flow, "markdown off").await;
+    assert!(!flow.read(|app| app.ui.markdown_enabled).await);
+    run_from_palette(&mut flow, "markdown on").await;
+    assert!(flow.read(|app| app.ui.markdown_enabled).await);
+
+    run_from_palette(&mut flow, "compose mode on").await;
+    assert!(flow.read(|app| app.ui.compose_mode).await);
+    run_from_palette(&mut flow, "compose mode off").await;
+
+    run_from_palette(&mut flow, "/theme").await;
+    let mode = flow.read(|app| app.current_picker_mode()).await;
+    assert_eq!(mode, Some(PickerMode::Theme));
+    flow.press(KeyCode::Esc).await;
+
+    run_from_palette(&mut flow, "your messages").await;
+    let selected = flow.read(|app| app.ui.selected_edit_message_index()).await;
+    assert_eq!(selected, Some(0));
+
+    // Works like the shortcut in the chat, even though a message is selected.
+    flow.update(|app| app.session.last_retry_time -= Duration::from_secs(1))
+        .await;
+    run_from_palette(&mut flow, "retry").await;
+    assert_eq!(flow.commands, ["SpawnStream"]);
+    let result = run_from_palette(&mut flow, "editor").await;
+    assert_eq!(result, KeyResult::LaunchExternalEditor);
+    assert_eq!(flow.input().await, "my draft");
+}
+
+#[tokio::test]
+async fn palette_does_not_run_unavailable_commands() {
+    let mut flow = KeyFlow::with_default_app();
+    run_from_palette(&mut flow, "retry").await;
+    assert_eq!(palette(&flow).await.1, "Retry the last reply");
+    assert_eq!(flow.status().await.as_deref(), Some("No reply to retry"));
+    assert!(flow.commands.is_empty());
+}
+
+#[tokio::test]
+async fn palette_leaves_unfinished_edits_alone() {
+    let mut flow = flow_with_draft("").await;
+    compose(&mut flow, 'p', KeyModifiers::NONE).await;
+    flow.press(KeyCode::Char('e')).await;
+    for search in ["attach", "clear conversation", "retry"] {
+        run_from_palette(&mut flow, search).await;
+        let status = flow.status().await;
+        assert_eq!(status.as_deref(), Some("Finish or cancel this first"));
+        flow.press(KeyCode::Esc).await;
+    }
+    assert_eq!(flow.input().await, "question");
+    assert_eq!(flow.read(|app| app.ui.in_place_edit_index()).await, Some(0));
+}
+
+#[tokio::test]
+async fn palette_commands_that_need_text_are_completed_in_the_input() {
+    let (_dir, path) = files_to_attach();
+    let mut flow = flow_with_draft("my draft").await;
+    run_from_palette(&mut flow, "attach").await;
+    assert_eq!(flow.input().await, "/attach ");
+    assert!(flow.render().await.contains("Complete the command"));
+
+    // Choosing another one replaces it.
+    run_from_palette(&mut flow, "refine").await;
+    assert_eq!(flow.input().await, "/refine ");
+    flow.press(KeyCode::Esc).await;
+    assert_eq!(flow.input().await, "my draft");
+    assert!(!flow.render().await.contains("Complete the command"));
+
+    run_from_palette(&mut flow, "attach").await;
+    flow.type_text(&format!("{path}/notes.txt")).await;
+    flow.press(KeyCode::Enter).await;
+    let input = flow.input().await;
+    assert!(
+        input.contains("my draft") && input.contains("notes.txt]"),
+        "{input}"
+    );
+}
+
+#[tokio::test]
+async fn palette_lists_the_settings_of_mcp_servers() {
+    let mut app = create_test_app();
+    let server = toml::from_str("id = \"files\"\ndisplay_name = \"My Files\"\ncommand = \"x\"");
+    app.config.mcp_servers.push(server.expect("server"));
+    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
+    let mut flow = KeyFlow::new(app);
+
+    flow.press_with(KeyCode::Char('p'), CTRL).await;
+    flow.type_text("files").await;
+    let (labels, _) = palette(&flow).await;
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|label| label.contains("My Files"))
+            .count(),
+        6
+    );
+    flow.press(KeyCode::Esc).await;
+
+    run_from_palette(&mut flow, "run tools my files").await;
+    let is_yolo = |app: &App| app.mcp.server("files").expect("server").config.is_yolo();
+    assert!(flow.read(is_yolo).await);
+}
+
+#[tokio::test]
+async fn palette_fits_small_terminals() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.press_with(KeyCode::Char('p'), CTRL).await;
+    for (width, height) in [(80, 24), (30, 12), (10, 6), (3, 2)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        flow.update(|app| {
+            terminal.draw(|frame| ui(frame, app)).expect("draw");
+        })
+        .await;
     }
 }

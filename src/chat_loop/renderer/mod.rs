@@ -11,11 +11,13 @@
 mod compose;
 mod input;
 mod overlays;
+mod palette;
 mod transcript;
 
 use self::compose::{compose_panel_area, render_compose_panel};
 use self::input::render_input;
 use self::overlays::{render_inspect, render_picker};
+use self::palette::render_palette;
 use self::transcript::render_transcript;
 use crate::app::thinking::PanelPlacement;
 use crate::app::ui_state::UiFocus;
@@ -97,7 +99,10 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             Some(PickerMode::SavedSession) => {
                 render_session_picker_modal(f, app, picker, modal_space);
             }
-            _ => render_picker(f, app, picker, modal_space),
+            _ => match app.command_picker_state() {
+                Some(commands) => render_palette(f, app, picker, commands, modal_space),
+                None => render_picker(f, app, picker, modal_space),
+            },
         }
     }
 }

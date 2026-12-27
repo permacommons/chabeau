@@ -13,13 +13,13 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+N: Re-run the most recent `/refine` prompt
 - Ctrl+D: Exit when input is empty (prints transcript), offering to save an unsaved conversation (press it again to save); otherwise [Del]
 - Ctrl+C: Exit without saving (no transcript); press twice if the conversation is unsaved
-- Ctrl+P: Edit previous messages (select mode; C=copy)
+- Ctrl+P: Open the command palette: type to search all commands and settings, Enter=Run, Esc or Ctrl+P=Close
 - Alt+Up/Down: Select a message, yours or a reply, and step through them
 - Ctrl+X, then a key: Run a command such as copying the last reply (see below)
 - Ctrl+B: Select code blocks (copy `c`, save `s`)
 - Ctrl+L: Clear status message
 - Ctrl+O: Inspect tool calls/results (Esc=Close, Tab=Toggle request/response, D=Decode, C=Copy payload, S=Save attachments)
-- Tab: Switch focus between transcript, thinking panel (if it is open) and input (`›` marks the active area, `·` the inactive) unless the current input starts with `/`, in which case it autocompletes slash commands and `/attach` file names. Tab stays on the transcript while you're in message-select (Ctrl+P or Ctrl+X, then `p` or `r`) or block-select (Ctrl+B) mode until you exit or finish selecting.
+- Tab: Switch focus between transcript, thinking panel (if it is open) and input (`›` marks the active area, `·` the inactive) unless the current input starts with `/`, in which case it autocompletes slash commands and `/attach` file names. Tab stays on the transcript while you're in message-select (Alt+Up, or Ctrl+X, then `p` or `r`) or block-select (Ctrl+B) mode until you exit or finish selecting.
 - Shift+Tab: Switch focus in the opposite direction
 - Ctrl+T: Open in external editor (requires `$EDITOR` to be set)
 - In forms, such as questions from MCP servers: Tab/↑/↓=Move, ←/→=Choose, Space=Toggle, Ctrl+S=Send, Ctrl+D=Decline, Esc=Cancel
@@ -36,7 +36,7 @@ Press Ctrl+X, then one of these keys. You can keep Ctrl pressed. If you wait a m
 - `l`: Copy the last reply
 - `t`: Copy the transcript
 - `k`: Copy the thinking of the current turn
-- `p`: Select your messages, like Ctrl+P (Enter=Edit, E=Edit in place, C=Copy, S=Save image(s), Del=Truncate)
+- `p`: Select your messages (Enter=Edit, E=Edit in place, C=Copy, S=Save image(s), Del=Truncate)
 - `r`: Select replies, with the same keys
 - `m`: Select any message, like Alt+Up
 

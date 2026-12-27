@@ -35,6 +35,7 @@ use crate::character::CharacterService;
 use crate::chat_loop::compose::{
     can_compose, shows_compose_panel, step_through_messages, ComposeCommand, Direction,
 };
+use crate::chat_loop::palette::handle_palette_key;
 use crate::chat_loop::renderer::ui;
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
 use crate::core::model_info;
@@ -308,6 +309,9 @@ async fn route_keyboard_event(
         || handle_message_key(app, &key, ctx).await
     {
         return KeyResult::Handled;
+    }
+    if let Some(result) = handle_palette_key(app, mode_registry, dispatcher, &key, ctx).await {
+        return result;
     }
 
     let (context, inspect_mode) = app

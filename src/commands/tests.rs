@@ -715,6 +715,7 @@ fn mcp_command_highlights_yolo_servers() {
         tool_payloads: None,
         tool_payload_window: None,
         tool_timeout: None,
+        instructions: None,
         yolo: Some(true),
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -743,6 +744,7 @@ fn mcp_command_highlights_disabled_servers() {
         tool_payloads: None,
         tool_payload_window: None,
         tool_timeout: None,
+        instructions: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -773,6 +775,7 @@ fn mcp_command_skips_refresh_for_disabled_server() {
             tool_payloads: None,
             tool_payload_window: None,
             tool_timeout: None,
+            instructions: None,
             yolo: None,
         });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -803,6 +806,7 @@ fn mcp_command_includes_allowed_tools() {
             tool_payloads: None,
             tool_payload_window: None,
             tool_timeout: None,
+            instructions: None,
             yolo: None,
         });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -839,6 +843,7 @@ fn mcp_command_reports_disabled_client_side_tool_validation() {
         tool_payloads: None,
         tool_payload_window: None,
         tool_timeout: None,
+        instructions: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -903,6 +908,7 @@ fn yolo_command_shows_and_persists() {
             tool_payloads: None,
             tool_payload_window: None,
             tool_timeout: None,
+            instructions: None,
             yolo: None,
         });
         config.save().expect("save config");
@@ -953,6 +959,7 @@ fn mcp_command_toggle_enabled_persists() {
             tool_payloads: None,
             tool_payload_window: None,
             tool_timeout: None,
+            instructions: None,
             yolo: None,
         });
         config.save().expect("save config");
@@ -998,6 +1005,7 @@ fn mcp_command_toggle_on_triggers_refresh() {
             tool_payloads: None,
             tool_payload_window: None,
             tool_timeout: None,
+            instructions: None,
             yolo: None,
         });
         config.save().expect("save config");
@@ -1053,6 +1061,7 @@ fn mcp_command_toggle_off_clears_runtime_state() {
         tool_payloads: None,
         tool_payload_window: None,
         tool_timeout: None,
+        instructions: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -1147,6 +1156,7 @@ fn mcp_command_forget_clears_permissions_and_history() {
             tool_payloads: None,
             tool_payload_window: None,
             tool_timeout: None,
+            instructions: None,
             yolo: None,
         });
         config.mcp_servers.push(McpServerConfig {
@@ -1164,6 +1174,7 @@ fn mcp_command_forget_clears_permissions_and_history() {
             tool_payloads: None,
             tool_payload_window: None,
             tool_timeout: None,
+            instructions: None,
             yolo: None,
         });
         config.save().expect("save config");
@@ -2606,4 +2617,37 @@ fn a_direct_answer_to_an_mcp_prompt_is_shown() {
     let last = app.ui.messages.back().unwrap();
     assert!(last.is_assistant());
     assert_eq!(last.content, "the answer");
+}
+
+#[test]
+fn mcp_command_shows_instructions_and_hints() {
+    use crate::utils::test_utils::test_mcp_server;
+    let mut manager = crate::mcp::client::McpClientManager::from_config(&Config {
+        mcp_servers: vec![test_mcp_server("alpha")],
+        ..Config::default()
+    });
+    let server = manager.server_mut("alpha").unwrap();
+    let details = serde_json::json!({
+        "protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+        "instructions": "Be nice.\n# Now", "serverInfo": {"name": "a", "version": "1"},
+    });
+    server.server_details = Some(serde_json::from_value(details).unwrap());
+    let tools = serde_json::json!({"tools": [
+        {"name": "read", "inputSchema": {}, "annotations": {"readOnlyHint": true}},
+        {"name": "other", "inputSchema": {}},
+    ]});
+    server.set_cached_tools(crate::mcp::tools::McpToolList::parse(&tools).unwrap());
+    let store = crate::core::mcp_auth::McpTokenStore::new_with_keyring(false);
+    let output = |server: &crate::mcp::client::McpServerState| {
+        super::handlers::mcp::build_mcp_server_output(server, false, &store)
+    };
+    let text = output(server);
+    assert!(
+        text.contains("- read (marked read-only)\n- other\n"),
+        "{text}"
+    );
+    assert!(text.contains("14 characters, sent to the model with every request"));
+    assert!(text.contains("> Be nice.\n> # Now\n"));
+    server.config.instructions = Some(false);
+    assert!(output(server).contains("not sent to the model"));
 }

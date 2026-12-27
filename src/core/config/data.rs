@@ -143,6 +143,9 @@ pub struct McpServerConfig {
     /// with 0, tool calls can take as long as they need.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_timeout: Option<u64>,
+    /// Whether the model gets the instructions that the server sends. On by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<bool>,
     #[serde(default)]
     pub yolo: Option<bool>,
 }
@@ -372,6 +375,10 @@ impl McpServerConfig {
 
     pub fn tool_payloads(&self) -> McpToolPayloadRetention {
         self.tool_payloads.unwrap_or(McpToolPayloadRetention::Turn)
+    }
+
+    pub fn sends_instructions(&self) -> bool {
+        self.instructions.unwrap_or(true)
     }
 
     pub fn tool_timeout(&self) -> Option<Duration> {

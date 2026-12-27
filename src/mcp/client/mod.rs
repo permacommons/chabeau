@@ -209,6 +209,13 @@ pub struct McpServerState {
 }
 
 impl McpServerState {
+    /// What the server wants models to know about its use.
+    pub fn instructions(&self) -> Option<&str> {
+        let details = self.server_details.as_ref()?;
+        let instructions = details.instructions.as_deref()?.trim();
+        (!instructions.is_empty()).then_some(instructions)
+    }
+
     /// Creates a disconnected state with empty capability and metadata caches.
     pub fn new(config: McpServerConfig) -> Self {
         Self {

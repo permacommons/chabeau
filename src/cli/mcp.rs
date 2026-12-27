@@ -95,6 +95,7 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
         tool_payloads: None,
         tool_payload_window: None,
         tool_timeout: None,
+        instructions: None,
         yolo: Some(false),
     };
     configure_mcp_transport_fields(&mut server, false, advanced)?;
@@ -681,6 +682,10 @@ fn configure_mcp_transport_fields(
                 .map_err(|_| format!("'{timeout_input}' is not a number of seconds"))?;
             server.tool_timeout = (seconds > 0).then_some(seconds);
         }
+
+        let label = "Send the server's instructions to the model";
+        let sends_instructions = prompt_bool_with_default(label, server.sends_instructions())?;
+        server.instructions = (!sends_instructions).then_some(false);
 
         let tools_default = server
             .allowed_tools

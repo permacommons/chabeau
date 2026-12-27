@@ -248,6 +248,7 @@ mod tests {
                 tool_payloads: None,
                 tool_payload_window: None,
                 tool_timeout: None,
+                instructions: None,
                 yolo: None,
             });
         app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);

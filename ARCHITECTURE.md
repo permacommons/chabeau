@@ -750,6 +750,11 @@ only have one if the user sets `tool_timeout`. A lost connection or a server tha
 them anyway. The limit pauses while the app owes the server an answer: for questions to the
 user without a limit, for sampling for five minutes. Progress starts it again.
 
+What servers say about themselves is a claim, not a fact. Hints such as `readOnlyHint` are
+shown, and only have an effect after the user allowed the read-only tools of a server.
+Instructions are added at the end of the system prompt, each in a section that names the
+server and that it can't end itself.
+
 Tool calls ask for progress reports, with the request's ID as the token. `ProgressReports`
 (`src/mcp/progress.rs`) keeps the latest one per open call, and the renderer reads it when it
 draws the activity indicator anyway. Frequent reports therefore cause no events or redraws.
@@ -757,7 +762,7 @@ draws the activity indicator anyway. Frequent reports therefore cause no events 
 Questions to the user ("elicitation") arrive as raw JSON, as the types of `rust-mcp-schema`
 would sort the fields by name. `src/app/elicitation.rs` turns them into a form and its
 outcome into the answer, and checks the addresses of web pages.
-`src/app/actions/elicitation.rs` opens the form and sends the answer with
+`src/app/actions/streaming/elicitation.rs` opens the form and sends the answer with
 `AppCommand::AnswerMcpServer`. It doesn't look at tool permissions, so only the user can
 answer. Older servers can also end a request with error `-32042` and a list of pages that the
 user has to open; `client/input.rs` asks about each and then repeats the request.

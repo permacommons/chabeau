@@ -693,6 +693,7 @@ mod tests {
             tool_payloads: None,
             tool_payload_window: None,
             tool_timeout: None,
+            instructions: None,
             yolo: None,
         };
         let manager = McpClientManager::from_config(&Config {

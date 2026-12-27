@@ -677,6 +677,7 @@ fn test_mcp_server_config_persistence() {
             tool_payloads: Some(McpToolPayloadRetention::Window),
             tool_payload_window: Some(4),
             tool_timeout: None,
+            instructions: None,
             yolo: Some(true),
         }],
         ..Default::default()
@@ -737,6 +738,7 @@ fn test_mcp_server_stdio_config_persistence() {
             tool_payloads: None,
             tool_payload_window: None,
             tool_timeout: None,
+            instructions: None,
             yolo: None,
         }],
         ..Default::default()

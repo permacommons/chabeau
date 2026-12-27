@@ -20,6 +20,7 @@ fn sample_config() -> McpServerConfig {
         tool_payloads: None,
         tool_payload_window: None,
         tool_timeout: None,
+        instructions: None,
         yolo: None,
     }
 }
@@ -94,6 +95,7 @@ async fn connect_all_attempts_each_enabled_server_when_one_fails() {
                 tool_payloads: None,
                 tool_payload_window: None,
                 tool_timeout: None,
+                instructions: None,
                 yolo: None,
             },
             McpServerConfig {
@@ -111,6 +113,7 @@ async fn connect_all_attempts_each_enabled_server_when_one_fails() {
                 tool_payloads: None,
                 tool_payload_window: None,
                 tool_timeout: None,
+                instructions: None,
                 yolo: None,
             },
         ],
@@ -483,6 +486,7 @@ async fn streamable_http_end_to_end_handles_json_and_sse_responses() {
             tool_payloads: None,
             tool_payload_window: None,
             tool_timeout: None,
+            instructions: None,
             yolo: None,
         }],
         ..Config::default()

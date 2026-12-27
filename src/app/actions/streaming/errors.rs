@@ -7,7 +7,7 @@ pub(super) fn handle_stream_error(
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
     let error_message = message.trim().to_string();
-    let stale = super::discard_stale_tool_flow(app);
+    let stale = super::tool_queue::discard_stale_tool_flow(app);
     if !stale
         && app.session.mcp_tools_enabled
         && !app.session.mcp_tools_unsupported
@@ -120,11 +120,8 @@ mod tests {
         let mut app = create_test_app();
         let ctx = default_ctx();
 
-        let command = super::super::stream_lifecycle::spawn_stream_for_message(
-            &mut app,
-            "Hello there".into(),
-            ctx,
-        );
+        let command =
+            super::super::lifecycle::spawn_stream_for_message(&mut app, "Hello there".into(), ctx);
 
         assert!(matches!(command, Some(AppCommand::SpawnStream(_))));
 

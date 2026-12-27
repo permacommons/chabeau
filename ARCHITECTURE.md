@@ -244,7 +244,7 @@ Key modules and responsibilities:
   be applied while a blocking job runs.
 - `src/app/blocking.rs` — `BlockingJob`, for work that must not run while the
   app lock is held.
-- `src/app/actions/streaming.rs` — stream-side reducer entrypoint for
+- `src/app/actions/streaming/` — stream-side reducer entrypoint for
   stream chunk handling, MCP callbacks, tool permission flow, client-side MCP
   tool argument validation against cached `input_schema` via precompiled
   validators, and command emission for async MCP/tool/sampling work.
@@ -261,7 +261,7 @@ Key modules and responsibilities:
    `actions::input::handle_input_action`, which calls into the command reducer.
 3. The command reducer parses commands/messages. For message input, it converts
    to `StreamingAction::SubmitMessage`, and `actions::streaming` delegates submit
-   handling to `stream_lifecycle`, which uses `ConversationController`
+   handling to `streaming::lifecycle`, which uses `ConversationController`
    (`src/app/conversation.rs`) to:
    - start stream state (`UiState::begin_streaming`),
    - push the user message,
@@ -576,18 +576,10 @@ MCP tool/resource context is injected when building requests in
 `src/app/streaming.rs`.
 
 Runtime tool execution and follow-up flow are dispatched from
-`src/app/actions/streaming.rs`, with focused logic split across:
-
-- `src/app/actions/mcp_gate.rs`
-- `src/app/actions/mcp_prompt.rs`
-- `src/app/actions/tool_calls.rs`
-- `src/app/actions/tool_validation.rs`
-- `src/app/actions/sampling.rs`
-- `src/app/actions/elicitation.rs`
-- `src/app/actions/stream_lifecycle.rs`
-- `src/app/actions/stream_errors.rs`
-
-These reducers coordinate permission prompts, MCP calls, and sampling handshakes.
+`src/app/actions/streaming/`. For the tool calls of a response, `tool_resolution.rs` finds out
+what each is for and checks its arguments (`tool_validation.rs`), `tool_queue.rs` runs them
+one after another and then continues the turn, and `tool_calls.rs` handles the user's decisions
+and the results. Other modules handle sampling, questions from servers, and errors.
 
 ## Tool history
 Completed tool calls are part of the conversation. `Message.tool` holds the data
@@ -660,7 +652,7 @@ the shared `chabeau_instant_recall` definition is added once; its dispatch
 shortcut looks up earlier results of both origins in the transcript. A compact built-in preamble
 (`src/builtins/builtin-tools-preamble.md`) is injected when built-ins are
 present. Calls are parsed/validated alongside MCP calls in
-`src/app/actions/streaming.rs`, permission-gated through the shared prompt
+`src/app/actions/streaming/`, permission-gated through the shared prompt
 and `ToolPermissionStore`, and dispatched via `AppCommand::RunBuiltinTool` to
 `src/chat_loop/executors/builtin_tools.rs`, which executes in-process and
 returns through `StreamingAction::ToolCallCompleted`. Results are typed as
@@ -1153,19 +1145,23 @@ Paths are relative to `src/`. Every source file is listed.
       - `inspect.rs` – Tool inspection overlay actions
       - `mod.rs` – Input action types and routing
       - `status.rs` – Status line actions
-    - `elicitation.rs` – Forms for questions from MCP servers, and their answers
     - `file_prompt.rs` – File prompt handlers for conversation dump and code block save-to-file flows
-    - `mcp_gate.rs` – MCP initialization gating and deferred-send handling
     - `mcp_prompt.rs` – MCP prompt handler for collecting and validating sequential prompt arguments
     - `mod.rs` – Action and command types, dispatcher, and top-level reducers
     - `picker.rs` – Picker action handlers (navigation, selection, escape)
     - `queue.rs` – Action queue that keeps user actions in order around blocking jobs
-    - `sampling.rs` – MCP sampling request queueing and permission flow
-    - `stream_errors.rs` – Stream error handling and MCP unsupported fallback flow
-    - `stream_lifecycle.rs` – Stream creation, chunk/app-message appends, and finalization
-    - `streaming.rs` – Streaming action dispatcher
-    - `tool_calls.rs` – Tool permission and tool-result completion handling
-    - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
+    - `streaming/` – Reducers for responses, tool calls and MCP
+      - `elicitation.rs` – Forms for questions from MCP servers, and their answers
+      - `errors.rs` – Stream error handling and MCP unsupported fallback flow
+      - `lifecycle.rs` – Stream creation, chunk/app-message appends, and finalization
+      - `mcp_gate.rs` – MCP initialization gating and deferred-send handling
+      - `mod.rs` – Streaming action dispatcher
+      - `recall.rs` – Reading an earlier tool result again
+      - `sampling.rs` – MCP sampling request queueing and permission flow
+      - `tool_calls.rs` – Tool permission and tool-result completion handling
+      - `tool_queue.rs` – Running the tool calls of a response, and continuing the turn
+      - `tool_resolution.rs` – Finding out what a tool call is for, and checking its arguments
+      - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
   - `app.rs` – `App` methods that hand out focused controllers
   - `blocking.rs` – Blocking jobs: file, config, keyring, and clipboard work done without the app lock
   - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers

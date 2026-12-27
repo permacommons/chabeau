@@ -2,9 +2,9 @@
 """Runs Chabeau in an invisible terminal, to try out changes to the interface.
 
 It talks to chabeau-server, which is expected in ../chabeau-server or in
-$CHABEAU_SERVER_DIR. Settings, tokens and logs are temporary, so your own are
-never touched, and connections to other computers are blocked. Needs Linux, tmux, Node.js, dbus-run-session, gdbus and
-gnome-keyring-daemon.
+$CHABEAU_SERVER_DIR. Settings, tokens, logs and the clipboard are temporary, so your own
+are never touched, and connections to other computers are blocked. Needs Linux, tmux,
+Node.js, dbus-run-session, gdbus and gnome-keyring-daemon.
 
 Example:
   scripts/tui start --api anthropic --model claude-opus-5-6
@@ -54,6 +54,16 @@ SERVER_CODE = """
 import { createServer } from './server.js';
 createServer({ logPath: process.env.TUI_LOG }).listen(Number(process.env.TUI_PORT), '127.0.0.1');
 """
+# Stand-ins for wl-clipboard, which Chabeau tries first, so that sessions have their own
+# clipboard for text
+CLIPBOARD_TOOLS = {
+    "wl-copy": '#!/bin/sh\nexec cat > "$TUI_CLIPBOARD"\n',
+    "wl-paste": """#!/bin/sh
+[ -f "$TUI_CLIPBOARD" ] || exit 1
+[ "$1" = --list-types ] && exec echo "text/plain;charset=utf-8"
+exec cat "$TUI_CLIPBOARD"
+""",
+}
 SETTLED_SECONDS = 0.6
 POLL_SECONDS = 0.05
 
@@ -69,11 +79,15 @@ class Session:
         self.name = name
         self.dir = SESSIONS / name
         self.state_file = self.dir / "state.json"
+        self.clipboard = self.dir / "clipboard"
 
     def command(self, name):
         """What to type for a command in this session."""
         option = "" if self.name == "default" else f"--name {self.name} "
         return f"scripts/tui {option}{name}"
+
+    def path(self):
+        return f"{self.dir / 'bin'}:{os.environ['PATH']}"
 
     def load(self):
         try:
@@ -86,7 +100,9 @@ class Session:
 
     def tmux(self, *args, check=True):
         command = ["tmux", "-S", str(self.runtime / "tmux"), "-f", "/dev/null", *args]
-        result = subprocess.run(command, capture_output=True, text=True)
+        # Programs get the PATH of the command that starts them, not that of the server
+        environment = os.environ | {"PATH": self.path()}
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
         if check and result.returncode != 0:
             fail(f"the terminal is gone ({result.stderr.strip()}). Use `{self.command('stop')}`.")
         return result.stdout
@@ -202,6 +218,8 @@ def get_environment(session, port, mcp_port):
         "CHABEAU_CONFIG_DIR": str(session.dir / "config"),
         "CHABEAU_DATA_DIR": str(session.dir / "data"),
         "TERM": "xterm-256color",
+        "PATH": session.path(),
+        "TUI_CLIPBOARD": str(session.clipboard),
         "TUI_LOG": str(session.dir / "requests.log"),
         "TUI_PORT": str(port),
         "TUI_MCP_PORT": str(mcp_port or ""),
@@ -253,6 +271,11 @@ def start(session, args):
         mcp_tools.install()
     for folder in ("home", "data"):
         (session.dir / folder).mkdir(parents=True)
+    (session.dir / "bin").mkdir()
+    for name, script in CLIPBOARD_TOOLS.items():
+        tool = session.dir / "bin" / name
+        tool.write_text(script)
+        tool.chmod(0o755)
     # Paths of sockets have to be short
     session.runtime = Path(tempfile.mkdtemp(prefix="chabeau-tui-"))
     try:
@@ -351,7 +374,9 @@ def supervise(runtime):
             ))
         subprocess.run(
             [*tmux, "start-server", ";", "set", "-g", "exit-empty", "off", ";",
-             "set", "-g", "remain-on-exit", "on", ";", "set", "-g", "status", "off"],
+             "set", "-g", "remain-on-exit", "on", ";", "set", "-g", "status", "off", ";",
+             # Otherwise, the caller's DISPLAY gets through, and with it the real clipboard
+             "set", "-g", "update-environment", ""],
             check=True,
         )
         while subprocess.run(
@@ -445,6 +470,8 @@ def parse_arguments():
     command = commands.add_parser("requests", help="print the chat requests that Chabeau sent")
     command.add_argument("--last", type=int, metavar="N", help="only the last ones")
     command.add_argument("--all", action="store_true", help="include others, such as for model lists")
+    command = commands.add_parser("clipboard", help="print the text in the session's own clipboard")
+    command.add_argument("--set", metavar="TEXT", help="put this text there instead, for C-v")
     commands.add_parser("attach", help="open the session in this terminal, to use it yourself")
     commands.add_parser("stop", help="stop everything and delete the session")
     return parser.parse_args()
@@ -466,6 +493,13 @@ def main():
             session.tmux("send-keys", "-t", "app", "Enter")
     elif args.command == "key":
         session.tmux("send-keys", "-t", "app", "--", *args.keys)
+    elif args.command == "clipboard":
+        if args.set is not None:
+            session.clipboard.write_text(args.set)
+        elif session.clipboard.exists():
+            sys.stdout.write(session.clipboard.read_text())
+        else:
+            fail("nothing was copied yet")
     elif args.command == "wait":
         wait(session, args)
     elif args.command == "resize":

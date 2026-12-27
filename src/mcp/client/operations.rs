@@ -1,15 +1,15 @@
-use super::input::{self, InputRequired, OpenQuestions, Stopped};
+use super::input::{self, InputRequired, Stopped};
 use super::protocol::{
     is_header_mismatch, parse_call_tool, parse_get_prompt, parse_list_resource_templates,
     parse_list_resources, parse_list_tools, parse_read_resource,
 };
-use super::request::{is_modern, Request};
+use super::request::Request;
 use super::tool_headers::ToolHeaders;
 use super::transport_http;
 use super::transport_stdio;
-use super::{paginated_params, McpPromptContext, McpServerRequestContext, McpToolCallContext};
+use super::{paginated_params, McpConnection};
 use crate::core::tool_call::{McpPromptRequest, ToolCallRequest};
-use crate::mcp::events::{McpEventSink, McpList};
+use crate::mcp::events::McpList;
 use crate::mcp::message::ServerMessage;
 use crate::mcp::tools::McpToolResult;
 use crate::mcp::transport::McpTransportKind;
@@ -25,31 +25,28 @@ use tracing::debug;
 /// A limit for servers that never finish their list of tools.
 const MAX_TOOL_PAGES: usize = 50;
 
-async fn execute_transport_request<T, C>(
-    context: &mut C,
+async fn execute_transport_request<T>(
+    connection: &mut McpConnection,
     request: RequestFromClient,
     parse: fn(ServerMessage) -> Result<T, String>,
-) -> Result<T, String>
-where
-    C: OperationContext,
-{
-    parse(complete_request(context, &request.into()).await?)
+) -> Result<T, String> {
+    parse(complete_request(connection, &request.into()).await?)
 }
 
 /// Sends a request, and repeats it with the input that the server asks for.
-async fn complete_request<C: OperationContext>(
-    context: &mut C,
+async fn complete_request(
+    connection: &mut McpConnection,
     request: &Request,
 ) -> Result<ServerMessage, Stopped> {
-    let mut response = send_request(context, request).await?;
+    let mut response = send_request(connection, request).await?;
     for _ in 0..input::MAX_ROUNDS {
         let Some(required) = InputRequired::from_message(&response) else {
             return Ok(response);
         };
         let mut request = request.clone();
-        let additions = required.resolve(context.open_questions(), context.event_sink());
+        let additions = required.resolve(&connection.events.open_questions, &connection.events);
         request.params.extend(additions.await?);
-        response = send_request(context, &request).await?;
+        response = send_request(connection, &request).await?;
     }
     if InputRequired::from_message(&response).is_some() {
         let problem = "The server keeps asking for input instead of answering.";
@@ -58,17 +55,17 @@ async fn complete_request<C: OperationContext>(
     Ok(response)
 }
 
-async fn send_request<C: OperationContext>(
-    context: &mut C,
+async fn send_request(
+    connection: &mut McpConnection,
     request: &Request,
 ) -> Result<ServerMessage, String> {
-    match context.transport_kind() {
+    match connection.transport_kind {
         McpTransportKind::Stdio => {
-            transport_stdio::send_request(context.client(), request.clone()).await
+            transport_stdio::send_request(connection.stdio_client.clone(), request.clone()).await
         }
         McpTransportKind::StreamableHttp => {
-            transport_http::ensure_session_context(context).await?;
-            transport_http::send_request_with_context(context, request).await
+            transport_http::ensure_session(connection).await?;
+            transport_http::send_request(connection, request).await
         }
     }
 }
@@ -76,15 +73,15 @@ async fn send_request<C: OperationContext>(
 /// Loads the headers for a tool call again, if its parameters changed since the tools were
 /// loaded.
 async fn reload_tool_headers(
-    context: &mut McpToolCallContext,
+    connection: &mut McpConnection,
     call: &ToolCallRequest,
 ) -> Option<Vec<(String, String)>> {
-    context.events.report_changes(&[McpList::Tools]);
+    connection.events.report_changes(&[McpList::Tools]);
     let mut cursor = None;
     for _ in 0..MAX_TOOL_PAGES {
         let params = paginated_params(cursor);
         let request = RequestFromClient::ListToolsRequest(params).into();
-        let mut list = parse_list_tools(send_request(context, &request).await.ok()?).ok()?;
+        let mut list = parse_list_tools(send_request(connection, &request).await.ok()?).ok()?;
         let tool_headers = ToolHeaders::from_list(&mut list);
         if list.tools.iter().any(|tool| tool.name == call.tool_name) {
             return Some(tool_headers.headers(&call.tool_name, call.arguments.as_ref()));
@@ -94,58 +91,15 @@ async fn reload_tool_headers(
     None
 }
 
-trait OperationContext: transport_http::StreamableHttpContext {
-    fn transport_kind(&self) -> McpTransportKind;
-    fn client(&self) -> Option<std::sync::Arc<super::transport_stdio::StdioClient>>;
-    fn open_questions(&self) -> &OpenQuestions;
-    fn event_sink(&self) -> &McpEventSink;
-}
-
-impl OperationContext for McpToolCallContext {
-    fn transport_kind(&self) -> McpTransportKind {
-        self.transport_kind
-    }
-
-    fn client(&self) -> Option<std::sync::Arc<super::transport_stdio::StdioClient>> {
-        self.client.clone()
-    }
-
-    fn open_questions(&self) -> &OpenQuestions {
-        &self.open_questions
-    }
-
-    fn event_sink(&self) -> &McpEventSink {
-        &self.events
-    }
-}
-
-impl OperationContext for McpPromptContext {
-    fn transport_kind(&self) -> McpTransportKind {
-        self.transport_kind
-    }
-
-    fn client(&self) -> Option<std::sync::Arc<super::transport_stdio::StdioClient>> {
-        self.client.clone()
-    }
-
-    fn open_questions(&self) -> &OpenQuestions {
-        &self.open_questions
-    }
-
-    fn event_sink(&self) -> &McpEventSink {
-        &self.events
-    }
-}
-
 pub async fn execute_tool_call(
-    context: &mut McpToolCallContext,
+    connection: &mut McpConnection,
     request: &ToolCallRequest,
 ) -> Result<McpToolResult, String> {
     let mut params = CallToolRequestParams::new(&request.tool_name);
     if let Some(arguments) = request.arguments.clone() {
         params = params.with_arguments(arguments);
     }
-    match call_tool(context, request, params).await {
+    match call_tool(connection, request, params).await {
         Ok(response) => parse_call_tool(response),
         // The server did nothing wrong, and the model should know why there is no result.
         Err(Stopped::Declined(reason)) => Ok(McpToolResult::error(reason)),
@@ -154,19 +108,19 @@ pub async fn execute_tool_call(
 }
 
 async fn call_tool(
-    context: &mut McpToolCallContext,
+    connection: &mut McpConnection,
     request: &ToolCallRequest,
     params: CallToolRequestParams,
 ) -> Result<ServerMessage, Stopped> {
     let mut call = Request::from(RequestFromClient::CallToolRequest(params));
     let (name, arguments) = (&request.tool_name, request.arguments.as_ref());
-    call.tool_headers = context.tool_headers.headers(name, arguments);
-    let mut response = complete_request(context, &call).await?;
+    call.tool_headers = connection.tool_headers.headers(name, arguments);
+    let mut response = complete_request(connection, &call).await?;
     if is_header_mismatch(&response) {
-        if let Some(headers) = reload_tool_headers(context, request).await {
+        if let Some(headers) = reload_tool_headers(connection, request).await {
             if headers != call.tool_headers {
                 call.tool_headers = headers;
-                response = complete_request(context, &call).await?;
+                response = complete_request(connection, &call).await?;
             }
         }
     }
@@ -174,7 +128,7 @@ async fn call_tool(
 }
 
 pub async fn execute_resource_read(
-    context: &mut McpToolCallContext,
+    connection: &mut McpConnection,
     uri: &str,
 ) -> Result<ReadResourceResult, String> {
     let params = ReadResourceRequestParams {
@@ -182,7 +136,7 @@ pub async fn execute_resource_read(
         uri: uri.to_string(),
     };
     execute_transport_request(
-        context,
+        connection,
         RequestFromClient::ReadResourceRequest(params),
         parse_read_resource,
     )
@@ -190,7 +144,7 @@ pub async fn execute_resource_read(
 }
 
 pub async fn execute_resource_list(
-    context: &mut McpToolCallContext,
+    connection: &mut McpConnection,
     cursor: Option<String>,
 ) -> Result<ListResourcesResult, String> {
     let params = cursor.map(|cursor| PaginatedRequestParams {
@@ -198,7 +152,7 @@ pub async fn execute_resource_list(
         meta: None,
     });
     execute_transport_request(
-        context,
+        connection,
         RequestFromClient::ListResourcesRequest(params),
         parse_list_resources,
     )
@@ -206,7 +160,7 @@ pub async fn execute_resource_list(
 }
 
 pub async fn execute_resource_template_list(
-    context: &mut McpToolCallContext,
+    connection: &mut McpConnection,
     cursor: Option<String>,
 ) -> Result<ListResourceTemplatesResult, String> {
     let params = cursor.map(|cursor| PaginatedRequestParams {
@@ -214,7 +168,7 @@ pub async fn execute_resource_template_list(
         meta: None,
     });
     execute_transport_request(
-        context,
+        connection,
         RequestFromClient::ListResourceTemplatesRequest(params),
         parse_list_resource_templates,
     )
@@ -222,7 +176,7 @@ pub async fn execute_resource_template_list(
 }
 
 pub async fn execute_prompt(
-    context: &mut McpPromptContext,
+    connection: &mut McpConnection,
     request: &McpPromptRequest,
 ) -> Result<GetPromptResult, String> {
     let params = GetPromptRequestParams {
@@ -232,20 +186,14 @@ pub async fn execute_prompt(
         meta: None,
     };
     execute_transport_request(
-        context,
+        connection,
         RequestFromClient::GetPromptRequest(params),
         parse_get_prompt,
     )
     .await
 }
 
-impl McpServerRequestContext {
-    /// Whether the server gets answers together with the request that it had to interrupt.
-    fn is_modern(&self) -> bool {
-        let version = self.negotiated_protocol_version.as_deref();
-        version.is_some_and(is_modern)
-    }
-
+impl McpConnection {
     /// Passes on an answer. Returns it if it has to go over the connection.
     fn answer_question(
         &self,
@@ -253,18 +201,18 @@ impl McpServerRequestContext {
         answer: Result<Value, RpcError>,
     ) -> Option<Result<Value, RpcError>> {
         debug!(server_id = %self.server_id, request_id = ?request_id, transport = ?self.transport_kind, is_error = answer.is_err(), "Answering MCP server");
-        let answer = self.open_questions.answer(request_id, answer)?;
+        let answer = self.events.open_questions.answer(request_id, answer)?;
         (!self.is_modern()).then_some(answer)
     }
 }
 
 /// Answers a request that a server made.
 pub async fn send_answer(
-    context: &mut McpServerRequestContext,
+    connection: &mut McpConnection,
     request_id: RequestId,
     answer: Result<Value, RpcError>,
 ) -> Result<(), String> {
-    let Some(answer) = context.answer_question(&request_id, answer) else {
+    let Some(answer) = connection.answer_question(&request_id, answer) else {
         return Ok(());
     };
     let mut message = json!({"jsonrpc": "2.0", "id": request_id});
@@ -272,8 +220,12 @@ pub async fn send_answer(
         Ok(result) => message["result"] = result,
         Err(error) => message["error"] = json!(error),
     }
-    match context.transport_kind {
-        McpTransportKind::Stdio => transport_stdio::send_message(&context.client, &message).await,
-        McpTransportKind::StreamableHttp => transport_http::send_message(context, &message).await,
+    match connection.transport_kind {
+        McpTransportKind::Stdio => {
+            transport_stdio::send_message(&connection.stdio_client, &message).await
+        }
+        McpTransportKind::StreamableHttp => {
+            transport_http::send_message(connection, &message).await
+        }
     }
 }

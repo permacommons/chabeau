@@ -244,7 +244,7 @@ Key modules and responsibilities:
   be applied while a blocking job runs.
 - `src/app/blocking.rs` — `BlockingJob`, for work that must not run while the
   app lock is held.
-- `src/app/actions/streaming.rs` — stream-side reducer entrypoint for
+- `src/app/actions/streaming/` — stream-side reducer entrypoint for
   stream chunk handling, MCP callbacks, tool permission flow, client-side MCP
   tool argument validation against cached `input_schema` via precompiled
   validators, and command emission for async MCP/tool/sampling work.
@@ -261,7 +261,7 @@ Key modules and responsibilities:
    `actions::input::handle_input_action`, which calls into the command reducer.
 3. The command reducer parses commands/messages. For message input, it converts
    to `StreamingAction::SubmitMessage`, and `actions::streaming` delegates submit
-   handling to `stream_lifecycle`, which uses `ConversationController`
+   handling to `streaming::lifecycle`, which uses `ConversationController`
    (`src/app/conversation.rs`) to:
    - start stream state (`UiState::begin_streaming`),
    - push the user message,
@@ -314,9 +314,13 @@ terminal ownership.
 UI intents into state mutation plus deferred `AppCommand`s.
 
 ## UI rendering and performance safeguards
-The primary renderer is `src/chat_loop/renderer.rs`. It also updates the
+The primary renderer is `src/chat_loop/renderer/`. It also updates the
 input scroll offset on every frame from the drawn input height, so edits, text
 replacement, and terminal resizes need no separate scroll bookkeeping.
+
+The wrapped lines of the chat are cached in `UiState`. `renderer/transcript.rs` only copies
+and highlights the visible ones, so the length of the chat doesn't affect the time per frame.
+`benches/frame.rs` measures this.
 
 `src/chat_loop/event_loop.rs` dynamically adjusts polling/sleep behavior based
 on activity (typing, animation, idle) to reduce idle CPU usage while preserving
@@ -572,18 +576,10 @@ MCP tool/resource context is injected when building requests in
 `src/app/streaming.rs`.
 
 Runtime tool execution and follow-up flow are dispatched from
-`src/app/actions/streaming.rs`, with focused logic split across:
-
-- `src/app/actions/mcp_gate.rs`
-- `src/app/actions/mcp_prompt.rs`
-- `src/app/actions/tool_calls.rs`
-- `src/app/actions/tool_validation.rs`
-- `src/app/actions/sampling.rs`
-- `src/app/actions/elicitation.rs`
-- `src/app/actions/stream_lifecycle.rs`
-- `src/app/actions/stream_errors.rs`
-
-These reducers coordinate permission prompts, MCP calls, and sampling handshakes.
+`src/app/actions/streaming/`. For the tool calls of a response, `tool_resolution.rs` finds out
+what each is for and checks its arguments (`tool_validation.rs`), `tool_queue.rs` runs them
+one after another and then continues the turn, and `tool_calls.rs` handles the user's decisions
+and the results. Other modules handle sampling, questions from servers, and errors.
 
 ## Tool history
 Completed tool calls are part of the conversation. `Message.tool` holds the data
@@ -656,7 +652,7 @@ the shared `chabeau_instant_recall` definition is added once; its dispatch
 shortcut looks up earlier results of both origins in the transcript. A compact built-in preamble
 (`src/builtins/builtin-tools-preamble.md`) is injected when built-ins are
 present. Calls are parsed/validated alongside MCP calls in
-`src/app/actions/streaming.rs`, permission-gated through the shared prompt
+`src/app/actions/streaming/`, permission-gated through the shared prompt
 and `ToolPermissionStore`, and dispatched via `AppCommand::RunBuiltinTool` to
 `src/chat_loop/executors/builtin_tools.rs`, which executes in-process and
 returns through `StreamingAction::ToolCallCompleted`. Results are typed as
@@ -705,6 +701,8 @@ The MCP client implementation is organized under `src/mcp/client/`:
   connect/refresh orchestration, and cached compiled JSON Schema validators for
   MCP tool input schemas.
 - `src/mcp/client/auth.rs` – shared access tokens of HTTP servers and their renewal.
+- `src/mcp/client/connection.rs` – `McpConnection`, a copy of what requests need to know about a
+  server, so that they can run without the manager.
 - `src/mcp/client/operations.rs` – protocol-level operations such as
   `execute_tool_call`, `execute_resource_read`, `execute_prompt`, and helpers for
   client result/error responses.
@@ -832,7 +830,7 @@ The chat loop schedules MCP refresh/call work via executor helpers in
 Tool inspection UI is managed by `InspectController`
 (`src/app/inspect.rs`) and input handlers in
 `src/app/actions/input/inspect.rs`. Rendering for inspection overlays lives
-in `src/chat_loop/renderer.rs`. A result's attachments are listed with their path once the
+in `src/chat_loop/renderer/overlays.rs`. A result's attachments are listed with their path once the
 session is saved (`SessionContext.saved_attachments`), and `s` exports them.
 
 ## Characters, personas, and presets
@@ -1147,19 +1145,23 @@ Paths are relative to `src/`. Every source file is listed.
       - `inspect.rs` – Tool inspection overlay actions
       - `mod.rs` – Input action types and routing
       - `status.rs` – Status line actions
-    - `elicitation.rs` – Forms for questions from MCP servers, and their answers
     - `file_prompt.rs` – File prompt handlers for conversation dump and code block save-to-file flows
-    - `mcp_gate.rs` – MCP initialization gating and deferred-send handling
     - `mcp_prompt.rs` – MCP prompt handler for collecting and validating sequential prompt arguments
     - `mod.rs` – Action and command types, dispatcher, and top-level reducers
     - `picker.rs` – Picker action handlers (navigation, selection, escape)
     - `queue.rs` – Action queue that keeps user actions in order around blocking jobs
-    - `sampling.rs` – MCP sampling request queueing and permission flow
-    - `stream_errors.rs` – Stream error handling and MCP unsupported fallback flow
-    - `stream_lifecycle.rs` – Stream creation, chunk/app-message appends, and finalization
-    - `streaming.rs` – Streaming action dispatcher
-    - `tool_calls.rs` – Tool permission and tool-result completion handling
-    - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
+    - `streaming/` – Reducers for responses, tool calls and MCP
+      - `elicitation.rs` – Forms for questions from MCP servers, and their answers
+      - `errors.rs` – Stream error handling and MCP unsupported fallback flow
+      - `lifecycle.rs` – Stream creation, chunk/app-message appends, and finalization
+      - `mcp_gate.rs` – MCP initialization gating and deferred-send handling
+      - `mod.rs` – Streaming action dispatcher
+      - `recall.rs` – Reading an earlier tool result again
+      - `sampling.rs` – MCP sampling request queueing and permission flow
+      - `tool_calls.rs` – Tool permission and tool-result completion handling
+      - `tool_queue.rs` – Running the tool calls of a response, and continuing the turn
+      - `tool_resolution.rs` – Finding out what a tool call is for, and checking its arguments
+      - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
   - `app.rs` – `App` methods that hand out focused controllers
   - `blocking.rs` – Blocking jobs: file, config, keyring, and clipboard work done without the app lock
   - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
@@ -1236,7 +1238,12 @@ Paths are relative to `src/`. Every source file is listed.
   - `modes.rs` – Mode-aware key handlers and text interaction utilities
   - `session_picker.rs` – Saved-session picker rendering: rows with age, excerpt pane, and footer
   - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
-  - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
+  - `renderer/` – Terminal interface rendering
+    - `input.rs` – Input area with its title, activity and status
+    - `mod.rs` – Layout of the screen, thinking panel, and which window is on top
+    - `overlays.rs` – Inspect window and plain picker
+    - `tests.rs` – Renderer tests
+    - `transcript.rs` – Chat area with the highlights of select modes
   - `title.rs` – Header bar rendering
   - `tools_picker.rs` – Built-in `/tools` picker rendering: grouped rows, danger badges, detail pane, and footer
 - `cli/` – Command-line interface parsing and handling
@@ -1325,8 +1332,9 @@ Paths are relative to `src/`. Every source file is listed.
   - `user_attachments.rs` – Files attached by the user: loading, labels, and their place in a message
 - `mcp/` – Model Context Protocol client integration
   - `client/` – MCP client orchestration, transport plumbing, protocol parsing, and operations
-    - `mod.rs` – Public MCP client manager API, state, and shared context types
+    - `mod.rs` – Public MCP client manager API and state
     - `auth.rs` – Shared access tokens of HTTP servers and their renewal
+    - `connection.rs` – What requests need to know about a server
     - `input.rs` – Input that servers ask for while they handle a request, and time limits
     - `operations.rs` – MCP `execute_*` entry points and shared request flow helpers
     - `protocol.rs` – MCP response parsing and protocol-version helpers

@@ -31,7 +31,7 @@ pub(super) fn record_refusal(
         tool_call_id: request.tool_call_id,
         files: Vec::new(),
     };
-    super::record_tool_result(app, result, Vec::new(), Vec::new(), ctx);
+    super::tool_queue::record_tool_result(app, result, Vec::new(), Vec::new(), ctx);
 }
 
 pub(super) fn handle_tool_permission_decision(
@@ -52,7 +52,7 @@ pub(super) fn handle_tool_permission_decision(
     }
 
     if app.session.tool_pipeline.active_tool_request.is_some()
-        && super::discard_stale_tool_flow(app)
+        && super::tool_queue::discard_stale_tool_flow(app)
     {
         return None;
     }
@@ -77,15 +77,15 @@ pub(super) fn handle_tool_permission_decision(
                 _ => ToolResultStatus::Denied,
             };
             record_refusal(app, request, status, ctx);
-            return super::advance_tool_queue(app, ctx);
+            return super::tool_queue::advance_tool_queue(app, ctx);
         }
 
         app.session.tool_pipeline.active_tool_request = Some(request.clone());
-        if super::is_instant_recall_tool(&request.tool_name) {
-            return super::handle_instant_recall_tool_request(app, request, ctx);
+        if super::recall::is_instant_recall_tool(&request.tool_name) {
+            return super::recall::handle_instant_recall_tool_request(app, request, ctx);
         }
-        super::set_status_for_tool_run(app, &request, ctx);
-        return Some(super::run_tool_command(
+        super::tool_queue::set_status_for_tool_run(app, &request, ctx);
+        return Some(super::tool_queue::run_tool_command(
             request,
             app.session.current_stream_id,
         ));
@@ -102,7 +102,7 @@ pub(super) fn handle_tool_call_completed(
     result: Result<ToolCallOutput, String>,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
-    if super::discard_stale_tool_flow(app) {
+    if super::tool_queue::discard_stale_tool_flow(app) {
         app.end_tool_operation_if_active();
         return None;
     }
@@ -154,9 +154,9 @@ pub(super) fn handle_tool_call_completed(
         tool_call_id,
         files: parts.files,
     };
-    super::record_tool_result(app, result, parts.images, parts.model_images, ctx);
+    super::tool_queue::record_tool_result(app, result, parts.images, parts.model_images, ctx);
 
-    super::advance_tool_queue(app, ctx)
+    super::tool_queue::advance_tool_queue(app, ctx)
 }
 
 #[cfg(test)]

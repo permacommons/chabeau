@@ -5,12 +5,17 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use crate::api::ChatRequest;
-use crate::app::StreamingAction;
+use crate::app::actions::{parse_resource_list_kind, ResourceListKind};
+use crate::app::{App, StreamingAction};
 use crate::chat_loop::AppHandle;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::mcp_sampling::{build_sampling_result_content, map_finish_reason};
 use crate::core::tool_call::{ToolCallOutput, ToolCallRequest};
-use crate::mcp::client::{send_answer, McpServerState};
+use crate::mcp::client::{
+    execute_prompt, execute_resource_list, execute_resource_read, execute_resource_template_list,
+    execute_tool_call, send_answer, McpConnection, McpServerState,
+};
+use crate::mcp::{MCP_LIST_RESOURCES_TOOL, MCP_READ_RESOURCE_TOOL};
 use rust_mcp_schema::{CreateMessageResult, RequestId, Role, RpcError};
 
 use super::ExecutorContext;
@@ -22,151 +27,104 @@ const MCP_SAMPLING_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn spawn_mcp_tool_call(context: ExecutorContext, request: ToolCallRequest, stream_id: u64) {
     tokio::spawn(async move {
-        let ctx = context.action_context();
-
-        let mut call_context = match context
+        let connection = context
             .app
             .read(|app| {
                 app.is_current_stream(stream_id).then(|| {
-                    if app.session.has_stale_stream_origin() {
-                        None
-                    } else {
-                        app.mcp.tool_call_context(&request.server_id)
-                    }
+                    let is_stale = app.session.has_stale_stream_origin();
+                    let connection = app.mcp.connection(&request.server_id);
+                    connection.filter(|_| !is_stale)
                 })
             })
-            .await
-        {
-            Some(Some(call_context)) => call_context,
-            None => return,
-            Some(None) => {
-                context.dispatcher.dispatch_many(
-                    [StreamingAction::ToolCallCompleted {
-                        stream_id,
-                        tool_name: request.tool_name.clone(),
-                        tool_call_id: request.tool_call_id.clone(),
-                        result: Err("MCP server not available.".to_string()),
-                    }],
-                    ctx,
-                );
-                return;
-            }
-        };
-
-        let result = if request
-            .tool_name
-            .eq_ignore_ascii_case(crate::mcp::MCP_READ_RESOURCE_TOOL)
-        {
-            let uri = match request
-                .arguments
-                .as_ref()
-                .and_then(|args: &serde_json::Map<String, serde_json::Value>| args.get("uri"))
-                .and_then(|value: &serde_json::Value| value.as_str())
-            {
-                Some(uri) => uri.to_string(),
-                None => {
-                    context.dispatcher.dispatch_many(
-                        [StreamingAction::ToolCallCompleted {
-                            stream_id,
-                            tool_name: request.tool_name.clone(),
-                            tool_call_id: request.tool_call_id.clone(),
-                            result: Err("Resource read requires uri.".to_string()),
-                        }],
-                        ctx,
-                    );
-                    return;
-                }
-            };
-
-            run_cancellable(
-                context.cancel_token.as_ref(),
-                crate::mcp::client::execute_resource_read(&mut call_context, &uri),
-            )
-            .await
-            .map(|result| serialize_mcp_result(&result))
-        } else if request
-            .tool_name
-            .eq_ignore_ascii_case(crate::mcp::MCP_LIST_RESOURCES_TOOL)
-        {
-            let Some(arguments) = request.arguments.as_ref() else {
-                context.dispatcher.dispatch_many(
-                    [StreamingAction::ToolCallCompleted {
-                        stream_id,
-                        tool_name: request.tool_name.clone(),
-                        tool_call_id: request.tool_call_id.clone(),
-                        result: Err("Resource list arguments are required.".to_string()),
-                    }],
-                    ctx,
-                );
-                return;
-            };
-
-            let (kind, cursor) = match crate::app::actions::parse_resource_list_kind(arguments) {
-                Ok(values) => values,
-                Err(error) => {
-                    context.dispatcher.dispatch_many(
-                        [StreamingAction::ToolCallCompleted {
-                            stream_id,
-                            tool_name: request.tool_name.clone(),
-                            tool_call_id: request.tool_call_id.clone(),
-                            result: Err(error),
-                        }],
-                        ctx,
-                    );
-                    return;
-                }
-            };
-
-            match kind {
-                crate::app::actions::ResourceListKind::Resources => run_cancellable(
-                    context.cancel_token.as_ref(),
-                    crate::mcp::client::execute_resource_list(&mut call_context, cursor),
-                )
-                .await
-                .map(|result| serialize_mcp_result(&result)),
-                crate::app::actions::ResourceListKind::Templates => run_cancellable(
-                    context.cancel_token.as_ref(),
-                    crate::mcp::client::execute_resource_template_list(&mut call_context, cursor),
-                )
-                .await
-                .map(|result| serialize_mcp_result(&result)),
-            }
-        } else {
-            run_cancellable(
-                context.cancel_token.as_ref(),
-                crate::mcp::client::execute_tool_call(&mut call_context, &request),
-            )
-            .await
-            .map(|result| serialize_mcp_result(&result))
-        };
-
-        if result.is_ok() {
-            // Some servers offer more tools after a call. The model should have them when
-            // it sees the result.
-            let tools = tokio::time::timeout(MCP_TOOLS_WAIT, call_context.wait_for_tools());
-            let _ = run_cancellable(context.cancel_token.as_ref(), async { Ok(tools.await) }).await;
-        }
-
-        let session_id = call_context.session_id.clone();
-        let error = result.as_ref().err().cloned();
-        context
-            .app
-            .update(|app| {
-                app.mcp
-                    .update_tool_call_session(&call_context.server_id, session_id, error);
-            })
             .await;
+        let result = match connection {
+            None => return,
+            Some(None) => Err("MCP server not available.".to_string()),
+            Some(Some(connection)) => call_mcp_tool(&context, connection, &request).await,
+        };
 
         context.dispatcher.dispatch_many(
             [StreamingAction::ToolCallCompleted {
                 stream_id,
-                tool_name: request.tool_name.clone(),
-                tool_call_id: request.tool_call_id.clone(),
+                tool_name: request.tool_name,
+                tool_call_id: request.tool_call_id,
                 result: result.map(ToolCallOutput::Structured),
             }],
-            ctx,
+            context.action_context(),
         );
     });
+}
+
+/// What a tool call asks of a server.
+enum McpOperation {
+    ReadResource { uri: String },
+    ListResources(ResourceListKind, Option<String>),
+    CallTool,
+}
+
+impl McpOperation {
+    fn from_request(request: &ToolCallRequest) -> Result<Self, String> {
+        let arguments = request.arguments.as_ref();
+        let is_tool = |name| request.tool_name.eq_ignore_ascii_case(name);
+        if is_tool(MCP_READ_RESOURCE_TOOL) {
+            let uri = arguments.and_then(|arguments| arguments.get("uri")?.as_str());
+            let uri = uri.ok_or("Resource read requires uri.")?.to_string();
+            Ok(Self::ReadResource { uri })
+        } else if is_tool(MCP_LIST_RESOURCES_TOOL) {
+            let arguments = arguments.ok_or("Resource list arguments are required.")?;
+            let (kind, cursor) = parse_resource_list_kind(arguments)?;
+            Ok(Self::ListResources(kind, cursor))
+        } else {
+            Ok(Self::CallTool)
+        }
+    }
+
+    async fn run(
+        self,
+        connection: &mut McpConnection,
+        request: &ToolCallRequest,
+    ) -> Result<String, String> {
+        match self {
+            Self::ReadResource { uri } => execute_resource_read(connection, &uri)
+                .await
+                .map(|result| serialize_mcp_result(&result)),
+            Self::ListResources(ResourceListKind::Resources, cursor) => {
+                execute_resource_list(connection, cursor)
+                    .await
+                    .map(|result| serialize_mcp_result(&result))
+            }
+            Self::ListResources(ResourceListKind::Templates, cursor) => {
+                execute_resource_template_list(connection, cursor)
+                    .await
+                    .map(|result| serialize_mcp_result(&result))
+            }
+            Self::CallTool => execute_tool_call(connection, request)
+                .await
+                .map(|result| serialize_mcp_result(&result)),
+        }
+    }
+}
+
+async fn call_mcp_tool(
+    context: &ExecutorContext,
+    mut connection: McpConnection,
+    request: &ToolCallRequest,
+) -> Result<String, String> {
+    let operation = McpOperation::from_request(request)?;
+    let cancel_token = context.cancel_token.as_ref();
+    let result = run_cancellable(cancel_token, operation.run(&mut connection, request)).await;
+
+    if result.is_ok() {
+        // Some servers offer more tools after a call. The model should have them when
+        // it sees the result.
+        let tools = tokio::time::timeout(MCP_TOOLS_WAIT, connection.wait_for_tools());
+        let _ = run_cancellable(cancel_token, async { Ok(tools.await) }).await;
+    }
+
+    let error = result.as_ref().err().cloned();
+    let update = |app: &mut App| app.mcp.update_session(&connection, error);
+    context.app.update(update).await;
+    result
 }
 
 pub fn spawn_mcp_prompt_call(
@@ -176,12 +134,12 @@ pub fn spawn_mcp_prompt_call(
     tokio::spawn(async move {
         let ctx = context.action_context();
 
-        let mut call_context = match context
+        let mut connection = match context
             .app
-            .read(|app| app.mcp.prompt_call_context(&request.server_id))
+            .read(|app| app.mcp.connection(&request.server_id))
             .await
         {
-            Some(call_context) => call_context,
+            Some(connection) => connection,
             None => {
                 context.dispatcher.dispatch_many(
                     [StreamingAction::McpPromptCompleted {
@@ -194,17 +152,11 @@ pub fn spawn_mcp_prompt_call(
             }
         };
 
-        let result = crate::mcp::client::execute_prompt(&mut call_context, &request).await;
+        let result = execute_prompt(&mut connection, &request).await;
 
-        let session_id = call_context.session_id.clone();
         let error = result.as_ref().err().cloned();
-        context
-            .app
-            .update(|app| {
-                app.mcp
-                    .update_prompt_session(&call_context.server_id, session_id, error);
-            })
-            .await;
+        let update = |app: &mut App| app.mcp.update_session(&connection, error);
+        context.app.update(update).await;
 
         context.dispatcher.dispatch_many(
             [StreamingAction::McpPromptCompleted { request, result }],
@@ -257,12 +209,12 @@ pub fn spawn_mcp_sampling_call(
             ..Default::default()
         };
 
-        let mut request_context = match context
+        let mut connection = match context
             .app
-            .read(|app| app.mcp.server_request_context(&request.server_id))
+            .read(|app| app.mcp.connection(&request.server_id))
             .await
         {
-            Some(request_context) => request_context,
+            Some(connection) => connection,
             None => {
                 context
                     .dispatcher
@@ -294,17 +246,9 @@ pub fn spawn_mcp_sampling_call(
             .as_ref()
             .is_some_and(CancellationToken::is_cancelled)
         {
-            let session_id = request_context.session_id.clone();
-            context
-                .app
-                .update(|app| {
-                    app.mcp.update_server_request_session(
-                        &request_context.server_id,
-                        session_id,
-                        Some("MCP operation interrupted by user.".to_string()),
-                    );
-                })
-                .await;
+            let error = Some("MCP operation interrupted by user.".to_string());
+            let update = |app: &mut App| app.mcp.update_session(&connection, error);
+            context.app.update(update).await;
             context
                 .dispatcher
                 .dispatch_many([StreamingAction::McpSamplingFinished], ctx);
@@ -324,7 +268,7 @@ pub fn spawn_mcp_sampling_call(
                     };
                     let answer = serde_json::to_value(create_result)
                         .map_err(|err| RpcError::internal_error().with_message(err.to_string()));
-                    send_answer(&mut request_context, request.request.id.clone(), answer).await
+                    send_answer(&mut connection, request.request.id.clone(), answer).await
                 }
                 Err(error) => {
                     debug!(
@@ -336,40 +280,19 @@ pub fn spawn_mcp_sampling_call(
                     );
                     let error = RpcError::internal_error().with_message(&error);
                     let request_id = request.request.id.clone();
-                    send_answer(&mut request_context, request_id, Err(error)).await
+                    send_answer(&mut connection, request_id, Err(error)).await
                 }
             }
         });
 
-        let send_result = if let Some(token) = context.cancel_token.as_ref() {
-            tokio::select! {
-                _ = token.cancelled() => Err("MCP operation interrupted by user.".to_string()),
-                timed = send_operation => {
-                    match timed {
-                        Ok(result) => result,
-                        Err(_) => Err("Timed out sending MCP sampling response.".to_string()),
-                    }
-                }
-            }
-        } else {
-            match send_operation.await {
-                Ok(result) => result,
-                Err(_) => Err("Timed out sending MCP sampling response.".to_string()),
-            }
+        let send_operation = async {
+            let sent = send_operation.await;
+            sent.unwrap_or_else(|_| Err("Timed out sending MCP sampling response.".to_string()))
         };
-
-        let session_id = request_context.session_id.clone();
+        let send_result = run_cancellable(context.cancel_token.as_ref(), send_operation).await;
         let error = send_result.err();
-        context
-            .app
-            .update(|app| {
-                app.mcp.update_server_request_session(
-                    &request_context.server_id,
-                    session_id,
-                    error,
-                );
-            })
-            .await;
+        let update = |app: &mut App| app.mcp.update_session(&connection, error);
+        context.app.update(update).await;
 
         context
             .dispatcher
@@ -408,24 +331,13 @@ async fn answer_server(
     request_id: RequestId,
     answer: Result<serde_json::Value, RpcError>,
 ) {
-    let request_context = context
-        .app
-        .read(|app| app.mcp.server_request_context(server_id))
-        .await;
-    let Some(mut request_context) = request_context else {
+    let connection = context.app.read(|app| app.mcp.connection(server_id)).await;
+    let Some(mut connection) = connection else {
         return;
     };
-    let error = send_answer(&mut request_context, request_id, answer)
-        .await
-        .err();
-    let session_id = request_context.session_id.clone();
-    context
-        .app
-        .update(|app| {
-            app.mcp
-                .update_server_request_session(server_id, session_id, error);
-        })
-        .await;
+    let error = send_answer(&mut connection, request_id, answer).await.err();
+    let update = |app: &mut App| app.mcp.update_session(&connection, error);
+    context.app.update(update).await;
 }
 
 /// Loads the lists again that a server reported as changed.

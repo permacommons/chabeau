@@ -54,11 +54,11 @@ impl KeyFlow {
         Self::new(create_test_app())
     }
 
-    async fn press(&mut self, code: KeyCode) -> KeyboardEventOutcome {
+    async fn press(&mut self, code: KeyCode) -> KeyResult {
         self.press_with(code, KeyModifiers::NONE).await
     }
 
-    async fn press_with(&mut self, code: KeyCode, modifiers: KeyModifiers) -> KeyboardEventOutcome {
+    async fn press_with(&mut self, code: KeyCode, modifiers: KeyModifiers) -> KeyResult {
         let outcome = route_keyboard_event(
             &self.app,
             &self.registry,
@@ -66,9 +66,8 @@ impl KeyFlow {
             KeyEvent::new(code, modifiers),
             Size::new(TERM_WIDTH, TERM_HEIGHT),
         )
-        .await
-        .expect("key routing should succeed");
-        self.exit_requested |= outcome.exit_requested;
+        .await;
+        self.exit_requested |= outcome == KeyResult::Exit;
         self.settle().await;
         outcome
     }
@@ -391,7 +390,7 @@ async fn tab_autocompletes_slash_commands() {
 
     let outcome = flow.press(KeyCode::Tab).await;
 
-    assert!(outcome.request_redraw);
+    assert_ne!(outcome, KeyResult::NotHandled);
     assert_eq!(flow.input().await, "/help ");
     assert!(flow.read(|app| app.ui.is_input_focused()).await);
 }
@@ -610,11 +609,11 @@ async fn tab_toggles_focus_without_slash_prefix() {
     flow.update(|app| app.ui.focus_transcript()).await;
 
     let outcome = flow.press(KeyCode::Tab).await;
-    assert!(outcome.request_redraw);
+    assert_ne!(outcome, KeyResult::NotHandled);
     assert!(flow.read(|app| app.ui.is_input_focused()).await);
 
     let outcome = flow.press(KeyCode::Tab).await;
-    assert!(outcome.request_redraw);
+    assert_ne!(outcome, KeyResult::NotHandled);
     assert!(flow.read(|app| app.ui.is_transcript_focused()).await);
 }
 
@@ -749,7 +748,7 @@ async fn tab_does_not_switch_focus_in_edit_select_mode() {
 
     let outcome = flow.press(KeyCode::Tab).await;
 
-    assert!(!outcome.request_redraw);
+    assert_eq!(outcome, KeyResult::NotHandled);
     let (focus_is_transcript, in_edit_select) = flow
         .read(|app| (app.ui.is_transcript_focused(), app.ui.in_edit_select_mode()))
         .await;
@@ -770,7 +769,7 @@ async fn tab_does_not_switch_focus_in_assistant_edit_select_mode() {
 
     let outcome = flow.press(KeyCode::Tab).await;
 
-    assert!(!outcome.request_redraw);
+    assert_eq!(outcome, KeyResult::NotHandled);
     let (focus_is_transcript, in_edit_select, target_is_assistant) = flow
         .read(|app| {
             (
@@ -792,7 +791,7 @@ async fn tab_does_not_switch_focus_in_block_select_mode() {
 
     let outcome = flow.press(KeyCode::Tab).await;
 
-    assert!(!outcome.request_redraw);
+    assert_eq!(outcome, KeyResult::NotHandled);
     let (focus_is_transcript, in_block_select) = flow
         .read(|app| {
             (
@@ -835,7 +834,7 @@ async fn typing_in_file_prompt_refocuses_input() {
 
     let outcome = flow.press(KeyCode::Char('z')).await;
 
-    assert!(outcome.request_redraw);
+    assert_ne!(outcome, KeyResult::NotHandled);
     assert_eq!(flow.input().await, "dumpz");
     assert!(flow.read(|app| app.ui.is_input_focused()).await);
 }
@@ -848,8 +847,7 @@ async fn ctrl_t_requests_editor_handoff_without_launching_it() {
         .press_with(KeyCode::Char('t'), KeyModifiers::CONTROL)
         .await;
 
-    assert!(outcome.launch_external_editor);
-    assert!(!outcome.exit_requested);
+    assert_eq!(outcome, KeyResult::LaunchExternalEditor);
 }
 
 #[test]
@@ -1748,8 +1746,7 @@ async fn press_at_once(flow: &mut KeyFlow, keys: &[KeyCode]) {
             &flow.dispatcher,
             Size::new(TERM_WIDTH, TERM_HEIGHT),
         )
-        .await
-        .expect("events");
+        .await;
         flow.settle().await;
     }
 }

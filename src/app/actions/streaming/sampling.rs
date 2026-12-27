@@ -1,6 +1,9 @@
-use super::{App, AppActionContext, AppCommand};
+use super::{is_mcp_yolo_enabled, resolve_server_label, App, AppActionContext, AppCommand};
 use crate::app::session::McpSamplingRequest;
-use crate::core::mcp_sampling::build_sampling_messages;
+use crate::app::ui_state::ToolPromptRequest;
+use crate::core::mcp_sampling::{
+    build_sampling_messages, serialize_sampling_params, summarize_sampling_request,
+};
 use crate::mcp::message::ServerRequest;
 use crate::mcp::permissions::ToolPermissionDecision;
 use rust_mcp_schema::schema_utils::ServerJsonrpcRequest;
@@ -80,7 +83,7 @@ pub(super) fn handle_mcp_server_request(
             messages,
         });
 
-    super::advance_sampling_queue(app, ctx)
+    advance_sampling_queue(app, ctx)
 }
 
 pub(super) fn handle_sampling_permission_decision(
@@ -120,7 +123,7 @@ pub(super) fn handle_sampling_permission_decision(
     }
 
     app.session.tool_pipeline.active_sampling_request = Some(request.clone());
-    super::set_status_for_sampling_run(app, &request, ctx);
+    set_status_for_sampling_run(app, &request, ctx);
     Some(AppCommand::RunMcpSampling(Box::new(request)))
 }
 
@@ -130,11 +133,105 @@ pub(super) fn handle_mcp_sampling_finished(
 ) -> Option<AppCommand> {
     app.session.tool_pipeline.active_sampling_request = None;
     if let Some(request) = app.session.tool_pipeline.active_tool_request.clone() {
-        super::set_status_for_tool_run(app, &request, ctx);
+        super::tool_queue::set_status_for_tool_run(app, &request, ctx);
     } else {
         app.end_tool_operation_if_active();
     }
-    super::advance_sampling_queue(app, ctx)
+    advance_sampling_queue(app, ctx)
+}
+
+fn advance_sampling_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
+    debug!(
+        pending = app.session.tool_pipeline.pending_sampling_queue.len(),
+        active = app.session.tool_pipeline.active_sampling_request.is_some(),
+        "Advance MCP sampling queue"
+    );
+    if app.session.tool_pipeline.active_sampling_request.is_some() {
+        return None;
+    }
+
+    if app.ui.tool_prompt().is_some() {
+        return None;
+    }
+
+    let request = app
+        .session
+        .tool_pipeline
+        .pending_sampling_queue
+        .pop_front()?;
+    debug!(
+        server_id = %request.server_id,
+        request_id = ?request.request.id,
+        pending = app.session.tool_pipeline.pending_sampling_queue.len(),
+        "Dequeued MCP sampling request"
+    );
+
+    if is_mcp_yolo_enabled(app, &request.server_id) {
+        app.session.tool_pipeline.active_sampling_request = Some(request.clone());
+        set_status_for_sampling_run(app, &request, ctx);
+        return Some(AppCommand::RunMcpSampling(Box::new(request)));
+    }
+
+    if let Some(decision) = app
+        .mcp_permissions
+        .decision_for(&request.server_id, crate::mcp::MCP_SAMPLING_TOOL)
+    {
+        if decision == ToolPermissionDecision::Block {
+            return Some(AppCommand::SendMcpServerError {
+                server_id: request.server_id,
+                request_id: request.request.id.clone(),
+                error: RpcError {
+                    code: crate::mcp::MCP_DECLINED_BY_USER,
+                    message: "Sampling blocked by user.".to_string(),
+                    data: None,
+                },
+            });
+        }
+
+        if decision == ToolPermissionDecision::AllowSession {
+            debug!(
+                server_id = %request.server_id,
+                request_id = ?request.request.id,
+                "Auto-allowing sampling for session"
+            );
+            app.session.tool_pipeline.active_sampling_request = Some(request.clone());
+            set_status_for_sampling_run(app, &request, ctx);
+            return Some(AppCommand::RunMcpSampling(Box::new(request)));
+        }
+    }
+
+    let server_name = resolve_server_label(app, &request.server_id);
+    let args_summary = summarize_sampling_request(&request.request);
+    let raw_arguments = serialize_sampling_params(&request.request);
+    debug!(
+        server_id = %request.server_id,
+        request_id = ?request.request.id,
+        "Prompting user for sampling permission"
+    );
+    app.session.tool_pipeline.active_sampling_request = Some(request.clone());
+    let display_name = format!(
+        "Allow {} to generate text with {}?",
+        server_name, app.session.model
+    );
+    app.ui.start_tool_prompt(ToolPromptRequest {
+        server_id: request.server_id,
+        server_name,
+        tool_name: crate::mcp::MCP_SAMPLING_TOOL.to_string(),
+        display_name: Some(display_name),
+        args_summary,
+        raw_arguments,
+        batch_index: 0,
+    });
+    None
+}
+
+fn set_status_for_sampling_run(
+    app: &mut App,
+    _request: &McpSamplingRequest,
+    ctx: AppActionContext,
+) {
+    let _token = app.begin_mcp_operation();
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
 #[cfg(test)]

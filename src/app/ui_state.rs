@@ -224,7 +224,7 @@ pub struct UiState {
     input_cursor_position: usize,
     pub mode: UiMode,
     pub current_response: String,
-    pub scroll_offset: u16,
+    pub scroll_offset: usize,
     pub horizontal_scroll_offset: u16,
     pub auto_scroll: bool,
     pub is_streaming: bool,
@@ -1347,34 +1347,29 @@ impl UiState {
     /// Page up by one full output area (minus one line overlap). Disables auto-scroll.
     pub fn page_up(&mut self, available_height: u16) {
         self.auto_scroll = false;
-        let step = available_height.saturating_sub(1);
+        let step = usize::from(available_height.saturating_sub(1));
         self.scroll_offset = self.scroll_offset.saturating_sub(step);
     }
 
     /// Page down by one full output area (minus one line overlap). Disables auto-scroll.
     pub fn page_down(&mut self, available_height: u16, terminal_width: u16) {
         self.auto_scroll = false;
-        let step = available_height.saturating_sub(1);
+        let step = usize::from(available_height.saturating_sub(1));
         let max_scroll = self.calculate_max_scroll_offset(available_height, terminal_width);
         self.scroll_offset = (self.scroll_offset.saturating_add(step)).min(max_scroll);
     }
 
-    pub fn calculate_wrapped_line_count(&mut self, terminal_width: u16) -> u16 {
-        let lines = self.get_prewrapped_lines_cached(terminal_width);
-        lines.len() as u16
+    pub fn calculate_wrapped_line_count(&mut self, terminal_width: u16) -> usize {
+        self.get_prewrapped_lines_cached(terminal_width).len()
     }
 
     pub fn calculate_max_scroll_offset(
         &mut self,
         available_height: u16,
         terminal_width: u16,
-    ) -> u16 {
-        let total = self.calculate_wrapped_line_count(terminal_width);
-        if total > available_height {
-            total.saturating_sub(available_height)
-        } else {
-            0
-        }
+    ) -> usize {
+        self.calculate_wrapped_line_count(terminal_width)
+            .saturating_sub(usize::from(available_height))
     }
 
     pub fn get_prewrapped_lines_cached(&mut self, width: u16) -> &Vec<Line<'static>> {
@@ -1469,6 +1464,11 @@ impl UiState {
     ) -> &Vec<crate::ui::layout::MessageLineSpan> {
         self.get_prewrapped_lines_cached(width);
         &self.prewrap_cache.as_ref().unwrap().message_spans
+    }
+
+    /// The layout that the last call of a `get_prewrapped_…` method made or checked.
+    pub(crate) fn prewrap_cache(&self) -> Option<&PrewrapCache> {
+        self.prewrap_cache.as_ref()
     }
 
     pub fn invalidate_prewrap_cache(&mut self) {

@@ -1,7 +1,9 @@
 use super::{App, AppActionContext, AppCommand};
 use crate::api::neutral::FinishReason;
+use crate::core::chat_stream::StreamParams;
 use crate::core::image::ImageAttachment;
 use crate::core::message::AppMessageKind;
+use std::time::Instant;
 
 pub(super) fn spawn_stream_for_message(
     app: &mut App,
@@ -17,7 +19,7 @@ pub(super) fn spawn_stream_for_message(
         return None;
     }
 
-    let params = super::prepare_stream_params_for_message(app, message, ctx);
+    let params = prepare_stream_params_for_message(app, message, ctx);
     Some(AppCommand::SpawnStream(params))
 }
 
@@ -25,7 +27,7 @@ pub(super) fn retry_last_message(app: &mut App, ctx: AppActionContext) -> Option
     if app.session.is_image_mode() {
         return super::image_generation::submit_retry(app, ctx);
     }
-    super::prepare_retry_stream(app, ctx)
+    prepare_retry_stream(app, ctx)
 }
 
 pub(super) fn refine_last_message(
@@ -38,11 +40,11 @@ pub(super) fn refine_last_message(
             .set_status("Refine is not available in image mode.");
         return None;
     }
-    super::prepare_refine_stream(app, prompt, ctx)
+    prepare_refine_stream(app, prompt, ctx)
 }
 
 pub(super) fn finalize_stream(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
-    super::discard_stale_tool_flow(app);
+    super::tool_queue::discard_stale_tool_flow(app);
     let pending_tool_calls = app.conversation().take_pending_tool_calls();
     if !pending_tool_calls.is_empty() {
         app.scroll_to_latest(ctx.term_width, ctx.term_height);
@@ -59,7 +61,7 @@ pub(super) fn finalize_stream(app: &mut App, ctx: AppActionContext) -> Option<Ap
         return None;
     }
 
-    super::prepare_tool_flow(app, pending_tool_calls, ctx)
+    super::tool_queue::prepare_tool_flow(app, pending_tool_calls, ctx)
 }
 
 /// Tells the user why a response is incomplete. Tool calls in it may be
@@ -118,6 +120,97 @@ pub(super) fn append_tool_call_delta(app: &mut App, delta: crate::api::ToolCallD
     }
     if let Some(arguments) = delta.arguments {
         entry.arguments.push_str(&arguments);
+    }
+}
+
+pub(super) fn prepare_stream_params_for_message(
+    app: &mut App,
+    message: String,
+    ctx: AppActionContext,
+) -> StreamParams {
+    app.ui.focus_transcript();
+    let term_width = ctx.term_width.max(1);
+    let term_height = ctx.term_height.max(1);
+    app.enable_auto_scroll();
+    app.usage_log.start_turn();
+    app.mcp.reload_expired_lists();
+    let (cancel_token, stream_id, api_messages) = {
+        let mut conversation = app.conversation();
+        let (cancel_token, stream_id) = conversation.start_new_stream();
+        let api_messages = conversation.add_user_message(message);
+        app.scroll_to_latest(term_width, term_height);
+        (cancel_token, stream_id, api_messages)
+    };
+
+    app.build_stream_params(api_messages, cancel_token, stream_id)
+}
+
+fn prepare_retry_stream(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
+    let now = Instant::now();
+    if now.duration_since(app.last_retry_time()).as_millis() < 200 {
+        return None;
+    }
+
+    if ctx.term_width == 0 || ctx.term_height == 0 {
+        return None;
+    }
+
+    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
+    let maybe_params = {
+        let mut conversation = app.conversation();
+        conversation
+            .prepare_retry(available_height, ctx.term_width)
+            .map(|api_messages| {
+                let (cancel_token, stream_id) = conversation.start_new_stream();
+                (api_messages, cancel_token, stream_id)
+            })
+    };
+
+    if let Some((api_messages, cancel_token, stream_id)) = maybe_params {
+        app.usage_log.start_turn();
+        app.update_last_retry_time(now);
+        app.ui.focus_transcript();
+        Some(AppCommand::SpawnStream(app.build_stream_params(
+            api_messages,
+            cancel_token,
+            stream_id,
+        )))
+    } else {
+        None
+    }
+}
+
+fn prepare_refine_stream(
+    app: &mut App,
+    prompt: String,
+    ctx: AppActionContext,
+) -> Option<AppCommand> {
+    if ctx.term_width == 0 || ctx.term_height == 0 {
+        return None;
+    }
+
+    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
+    let maybe_params = {
+        let mut conversation = app.conversation();
+        conversation
+            .prepare_refine(prompt, available_height, ctx.term_width, false)
+            .map(|api_messages| {
+                let (cancel_token, stream_id) = conversation.start_new_stream();
+                (api_messages, cancel_token, stream_id)
+            })
+    };
+
+    if let Some((api_messages, cancel_token, stream_id)) = maybe_params {
+        app.usage_log.start_turn();
+        app.update_last_retry_time(Instant::now());
+        app.ui.focus_transcript();
+        Some(AppCommand::SpawnStream(app.build_stream_params(
+            api_messages,
+            cancel_token,
+            stream_id,
+        )))
+    } else {
+        None
     }
 }
 

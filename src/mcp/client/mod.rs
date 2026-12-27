@@ -35,6 +35,7 @@ use crate::mcp::message::ServerMessage;
 use crate::mcp::tools::McpToolList;
 pub use crate::mcp::transport::McpTransportKind;
 use crate::mcp::transport::{self, ListFetch};
+pub use connection::McpConnection;
 use futures_util::{stream, StreamExt};
 use jsonschema::Validator as JsonSchemaValidator;
 pub use operations::{
@@ -49,13 +50,14 @@ use rust_mcp_schema::{
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::AtomicI64;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::DropGuard;
 
 mod auth;
+mod connection;
 mod input;
 mod operations;
 mod protocol;
@@ -68,7 +70,7 @@ pub use auth::McpHttpAuth;
 pub(crate) use input::OpenQuestions;
 use request::{is_modern, Request};
 use tool_headers::ToolHeaders;
-use transport_http::{StreamableHttpContext, Subscription};
+use transport_http::Subscription;
 use transport_stdio::StdioClient;
 
 /// Upper bound for merged `tools/list` pagination results kept in cache.
@@ -1077,17 +1079,17 @@ impl McpClientManager {
     async fn ensure_streamable_http_session(&mut self, id: &str) -> Result<(), String> {
         self.ensure_http_client(id)?;
 
-        let Some(mut context) = self.tool_call_context(id) else {
+        let Some(mut connection) = self.connection(id) else {
             return Err("Unknown MCP server".to_string());
         };
 
-        let details = transport_http::ensure_session_context(&mut context).await?;
-        self.update_tool_call_session(id, context.session_id.clone(), None);
+        let details = transport_http::ensure_session(&mut connection).await?;
+        self.update_session(&connection, None);
         if let Some(server) = self.server_mut(id) {
             if details.is_some() {
                 server.server_details = details;
             }
-            server.negotiated_protocol_version = context.negotiated_protocol_version.clone();
+            server.negotiated_protocol_version = connection.negotiated_protocol_version;
         }
         Ok(())
     }
@@ -1099,287 +1101,16 @@ impl McpClientManager {
     ) -> Result<ServerMessage, String> {
         self.ensure_http_client(id)?;
 
-        let Some(mut context) = self.tool_call_context(id) else {
+        let Some(mut connection) = self.connection(id) else {
             return Err("Unknown MCP server".to_string());
         };
 
-        let response =
-            transport_http::send_request_with_context(&mut context, &request.into()).await?;
-        self.update_tool_call_session(id, context.session_id.clone(), None);
+        let response = transport_http::send_request(&mut connection, &request.into()).await?;
+        self.update_session(&connection, None);
         if let Some(server) = self.server_mut(id) {
-            server.negotiated_protocol_version = context.negotiated_protocol_version.clone();
+            server.negotiated_protocol_version = connection.negotiated_protocol_version;
         }
         Ok(response)
-    }
-}
-
-#[derive(Clone)]
-pub struct McpToolCallContext {
-    pub(crate) server_id: String,
-    config: McpServerConfig,
-    transport_kind: McpTransportKind,
-    auth: Option<McpHttpAuth>,
-    pub(crate) session_id: Option<String>,
-    http_client: Option<reqwest::Client>,
-    client: Option<Arc<StdioClient>>,
-    http_request_ids: Arc<AtomicI64>,
-    events: McpEventSink,
-    open_questions: Arc<OpenQuestions>,
-    negotiated_protocol_version: Option<String>,
-    tool_headers: Arc<ToolHeaders>,
-}
-
-pub struct McpPromptContext {
-    pub(crate) server_id: String,
-    config: McpServerConfig,
-    transport_kind: McpTransportKind,
-    auth: Option<McpHttpAuth>,
-    pub(crate) session_id: Option<String>,
-    http_client: Option<reqwest::Client>,
-    client: Option<Arc<StdioClient>>,
-    http_request_ids: Arc<AtomicI64>,
-    events: McpEventSink,
-    open_questions: Arc<OpenQuestions>,
-    negotiated_protocol_version: Option<String>,
-}
-
-#[derive(Clone)]
-pub struct McpServerRequestContext {
-    pub(crate) server_id: String,
-    config: McpServerConfig,
-    transport_kind: McpTransportKind,
-    auth: Option<McpHttpAuth>,
-    pub(crate) session_id: Option<String>,
-    http_client: Option<reqwest::Client>,
-    client: Option<Arc<StdioClient>>,
-    open_questions: Arc<OpenQuestions>,
-    negotiated_protocol_version: Option<String>,
-}
-
-impl McpToolCallContext {
-    /// Waits until the tools are loaded again if the server reported a change.
-    pub(crate) async fn wait_for_tools(&self) {
-        self.events.stale_lists.wait_for_tools().await;
-    }
-}
-
-impl StreamableHttpContext for McpToolCallContext {
-    fn config(&self) -> &McpServerConfig {
-        &self.config
-    }
-
-    fn auth(&self) -> Option<&McpHttpAuth> {
-        self.auth.as_ref()
-    }
-
-    fn session_id(&self) -> Option<&String> {
-        self.session_id.as_ref()
-    }
-
-    fn http_client(&self) -> Option<&reqwest::Client> {
-        self.http_client.as_ref()
-    }
-
-    fn set_session_id(&mut self, session_id: Option<String>) {
-        self.session_id = session_id;
-    }
-
-    fn next_request_id(&self) -> i64 {
-        self.http_request_ids.fetch_add(1, Ordering::Relaxed)
-    }
-
-    fn events(&self) -> Option<&McpEventSink> {
-        Some(&self.events)
-    }
-
-    fn negotiated_protocol_version(&self) -> Option<&str> {
-        self.negotiated_protocol_version.as_deref()
-    }
-
-    fn set_negotiated_protocol_version(&mut self, protocol_version: Option<String>) {
-        self.negotiated_protocol_version = protocol_version;
-    }
-}
-
-impl StreamableHttpContext for McpPromptContext {
-    fn config(&self) -> &McpServerConfig {
-        &self.config
-    }
-
-    fn auth(&self) -> Option<&McpHttpAuth> {
-        self.auth.as_ref()
-    }
-
-    fn session_id(&self) -> Option<&String> {
-        self.session_id.as_ref()
-    }
-
-    fn http_client(&self) -> Option<&reqwest::Client> {
-        self.http_client.as_ref()
-    }
-
-    fn set_session_id(&mut self, session_id: Option<String>) {
-        self.session_id = session_id;
-    }
-
-    fn next_request_id(&self) -> i64 {
-        self.http_request_ids.fetch_add(1, Ordering::Relaxed)
-    }
-
-    fn events(&self) -> Option<&McpEventSink> {
-        Some(&self.events)
-    }
-
-    fn negotiated_protocol_version(&self) -> Option<&str> {
-        self.negotiated_protocol_version.as_deref()
-    }
-
-    fn set_negotiated_protocol_version(&mut self, protocol_version: Option<String>) {
-        self.negotiated_protocol_version = protocol_version;
-    }
-}
-
-impl StreamableHttpContext for McpServerRequestContext {
-    fn config(&self) -> &McpServerConfig {
-        &self.config
-    }
-
-    fn auth(&self) -> Option<&McpHttpAuth> {
-        self.auth.as_ref()
-    }
-
-    fn session_id(&self) -> Option<&String> {
-        self.session_id.as_ref()
-    }
-
-    fn http_client(&self) -> Option<&reqwest::Client> {
-        self.http_client.as_ref()
-    }
-
-    fn set_session_id(&mut self, session_id: Option<String>) {
-        self.session_id = session_id;
-    }
-
-    fn next_request_id(&self) -> i64 {
-        0
-    }
-
-    fn events(&self) -> Option<&McpEventSink> {
-        None
-    }
-
-    fn negotiated_protocol_version(&self) -> Option<&str> {
-        self.negotiated_protocol_version.as_deref()
-    }
-
-    fn set_negotiated_protocol_version(&mut self, protocol_version: Option<String>) {
-        self.negotiated_protocol_version = protocol_version;
-    }
-}
-
-impl McpClientManager {
-    pub fn tool_call_context(&self, id: &str) -> Option<McpToolCallContext> {
-        let server = self.server(id)?;
-        if !server.config.is_enabled() {
-            return None;
-        }
-        let transport_kind = McpTransportKind::from_config(&server.config).ok()?;
-        Some(McpToolCallContext {
-            server_id: server.config.id.clone(),
-            config: server.config.clone(),
-            transport_kind,
-            auth: server.auth.clone(),
-            session_id: server.session_id.clone(),
-            http_client: server.http_client.clone(),
-            client: server.client.clone(),
-            http_request_ids: server.http_request_ids.clone(),
-            events: self.event_sink(server),
-            open_questions: server.open_questions.clone(),
-            negotiated_protocol_version: server.negotiated_protocol_version.clone(),
-            tool_headers: server.tool_headers.clone(),
-        })
-    }
-
-    pub fn prompt_call_context(&self, id: &str) -> Option<McpPromptContext> {
-        let server = self.server(id)?;
-        if !server.config.is_enabled() {
-            return None;
-        }
-        let transport_kind = McpTransportKind::from_config(&server.config).ok()?;
-        Some(McpPromptContext {
-            server_id: server.config.id.clone(),
-            config: server.config.clone(),
-            transport_kind,
-            auth: server.auth.clone(),
-            session_id: server.session_id.clone(),
-            http_client: server.http_client.clone(),
-            client: server.client.clone(),
-            http_request_ids: server.http_request_ids.clone(),
-            events: self.event_sink(server),
-            open_questions: server.open_questions.clone(),
-            negotiated_protocol_version: server.negotiated_protocol_version.clone(),
-        })
-    }
-
-    pub fn server_request_context(&self, id: &str) -> Option<McpServerRequestContext> {
-        let server = self.server(id)?;
-        if !server.config.is_enabled() {
-            return None;
-        }
-        let transport_kind = McpTransportKind::from_config(&server.config).ok()?;
-        Some(McpServerRequestContext {
-            server_id: server.config.id.clone(),
-            config: server.config.clone(),
-            transport_kind,
-            auth: server.auth.clone(),
-            session_id: server.session_id.clone(),
-            http_client: server.http_client.clone(),
-            client: server.client.clone(),
-            open_questions: server.open_questions.clone(),
-            negotiated_protocol_version: server.negotiated_protocol_version.clone(),
-        })
-    }
-
-    pub fn update_tool_call_session(
-        &mut self,
-        id: &str,
-        session_id: Option<String>,
-        last_error: Option<String>,
-    ) {
-        if let Some(server) = self.server_mut(id) {
-            if let Some(session_id) = session_id {
-                server.session_id = Some(session_id);
-            }
-            server.last_error = last_error;
-        }
-    }
-
-    pub fn update_prompt_session(
-        &mut self,
-        id: &str,
-        session_id: Option<String>,
-        last_error: Option<String>,
-    ) {
-        if let Some(server) = self.server_mut(id) {
-            if let Some(session_id) = session_id {
-                server.session_id = Some(session_id);
-            }
-            server.last_error = last_error;
-        }
-    }
-
-    pub fn update_server_request_session(
-        &mut self,
-        id: &str,
-        session_id: Option<String>,
-        last_error: Option<String>,
-    ) {
-        if let Some(server) = self.server_mut(id) {
-            if let Some(session_id) = session_id {
-                server.session_id = Some(session_id);
-            }
-            server.last_error = last_error;
-        }
     }
 }
 

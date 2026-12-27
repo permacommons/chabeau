@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use crate::api::Tool;
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
+use crate::core::image_generation::{options, ImageGenerationProtocol};
 use crate::core::tool_call::{ToolCallOutput, ToolCallRequest};
 
 pub const BUILTIN_TOOLS_SERVER_ID: &str = "builtin";
@@ -291,7 +292,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             group: "Models",
             summary: "Send a one-shot prompt to a provider/model and return its response or image, or edit images from this conversation.",
             warning: None,
-            description: "Send a one-shot prompt to the current provider's model and return the text response. If the target is an image model, generate images with the prompt and attach them to the tool result. To edit or combine images already in this conversation, pass their ids in `input_images` and describe the change in the prompt; use a model marked [image-edit] by builtin_models. The nested call has no tools and no conversation history.",
+            description: "Send a one-shot prompt to the current provider's model and return the text response. If the target is an image model, generate images with the prompt and attach them to the tool result. To edit or combine images already in this conversation, pass their ids in `input_images` and describe the change in the prompt. The nested call has no tools and no conversation history.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -318,6 +319,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                         "items": {"type": "string"},
                         "description": "Optional ids (`img_...`) of images in this conversation to edit or combine. Put the main image first. Some models accept fewer images."
                     },
+                    "image_options": options::options_schema(None),
                     "model_kind": {
                         "type": "string",
                         "enum": ["auto", "chat", "image"],
@@ -509,10 +511,18 @@ pub fn description_for_config(spec: &BuiltinToolSpec, config: &Config) -> String
         "models" if config.builtin_tools.cross_provider_access => {
             "List models for a provider with limit/offset pagination and mark the default/current model. Set resource=\"providers\" to list available providers; provider defaults to the current provider for resource=\"models\" and cannot be used with resource=\"providers\".".to_string()
         }
-        "run_prompt" if config.builtin_tools.cross_provider_access => format!(
-            "{} Any configured provider can be targeted by passing `provider`; it defaults to the current provider.",
-            spec.description
-        ),
+        "run_prompt" => {
+            let mut description = spec.description.to_string();
+            if is_id_enabled(&config.builtin_tools.enabled, "models") {
+                description.push_str(&format!(
+                    " {MODELS_TOOL} marks models that can edit images with [image-edit]."
+                ));
+            }
+            if config.builtin_tools.cross_provider_access {
+                description.push_str(" Any configured provider can be targeted by passing `provider`; it defaults to the current provider.");
+            }
+            description
+        }
         "view_image" if is_id_enabled(&config.builtin_tools.enabled, "run_prompt") => format!(
             "{} Use it to check images you generated or edited with {RUN_PROMPT_TOOL} when the result matters, and edit again if something is wrong.",
             spec.description
@@ -521,21 +531,50 @@ pub fn description_for_config(spec: &BuiltinToolSpec, config: &Config) -> String
     }
 }
 
-pub fn definitions(config: &Config) -> Vec<Tool> {
+/// The tools to offer to a chat model of a provider with this image protocol.
+pub fn definitions(config: &Config, image_protocol: Option<ImageGenerationProtocol>) -> Vec<Tool> {
     enabled_specs(&config.builtin_tools.enabled)
         .into_iter()
         .map(|spec| {
             let description = description_for_config(spec, config);
+            let mut parameters = parameters_for_config(spec, config);
+            if spec.id == "run_prompt" {
+                adapt_image_options(&mut parameters, config, image_protocol);
+            }
             Tool {
                 name: spec.name.to_string(),
                 description: Some(match spec.warning {
                     Some(warning) => format!("[Built-in] {warning} {description}"),
                     None => format!("[Built-in] {description}"),
                 }),
-                input_schema: parameters_for_config(spec, config),
+                input_schema: parameters,
             }
         })
         .collect()
+}
+
+/// The options take up space in every request, so only those that can be used are described.
+fn adapt_image_options(
+    parameters: &mut Value,
+    config: &Config,
+    image_protocol: Option<ImageGenerationProtocol>,
+) {
+    let cross_provider = config.builtin_tools.cross_provider_access;
+    if !cross_provider {
+        if image_protocol.is_none() {
+            return remove_schema_properties(parameters, &["image_options"]);
+        }
+        parameters["properties"]["image_options"] = options::options_schema(image_protocol);
+    }
+    // OpenAI's list of models doesn't have the values.
+    let lists_values =
+        cross_provider || image_protocol != Some(ImageGenerationProtocol::OpenAiImages);
+    if lists_values && is_id_enabled(&config.builtin_tools.enabled, "models") {
+        let description = &mut parameters["properties"]["image_options"]["description"];
+        let text = description.as_str().unwrap_or_default();
+        *description =
+            format!("{text} {MODELS_TOOL} lists the values that a model accepts.").into();
+    }
 }
 
 pub fn validate_arguments(
@@ -638,6 +677,8 @@ pub struct BuiltinToolContext {
     pub active_provider: crate::core::providers::ProviderSession,
     /// Images named by the request's image id argument.
     pub input_images: Vec<ImageAttachment>,
+    /// Images named by the `style_references` in the options for Venice.
+    pub style_references: Vec<ImageAttachment>,
     /// Images the next request to the current model already carries.
     pub images_in_context: usize,
     /// Where to add what requests to models use.
@@ -670,34 +711,60 @@ pub fn resolve_input_images<'a>(
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
-        .map(str::trim);
-    ids.map(|id| {
-        available
-            .clone()
-            .rev()
-            .find(|image| {
-                image
-                    .reference_id()
-                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(id))
-            })
-            .cloned()
-            .ok_or_else(|| {
-                let known: Vec<String> = recent_images(available.clone())
-                    .into_iter()
-                    .map(|(id, _)| id)
-                    .collect();
-                if known.is_empty() {
-                    format!("Unknown image id '{id}': this conversation has no usable images.")
-                } else {
-                    format!(
-                        "Unknown image id '{id}'. Available image ids: {}.",
-                        known.join(", ")
-                    )
-                }
-            })
-    })
-    .collect()
+        .filter_map(Value::as_str);
+    find_images(ids, available)
+}
+
+/// Look up the images whose style a new image on Venice should follow.
+pub fn resolve_style_references<'a>(
+    request: &ToolCallRequest,
+    available: impl DoubleEndedIterator<Item = &'a ImageAttachment> + Clone,
+) -> Result<Vec<ImageAttachment>, String> {
+    if !request.tool_name.eq_ignore_ascii_case(RUN_PROMPT_TOOL) {
+        return Ok(Vec::new());
+    }
+    let image_options = request
+        .arguments
+        .as_ref()
+        .and_then(|a| a.get("image_options"));
+    let references = image_options.and_then(|given| given[options::STYLE_REFERENCES].as_array());
+    let references = references.into_iter().flatten();
+    // Every reference needs an image, as both are matched by their position.
+    let ids = references.map(|reference| reference["image"].as_str().unwrap_or_default());
+    find_images(ids, available)
+}
+
+fn find_images<'a, 'b>(
+    ids: impl Iterator<Item = &'b str>,
+    available: impl DoubleEndedIterator<Item = &'a ImageAttachment> + Clone,
+) -> Result<Vec<ImageAttachment>, String> {
+    ids.map(str::trim)
+        .map(|id| {
+            available
+                .clone()
+                .rev()
+                .find(|image| {
+                    image
+                        .reference_id()
+                        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(id))
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    let known: Vec<String> = recent_images(available.clone())
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .collect();
+                    if known.is_empty() {
+                        format!("Unknown image id '{id}': this conversation has no usable images.")
+                    } else {
+                        format!(
+                            "Unknown image id '{id}'. Available image ids: {}.",
+                            known.join(", ")
+                        )
+                    }
+                })
+        })
+        .collect()
 }
 
 /// Most recent distinct images that tools can use, oldest first, with their ids.

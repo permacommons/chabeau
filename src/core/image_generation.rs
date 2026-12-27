@@ -1,16 +1,16 @@
 //! Image-generation request types and provider transport helpers.
 
+pub mod openrouter;
+pub mod options;
+pub mod venice;
+
 use serde::Deserialize;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use base64::Engine as _;
-
 use crate::api::{ModelArchitecture, ModelInfo};
 use crate::core::chat_stream::format_api_error;
-use crate::core::image::{
-    decode_image_bytes, inspect_image_bytes, parse_data_uri_image, ImageAttachment,
-};
+use crate::core::image::{decode_image_bytes, parse_data_uri_image, ImageAttachment};
 use crate::utils::auth::provider_request;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
 use crate::utils::url::construct_api_url;
@@ -102,6 +102,7 @@ pub struct ImageGenerationParams {
     pub prompt: String,
     /// Source images to edit; empty for text-to-image requests.
     pub input_images: Vec<ImageAttachment>,
+    pub options: options::ImageOptions,
     pub cancel_token: CancellationToken,
     pub stream_id: u64,
 }
@@ -124,13 +125,12 @@ fn image_alt(params: &ImageGenerationParams) -> String {
 pub async fn request_image_generation(
     params: &ImageGenerationParams,
 ) -> Result<Vec<ImageAttachment>, String> {
+    let is_edit = !params.input_images.is_empty();
+    options::check_options(params.protocol, &params.options.values, is_edit)?;
     let images = match params.protocol {
-        ImageGenerationProtocol::Venice if !params.input_images.is_empty() => {
-            request_venice_edit(params).await
-        }
-        ImageGenerationProtocol::Venice => request_venice_image(params).await,
+        ImageGenerationProtocol::Venice => venice::request_image(params).await,
         ImageGenerationProtocol::OpenAiImages => request_openai_image(params).await,
-        ImageGenerationProtocol::OpenRouterImages => request_openrouter_image(params).await,
+        ImageGenerationProtocol::OpenRouterImages => openrouter::request_image(params).await,
     }?;
     let alt = image_alt(params);
     Ok(images
@@ -176,62 +176,11 @@ async fn request_json_image_generation(
     String::from_utf8(payload).map_err(|err| format!("Invalid image response: {err}"))
 }
 
-async fn request_venice_image(
-    params: &ImageGenerationParams,
-) -> Result<Vec<ImageAttachment>, String> {
-    let body = json!({
-        "model": params.model,
-        "prompt": params.prompt,
-        "format": "png",
-    });
-    let payload = request_json_image_generation(params, "image/generate", &body).await?;
-    decode_venice_image_response(&payload)
-}
-
-/// Venice has separate endpoints for single- and multi-image edits, which name
-/// the model field differently and answer with raw image bytes.
-fn venice_edit_request(params: &ImageGenerationParams) -> (&'static str, serde_json::Value) {
-    match params.input_images.as_slice() {
-        [image] => (
-            "image/edit",
-            json!({
-                "model": params.model,
-                "prompt": params.prompt,
-                "image": image.compact_data(),
-                "output_format": "png",
-            }),
-        ),
-        images => (
-            "image/multi-edit",
-            json!({
-                "modelId": params.model,
-                "prompt": params.prompt,
-                "images": images
-                    .iter()
-                    .map(ImageAttachment::compact_data)
-                    .collect::<Vec<_>>(),
-                "output_format": "png",
-            }),
-        ),
-    }
-}
-
-async fn request_venice_edit(
-    params: &ImageGenerationParams,
-) -> Result<Vec<ImageAttachment>, String> {
-    let (endpoint, body) = venice_edit_request(params);
-    let bytes = send_image_request(params, endpoint, &body).await?;
-    let info = inspect_image_bytes(&bytes, "")
-        .map_err(|_| "Image response contained no valid images.".to_string())?;
-    Ok(vec![ImageAttachment::from_encoded_with_info(
-        info.format.mime_type(),
-        base64::prelude::BASE64_STANDARD.encode(&bytes),
-        None,
-        info,
-    )])
-}
-
-fn openai_image_request_body(model: &str, prompt: &str) -> serde_json::Value {
+fn openai_image_request_body(
+    model: &str,
+    prompt: &str,
+    options: serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
     let mut body = json!({
         "model": model,
         "prompt": prompt,
@@ -241,13 +190,17 @@ fn openai_image_request_body(model: &str, prompt: &str) -> serde_json::Value {
     } else {
         body["output_format"] = json!("png");
     }
+    for (field, value) in options {
+        body[field] = value;
+    }
     body
 }
 
 async fn request_openai_image(
     params: &ImageGenerationParams,
 ) -> Result<Vec<ImageAttachment>, String> {
-    let mut body = openai_image_request_body(&params.model, &params.prompt);
+    let options = options::to_openai_fields(&params.options.values)?;
+    let mut body = openai_image_request_body(&params.model, &params.prompt, options);
     let endpoint = if params.input_images.is_empty() {
         "images/generations"
     } else {
@@ -259,30 +212,6 @@ async fn request_openai_image(
         "images/edits"
     };
     let payload = request_json_image_generation(params, endpoint, &body).await?;
-    decode_openai_compatible_image_response(&payload)
-}
-
-async fn request_openrouter_image(
-    params: &ImageGenerationParams,
-) -> Result<Vec<ImageAttachment>, String> {
-    let mut body = json!({
-        "model": params.model,
-        "prompt": params.prompt,
-        "response_format": "b64_json",
-    });
-    if !params.input_images.is_empty() {
-        body["input_references"] = params
-            .input_images
-            .iter()
-            .map(|image| {
-                json!({
-                    "type": "image_url",
-                    "image_url": { "url": image.to_data_uri() },
-                })
-            })
-            .collect();
-    }
-    let payload = request_json_image_generation(params, "images", &body).await?;
     decode_openai_compatible_image_response(&payload)
 }
 
@@ -380,27 +309,6 @@ fn decode_openai_compatible_image_response(payload: &str) -> Result<Vec<ImageAtt
     Ok(images)
 }
 
-#[derive(Deserialize)]
-struct ImageGenerationResponse {
-    #[serde(default)]
-    images: Vec<String>,
-}
-
-fn decode_venice_image_response(payload: &str) -> Result<Vec<ImageAttachment>, String> {
-    let parsed: ImageGenerationResponse =
-        serde_json::from_str(payload).map_err(|err| format!("Invalid image response: {err}"))?;
-    let mut images = Vec::new();
-    for raw in parsed.images {
-        if let Some(attachment) = decode_inline_image(&raw, "image/png") {
-            images.push(attachment);
-        }
-    }
-    if images.is_empty() {
-        return Err("Image response contained no valid images.".to_string());
-    }
-    Ok(images)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,7 +327,7 @@ mod tests {
             "timing": {}
         })
         .to_string();
-        let images = decode_venice_image_response(&payload).expect("images");
+        let images = venice::decode_response(&payload).expect("images");
         assert_eq!(images.len(), 2);
         assert_eq!(images[0].mime_type, "image/png");
         assert_eq!(images[1].mime_type, "image/png");
@@ -427,20 +335,11 @@ mod tests {
 
     #[test]
     fn rejects_empty_invalid_or_invalid_base64_images() {
-        assert!(decode_venice_image_response(r#"{"images":[]}"#).is_err());
-        assert!(decode_venice_image_response(r#"{"images":["!!not-base64!!"]}"#).is_err());
-        assert!(decode_venice_image_response("not json").is_err());
+        assert!(venice::decode_response(r#"{"images":[]}"#).is_err());
+        assert!(venice::decode_response(r#"{"images":["!!not-base64!!"]}"#).is_err());
+        assert!(venice::decode_response("not json").is_err());
     }
 
-    #[test]
-    fn request_body_is_description_only_and_requests_png() {
-        let body = serde_json::json!({
-            "model": "venice-sd35",
-            "prompt": "a quiet canal",
-            "format": "png",
-        });
-        assert_eq!(body.as_object().unwrap().len(), 3);
-    }
     #[tokio::test]
     async fn sends_description_only_request_and_decodes_response() {
         use crate::utils::test_utils::mock_json_http;
@@ -463,6 +362,7 @@ mod tests {
             model: "venice-sd35".into(),
             prompt: "a quiet canal".into(),
             input_images: Vec::new(),
+            options: Default::default(),
             cancel_token: CancellationToken::new(),
             stream_id: 7,
         };
@@ -475,7 +375,9 @@ mod tests {
         assert_eq!(body["model"], "venice-sd35");
         assert_eq!(body["prompt"], "a quiet canal");
         assert_eq!(body["format"], "png");
-        assert_eq!(body.as_object().unwrap().len(), 3);
+        assert_eq!(body.as_object().unwrap().len(), 5);
+        assert_eq!(body["safe_mode"], false);
+        assert_eq!(body["hide_watermark"], true);
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].mime_type, "image/png");
         assert_eq!(
@@ -486,15 +388,22 @@ mod tests {
 
     #[test]
     fn openai_image_request_body_requests_png_or_dall_e_base64() {
-        let gpt = openai_image_request_body("gpt-image-2.6-flare", "a quiet canal");
+        let gpt =
+            openai_image_request_body("gpt-image-2.6-flare", "a quiet canal", Default::default());
         assert_eq!(gpt["output_format"], "png");
         assert!(gpt.get("response_format").is_none());
         assert_eq!(gpt.as_object().unwrap().len(), 3);
 
-        let dall_e = openai_image_request_body("dall-e-3", "a quiet canal");
+        let dall_e = openai_image_request_body("dall-e-3", "a quiet canal", Default::default());
         assert_eq!(dall_e["response_format"], "b64_json");
         assert!(dall_e.get("output_format").is_none());
         assert_eq!(dall_e.as_object().unwrap().len(), 3);
+
+        let options = json!({"output_format": "webp", "size": "1536x1024"});
+        let options = options.as_object().unwrap().clone();
+        let webp = openai_image_request_body("gpt-image-2.6-flare", "a quiet canal", options);
+        assert_eq!(webp["output_format"], "webp");
+        assert_eq!(webp["size"], "1536x1024");
     }
 
     #[test]
@@ -546,6 +455,7 @@ mod tests {
             model: "gpt-image-2.6-flare".into(),
             prompt: "a quiet canal".into(),
             input_images: Vec::new(),
+            options: Default::default(),
             cancel_token: CancellationToken::new(),
             stream_id: 8,
         };
@@ -586,6 +496,7 @@ mod tests {
             model: "openai/gpt-image-2.6-sunburst".into(),
             prompt: "a quiet canal".into(),
             input_images: Vec::new(),
+            options: Default::default(),
             cancel_token: CancellationToken::new(),
             stream_id: 9,
         };
@@ -618,6 +529,7 @@ mod tests {
             model: model.into(),
             prompt: "make the\nsky red".into(),
             input_images,
+            options: Default::default(),
             cancel_token: CancellationToken::new(),
             stream_id: 0,
         }

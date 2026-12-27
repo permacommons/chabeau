@@ -61,6 +61,10 @@ fn build_tool_context(app: &App, request: &ToolCallRequest) -> Result<BuiltinToo
         model_kind: app.session.model_kind,
         active_provider: app.session.active_provider(),
         input_images: builtin_tools::resolve_input_images(request, app.ui.transcript_images())?,
+        style_references: builtin_tools::resolve_style_references(
+            request,
+            app.ui.transcript_images(),
+        )?,
         images_in_context: app.session.tool_pipeline.model_image_count(),
         usage_log: app.usage_log.clone(),
     })

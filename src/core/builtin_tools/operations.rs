@@ -15,7 +15,10 @@ use crate::core::builtin_providers::load_builtin_providers;
 use crate::core::chat_stream::request_chat_completion;
 use crate::core::config::data::Config;
 use crate::core::image::{fit_image_for_model, inspect_image, ImageAttachment};
-use crate::core::image_generation::{request_image_generation, ImageGenerationParams};
+use crate::core::image_generation::options::ImageOptions;
+use crate::core::image_generation::{
+    openrouter, request_image_generation, venice, ImageGenerationParams, ImageGenerationProtocol,
+};
 use crate::core::model_info::ModelTarget;
 use crate::core::tool_call::ToolCallOutput;
 use crate::core::usage::RequestKind;
@@ -1121,6 +1124,21 @@ async fn list_models_for_provider(
     let start = offset.min(total);
     let end = start.saturating_add(limit).min(total);
     let mut lines = Vec::new();
+    let needs_image_options = session.protocol.image_protocol
+        == Some(ImageGenerationProtocol::OpenRouterImages)
+        && models[start..end]
+            .iter()
+            .any(|model| model.kind().is_image());
+    let image_options = if needs_image_options {
+        openrouter::fetch_model_options(&context.client, &session).await
+    } else {
+        Some(Default::default())
+    };
+    let options_note = match image_options {
+        Some(_) => "",
+        None => "The options of image models couldn't be loaded.\n",
+    };
+    let image_options = image_options.unwrap_or_default();
     for model in &models[start..end] {
         let mut line = format!("- {}", model.id);
         if let Some(display) = model
@@ -1143,6 +1161,13 @@ async fn list_models_for_provider(
             .is_some_and(|protocol| protocol.supports_editing(model))
         {
             line.push_str(" [image-edit]");
+        }
+        let options = match session.protocol.image_protocol {
+            Some(ImageGenerationProtocol::Venice) => venice::describe_model_options(model),
+            _ => image_options.get(&model.id).cloned(),
+        };
+        if let Some(options) = options {
+            line.push_str(&format!(" {{{options}}}"));
         }
         if default_model.is_some_and(|default| default.eq_ignore_ascii_case(&model.id)) {
             line.push_str(" (default)");
@@ -1171,7 +1196,7 @@ async fn list_models_for_provider(
     let returned = selected.len();
 
     let mut output = format!(
-        "Models for {} ({}): {} total\nDefault model: {}\nPage: offset {} • limit {} (default {}) • returning {}\n",
+        "Models for {} ({}): {} total\nDefault model: {}\nPage: offset {} • limit {} (default {}) • returning {}\n{options_note}",
         session.provider_id,
         session.provider_display_name,
         total,
@@ -1284,6 +1309,7 @@ async fn run_image_prompt(
     provider: &str,
     model: &str,
     prompt: &str,
+    options: Option<&Map<String, Value>>,
 ) -> Result<ToolCallOutput, String> {
     let protocol = session.protocol.image_protocol.ok_or_else(|| {
         format!("Provider '{provider}' does not support image generation for model '{model}'.")
@@ -1297,6 +1323,11 @@ async fn run_image_prompt(
         model: model.to_string(),
         prompt: prompt.to_string(),
         input_images: context.input_images.clone(),
+        options: ImageOptions {
+            venice_safe_mode: context.config.venice_safe_mode.unwrap_or(false),
+            values: options.cloned().unwrap_or_default(),
+            style_references: context.style_references.clone(),
+        },
         cancel_token: CancellationToken::new(),
         stream_id: 0,
     };
@@ -1437,8 +1468,15 @@ pub(crate) async fn run_prompt(
     } else {
         ModelKind::Image
     };
+    let options = arguments.get("image_options").and_then(Value::as_object);
+    let options = options.filter(|options| !options.is_empty());
     if kind.is_image() {
-        return run_image_prompt(context, &session, &provider, model, prompt).await;
+        return run_image_prompt(context, &session, &provider, model, prompt, options).await;
+    }
+    if options.is_some() {
+        return Err(format!(
+            "image_options need an image model, which '{model}' isn't."
+        ));
     }
     let request = ChatRequest {
         model: model.to_string(),

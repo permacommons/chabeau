@@ -1,7 +1,8 @@
 use ratatui::{layout::Rect, text::Line};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -63,20 +64,18 @@ struct ImageSpanInfo {
     width: usize,
 }
 
-static OSC_RENDER_STATE: LazyLock<Mutex<OscRenderState>> =
-    LazyLock::new(|| Mutex::new(OscRenderState::default()));
+thread_local! {
+    /// What the frame being drawn contains. A frame is rendered and written to the
+    /// terminal on one thread, so frames drawn on other threads can't interfere.
+    static OSC_RENDER_STATE: RefCell<OscRenderState> = RefCell::default();
+}
 
 pub fn set_render_state(state: OscRenderState) {
-    if let Ok(mut guard) = OSC_RENDER_STATE.lock() {
-        *guard = state;
-    }
+    OSC_RENDER_STATE.set(state);
 }
 
 pub fn take_render_state() -> OscRenderState {
-    OSC_RENDER_STATE
-        .lock()
-        .map(|state| state.clone())
-        .unwrap_or_default()
+    OSC_RENDER_STATE.with_borrow(Clone::clone)
 }
 
 pub fn compute_render_state(
@@ -334,6 +333,23 @@ fn clipped_image(
 mod tests {
     use super::*;
     use ratatui::text::{Line, Span};
+
+    #[test]
+    fn frames_on_other_threads_do_not_interfere() {
+        let state = || OscRenderState {
+            spans: vec![OscSpan {
+                href: Arc::new(LinkMeta::new("https://a.example")),
+                y: 0,
+                x_range: 0..=1,
+            }],
+            images: Vec::new(),
+        };
+        set_render_state(state());
+        std::thread::spawn(|| set_render_state(OscRenderState::default()))
+            .join()
+            .unwrap();
+        assert_eq!(take_render_state().spans.len(), 1);
+    }
 
     #[test]
     fn compute_render_state_tracks_visible_link_segment() {

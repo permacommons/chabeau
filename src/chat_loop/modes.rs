@@ -421,11 +421,9 @@ pub async fn handle_picker_key_event(
             event::KeyCode::Esc => actions.push(PickerAction::PickerEscape),
             event::KeyCode::Up => actions.push(PickerAction::PickerMoveUp),
             event::KeyCode::Down => actions.push(PickerAction::PickerMoveDown),
-            event::KeyCode::Char('k') => actions.push(PickerAction::PickerMoveUp),
             event::KeyCode::Char('j') if key.modifiers.contains(event::KeyModifiers::CONTROL) => {
                 actions.push(PickerAction::PickerApplySelection { persistent: true });
             }
-            event::KeyCode::Char('j') => actions.push(PickerAction::PickerMoveDown),
             event::KeyCode::PageUp => actions.push(PickerAction::PickerMovePageUp {
                 page_lines: picker_page_lines(term_height),
             }),

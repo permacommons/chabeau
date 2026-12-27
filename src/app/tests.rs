@@ -348,6 +348,7 @@ fn build_stream_params_includes_mcp_tools() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -437,6 +438,7 @@ fn build_stream_params_includes_mcp_resources() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -564,6 +566,7 @@ fn requests_show_earlier_tool_calls_in_place_and_omit_long_results() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -1341,6 +1344,7 @@ fn complete_slash_command_completes_mcp_server() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -1374,6 +1378,7 @@ fn complete_slash_command_completes_yolo_server() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -1407,6 +1412,7 @@ fn complete_slash_command_lists_mcp_servers() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
         yolo: None,
     });
     app.config.mcp_servers.push(McpServerConfig {
@@ -1423,6 +1429,7 @@ fn complete_slash_command_lists_mcp_servers() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -1936,6 +1943,7 @@ fn requests_list_mcp_servers_in_a_fixed_order() {
                 enabled: Some(true),
                 tool_payloads: None,
                 tool_payload_window: None,
+                tool_timeout: None,
                 yolo: None,
             })
             .collect();
@@ -1983,6 +1991,7 @@ fn builtin_tools_combine_with_mcp_tools() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);

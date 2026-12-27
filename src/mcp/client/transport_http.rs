@@ -20,11 +20,12 @@
 //!   changed while it was disconnected are loaded again.
 
 use super::auth::McpHttpAuth;
+use super::input::TimeLimit;
 use super::protocol::{self, Discovery};
 use super::request::{is_modern, Request};
 use super::{
     apply_streamable_http_client_post_headers, apply_streamable_http_protocol_version_header,
-    client_details_for, require_http_base_url, McpConnection, MCP_HTTP_REQUEST_TIMEOUT_SECONDS,
+    client_details_for, require_http_base_url, McpConnection, REQUEST_TIMEOUT,
 };
 use crate::core::oauth::BearerChallenge;
 use crate::mcp::events::{McpEventSink, McpList};
@@ -55,7 +56,6 @@ const NO_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const TIMED_OUT: &str = "Timed out waiting for MCP HTTP response.";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(MCP_HTTP_REQUEST_TIMEOUT_SECONDS);
 
 /// Where and how to reach a server.
 #[derive(Clone)]
@@ -284,10 +284,12 @@ async fn exchange_request(
 ) -> Result<(ServerMessage, Option<String>), Failure> {
     let request_id = RequestId::Integer(connection.next_http_request_id());
     let post = Post::new(request, &request_id, &endpoint.protocol_version);
+    let tool_timeout = connection.config.tool_timeout();
+    let limit = TimeLimit::new(request, &request_id, &connection.events, tool_timeout);
     // The protocol doesn't allow to cancel the handshake.
     let can_cancel = !endpoint.is_modern() && request.method != "initialize";
     let mut guard = CancelGuard(can_cancel.then(|| (endpoint.clone(), request_id)));
-    let result = exchange_in_time(connection, endpoint, &post).await;
+    let result = exchange_in_time(connection, endpoint, &post, limit).await;
     if !matches!(&result, Err(Failure::Other(err)) if err == TIMED_OUT) {
         guard.disarm();
     }
@@ -615,11 +617,11 @@ async fn exchange_in_time(
     connection: &McpConnection,
     endpoint: &HttpEndpoint,
     message: &Post,
+    limit: TimeLimit<'_>,
 ) -> Result<(ServerMessage, Option<String>), Failure> {
     debug!(server_id = %connection.config.id, "Sending MCP HTTP request");
     let exchange = exchange_message(connection, endpoint, message);
-    let open_questions = &connection.events.open_questions;
-    let result = open_questions.within(REQUEST_TIMEOUT, exchange).await;
+    let result = limit.apply(exchange).await;
     result.ok_or_else(|| Failure::Other(TIMED_OUT.to_string()))?
 }
 
@@ -690,6 +692,7 @@ mod tests {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         };
         let manager = McpClientManager::from_config(&Config {

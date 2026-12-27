@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -138,6 +139,10 @@ pub struct McpServerConfig {
     pub enabled: Option<bool>,
     pub tool_payloads: Option<McpToolPayloadRetention>,
     pub tool_payload_window: Option<usize>,
+    /// Seconds without an answer or progress after which a tool call ends. Without it, or
+    /// with 0, tool calls can take as long as they need.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_timeout: Option<u64>,
     #[serde(default)]
     pub yolo: Option<bool>,
 }
@@ -367,6 +372,11 @@ impl McpServerConfig {
 
     pub fn tool_payloads(&self) -> McpToolPayloadRetention {
         self.tool_payloads.unwrap_or(McpToolPayloadRetention::Turn)
+    }
+
+    pub fn tool_timeout(&self) -> Option<Duration> {
+        let seconds = self.tool_timeout.filter(|seconds| *seconds > 0);
+        seconds.map(Duration::from_secs)
     }
 
     pub fn tool_payload_window(&self) -> usize {

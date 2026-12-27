@@ -714,6 +714,7 @@ fn mcp_command_highlights_yolo_servers() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
         yolo: Some(true),
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -741,6 +742,7 @@ fn mcp_command_highlights_disabled_servers() {
         enabled: Some(false),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -770,6 +772,7 @@ fn mcp_command_skips_refresh_for_disabled_server() {
             enabled: Some(false),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -799,6 +802,7 @@ fn mcp_command_includes_allowed_tools() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -834,6 +838,7 @@ fn mcp_command_reports_disabled_client_side_tool_validation() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -897,6 +902,7 @@ fn yolo_command_shows_and_persists() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         });
         config.save().expect("save config");
@@ -946,6 +952,7 @@ fn mcp_command_toggle_enabled_persists() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         });
         config.save().expect("save config");
@@ -990,6 +997,7 @@ fn mcp_command_toggle_on_triggers_refresh() {
             enabled: Some(false),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         });
         config.save().expect("save config");
@@ -1044,6 +1052,7 @@ fn mcp_command_toggle_off_clears_runtime_state() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -1137,6 +1146,7 @@ fn mcp_command_forget_clears_permissions_and_history() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         });
         config.mcp_servers.push(McpServerConfig {
@@ -1153,6 +1163,7 @@ fn mcp_command_forget_clears_permissions_and_history() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
             yolo: None,
         });
         config.save().expect("save config");

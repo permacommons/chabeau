@@ -2,6 +2,7 @@
 
 use super::client::OpenQuestions;
 use super::message::{ServerMessage, ServerRequest};
+use super::progress::ProgressReports;
 use rust_mcp_schema::schema_utils::ServerJsonrpcNotification;
 use rust_mcp_schema::RequestId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,12 +172,14 @@ pub(crate) struct McpEventSink {
     pub server_id: String,
     pub stale_lists: Arc<StaleLists>,
     pub open_questions: Arc<OpenQuestions>,
+    pub progress: Arc<ProgressReports>,
     pub event_tx: Option<mpsc::UnboundedSender<McpServerEvent>>,
 }
 
 impl McpEventSink {
-    /// Passes on requests and changed lists. Other messages end here, so that progress
-    /// reports and logs cause no work in the app. The connection answers pings itself.
+    /// Passes on requests and changed lists. Progress is only noted, and other messages
+    /// such as logs end here, so that they cause no work in the app. The connection
+    /// answers pings itself.
     pub(crate) fn handle(&self, message: &ServerMessage) {
         use ServerJsonrpcNotification as Notification;
         let list = match message {
@@ -196,6 +199,10 @@ impl McpEventSink {
                         request_id: request_id.clone(),
                     });
                 }
+                return;
+            }
+            ServerMessage::Notification(Notification::ProgressNotification(progress)) => {
+                self.progress.report(&progress.params);
                 return;
             }
             ServerMessage::Notification(Notification::ToolListChangedNotification(_)) => {
@@ -262,6 +269,7 @@ mod tests {
             server_id: "alpha".into(),
             stale_lists: Arc::default(),
             open_questions: Arc::default(),
+            progress: Arc::default(),
             event_tx: Some(event_tx),
         };
         let notify = |method: &str, params: serde_json::Value| {

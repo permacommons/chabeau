@@ -32,6 +32,7 @@ use crate::core::config::data::{Config, McpServerConfig};
 use crate::core::mcp_auth::McpTokenStore;
 use crate::mcp::events::{McpEventSink, McpList, McpServerEvent, StaleLists};
 use crate::mcp::message::ServerMessage;
+use crate::mcp::progress::ProgressReports;
 use crate::mcp::tools::McpToolList;
 pub use crate::mcp::transport::McpTransportKind;
 use crate::mcp::transport::{self, ListFetch};
@@ -91,8 +92,8 @@ const MCP_PROTOCOL_VERSION_HEADER: &str = "MCP-Protocol-Version";
 /// TCP connect timeout used for MCP HTTP clients.
 const MCP_HTTP_CONNECT_TIMEOUT_SECONDS: u64 = 10;
 
-/// End-to-end timeout for MCP HTTP requests.
-const MCP_HTTP_REQUEST_TIMEOUT_SECONDS: u64 = 60;
+/// How long a server may take to answer a request. Tool calls have a limit of their own.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Idle keep-alive timeout for pooled MCP HTTP connections.
 const MCP_HTTP_POOL_IDLE_TIMEOUT_SECONDS: u64 = 90;
@@ -103,7 +104,7 @@ const MCP_HTTP_POOL_MAX_IDLE_PER_HOST: usize = 8;
 fn build_mcp_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(MCP_HTTP_CONNECT_TIMEOUT_SECONDS))
-        .timeout(Duration::from_secs(MCP_HTTP_REQUEST_TIMEOUT_SECONDS))
+        .timeout(REQUEST_TIMEOUT)
         .pool_idle_timeout(Duration::from_secs(MCP_HTTP_POOL_IDLE_TIMEOUT_SECONDS))
         .pool_max_idle_per_host(MCP_HTTP_POOL_MAX_IDLE_PER_HOST)
         .build()
@@ -151,9 +152,6 @@ fn apply_streamable_http_protocol_version_header(
         _ => request,
     }
 }
-
-/// Base timeout for stdio request/response round-trips.
-const STDIO_REQUEST_TIMEOUT_SECONDS: u64 = 60;
 
 /// Mutable runtime state for one configured MCP server.
 ///
@@ -203,6 +201,7 @@ pub struct McpServerState {
     pub(crate) http_listener: Option<Arc<DropGuard>>,
     pub(crate) stale_lists: Arc<StaleLists>,
     open_questions: Arc<OpenQuestions>,
+    pub(crate) progress: Arc<ProgressReports>,
     /// How often lists were replaced after the server reported a change.
     list_reloads: u64,
     http_client: Option<reqwest::Client>,
@@ -230,6 +229,7 @@ impl McpServerState {
             http_listener: None,
             stale_lists: Arc::default(),
             open_questions: Arc::default(),
+            progress: Arc::default(),
             list_reloads: 0,
             http_client: None,
             client: None,
@@ -579,6 +579,7 @@ impl McpClientManager {
             server_id: server.config.id.clone(),
             stale_lists: server.stale_lists.clone(),
             open_questions: server.open_questions.clone(),
+            progress: server.progress.clone(),
             event_tx: self.event_tx.clone(),
         }
     }

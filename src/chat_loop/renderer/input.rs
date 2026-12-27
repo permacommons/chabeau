@@ -6,6 +6,7 @@ use crate::app::{App, ExitPrompt};
 use crate::core::attachments::Attachment;
 use crate::core::message::TranscriptRole;
 use crate::core::text_wrapping::{display_text, VisualLine};
+use crate::mcp::progress::Progress;
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -38,8 +39,18 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
         app.ui.theme.input_title_style
     };
     let base_title = warning.map_or_else(|| input_title_base(app, input_area.width), Cow::Owned);
-    let indicator_label =
-        fitting_label(activity_indicator_label(app), &base_title, input_area.width);
+    let progress = tool_progress(app).and_then(|progress| {
+        // Two border corners, and the indicator with a space before and after it.
+        let used = UnicodeWidthStr::width(&*base_title) + 5;
+        progress_label(&progress, usize::from(input_area.width).checked_sub(used)?)
+    });
+    let indicator_label = match progress {
+        Some(label) => Cow::Owned(label),
+        None => {
+            let label = activity_indicator_label(app);
+            Cow::Borrowed(fitting_label(label, &base_title, input_area.width))
+        }
+    };
 
     // Build a styled title with theme styling on base title and indicator
     let input_title: Line = if indicator.is_empty() {
@@ -256,6 +267,34 @@ pub(super) fn activity_indicator_label(app: &App) -> &'static str {
         Some(crate::app::ActivityKind::ImageGeneration) => " [image]",
         _ => "",
     }
+}
+
+/// The progress of the MCP tool call that runs now.
+fn tool_progress(app: &App) -> Option<Progress> {
+    if app.ui.activity_kind() != Some(crate::app::ActivityKind::McpOperation) {
+        return None;
+    }
+    let request = app.session.tool_pipeline.active_tool_request.as_ref()?;
+    app.mcp.server(&request.server_id)?.progress.latest()
+}
+
+/// Shortens the server's message if there is little room. Returns nothing if there is
+/// nothing useful to show.
+pub(super) fn progress_label(progress: &Progress, room: usize) -> Option<String> {
+    const MIN_MESSAGE_WIDTH: usize = 8;
+    let amount = progress.amount();
+    if let Some(message) = progress.message() {
+        let start = match &amount {
+            Some(amount) => format!(" [MCP {amount}: "),
+            None => " [MCP: ".to_owned(),
+        };
+        let room = room.saturating_sub(UnicodeWidthStr::width(start.as_str()) + 1);
+        if room >= MIN_MESSAGE_WIDTH.min(UnicodeWidthStr::width(message)) {
+            return Some(format!("{start}{}]", truncate_to_width(message, room)));
+        }
+    }
+    let label = format!(" [MCP {}]", amount?);
+    (UnicodeWidthStr::width(label.as_str()) <= room).then_some(label)
 }
 
 /// Leaves the label out if it would be cut off after the title and indicator.

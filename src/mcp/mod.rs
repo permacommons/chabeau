@@ -18,6 +18,7 @@ pub mod client;
 pub mod events;
 pub mod message;
 pub mod permissions;
+pub(crate) mod progress;
 pub mod tools;
 pub mod transport;
 

@@ -15,12 +15,11 @@
 //! - Response channel closure or malformed stdout messages are treated as
 //!   per-request failures without panicking the runtime.
 
+use super::input::TimeLimit;
 use super::protocol::{self, Discovery};
 use super::request::{is_modern, Request};
 use super::transport_http::{LISTENER_MAX_PAUSE, LISTENER_MIN_PAUSE};
-use super::{
-    client_details_for, require_stdio_command, stdio_args, stdio_env, STDIO_REQUEST_TIMEOUT_SECONDS,
-};
+use super::{client_details_for, require_stdio_command, stdio_args, stdio_env};
 use crate::core::config::data::McpServerConfig;
 use crate::mcp::events::{McpEventSink, McpList};
 use crate::mcp::message::ServerMessage;
@@ -33,13 +32,12 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex};
 use tracing::debug;
 
-const REQUEST_TIMEOUT: tokio::time::Duration =
-    tokio::time::Duration::from_secs(STDIO_REQUEST_TIMEOUT_SECONDS);
 const STDIN_LOCK_TIMEOUT: tokio::time::Duration = tokio::time::Duration::from_secs(10);
 const STDIN_WRITE_TIMEOUT: tokio::time::Duration = tokio::time::Duration::from_secs(10);
 /// How long to wait for a sign that the server works without a handshake, before trying
@@ -165,6 +163,7 @@ pub(crate) struct StdioClient {
     /// Unknown until the server has answered.
     protocol_version: OnceLock<String>,
     has_exited: Arc<AtomicBool>,
+    tool_timeout: Option<Duration>,
     events: McpEventSink,
 }
 
@@ -206,6 +205,7 @@ impl StdioClient {
             next_request_id: AtomicI64::new(0),
             protocol_version: OnceLock::new(),
             has_exited: Arc::default(),
+            tool_timeout: config.tool_timeout(),
             events,
         });
 
@@ -331,6 +331,7 @@ impl StdioClient {
             let mut pending = self.pending.lock().await;
             pending.insert(request_id.clone(), tx);
         }
+        let limit = TimeLimit::new(&request, &request_id, &self.events, self.tool_timeout);
         let mut pending_guard = PendingRequestGuard {
             client: self.clone(),
             request_id: Some(request_id),
@@ -340,8 +341,7 @@ impl StdioClient {
         self.send_client_message(&message).await?;
         pending_guard.can_cancel = !is_initialize;
 
-        let questions = &self.events.open_questions;
-        match questions.within(REQUEST_TIMEOUT, rx).await {
+        match limit.apply(rx).await {
             Some(Ok(message)) => {
                 pending_guard.disarm();
                 Ok(message)
@@ -543,10 +543,12 @@ mod tests {
             next_request_id: AtomicI64::new(0),
             protocol_version: OnceLock::new(),
             has_exited: Arc::default(),
+            tool_timeout: None,
             events: McpEventSink {
                 server_id: "test-server".to_string(),
                 stale_lists: Arc::default(),
                 open_questions: Arc::default(),
+                progress: Arc::default(),
                 event_tx: None,
             },
         })

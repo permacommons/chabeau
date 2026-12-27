@@ -745,9 +745,14 @@ to the app as if it were a request, with an ID that only Chabeau uses. `send_ans
 hands the app's answer back to the waiting call, which repeats its request with the answer and the server's `requestState`. There is no way to tell the server
 that the user declined sampling, so the call ends with an error result for the model.
 
-The time limit of a request pauses while the app owes the server an answer
-(`OpenQuestions::within`): for questions to the user without a limit, for sampling for five
-minutes.
+Requests have a time limit (`TimeLimit` in `client/input.rs`), except for tool calls, which
+only have one if the user sets `tool_timeout`. A lost connection or a server that quits ends
+them anyway. The limit pauses while the app owes the server an answer: for questions to the
+user without a limit, for sampling for five minutes. Progress starts it again.
+
+Tool calls ask for progress reports, with the request's ID as the token. `ProgressReports`
+(`src/mcp/progress.rs`) keeps the latest one per open call, and the renderer reads it when it
+draws the activity indicator anyway. Frequent reports therefore cause no events or redraws.
 
 Questions to the user ("elicitation") arrive as raw JSON, as the types of `rust-mcp-schema`
 would sort the fields by name. `src/app/elicitation.rs` turns them into a form and its
@@ -1347,6 +1352,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `stdio.rs` – Stdio transport list adapters
     - `streamable_http.rs` – Streamable HTTP list adapters plus shared SSE buffering/parsing utilities
   - `mod.rs` – MCP module exports and tool name constants
+  - `progress.rs` – Progress of tool calls, as servers report it
   - `message.rs` – Messages from servers
   - `permissions.rs` – Per-tool permission decision store
   - `tools.rs` – Tools of servers, and the names under which models see them

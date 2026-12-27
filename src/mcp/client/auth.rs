@@ -247,6 +247,7 @@ mod tests {
                 enabled: Some(true),
                 tool_payloads: None,
                 tool_payload_window: None,
+                tool_timeout: None,
                 yolo: None,
             }],
             ..Config::default()

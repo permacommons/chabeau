@@ -70,6 +70,28 @@ pub(crate) fn handle_log(app: &mut App, invocation: CommandInvocation<'_>) -> Co
     }
 }
 
+pub(crate) fn handle_copy(app: &mut App, _invocation: CommandInvocation<'_>) -> CommandResult {
+    let replies = app.ui.messages.iter().rev();
+    let mut replies = replies.filter(|message| message.is_assistant());
+    let Some(reply) = replies.find(|reply| !reply.content.trim().is_empty()) else {
+        app.conversation().set_status("No reply to copy");
+        return CommandResult::Continue;
+    };
+    let text = reply.content.clone();
+    CommandResult::Blocking(BlockingJob::new(
+        "Copying to clipboard",
+        move || crate::utils::clipboard::copy_to_clipboard(&text),
+        |app, result, _| {
+            let status = match result {
+                Ok(()) => "Copied reply".to_string(),
+                Err(reason) => format!("Can't copy: {reason}"),
+            };
+            app.conversation().set_status(status);
+            CommandResult::Continue
+        },
+    ))
+}
+
 pub(crate) fn handle_dump(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
     let (filename, is_default_name) = match invocation.args_len() {
         0 => {

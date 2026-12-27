@@ -533,6 +533,9 @@ Terminals don't pass on pasted images, so Ctrl+V reads the clipboard itself, in 
 blocking job (`ComposeAction::PasteClipboard`). An empty bracketed paste, which some
 terminals send for an image, does the same but ignores text.
 
+Copying uses the original text, not what is on the screen: messages keep their Markdown,
+and `CodeBlockMeta::source` has the code of a block as it was written, with its tabs.
+
 Images are scaled when they are attached and stored in `Message.images`. Text files are
 stored in `Message.files` and appended to the message in requests. Every request
 includes all of them. PDFs, audio and video are stored in `Message.media`, and each
@@ -1083,6 +1086,11 @@ Some terminals draw the parts of a joined emoji, such as a family, next to each 
 takes more columns than ratatui knows. When such a glyph is replaced, the backend redraws the
 rest of the row, as parts of it would otherwise stay on screen.
 
+It also erases the blank end of a row instead of writing spaces there (`blank_tail`), as
+terminals copy written spaces along with the text a user selects with the mouse. Rows with
+images are written in full, since erasing would damage the images. So are all rows in GNU
+Screen, which doesn't erase in the background color.
+
 `ui::osc_backend::OscBackend` delegates image lifecycle handling to
 `ui::image_graphics::ImageGraphics`, keyed by the selected `ImageProtocol`:
 
@@ -1434,7 +1442,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `markdown_wrap.rs` – Unicode-aware span wrapping shared between markdown rendering and range computation
   - `mod.rs` – UI module declarations
   - `osc.rs` – OSC 8 hyperlink encoding for rendered lines
-  - `osc_backend.rs` – Ratatui backend that emits hyperlinks, wide glyphs, and inline images
+  - `osc_backend.rs` – Ratatui backend that emits hyperlinks, wide glyphs, and inline images, and erases blank ends of rows
   - `osc_state.rs` – Visible hyperlink and image placements for each frame
   - `picker.rs` – Picker controls and rendering
   - `span.rs` – Semantic span metadata for links, prefixes, code, and images

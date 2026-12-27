@@ -49,24 +49,30 @@ pub(super) fn handle_compose_action(
             if app.active_picker().is_some() {
                 return picker::handle_picker_action(app, PickerAction::PickerPaste { text }, ctx);
             }
-            if app.ui.accepts_text() && app.inspect_state().is_none() {
-                app.insert_into_input(&text);
+            if app.inspect_state().is_none() {
+                if app.ui.accepts_text() {
+                    app.insert_into_input(&text);
+                } else {
+                    app.conversation().set_status(CANT_PASTE);
+                }
             }
             None
         }
     }
 }
 
-/// Reads the clipboard into the input. With `image_only`, nothing happens unless
+const CANT_PASTE: &str = "Can't paste here";
+
+/// Reads the clipboard into the input, or into an open form or picker. With `image_only`, nothing happens unless
 /// it holds an image.
 fn paste_clipboard_job(app: &App, image_only: bool) -> Option<BlockingJob> {
     let accepts = |app: &App| {
         app.forms.is_open()
-            || (app.ui.accepts_text()
-                && app.active_picker().is_none()
-                && app.inspect_state().is_none())
+            || (app.inspect_state().is_none()
+                && (app.active_picker().is_some() || app.ui.accepts_text()))
     };
-    let attachable = app.ui.accepts_attachments() && !app.forms.is_open();
+    let attachable =
+        app.ui.accepts_attachments() && !app.forms.is_open() && app.active_picker().is_none();
     if !accepts(app) || (image_only && !attachable) {
         return None;
     }
@@ -90,13 +96,20 @@ fn paste_clipboard_job(app: &App, image_only: bool) -> Option<BlockingJob> {
                 Err(error) => Pasted::Nothing((!image_only).then_some(error)),
             }
         },
-        move |app, pasted, _| {
+        move |app, pasted, ctx| {
             if !accepts(app) {
                 return None;
             }
             match pasted {
                 Pasted::Text(text) if app.forms.is_open() => app.forms.paste(&text),
-                Pasted::Files(_) if app.forms.is_open() => {}
+                Pasted::Text(text) if app.active_picker().is_some() => {
+                    return picker::handle_picker_action(
+                        app,
+                        PickerAction::PickerPaste { text },
+                        ctx,
+                    );
+                }
+                Pasted::Files(_) if app.forms.is_open() || app.active_picker().is_some() => {}
                 Pasted::Text(text) => app.insert_into_input(&text),
                 Pasted::Files(files) => attach_files(app, files),
                 Pasted::Nothing(Some(error)) => app.conversation().set_status(error),

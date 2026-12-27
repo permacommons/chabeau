@@ -297,7 +297,7 @@ async fn handle_input_command_key(
         [CommandAction::CopyText {
             text,
             copied: format!("{action} selection"),
-            failed: format!("{action} selection (Chabeau only: no system clipboard)"),
+            failed: format!("{action} selection, but only for Ctrl+G v"),
         }],
         AppActionContext::default(),
     );

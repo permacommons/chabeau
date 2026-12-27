@@ -11,6 +11,7 @@ mod text;
 pub use field::{Choice, Field, FieldValue, TextFormat};
 pub use render::render_form;
 
+use crate::core::text_wrapping::display_text;
 use crate::ui::input_edit::{input_edit_for_key, CursorMotion, InputEdit};
 use crate::utils::text::sanitize_pasted_text;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -223,7 +224,7 @@ impl Form {
 /// come from elsewhere and shouldn't look different from what it is.
 fn visible_text(text: &str) -> String {
     let is_hidden = |c: char| matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
-    sanitize_pasted_text(text).replace(is_hidden, "")
+    display_text(&sanitize_pasted_text(text)).replace(is_hidden, "")
 }
 
 fn one_line(text: impl AsRef<str>) -> String {

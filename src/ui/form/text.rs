@@ -1,5 +1,6 @@
 //! Editable text of a form field.
 
+use crate::core::text_wrapping::display_text;
 use crate::ui::input_edit::{CursorMotion, InputEdit};
 use crate::utils::text::sanitize_pasted_text;
 use ratatui_textarea::{CursorMove, TextArea};
@@ -13,7 +14,7 @@ pub(super) struct TextInput {
 
 impl TextInput {
     pub(super) fn new(text: &str) -> Self {
-        let text = sanitize_pasted_text(text);
+        let text = display_text(&sanitize_pasted_text(text));
         let mut area = TextArea::from(text.split('\n'));
         area.move_cursor(CursorMove::Bottom);
         area.move_cursor(CursorMove::End);
@@ -25,7 +26,8 @@ impl TextInput {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        self.area.insert_str(sanitize_pasted_text(text));
+        self.area
+            .insert_str(display_text(&sanitize_pasted_text(text)));
     }
 
     /// The cursor as a number of characters from the start.

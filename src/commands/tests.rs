@@ -3,7 +3,7 @@ use crate::app::actions::dump_job;
 use crate::character::card::{CharacterCard, CharacterData};
 use crate::core::config::data::{Config, McpServerConfig, Persona};
 use crate::core::export::ExportError;
-use crate::core::message::TranscriptRole;
+use crate::core::message::{Message, TranscriptRole};
 use crate::core::persona::PersonaManager;
 use crate::utils::test_utils::{
     create_test_app, create_test_message, create_test_message_with_role, push_tool_call,
@@ -393,6 +393,18 @@ fn test_process_input_dump_with_filename() {
 
     // Clean up
     fs::remove_file(dump_filename).ok();
+}
+
+#[test]
+fn copy_takes_the_latest_reply_with_text() {
+    let mut app = create_test_app();
+    process_input(&mut app, "/copy");
+    assert_eq!(app.ui.status.as_deref(), Some("No reply to copy"));
+
+    let reply = |text: &str| Message::new(TranscriptRole::Assistant, text);
+    app.ui.messages.extend([reply("text"), reply("")]);
+    process_input(&mut app, "/copy");
+    assert_eq!(app.ui.status.as_deref(), Some("Copied reply"));
 }
 
 #[test]

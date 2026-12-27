@@ -10,6 +10,7 @@ use crate::app::{
 };
 use crate::core::attachments::Attachment;
 use crate::core::chat_stream::ChatStreamService;
+use crate::ui::span::code_block_source;
 use crate::utils::editor::ExternalEditorOutcome;
 
 use super::keybindings::{
@@ -59,7 +60,7 @@ fn copy_action(text: String, copied: &str) -> InputAction {
     CommandAction::CopyText {
         text,
         copied: copied.to_string(),
-        failed: "Clipboard error".to_string(),
+        failed: "Can't copy".to_string(),
     }
     .into()
 }
@@ -217,17 +218,23 @@ pub async fn handle_edit_select_mode_event(
                 true
             }
             KeyCode::Char('c') | KeyCode::Char('C') => {
-                if matches!(target, EditSelectTarget::User) {
-                    if let Some(idx) = app.ui.selected_user_message_index() {
-                        if let Some(message) = app.ui.messages.get(idx) {
-                            if message.is_user() {
-                                dispatcher.dispatch_input_many(
-                                    [copy_action(message.content.clone(), "Copied message")],
-                                    ctx,
-                                );
-                            }
-                        }
+                let (selected, copied) = match target {
+                    EditSelectTarget::User => {
+                        (app.ui.selected_user_message_index(), "Copied message")
                     }
+                    EditSelectTarget::Assistant => {
+                        (app.ui.selected_assistant_message_index(), "Copied reply")
+                    }
+                };
+                let message = selected.and_then(|index| app.ui.messages.get(index));
+                match message.map(|message| message.content.clone()) {
+                    Some(text) if !text.trim().is_empty() => {
+                        dispatcher.dispatch_input_many([copy_action(text, copied)], ctx);
+                    }
+                    Some(_) => app
+                        .conversation()
+                        .set_status("Selected message has no text"),
+                    None => {}
                 }
                 true
             }
@@ -337,16 +344,8 @@ pub async fn handle_block_select_mode_event(
             KeyCode::Char('c') | KeyCode::Char('C') => {
                 let cur = app.ui.selected_block_index();
                 if let Some(cur) = cur {
-                    // Populate cache
-                    let _ = app.get_prewrapped_span_metadata_cached(term_width);
-                    // Extract content from cache
-                    let content = app.ui.prewrap_cache.as_ref().and_then(|cache| {
-                        crate::ui::span::extract_code_block_content(
-                            &cache.lines,
-                            &cache.span_metadata,
-                            cur,
-                        )
-                    });
+                    let metadata = app.get_prewrapped_span_metadata_cached(term_width);
+                    let content = code_block_source(metadata, cur).map(str::to_string);
                     if let Some(content) = content {
                         dispatcher
                             .dispatch_input_many([copy_action(content, "Copied code block")], ctx);
@@ -360,19 +359,10 @@ pub async fn handle_block_select_mode_event(
             KeyCode::Char('s') | KeyCode::Char('S') => {
                 let cur = app.ui.selected_block_index();
                 if let Some(cur) = cur {
-                    // Populate cache
-                    let _ = app.get_prewrapped_span_metadata_cached(term_width);
-                    // Extract from cache
-                    let result = app.ui.prewrap_cache.as_ref().and_then(|cache| {
-                        let blocks = crate::ui::span::extract_code_blocks(&cache.span_metadata);
-                        let block = blocks.get(cur).cloned()?;
-                        let content = crate::ui::span::extract_code_block_content(
-                            &cache.lines,
-                            &cache.span_metadata,
-                            cur,
-                        )?;
-                        Some((block, content))
-                    });
+                    let metadata = app.get_prewrapped_span_metadata_cached(term_width);
+                    let blocks = crate::ui::span::extract_code_blocks(metadata);
+                    let content = code_block_source(metadata, cur).map(str::to_string);
+                    let result = blocks.get(cur).cloned().zip(content);
                     if let Some((block, content)) = result {
                         use chrono::Utc;
                         let date = Utc::now().format("%Y-%m-%d");
@@ -456,6 +446,15 @@ pub async fn handle_picker_key_event(
             }
             event::KeyCode::Char(' ') if !key.modifiers.contains(event::KeyModifiers::CONTROL) => {
                 actions.push(PickerAction::PickerToggleSelection);
+            }
+            event::KeyCode::Char('v')
+                if matches!(
+                    key.modifiers,
+                    event::KeyModifiers::CONTROL | event::KeyModifiers::ALT
+                ) =>
+            {
+                let paste = ComposeAction::PasteClipboard { image_only: false };
+                dispatcher.dispatch_input_many([paste], AppActionContext::default());
             }
             event::KeyCode::Char(c) if !key.modifiers.contains(event::KeyModifiers::CONTROL) => {
                 actions.push(PickerAction::PickerTypeChar { ch: c });
@@ -1031,6 +1030,46 @@ mod tests {
             assert!(active_index.is_none());
             assert!(!active_tool);
             assert_eq!(pending_sampling, 0);
+        });
+    }
+
+    #[test]
+    fn messages_of_both_sides_can_be_copied() {
+        let runtime = Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let handle = setup_app();
+            let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE);
+            for (target, role, text, expected) in [
+                (
+                    EditSelectTarget::User,
+                    TranscriptRole::User,
+                    "a",
+                    "Copied message",
+                ),
+                (
+                    EditSelectTarget::Assistant,
+                    TranscriptRole::Assistant,
+                    "b",
+                    "Copied reply",
+                ),
+                (
+                    EditSelectTarget::Assistant,
+                    TranscriptRole::Assistant,
+                    "",
+                    "Selected message has no text",
+                ),
+            ] {
+                let message = Message::new(role, text);
+                handle
+                    .update(|app| {
+                        app.ui.messages.push_back(message);
+                        app.ui.enter_edit_select_mode(target);
+                    })
+                    .await;
+                assert!(handle_edit_select_mode_event(&handle, &key, 80, 24).await);
+                let status = handle.read(|app| app.ui.status.clone()).await;
+                assert_eq!(status.as_deref(), Some(expected));
+            }
         });
     }
 

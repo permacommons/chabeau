@@ -168,10 +168,7 @@ impl LayoutEngine {
                     for kind in line_meta {
                         if let crate::ui::span::SpanKind::CodeBlock(ref mut meta) = kind {
                             if let Some(&new_idx) = index_map.get(&meta.block_index()) {
-                                *meta = crate::ui::span::CodeBlockMeta::new(
-                                    meta.language().map(String::from),
-                                    new_idx,
-                                );
+                                meta.set_block_index(new_idx);
                             }
                         }
                     }

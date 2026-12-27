@@ -351,7 +351,7 @@ fn tool_rounds_only_append_to_the_request() {
 fn sanitize_paste_text_removes_control_characters() {
     let input = "Hello\tworld\r\nThis is\x01fine";
     let sanitized = sanitize_pasted_text(input);
-    assert_eq!(sanitized, "Hello    world\nThis isfine");
+    assert_eq!(sanitized, "Hello\tworld\nThis isfine");
 }
 
 #[test]
@@ -374,7 +374,7 @@ fn handle_paste_event_dispatches_insert_action() {
         let mut app = setup_app();
         let commands = apply_actions(&mut app, envelopes);
         assert!(commands.is_empty());
-        assert_eq!(app.ui.get_input_text(), "paste    input");
+        assert_eq!(app.ui.get_input_text(), "paste\tinput");
     });
 }
 

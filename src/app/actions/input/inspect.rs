@@ -301,7 +301,7 @@ fn copy_tool_call_inspect_data(app: &mut App, ctx: AppActionContext) -> Option<A
     Some(super::copy_text(
         data.content,
         format!("Copied {} to clipboard.", data.kind.label()),
-        "Clipboard error.".to_string(),
+        "Can't copy".to_string(),
     ))
 }
 

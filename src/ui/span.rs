@@ -15,7 +15,7 @@
 //! use chabeau::ui::span::{SpanKind, CodeBlockMeta};
 //!
 //! // Create code block metadata
-//! let kind = SpanKind::code_block(Some("rust"), 0);
+//! let kind = SpanKind::code_block(Some("rust"), 0, "");
 //!
 //! // Query metadata
 //! if let Some(meta) = kind.code_block_meta() {
@@ -31,8 +31,8 @@
 //!
 //! let metadata = vec![
 //!     vec![SpanKind::Text],
-//!     vec![SpanKind::code_block(Some("python"), 0)],
-//!     vec![SpanKind::code_block(Some("python"), 0)],
+//!     vec![SpanKind::code_block(Some("python"), 0, "")],
+//!     vec![SpanKind::code_block(Some("python"), 0, "")],
 //!     vec![SpanKind::Text],
 //! ];
 //!
@@ -116,8 +116,12 @@ impl SpanKind {
 
     /// Creates a code block span kind with the given metadata.
     #[inline]
-    pub fn code_block(language: Option<impl Into<String>>, block_index: usize) -> Self {
-        SpanKind::CodeBlock(CodeBlockMeta::new(language, block_index))
+    pub fn code_block(
+        language: Option<impl Into<String>>,
+        block_index: usize,
+        source: impl Into<Arc<str>>,
+    ) -> Self {
+        SpanKind::CodeBlock(CodeBlockMeta::new(language, block_index, source))
     }
 
     #[inline]
@@ -220,6 +224,9 @@ impl SpanKind {
 pub struct CodeBlockMeta {
     language: Option<Arc<str>>,
     block_index: usize,
+    /// The code as the author wrote it, for copying. The rendered lines differ, for
+    /// example in tabs.
+    source: Arc<str>,
 }
 
 impl CodeBlockMeta {
@@ -229,11 +236,26 @@ impl CodeBlockMeta {
     ///
     /// * `language` - Optional language tag from fence (e.g., "rust")
     /// * `block_index` - Zero-based position of block in message
-    pub fn new(language: Option<impl Into<String>>, block_index: usize) -> Self {
+    /// * `source` - The code, without the fence
+    pub fn new(
+        language: Option<impl Into<String>>,
+        block_index: usize,
+        source: impl Into<Arc<str>>,
+    ) -> Self {
         Self {
             language: language.map(|s| Arc::<str>::from(s.into())),
             block_index,
+            source: source.into(),
         }
+    }
+
+    /// Moves the block to another position.
+    pub fn set_block_index(&mut self, block_index: usize) {
+        self.block_index = block_index;
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
     }
 
     /// Returns the language tag if specified in the code fence.
@@ -304,8 +326,8 @@ pub struct CodeBlockPosition {
 ///     Line::from(vec![Span::raw("}")]),
 /// ];
 /// let metadata = vec![
-///     vec![SpanKind::code_block(Some("rust"), 0)],
-///     vec![SpanKind::code_block(Some("rust"), 0)],
+///     vec![SpanKind::code_block(Some("rust"), 0, "")],
+///     vec![SpanKind::code_block(Some("rust"), 0, "")],
 /// ];
 ///
 /// let blocks = extract_code_blocks(&metadata);
@@ -340,77 +362,14 @@ pub fn extract_code_blocks(metadata: &[Vec<SpanKind>]) -> Vec<CodeBlockPosition>
     result
 }
 
-/// Extracts the text content of a specific code block.
-///
-/// Scans lines and metadata to collect all text content belonging
-/// to the specified code block, preserving line breaks and blank lines.
-///
-/// # Arguments
-///
-/// * `lines` - Rendered lines from the layout
-/// * `metadata` - Span metadata parallel to lines
-/// * `block_index` - Zero-based index of the block to extract
-///
-/// # Returns
-///
-/// The block's content as a string, or None if block_index is invalid.
-///
-/// # Example
-///
-/// ```
-/// use chabeau::ui::span::{extract_code_block_content, SpanKind};
-/// use ratatui::text::{Line, Span};
-///
-/// let lines = vec![
-///     Line::from(vec![Span::raw("fn main() {")]),
-///     Line::from(vec![Span::raw("    println!(\"Hello\");")]),
-///     Line::from(vec![Span::raw("}")]),
-/// ];
-/// let metadata = vec![
-///     vec![SpanKind::code_block(Some("rust"), 0)],
-///     vec![SpanKind::code_block(Some("rust"), 0)],
-///     vec![SpanKind::code_block(Some("rust"), 0)],
-/// ];
-///
-/// let content = extract_code_block_content(&lines, &metadata, 0).unwrap();
-/// assert!(content.contains("fn main()"));
-/// ```
-pub fn extract_code_block_content(
-    lines: &[ratatui::text::Line],
-    metadata: &[Vec<SpanKind>],
-    block_index: usize,
-) -> Option<String> {
-    let mut content = String::new();
-    let mut found_any = false;
-
-    for (line, line_meta) in lines.iter().zip(metadata.iter()) {
-        let mut line_content = String::new();
-        let mut line_belongs_to_block = false;
-
-        for (span, kind) in line.spans.iter().zip(line_meta.iter()) {
-            if let Some(meta) = kind.code_block_meta() {
-                if meta.block_index() == block_index {
-                    line_content.push_str(&span.content);
-                    line_belongs_to_block = true;
-                    found_any = true;
-                }
-            }
-        }
-
-        // Append the line if it belongs to the target block, even if empty
-        if line_belongs_to_block {
-            if !content.is_empty() {
-                content.push('\n');
-            }
-            content.push_str(&line_content);
-        }
-    }
-
-    if found_any {
-        Some(content)
-    } else {
-        None
-    }
+/// Finds the code of a block as its author wrote it.
+pub fn code_block_source(metadata: &[Vec<SpanKind>], block_index: usize) -> Option<&str> {
+    let mut blocks = metadata
+        .iter()
+        .flatten()
+        .filter_map(SpanKind::code_block_meta);
+    let block = blocks.find(|meta| meta.block_index() == block_index)?;
+    Some(block.source())
 }
 
 #[cfg(test)]
@@ -419,21 +378,21 @@ mod tests {
 
     #[test]
     fn code_block_meta_stores_language() {
-        let meta = CodeBlockMeta::new(Some("rust"), 0);
+        let meta = CodeBlockMeta::new(Some("rust"), 0, "");
         assert_eq!(meta.language(), Some("rust"));
         assert_eq!(meta.block_index(), 0);
     }
 
     #[test]
     fn code_block_meta_handles_no_language() {
-        let meta = CodeBlockMeta::new(None::<String>, 1);
+        let meta = CodeBlockMeta::new(None::<String>, 1, "");
         assert_eq!(meta.language(), None);
         assert_eq!(meta.block_index(), 1);
     }
 
     #[test]
     fn span_kind_recognizes_code_blocks() {
-        let span = SpanKind::code_block(Some("python"), 0);
+        let span = SpanKind::code_block(Some("python"), 0, "");
         assert!(span.is_code_block());
         assert!(!span.is_link());
 
@@ -452,12 +411,12 @@ mod tests {
     #[test]
     fn extract_code_blocks_finds_all_blocks() {
         let metadata = vec![
-            vec![SpanKind::Text],                          // Line 0: not a code block
-            vec![SpanKind::code_block(Some("rust"), 0)],   // Line 1: block 0
-            vec![SpanKind::code_block(Some("rust"), 0)],   // Line 2: block 0
-            vec![SpanKind::Text],                          // Line 3: not a code block
-            vec![SpanKind::code_block(Some("python"), 1)], // Line 4: block 1
-            vec![SpanKind::code_block(None::<String>, 2)], // Line 5: block 2
+            vec![SpanKind::Text],                              // Line 0: not a code block
+            vec![SpanKind::code_block(Some("rust"), 0, "")],   // Line 1: block 0
+            vec![SpanKind::code_block(Some("rust"), 0, "")],   // Line 2: block 0
+            vec![SpanKind::Text],                              // Line 3: not a code block
+            vec![SpanKind::code_block(Some("python"), 1, "")], // Line 4: block 1
+            vec![SpanKind::code_block(None::<String>, 2, "")], // Line 5: block 2
         ];
 
         let blocks = extract_code_blocks(&metadata);
@@ -471,9 +430,9 @@ mod tests {
     #[test]
     fn extract_code_blocks_computes_line_ranges() {
         let metadata = vec![
-            vec![SpanKind::code_block(Some("rust"), 0)], // Line 0
-            vec![SpanKind::code_block(Some("rust"), 0)], // Line 1
-            vec![SpanKind::code_block(Some("rust"), 0)], // Line 2
+            vec![SpanKind::code_block(Some("rust"), 0, "")], // Line 0
+            vec![SpanKind::code_block(Some("rust"), 0, "")], // Line 1
+            vec![SpanKind::code_block(Some("rust"), 0, "")], // Line 2
         ];
 
         let blocks = extract_code_blocks(&metadata);
@@ -488,8 +447,8 @@ mod tests {
     #[test]
     fn extract_code_blocks_preserves_language() {
         let metadata = vec![
-            vec![SpanKind::code_block(Some("javascript"), 0)],
-            vec![SpanKind::code_block(None::<String>, 1)],
+            vec![SpanKind::code_block(Some("javascript"), 0, "")],
+            vec![SpanKind::code_block(None::<String>, 1, "")],
         ];
 
         let blocks = extract_code_blocks(&metadata);
@@ -519,181 +478,29 @@ mod tests {
     }
 
     #[test]
-    fn extract_code_block_content_retrieves_code() {
-        use ratatui::text::{Line, Span};
-
-        let lines = vec![
-            Line::from(vec![Span::raw("fn main() {")]),
-            Line::from(vec![Span::raw("    println!(\"Hello\");")]),
-            Line::from(vec![Span::raw("}")]),
-        ];
-        let metadata = vec![
-            vec![SpanKind::code_block(Some("rust"), 0)],
-            vec![SpanKind::code_block(Some("rust"), 0)],
-            vec![SpanKind::code_block(Some("rust"), 0)],
-        ];
-
-        let content = extract_code_block_content(&lines, &metadata, 0).unwrap();
-        assert!(content.contains("fn main()"));
-        assert!(content.contains("println!"));
-        assert!(content.contains("}"));
-    }
-
-    #[test]
-    fn extract_content_preserves_line_breaks() {
-        use ratatui::text::{Line, Span};
-
-        let lines = vec![
-            Line::from(vec![Span::raw("line1")]),
-            Line::from(vec![Span::raw("line2")]),
-            Line::from(vec![Span::raw("line3")]),
-        ];
-        let metadata = vec![
-            vec![SpanKind::code_block(Some("txt"), 0)],
-            vec![SpanKind::code_block(Some("txt"), 0)],
-            vec![SpanKind::code_block(Some("txt"), 0)],
-        ];
-
-        let content = extract_code_block_content(&lines, &metadata, 0).unwrap();
-        let line_count = content.lines().count();
-        assert_eq!(line_count, 3, "Should preserve 3 lines");
-        assert_eq!(content, "line1\nline2\nline3");
-    }
-
-    #[test]
-    fn extract_content_returns_none_for_invalid_index() {
-        use ratatui::text::{Line, Span};
-
-        let lines = vec![Line::from(vec![Span::raw("fn main() {}")])];
-        let metadata = vec![vec![SpanKind::code_block(Some("rust"), 0)]];
-
-        let content = extract_code_block_content(&lines, &metadata, 999);
-        assert!(content.is_none(), "Invalid index should return None");
-    }
-
-    #[test]
-    fn extract_content_handles_multiple_spans_per_line() {
-        use ratatui::text::{Line, Span};
-
-        let lines = vec![Line::from(vec![
-            Span::raw("fn "),
-            Span::raw("main"),
-            Span::raw("() {}"),
-        ])];
-        let metadata = vec![vec![
-            SpanKind::code_block(Some("rust"), 0),
-            SpanKind::code_block(Some("rust"), 0),
-            SpanKind::code_block(Some("rust"), 0),
-        ]];
-
-        let content = extract_code_block_content(&lines, &metadata, 0).unwrap();
-        assert_eq!(content, "fn main() {}");
-    }
-
-    #[test]
-    fn extract_content_selects_correct_block() {
-        use ratatui::text::{Line, Span};
-
-        let lines = vec![
-            Line::from(vec![Span::raw("block 0 line 1")]),
-            Line::from(vec![Span::raw("block 0 line 2")]),
-            Line::from(vec![Span::raw("block 1 line 1")]),
-            Line::from(vec![Span::raw("block 1 line 2")]),
-        ];
-        let metadata = vec![
-            vec![SpanKind::code_block(Some("txt"), 0)],
-            vec![SpanKind::code_block(Some("txt"), 0)],
-            vec![SpanKind::code_block(Some("txt"), 1)],
-            vec![SpanKind::code_block(Some("txt"), 1)],
-        ];
-
-        let content0 = extract_code_block_content(&lines, &metadata, 0).unwrap();
-        assert!(content0.contains("block 0"));
-        assert!(!content0.contains("block 1"));
-
-        let content1 = extract_code_block_content(&lines, &metadata, 1).unwrap();
-        assert!(content1.contains("block 1"));
-        assert!(!content1.contains("block 0"));
-    }
-
-    #[test]
-    fn extract_content_preserves_blank_lines() {
-        use ratatui::text::{Line, Span};
-
-        // Code block with blank lines
-        let lines = vec![
-            Line::from(vec![Span::raw("first line")]),
-            Line::from(vec![Span::raw("")]), // blank line
-            Line::from(vec![Span::raw("third line")]),
-            Line::from(vec![Span::raw("")]), // another blank line
-            Line::from(vec![Span::raw("fifth line")]),
-        ];
-        let metadata = vec![
-            vec![SpanKind::code_block(Some("txt"), 0)],
-            vec![SpanKind::code_block(Some("txt"), 0)],
-            vec![SpanKind::code_block(Some("txt"), 0)],
-            vec![SpanKind::code_block(Some("txt"), 0)],
-            vec![SpanKind::code_block(Some("txt"), 0)],
-        ];
-
-        let content = extract_code_block_content(&lines, &metadata, 0).unwrap();
-
-        // Should have exactly 5 lines (including 2 blank ones)
-        let line_count = content.lines().count();
-        assert_eq!(
-            line_count, 5,
-            "Should preserve all 5 lines including blank ones, got {} lines: {:?}",
-            line_count, content
-        );
-
-        // Verify the exact structure
-        assert_eq!(content, "first line\n\nthird line\n\nfifth line");
-    }
-
-    #[test]
-    fn extract_content_omits_list_indent() {
+    fn code_is_kept_as_written() {
         use crate::core::message::{Message, TranscriptRole};
         use crate::ui::markdown::{render_message_with_config, MessageRenderConfig};
         use crate::ui::theme::Theme;
 
-        // Create a message with code in a list
-        let msg = Message::new(
-            TranscriptRole::Assistant,
-            "1. Step one\n\n   ```python\n   def foo():\n       pass\n   ```\n",
-        );
-
-        let theme = Theme::dark_default();
-        let config = MessageRenderConfig::markdown(true, false)
-            .with_span_metadata()
-            .with_terminal_width(Some(80), crate::ui::layout::TableOverflowPolicy::WrapCells);
-
-        let rendered = render_message_with_config(&msg, &theme, config);
-        let metadata = rendered.span_metadata.unwrap();
-
-        // Extract the code block
-        let content = extract_code_block_content(&rendered.lines, &metadata, 0)
-            .expect("Should extract code block");
-
-        // CRITICAL: Content should NOT include the 3-space list indent
-        // The original code is column-zero:
-        //   def foo():
-        //       pass
-        // NOT:
-        //      def foo():
-        //          pass
-        assert!(
-            content.starts_with("def foo():"),
-            "Extracted code should start at column 0, not indented. Got: {:?}",
-            content
-        );
-
-        assert!(
-            !content.starts_with("   def"),
-            "Extracted code must NOT include list indent padding. Got: {:?}",
-            content
-        );
-
-        // Verify the content is exactly the original code
-        assert_eq!(content, "def foo():\n    pass");
+        let text = "```make\n\nall:\n\tcc a.c  \n\n```\n\n\
+                    1. Step\n\n   ```python\n   def f():\n       pass\n   ```\n\n\
+                    > ```\n> quoted\n> ```\n";
+        let message = Message::new(TranscriptRole::Assistant, text);
+        for highlighted in [false, true] {
+            let config = MessageRenderConfig::markdown(true, highlighted).with_span_metadata();
+            let rendered = render_message_with_config(&message, &Theme::dark_default(), config);
+            let metadata = rendered.span_metadata.expect("metadata");
+            let sources = (0..4).map(|index| code_block_source(&metadata, index));
+            assert_eq!(
+                sources.collect::<Vec<_>>(),
+                [
+                    Some("\nall:\n\tcc a.c  \n"),
+                    Some("def f():\n    pass"),
+                    Some("quoted"),
+                    None
+                ]
+            );
+        }
     }
 }

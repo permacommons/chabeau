@@ -1720,10 +1720,7 @@ fn splice_last_message_layout(
         for line_meta in &mut new_message_metadata {
             for kind in line_meta {
                 if let SpanKind::CodeBlock(ref mut meta) = kind {
-                    *meta = crate::ui::span::CodeBlockMeta::new(
-                        meta.language().map(String::from),
-                        meta.block_index() + offset,
-                    );
+                    meta.set_block_index(meta.block_index() + offset);
                 }
             }
         }

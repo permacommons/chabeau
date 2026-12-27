@@ -331,6 +331,15 @@ const COMMANDS: &[Command] = &[
         handler: super::handlers::io::handle_log,
     },
     Command {
+        name: "copy",
+        usages: &[CommandUsage {
+            syntax: "/copy",
+            description: "Copy the latest reply to the clipboard, with its Markdown formatting.",
+        }],
+        extra_help: &[],
+        handler: super::handlers::io::handle_copy,
+    },
+    Command {
         name: "dump",
         usages: &[CommandUsage {
             syntax: "/dump [filename]",

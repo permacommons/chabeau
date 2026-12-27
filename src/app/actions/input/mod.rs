@@ -90,12 +90,16 @@ pub(super) fn handle_input_action(
     }
 }
 
+/// Copies text in the background, then shows `copied`, or `failed` and the reason.
 pub(crate) fn copy_text(text: String, copied: String, failed: String) -> AppCommand {
     BlockingJob::new(
         "Copying to clipboard",
         move || crate::utils::clipboard::copy_to_clipboard(&text),
         move |app, result, ctx| {
-            let status = if result.is_ok() { copied } else { failed };
+            let status = match result {
+                Ok(()) => copied,
+                Err(reason) => format!("{failed}: {reason}"),
+            };
             set_status_message(app, status, ctx);
             None
         },

@@ -1,7 +1,7 @@
 use crate::core::config::data::CustomTheme;
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ThemeSpec {
     pub id: String,
     pub display_name: String,
@@ -45,6 +45,15 @@ pub struct ThemeSpec {
     pub md_list_marker: Option<String>,
     pub md_codeblock_text: Option<String>,
     pub md_codeblock_bg: Option<String>,
+    // Dialogs (all optional, derived from the other colors)
+    pub accent: Option<String>,
+    pub dialog_background: Option<String>,
+    pub dialog_border: Option<String>,
+    pub dialog_border_end: Option<String>,
+    pub dialog_border_style: Option<String>,
+    pub dialog_selection: Option<String>,
+    /// How much the chat behind a dialog fades, in percent.
+    pub dialog_backdrop: Option<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,20 +104,27 @@ pub fn theme_spec_from_custom(ct: &CustomTheme) -> ThemeSpec {
         input_title: ct.input_title.clone(),
         input_text: ct.input_text.clone(),
         input_cursor_modifiers: ct.input_cursor_modifiers.clone(),
-        md_h1: None,
-        md_h2: None,
-        md_h3: None,
-        md_h4: None,
-        md_h5: None,
-        md_h6: None,
-        md_paragraph: None,
-        md_inline_code: None,
-        md_link: None,
-        md_rule: None,
-        md_blockquote_text: None,
-        md_list_marker: None,
-        md_codeblock_text: None,
-        md_codeblock_bg: None,
+        md_h1: ct.md_h1.clone(),
+        md_h2: ct.md_h2.clone(),
+        md_h3: ct.md_h3.clone(),
+        md_h4: ct.md_h4.clone(),
+        md_h5: ct.md_h5.clone(),
+        md_h6: ct.md_h6.clone(),
+        md_paragraph: ct.md_paragraph.clone(),
+        md_inline_code: ct.md_inline_code.clone(),
+        md_link: ct.md_link.clone(),
+        md_rule: ct.md_rule.clone(),
+        md_blockquote_text: ct.md_blockquote_text.clone(),
+        md_list_marker: ct.md_list_marker.clone(),
+        md_codeblock_text: ct.md_codeblock_text.clone(),
+        md_codeblock_bg: ct.md_codeblock_bg.clone(),
+        accent: ct.accent.clone(),
+        dialog_background: ct.dialog_background.clone(),
+        dialog_border: ct.dialog_border.clone(),
+        dialog_border_end: ct.dialog_border_end.clone(),
+        dialog_border_style: ct.dialog_border_style.clone(),
+        dialog_selection: ct.dialog_selection.clone(),
+        dialog_backdrop: ct.dialog_backdrop,
     }
 }
 
@@ -133,5 +149,17 @@ mod tests {
     fn find_builtin_theme_works_case_insensitive() {
         let t = find_builtin_theme("DaRk").expect("should find 'dark'");
         assert_eq!(t.id, "dark");
+    }
+
+    #[test]
+    fn custom_themes_can_set_markdown_and_dialog_keys() {
+        let sample = include_str!("../../examples/config.toml.sample");
+        let config: crate::core::config::data::Config =
+            toml::from_str(sample).expect("sample config");
+        let spec = theme_spec_from_custom(&config.custom_themes[0]);
+        assert_eq!(spec.md_h1.as_deref(), Some("#4fc1ff,bold"));
+        assert_eq!(spec.accent.as_deref(), Some("#4fc1ff"));
+        assert_eq!(spec.dialog_border_style.as_deref(), Some("rounded"));
+        assert_eq!(spec.dialog_backdrop, Some(55));
     }
 }

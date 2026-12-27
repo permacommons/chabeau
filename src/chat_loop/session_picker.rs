@@ -7,6 +7,7 @@ use crate::core::message::AppMessageKind;
 use crate::core::session_store::{ExcerptMessage, SessionSummary};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
 use crate::ui::detail_modal::{render_detail_list, render_detail_modal_frame, LIST_MARKER_WIDTH};
+use crate::ui::dialog::key_hints;
 use crate::ui::picker::PickerState;
 use crate::ui::theme::Theme;
 use chrono::{DateTime, Local, Utc};
@@ -45,6 +46,7 @@ fn age_label(modified_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 fn session_row(
     label: &str,
     session: Option<&SessionSummary>,
+    is_selected: bool,
     width: usize,
     now: DateTime<Utc>,
     theme: &Theme,
@@ -57,10 +59,15 @@ fn session_row(
     let gap_width = if age.is_empty() { 0 } else { 2 };
     let label = truncate_to_width(label, width.saturating_sub(age_width + gap_width));
     let padding = width.saturating_sub(label.width() + age_width);
+    let age_style = if is_selected {
+        theme.assistant_text_style
+    } else {
+        theme.dialog.muted
+    };
     Line::from(vec![
         Span::styled(label, theme.assistant_text_style),
         Span::raw(" ".repeat(padding)),
-        Span::styled(age, theme.system_text_style),
+        Span::styled(age, age_style),
     ])
 }
 
@@ -168,7 +175,7 @@ fn compact_detail_lines(
     .join(" · ");
     let mut lines = vec![Line::from(Span::styled(
         truncate_to_width(&summary, width),
-        theme.system_text_style,
+        theme.dialog.muted,
     ))];
     let latest = &session.excerpt.latest;
     let first = latest.len().saturating_sub(height.saturating_sub(1));
@@ -190,18 +197,18 @@ fn session_detail_lines(
     let meta = |text: String| {
         Line::from(Span::styled(
             truncate_to_width(&text, width),
-            theme.system_text_style,
+            theme.dialog.muted,
         ))
     };
     let heading = |text: &'static str| {
-        let style = theme.system_text_style.add_modifier(Modifier::BOLD);
+        let style = theme.dialog.muted.add_modifier(Modifier::BOLD);
         Line::from(Span::styled(text, style))
     };
 
     let mut lines = vec![
         Line::from(Span::styled(
             truncate_to_width(&session.name, width),
-            theme.title_style.add_modifier(Modifier::BOLD),
+            theme.dialog.accent_style().add_modifier(Modifier::BOLD),
         )),
         meta(format!(
             "{} · {}",
@@ -257,10 +264,7 @@ fn footer_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                 format!("Delete session \"{name}\"? This cannot be undone"),
                 warning_style,
             )),
-            Line::from(Span::styled(
-                "y=Delete session • Any other key=Cancel",
-                theme.system_text_style,
-            )),
+            key_hints("y=Delete session • Any other key=Cancel", theme),
         ];
     }
     let is_filtered = app
@@ -275,7 +279,7 @@ fn footer_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         "Enter=Load session • Del=Delete session • Esc=Cancel".to_string(),
         format!("↑↓=Move • {filter_help} • F6=Sort • Ctrl+O=Longer excerpt"),
     ]
-    .map(|line| Line::from(Span::styled(line, theme.system_text_style)))
+    .map(|line| key_hints(&line, theme))
     .into()
 }
 
@@ -294,9 +298,12 @@ pub(super) fn render_session_picker_modal(
     let rows = picker
         .items
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(index, item)| {
             let session = session_for(&item.id);
-            ListItem::new(session_row(&item.label, session, row_width, now, theme))
+            let is_selected = index == picker.selected;
+            let row = session_row(&item.label, session, is_selected, row_width, now, theme);
+            ListItem::new(row)
         })
         .collect();
     render_detail_list(f, layout.list, rows, picker.selected, theme);
@@ -306,12 +313,9 @@ pub(super) fn render_session_picker_modal(
         Some(id) => session_for(id)
             .map(|session| session_detail_lines(session, width as usize, height as usize, theme))
             .unwrap_or_default(),
-        None => vec![Line::from(Span::styled(
-            "No matches.",
-            theme.system_text_style,
-        ))],
+        None => vec![Line::from(Span::styled("No matches.", theme.dialog.muted))],
     };
-    let background = Style::default().bg(theme.background_color);
+    let background = Style::default().bg(theme.dialog.background);
     f.render_widget(
         Paragraph::new(Text::from(detail)).style(background),
         layout.detail,
@@ -378,7 +382,7 @@ mod tests {
         session.modified_at = now - Duration::hours(2);
         let theme = Theme::dark_default();
         for label in ["Short", &"長い名前".repeat(20)] {
-            let row = session_row(label, Some(&session), 40, now, &theme).to_string();
+            let row = session_row(label, Some(&session), false, 40, now, &theme).to_string();
             assert_eq!(row.width(), 40);
             assert!(row.ends_with("  2h ago"), "{row}");
         }

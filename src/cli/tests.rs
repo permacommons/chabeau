@@ -407,31 +407,7 @@ fn test_resolve_theme_id_builtin_and_custom() {
             config.custom_themes.push(CustomTheme {
                 id: "sunset".to_string(),
                 display_name: "Sunset".to_string(),
-                background: None,
-                cursor_color: None,
-                user_prefix: None,
-                user_text: None,
-                assistant_text: None,
-                system_text: None,
-                app_info_prefix: None,
-                app_info_prefix_style: None,
-                app_info_text: None,
-                app_warning_prefix: None,
-                app_warning_prefix_style: None,
-                app_warning_text: None,
-                app_error_prefix: None,
-                app_error_prefix_style: None,
-                app_error_text: None,
-                app_log_prefix: None,
-                app_log_prefix_style: None,
-                app_log_text: None,
-                title: None,
-                streaming_indicator: None,
-                selection_highlight: None,
-                input_border: None,
-                input_title: None,
-                input_text: None,
-                input_cursor_modifiers: None,
+                ..Default::default()
             });
             Ok(())
         })

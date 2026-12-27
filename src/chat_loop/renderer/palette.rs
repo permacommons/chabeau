@@ -3,6 +3,7 @@
 use super::*;
 use crate::app::picker::CommandPickerState;
 use crate::ui::detail_modal::{render_detail_list, LIST_MARKER_WIDTH};
+use crate::ui::dialog::{dialog_block, key_hints, render_dialog_block};
 use crate::ui::picker::PickerState;
 use ratatui::widgets::ListItem;
 use unicode_width::UnicodeWidthStr;
@@ -31,27 +32,18 @@ pub(super) fn render_palette(
 ) {
     let theme = &app.ui.theme;
     let area = palette_area(space);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(theme.input_border_style)
-        .style(Style::default().bg(theme.background_color))
-        .padding(Padding::horizontal(1))
-        .title(Span::styled(
-            format!(" {} ", picker.title),
-            theme.title_style,
-        ));
+    let block = dialog_block(&picker.title, theme).padding(Padding::horizontal(1));
+    let content = render_dialog_block(f, area, block, theme);
     let [list, _, help] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
-    .areas(block.inner(area));
-    f.render_widget(Clear, area);
-    f.render_widget(block, area);
-    f.render_widget(Paragraph::new(HELP).style(theme.system_text_style), help);
+    .areas(content);
+    f.render_widget(key_hints(HELP, theme), help);
 
     if picker.items.is_empty() {
-        let text = Paragraph::new("No matching commands").style(theme.system_text_style);
+        let text = Paragraph::new("No matching commands").style(theme.dialog.muted);
         f.render_widget(text, list);
         return;
     }
@@ -69,7 +61,7 @@ fn palette_rows(
     width: usize,
 ) -> (Vec<ListItem<'static>>, usize) {
     let theme = &app.ui.theme;
-    let dim = theme.system_text_style.add_modifier(Modifier::DIM);
+    let dim = theme.dialog.muted.add_modifier(Modifier::DIM);
     let shows_sections = commands.search_filter.trim().is_empty();
     let mut section = "";
     let mut rows = Vec::new();
@@ -80,18 +72,21 @@ fn palette_rows(
         };
         if shows_sections && details.section != section {
             section = details.section;
-            let style = theme
-                .title_style
-                .add_modifier(Modifier::BOLD | Modifier::DIM);
+            let style = theme.dialog.accent_style().add_modifier(Modifier::BOLD);
             rows.push(ListItem::new(Span::styled(section, style)));
         }
         if index == picker.selected {
             selected = rows.len();
         }
-        let (label_style, right) = match details.unavailable {
-            Some(reason) => (dim, reason),
+        let (label_style, right_style, right) = match details.unavailable {
+            Some(reason) => (dim, theme.dialog.muted, reason),
             None => (
                 theme.assistant_text_style,
+                if index == picker.selected {
+                    theme.assistant_text_style
+                } else {
+                    theme.dialog.accent_style()
+                },
                 item.metadata.as_deref().unwrap_or(""),
             ),
         };
@@ -102,7 +97,7 @@ fn palette_rows(
         rows.push(ListItem::new(Line::from(vec![
             Span::styled(label, label_style),
             Span::raw(" ".repeat(gap)),
-            Span::styled(right.to_string(), dim),
+            Span::styled(right.to_string(), right_style),
         ])));
     }
     (rows, selected)

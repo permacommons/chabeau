@@ -7,10 +7,11 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::Span,
-    widgets::{Block, Borders, Clear, List, ListItem, ListState},
+    widgets::{Block, Borders, List, ListItem, ListState},
     Frame,
 };
 
+use crate::ui::dialog::{dialog_block, render_dialog_block, SELECTION_MARKER};
 use crate::ui::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,16 +153,7 @@ pub(crate) fn render_detail_modal_frame(
     theme: &Theme,
 ) -> DetailModalLayout {
     let layout = detail_modal_layout(space);
-    frame.render_widget(Clear, layout.area);
-    frame.render_widget(
-        Block::default().style(Style::default().bg(theme.background_color)),
-        layout.area,
-    );
-    let modal_block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(theme.input_border_style)
-        .title(Span::styled(title.to_string(), theme.title_style));
-    frame.render_widget(modal_block, layout.area);
+    render_dialog_block(frame, layout.area, dialog_block(title, theme), theme);
     if let Some(separator) = layout.separator {
         let borders = if layout.vertical_separator {
             Borders::LEFT
@@ -171,7 +163,7 @@ pub(crate) fn render_detail_modal_frame(
         frame.render_widget(
             Block::default()
                 .borders(borders)
-                .border_style(theme.input_border_style),
+                .border_style(theme.system_text_style.add_modifier(Modifier::DIM)),
             separator,
         );
     }
@@ -190,13 +182,9 @@ pub(crate) fn render_detail_list(
     theme: &Theme,
 ) {
     let list = List::new(rows)
-        .style(Style::default().bg(theme.background_color))
-        .highlight_style(
-            theme
-                .streaming_indicator_style
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED),
-        )
-        .highlight_symbol("▶ ");
+        .style(Style::default().bg(theme.dialog.background))
+        .highlight_style(theme.dialog.selection)
+        .highlight_symbol(Span::styled(SELECTION_MARKER, theme.dialog.accent_style()));
     let mut state = ListState::default().with_selected(Some(selected_row));
     frame.render_stateful_widget(list, area, &mut state);
 }

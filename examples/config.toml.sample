@@ -121,6 +121,17 @@ app_warning_text = "#d7ba7d"
 app_error_prefix = "⛔  "
 app_error_prefix_style = "#f44747"
 app_error_text = "#f44747"
+# Optional: the look of dialogs (derived from the other colors if not set)
+accent = "#4fc1ff"
+dialog_background = "#0d1220"
+dialog_border = "#4fc1ff"
+dialog_border_end = "#c586c0"    # Makes the border a gradient
+dialog_border_style = "rounded"  # rounded, plain, thick, double or none
+dialog_selection = "bg:#1d3a57"
+dialog_backdrop = 55             # How much the chat behind fades, in percent
+# Optional: Markdown colors
+md_h1 = "#4fc1ff,bold"
+md_codeblock_bg = "#0d1220"
 
 # Define personas to represent different user identities in conversations.
 # Use `/persona` in the TUI or `--persona <id>` on the CLI to activate.

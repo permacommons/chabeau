@@ -1415,6 +1415,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `appearance.rs` – Light/dark preference detection from the operating system
   - `builtin_themes.rs` – Built-in theme spec definitions and deserialization
   - `detail_modal.rs` – Reusable responsive modal frame with wide list/detail split and narrow stacked fallback
+  - `dialog.rs` – Shared look of all dialogs: styles derived from the theme, frame, backdrop and key hints
   - `form/` – Forms with typed fields, independent of what they are for
     - `field.rs` – Field types, their keys and checks
     - `mod.rs` – Form state, notes, focus and outcomes

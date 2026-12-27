@@ -57,6 +57,42 @@ pub fn quantize_style(mut style: Style, depth: ColorDepth) -> Style {
     style
 }
 
+/// Moves a color toward another by an amount from 0 to 1. Returns `None` if there are
+/// too few colors for that, or if either is the terminal's own color.
+pub fn mix_colors(from: Color, toward: Color, amount: f32, depth: ColorDepth) -> Option<Color> {
+    if depth == ColorDepth::X16 {
+        return None;
+    }
+    let (from, toward) = (color_to_rgb(from)?, color_to_rgb(toward)?);
+    let mix = |from: u8, toward: u8| {
+        (f32::from(from) + (f32::from(toward) - f32::from(from)) * amount).round() as u8
+    };
+    let mixed = Color::Rgb(
+        mix(from.0, toward.0),
+        mix(from.1, toward.1),
+        mix(from.2, toward.2),
+    );
+    Some(quantize_color(mixed, depth))
+}
+
+/// The contrast between two colors as WCAG defines it, from 1 to 21.
+pub fn contrast(a: Color, b: Color) -> Option<f32> {
+    let luminance = |color| {
+        let (r, g, b) = color_to_rgb(color)?;
+        let linear = |part: u8| {
+            let part = f32::from(part) / 255.0;
+            if part <= 0.04045 {
+                part / 12.92
+            } else {
+                ((part + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        Some(0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b))
+    };
+    let (a, b) = (luminance(a)?, luminance(b)?);
+    Some((a.max(b) + 0.05) / (a.min(b) + 0.05))
+}
+
 pub fn color_to_rgb(color: Color) -> Option<(u8, u8, u8)> {
     match color {
         Color::Rgb(r, g, b) => Some((r, g, b)),

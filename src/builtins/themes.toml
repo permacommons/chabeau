@@ -36,6 +36,11 @@ md_list_marker = "#9ca3af"
 md_link = "#93c5fd,underline"
 md_rule = "#374151"
 md_codeblock_text = "#cbd5e1"
+accent = "#22d3ee"
+dialog_background = "#10161d"
+dialog_border = "#22d3ee"
+dialog_border_end = "#8b5cf6"
+dialog_selection = "bg:#12404d"
 
 [[themes]]
 id = "light"
@@ -116,6 +121,11 @@ md_link = "#8be9fd,underline"
 md_rule = "#44475a"
 md_codeblock_text = "#f8f8f2"
 md_codeblock_bg = "#21222c"
+accent = "#bd93f9"
+dialog_background = "#343746"
+dialog_border = "#bd93f9"
+dialog_border_end = "#ff79c6"
+dialog_selection = "bg:#565a86"
 
 [[themes]]
 id = "solarized-dark"
@@ -156,6 +166,10 @@ md_link = "#268bd2,underline"
 md_rule = "#073642"
 md_codeblock_text = "#839496"       # base0
 md_codeblock_bg = "#073642"         # base02
+accent = "#2aa198"                  # cyan
+dialog_background = "#073642"       # base02
+dialog_border = "#586e75"           # base01
+dialog_selection = "#eee8d5,bg:#0f4d5c"
 
 [[themes]]
 id = "solarized-light"
@@ -276,3 +290,9 @@ md_link = "#1f6feb,underline"
 md_rule = "#d1d5db"
 md_codeblock_text = "#1f2937"
 md_codeblock_bg = "#f0ebe0"
+accent = "#9a4a1c"
+dialog_background = "#fffdf8"
+dialog_border = "#cbb894"
+dialog_border_style = "plain"
+dialog_selection = "bg:#f1e2c8"
+dialog_backdrop = 40

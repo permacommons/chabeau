@@ -9,6 +9,8 @@ use crate::app::ui_state::EditSelectTarget;
 use crate::app::{App, BlockingAction, ExitPrompt};
 use crate::core::message::{Message, TranscriptRole};
 use crate::core::session_store::{save_session, SessionSaveData, SessionSummary};
+use crate::ui::builtin_themes::find_builtin_theme;
+use crate::ui::theme::Theme;
 use crate::utils::test_utils::{create_test_app, TestEnvVarGuard};
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -680,7 +682,7 @@ fn session_picker_deletes_only_after_confirmation() {
         flow.press(KeyCode::Enter).await;
         flow.type_text("alpha").await;
         assert_eq!(flow.selected_label().await.as_deref(), Some("Alpha"));
-        assert!(flow.render().await.contains("Del=Delete session"));
+        assert!(flow.render().await.contains("Del Delete session"));
 
         // Holding Delete never confirms.
         for _ in 0..3 {
@@ -688,7 +690,7 @@ fn session_picker_deletes_only_after_confirmation() {
         }
         let screen = flow.render().await;
         assert!(screen.contains("Delete session \"Alpha\"?"), "{screen}");
-        assert!(screen.contains("y=Delete session"), "{screen}");
+        assert!(screen.contains("y Delete session"), "{screen}");
         assert!(alpha.exists());
 
         // Pasted text cancels instead of standing in for the confirming key.
@@ -1469,7 +1471,9 @@ async fn compose_panel_covers_links() {
     flow.press_with(KeyCode::Char('x'), CTRL).await;
     wait_for_compose_panel(&flow).await;
     let screen = flow.render().await;
-    let panel = screen.lines().position(|line| line.starts_with("Commands"));
+    let panel = screen
+        .lines()
+        .position(|line| line.starts_with(" Commands"));
     let panel = panel.expect("the panel is shown") as u16;
     let visible = take_render_state().spans;
     assert!(all.iter().any(|link| link.y >= panel));
@@ -2312,7 +2316,7 @@ async fn palette_opens_from_every_focus_and_closes_again() {
             flow.press_with(KeyCode::Char('p'), CTRL).await;
             assert_eq!(palette(&flow).await.1, "Load a session");
             let screen = flow.render().await;
-            for expected in ["Commands", "Conversation", "/load", "Ctrl+R", "Enter=Run"] {
+            for expected in ["Commands", "Conversation", "/load", "Ctrl+R", "Enter Run"] {
                 assert!(screen.contains(expected), "{expected}: {screen}");
             }
             flow.press_with(close.0, close.1).await;
@@ -2481,5 +2485,27 @@ async fn palette_fits_small_terminals() {
             terminal.draw(|frame| ui(frame, app)).expect("draw");
         })
         .await;
+    }
+}
+
+#[tokio::test]
+async fn chat_fades_behind_dialogs_but_not_behind_the_theme_list() {
+    for (command, fades) in [("/theme", false), ("/usage", true)] {
+        let mut flow = KeyFlow::with_default_app();
+        let title_color = async |flow: &KeyFlow| {
+            let backend = TestBackend::new(TERM_WIDTH, TERM_HEIGHT);
+            let mut terminal = Terminal::new(backend).expect("test terminal");
+            flow.app
+                .update(|app| {
+                    app.ui.theme = Theme::from_spec(&find_builtin_theme("dracula").expect("theme"));
+                    terminal.draw(|f| ui(f, app)).expect("frame should render");
+                })
+                .await;
+            terminal.backend().buffer()[(2, 0)].fg
+        };
+        let before = title_color(&flow).await;
+        flow.type_text(command).await;
+        flow.press(KeyCode::Enter).await;
+        assert_eq!(title_color(&flow).await != before, fades, "{command}");
     }
 }

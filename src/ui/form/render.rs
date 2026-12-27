@@ -5,12 +5,13 @@ use super::text::TextInput;
 use super::{Field, Form, NoteKind};
 use crate::core::message::AppMessageKind;
 use crate::core::text_wrapping::{display_text, TextWrapper, WrapConfig};
+use crate::ui::dialog::{dialog_block, key_hints, render_dialog_block};
 use crate::ui::theme::Theme;
 use ratatui::{
     layout::{Alignment, Constraint, Layout, Margin, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 use std::ops::Range;
@@ -32,20 +33,28 @@ struct Styles {
     warning: Style,
     error: Style,
     value: Style,
+    focused_label: Style,
+    selected: Style,
 }
 
 impl Styles {
     fn new(theme: &Theme) -> Self {
-        let background = Style::default().bg(theme.background_color);
+        let background = Style::default().bg(theme.dialog.background);
         let text = background.patch(theme.assistant_text_style);
         let message = |kind| background.patch(theme.app_messages.style(kind).text_style);
         Self {
             text,
-            dim: background.patch(theme.system_text_style),
+            dim: background.patch(theme.dialog.muted),
             strong: text.add_modifier(Modifier::BOLD),
             warning: message(AppMessageKind::Warning),
             error: message(AppMessageKind::Error),
             value: background.patch(theme.input_text_style),
+            focused_label: background
+                .patch(theme.dialog.accent_style())
+                .add_modifier(Modifier::BOLD),
+            selected: background
+                .patch(theme.input_text_style)
+                .patch(theme.dialog.selection),
         }
     }
 }
@@ -117,19 +126,14 @@ pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Them
     form.scroll = form.scroll.min(max_scroll);
     let scroll = form.scroll;
 
-    frame.render_widget(Clear, area);
-    let mut block = Block::default()
-        .borders(Borders::ALL)
-        .style(Style::default().bg(theme.background_color))
-        .border_style(theme.input_border_style)
-        .title(Span::styled(form.title.clone(), theme.title_style));
+    let mut block = dialog_block(&form.title, theme);
     if scroll > 0 {
         block = block.title_top(Line::styled("↑ more", styles.dim).alignment(Alignment::Right));
     }
     if scroll < max_scroll {
         block = block.title_bottom(Line::styled("↓ more", styles.dim).alignment(Alignment::Right));
     }
-    frame.render_widget(block, area);
+    render_dialog_block(frame, area, block, theme);
 
     let [body_area, _, help_area, footer_area] = Layout::vertical([
         Constraint::Length(body_height as u16),
@@ -150,7 +154,8 @@ pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Them
     frame.render_widget(Paragraph::new(lines.collect::<Vec<_>>()), body_area);
     let dimmed = |lines: Vec<String>| Paragraph::new(lines.join("\n")).style(styles.dim);
     frame.render_widget(dimmed(help), help_area);
-    frame.render_widget(dimmed(footer), footer_area);
+    let footer: Vec<_> = footer.iter().map(|line| key_hints(line, theme)).collect();
+    frame.render_widget(Paragraph::new(footer), footer_area);
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -254,7 +259,7 @@ fn build_body(form: &Form, width: usize, styles: &Styles) -> Body {
         let has_focus = index == form.focus;
         let start = body.lines.len();
         let label_style = if has_focus {
-            styles.strong
+            styles.focused_label
         } else {
             styles.text
         };
@@ -314,7 +319,7 @@ fn value_lines(
 ) -> (Vec<Line<'static>>, Cursor, usize) {
     // What the keys act on next.
     let active = if has_focus {
-        styles.value.add_modifier(Modifier::REVERSED)
+        styles.selected
     } else {
         styles.value
     };

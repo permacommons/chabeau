@@ -61,7 +61,7 @@ pub struct CacheSettings {
     pub id_field: Option<RoutingField>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct CustomTheme {
     pub id: String,
     pub display_name: String,
@@ -90,6 +90,28 @@ pub struct CustomTheme {
     pub input_title: Option<String>,
     pub input_text: Option<String>,
     pub input_cursor_modifiers: Option<String>,
+    pub md_h1: Option<String>,
+    pub md_h2: Option<String>,
+    pub md_h3: Option<String>,
+    pub md_h4: Option<String>,
+    pub md_h5: Option<String>,
+    pub md_h6: Option<String>,
+    pub md_paragraph: Option<String>,
+    pub md_inline_code: Option<String>,
+    pub md_link: Option<String>,
+    pub md_rule: Option<String>,
+    pub md_blockquote_text: Option<String>,
+    pub md_list_marker: Option<String>,
+    pub md_codeblock_text: Option<String>,
+    pub md_codeblock_bg: Option<String>,
+    pub accent: Option<String>,
+    pub dialog_background: Option<String>,
+    pub dialog_border: Option<String>,
+    pub dialog_border_end: Option<String>,
+    pub dialog_border_style: Option<String>,
+    pub dialog_selection: Option<String>,
+    /// How much the chat behind a dialog fades, in percent.
+    pub dialog_backdrop: Option<u8>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

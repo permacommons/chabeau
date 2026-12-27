@@ -1,5 +1,6 @@
 use crate::core::message::AppMessageKind;
 use crate::ui::builtin_themes::ThemeSpec;
+use crate::ui::dialog::{DialogBorder, DialogKeys, DialogStyles};
 use crate::utils::color::{
     color_to_rgb, detect_color_depth, quantize_color, quantize_style, ColorDepth,
 };
@@ -96,6 +97,8 @@ pub struct Theme {
     pub md_list_marker: Option<Style>,
     pub md_codeblock_text: Option<Style>,
     pub md_codeblock_bg: Option<Color>,
+
+    pub dialog: DialogStyles,
 }
 
 impl Theme {
@@ -140,6 +143,13 @@ impl Theme {
             md_list_marker: None,
             md_codeblock_text: None,
             md_codeblock_bg: None,
+            dialog: DialogStyles::new(
+                DialogKeys::default(),
+                Color::Black,
+                Style::default().fg(Color::White),
+                Style::default().fg(Color::DarkGray),
+                Style::default().fg(Color::Cyan),
+            ),
         }
     }
 
@@ -205,6 +215,13 @@ impl Theme {
             md_list_marker: None,
             md_codeblock_text: None,
             md_codeblock_bg: None,
+            dialog: DialogStyles::new(
+                DialogKeys::default(),
+                Color::White,
+                Style::default().fg(Color::Black),
+                Style::default().fg(Color::DarkGray),
+                Style::default().fg(Color::Blue),
+            ),
         }
     }
 
@@ -270,6 +287,13 @@ impl Theme {
             md_list_marker: None,
             md_codeblock_text: None,
             md_codeblock_bg: None,
+            dialog: DialogStyles::new(
+                DialogKeys::default(),
+                Color::Black,
+                Style::default().fg(Color::Gray),
+                Style::default().fg(Color::DarkGray),
+                Style::default().fg(Color::Magenta),
+            ),
         }
     }
 
@@ -336,6 +360,13 @@ impl Theme {
             md_list_marker: Some(Style::default()),
             md_codeblock_text: Some(Style::default()),
             md_codeblock_bg: None,
+            dialog: DialogStyles::new(
+                DialogKeys::default(),
+                Color::Reset,
+                Style::default(),
+                Style::default(),
+                Style::default(),
+            ),
         }
     }
 
@@ -564,6 +595,27 @@ impl Theme {
                 .as_ref()
                 .map(|s| parse_style(&Some(s.clone()))),
             md_codeblock_bg: spec.md_codeblock_bg.as_deref().and_then(parse_color),
+            dialog: DialogStyles::new(
+                DialogKeys {
+                    accent: spec.accent.as_deref().and_then(parse_color),
+                    background: spec.dialog_background.as_deref().and_then(parse_color),
+                    border: spec.dialog_border.as_deref().and_then(parse_color),
+                    border_end: spec.dialog_border_end.as_deref().and_then(parse_color),
+                    border_style: spec
+                        .dialog_border_style
+                        .as_deref()
+                        .and_then(DialogBorder::parse),
+                    selection: spec
+                        .dialog_selection
+                        .is_some()
+                        .then(|| parse_style(&spec.dialog_selection)),
+                    backdrop: spec.dialog_backdrop,
+                },
+                background_color,
+                parse_style(&spec.assistant_text),
+                parse_style(&spec.system_text),
+                parse_style(&spec.user_text),
+            ),
         };
 
         // Fallbacks for markdown styles when not provided
@@ -755,6 +807,7 @@ pub fn quantize_theme_if_needed(mut theme: Theme, depth: ColorDepth) -> Theme {
     theme.md_list_marker = theme.md_list_marker.map(|s| quantize_style(s, depth));
     theme.md_codeblock_text = theme.md_codeblock_text.map(|s| quantize_style(s, depth));
     theme.md_codeblock_bg = theme.md_codeblock_bg.map(|c| quantize_color(c, depth));
+    theme.dialog = theme.dialog.quantized(depth);
 
     theme
 }
@@ -773,45 +826,7 @@ mod tests {
         ThemeSpec {
             id: "test".to_string(),
             display_name: "Test".to_string(),
-            background: None,
-            cursor_color: None,
-            user_prefix: None,
-            user_text: None,
-            assistant_text: None,
-            system_text: None,
-            app_info_prefix: None,
-            app_info_prefix_style: None,
-            app_info_text: None,
-            app_warning_prefix: None,
-            app_warning_prefix_style: None,
-            app_warning_text: None,
-            app_error_prefix: None,
-            app_error_prefix_style: None,
-            app_error_text: None,
-            app_log_prefix: None,
-            app_log_prefix_style: None,
-            app_log_text: None,
-            title: None,
-            streaming_indicator: None,
-            selection_highlight: None,
-            input_border: None,
-            input_title: None,
-            input_text: None,
-            input_cursor_modifiers: None,
-            md_h1: None,
-            md_h2: None,
-            md_h3: None,
-            md_h4: None,
-            md_h5: None,
-            md_h6: None,
-            md_paragraph: None,
-            md_inline_code: None,
-            md_link: None,
-            md_rule: None,
-            md_blockquote_text: None,
-            md_list_marker: None,
-            md_codeblock_text: None,
-            md_codeblock_bg: None,
+            ..Default::default()
         }
     }
 

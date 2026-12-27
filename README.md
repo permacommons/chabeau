@@ -745,6 +745,22 @@ Input uses a steady bar cursor inside the chat box so the insertion point stays 
 
 App messages—Chabeau’s own informational banners, warnings, and errors—use dedicated theme knobs so they’re easy to distinguish from assistant replies. Customize them with the `app_info_*`, `app_warning_*`, and `app_error_*` keys in your theme to control the prefix text, prefix styling, and message styling independently.
 
+Dialogs, such as the model list, the command palette and forms, have their own look. Without the following keys, it is derived from the theme's other colors:
+
+| Key | Meaning |
+| --- | --- |
+| `accent` | Titles, section names and keys in dialogs |
+| `dialog_background` | Background of dialogs |
+| `dialog_border` | Border color |
+| `dialog_border_end` | Second border color, for a gradient toward the bottom right |
+| `dialog_border_style` | `rounded` (default), `plain`, `thick`, `double` or `none` |
+| `dialog_selection` | Style of the selected row, such as `"bg:#264f78"` |
+| `dialog_backdrop` | How much the chat behind a dialog fades, from 0 to 100 percent |
+
+The chat keeps its colors while you choose a theme with `/theme`. Gradients and fading need at least 256 colors; with 16 colors, the border has one color and the chat is dimmed instead.
+
+The `md_*` keys, such as `md_h1`, `md_link` and `md_codeblock_bg`, set the colors of Markdown.
+
 ### Markdown and Syntax Highlighting
 
 Toggle these features at runtime:

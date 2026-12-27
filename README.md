@@ -840,6 +840,7 @@ scripts/tui start --api anthropic --model claude-opus-5-6
 scripts/tui send "think I like trees"
 scripts/tui wait       # until the screen stops changing, or for a given text
 scripts/tui requests   # what Chabeau sent
+scripts/tui attach     # use it yourself; leave with Ctrl+B, D
 scripts/tui stop
 ```
 

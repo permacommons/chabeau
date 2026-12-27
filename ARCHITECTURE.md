@@ -677,6 +677,11 @@ and the per-server `yolo` flag.
 HTTP auth tokens and OAuth grants are stored via `McpTokenStore` in
 `src/core/mcp_auth.rs`. The browser flow and token refresh live in `src/core/oauth.rs`.
 
+`src/core/oauth/client.rs` registers Chabeau with an authorization server, and adds the
+client's ID and secret to requests the way the server supports. The secret is part of the
+stored grant, as refreshing and revoking tokens need it too. It is only used for the
+authorization server that it was entered for.
+
 `src/core/oauth/discovery.rs` follows the authorization rules of the MCP specification. A
 request without a token shows where the server describes its authorization servers and
 which scopes it wants. Metadata is only used if it is about the MCP server or the issuer
@@ -1331,6 +1336,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `model_info.rs` – What Chabeau finds out from providers about their models
   - `mod.rs` – Core module declarations and shared constants
   - `oauth.rs` – MCP OAuth browser flow, callback handling, and token refresh helpers
+  - `oauth/client.rs` – OAuth clients with and without a secret, and automatic registration
   - `oauth/discovery.rs` – Finds out where and with which scopes to sign in to an MCP server
   - `persona.rs` – Persona management and variable substitution
   - `preset.rs` – System instruction preset management

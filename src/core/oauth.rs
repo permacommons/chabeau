@@ -1,5 +1,7 @@
+mod client;
 mod discovery;
 
+pub use client::{register_oauth_client, ClientAuthMethod, OAuthClient};
 pub use discovery::{discover_oauth, BearerChallenge, OAuthDiscovery};
 
 use std::error::Error;
@@ -25,6 +27,8 @@ pub struct OAuthMetadata {
     #[serde(default)]
     pub code_challenge_methods_supported: Option<Vec<String>>,
     #[serde(default)]
+    pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
+    #[serde(default)]
     pub authorization_response_iss_parameter_supported: bool,
 }
 
@@ -39,11 +43,6 @@ pub struct OAuthTokenResponse {
     pub refresh_token: Option<String>,
     #[serde(default)]
     pub scope: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct OAuthClientRegistrationResponse {
-    client_id: String,
 }
 
 const OAUTH_REFRESH_SAFETY_WINDOW_S: i64 = 60;
@@ -141,26 +140,25 @@ pub fn validate_oauth_endpoint_url(endpoint_name: &str, url: &str) -> Result<(),
 async fn refresh_oauth_access_token(
     token_endpoint: &str,
     refresh_token: &str,
-    client_id: Option<&str>,
+    client: Option<&OAuthClient>,
     resource: Option<&str>,
 ) -> Result<OAuthTokenResponse, Box<dyn Error>> {
     let mut form_fields = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),
     ];
-    if let Some(client_id) = client_id.filter(|value| !value.trim().is_empty()) {
-        form_fields.push(("client_id", client_id));
-    }
     if let Some(resource) = resource {
         form_fields.push(("resource", resource));
     }
 
-    let response = reqwest::Client::new()
+    let request = reqwest::Client::new()
         .post(token_endpoint)
-        .timeout(OAUTH_REFRESH_TIMEOUT)
-        .form(&form_fields)
-        .send()
-        .await?;
+        .timeout(OAUTH_REFRESH_TIMEOUT);
+    let request = match client {
+        Some(client) => client.send_form(request, &form_fields),
+        None => request.form(&form_fields),
+    };
+    let response = request.send().await?;
 
     if !response.status().is_success() {
         let status = response.status();
@@ -215,7 +213,7 @@ pub async fn refresh_oauth_grant(
     let token = refresh_oauth_access_token(
         token_endpoint,
         &refresh_token,
-        grant.client_id.as_deref(),
+        OAuthClient::from_grant(&grant).as_ref(),
         grant.resource.as_deref(),
     )
     .await?;
@@ -496,29 +494,24 @@ async fn write_oauth_callback_response(
     Ok(())
 }
 
-pub async fn exchange_oauth_code(
+async fn exchange_oauth_code(
     token_endpoint: &str,
-    client_id: Option<&str>,
+    client: &OAuthClient,
     redirect_uri: &str,
     code: &str,
     code_verifier: &str,
     resource: &str,
 ) -> Result<OAuthTokenResponse, Box<dyn Error>> {
-    let mut form_fields = vec![
+    let form_fields = [
         ("grant_type", "authorization_code"),
         ("redirect_uri", redirect_uri),
         ("code", code),
         ("code_verifier", code_verifier),
         ("resource", resource),
     ];
-    if let Some(client_id) = client_id.filter(|value| !value.trim().is_empty()) {
-        form_fields.push(("client_id", client_id));
-    }
-    let response = reqwest::Client::new()
-        .post(token_endpoint)
-        .form(&form_fields)
-        .send()
-        .await?;
+    let request = reqwest::Client::new().post(token_endpoint);
+    let request = client.send_form(request, &form_fields);
+    let response = request.send().await?;
     if !response.status().is_success() {
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
@@ -528,37 +521,11 @@ pub async fn exchange_oauth_code(
     Ok(token)
 }
 
-pub async fn register_oauth_client(
-    registration_endpoint: &str,
-    redirect_uri: &str,
-) -> Result<String, Box<dyn Error>> {
-    let payload = serde_json::json!({
-        "client_name": "chabeau",
-        "application_type": "native",
-        "redirect_uris": [redirect_uri],
-        "grant_types": ["authorization_code", "refresh_token"],
-        "response_types": ["code"],
-        "token_endpoint_auth_method": "none"
-    });
-    let response = reqwest::Client::new()
-        .post(registration_endpoint)
-        .json(&payload)
-        .send()
-        .await?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!("registration failed ({status}): {body}").into());
-    }
-    let data = response.json::<OAuthClientRegistrationResponse>().await?;
-    Ok(data.client_id)
-}
-
 /// Lets the user sign in in the browser, and waits for the result. The listener receives
 /// the response at the redirect URI. `open` shows the page to the user.
 pub async fn authorize(
     discovery: &OAuthDiscovery,
-    client_id: &str,
+    client: &OAuthClient,
     scope: Option<String>,
     listener: TcpListener,
     redirect_uri: &str,
@@ -580,7 +547,7 @@ pub async fn authorize(
     let code_verifier = random_urlsafe(64)?;
     let url = build_authorization_url(AuthorizationUrlParams {
         authorization_endpoint,
-        client_id: Some(client_id),
+        client_id: Some(&client.id),
         redirect_uri,
         state: &state,
         code_challenge: &pkce_s256_challenge(&code_verifier),
@@ -593,21 +560,23 @@ pub async fn authorize(
     let code = wait_for_oauth_callback(listener, &state, metadata).await?;
     let token = exchange_oauth_code(
         token_endpoint,
-        Some(client_id),
+        client,
         redirect_uri,
         &code,
         &code_verifier,
         &discovery.resource,
     )
     .await?;
-    let grant = McpOAuthGrant {
+    let mut grant = McpOAuthGrant {
         access_token: String::new(),
         refresh_token: None,
         token_type: None,
         // The server only states the scope if it differs from the requested one.
         scope,
         expires_at_epoch_s: None,
-        client_id: Some(client_id.to_owned()),
+        client_id: None,
+        client_secret: None,
+        client_auth_method: ClientAuthMethod::None,
         redirect_uri: Some(redirect_uri.to_owned()),
         authorization_endpoint: metadata.authorization_endpoint.clone(),
         token_endpoint: metadata.token_endpoint.clone(),
@@ -615,6 +584,7 @@ pub async fn authorize(
         issuer: metadata.issuer.clone(),
         resource: Some(discovery.resource.clone()),
     };
+    client.add_to_grant(&mut grant);
     let now_epoch_s = current_unix_epoch_s().unwrap_or_default();
     Ok(apply_oauth_token_response(&grant, token, now_epoch_s))
 }
@@ -734,6 +704,8 @@ pub(crate) mod tests {
             scope: Some("mcp.read".to_string()),
             expires_at_epoch_s: Some(10),
             client_id: Some("client-id".to_string()),
+            client_secret: Some("client-secret".to_string()),
+            client_auth_method: ClientAuthMethod::SecretPost,
             redirect_uri: Some("http://127.0.0.1/callback".to_string()),
             authorization_endpoint: Some("https://auth.example.com/authorize".to_string()),
             token_endpoint: Some("https://auth.example.com/token".to_string()),
@@ -754,6 +726,8 @@ pub(crate) mod tests {
         assert_eq!(updated.refresh_token.as_deref(), Some("existing-refresh"));
         assert_eq!(updated.expires_at_epoch_s, Some(1_120));
         assert_eq!(updated.client_id.as_deref(), Some("client-id"));
+        assert_eq!(updated.client_secret.as_deref(), Some("client-secret"));
+        assert_eq!(updated.client_auth_method, ClientAuthMethod::SecretPost);
     }
 
     #[test]
@@ -935,6 +909,7 @@ pub(crate) mod tests {
                 "authorization_endpoint": format!("{issuer}/authorize"),
                 "token_endpoint": format!("{issuer}/token"),
                 "code_challenge_methods_supported": ["S256"],
+                "token_endpoint_auth_methods_supported": ["client_secret_post"],
             })
         }
 
@@ -965,7 +940,8 @@ pub(crate) mod tests {
             let callback = format!("{}?state={state}&{answer}", query["redirect_uri"]);
             tokio::spawn(reqwest::get(callback));
         };
-        authorize(&discovery, "client", scope, listener, &redirect_uri, open)
+        let client = OAuthClient::new("client", "secret", &discovery.metadata).unwrap();
+        authorize(&discovery, &client, scope, listener, &redirect_uri, open)
             .await
             .map_err(|err| err.to_string())
     }
@@ -981,12 +957,14 @@ pub(crate) mod tests {
         let grant = grant.unwrap();
         assert_eq!(mock.last_form()["code"], "c");
         assert_eq!(mock.last_form()["resource"], resource);
+        assert_eq!(mock.last_form()["client_secret"], "secret");
         assert_eq!(grant.scope.as_deref(), Some("read"));
 
         let store = McpTokenStore::new_in_memory();
         store.set_oauth_grant("alpha", &grant).unwrap();
         refresh_oauth_grant("alpha", &store).await.unwrap();
         assert_eq!(mock.last_form()["grant_type"], "refresh_token");
+        assert_eq!(mock.last_form()["client_secret"], "secret");
         assert_eq!(mock.last_form()["resource"], resource);
     }
 

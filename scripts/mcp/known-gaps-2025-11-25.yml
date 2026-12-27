@@ -3,7 +3,3 @@
 client:
   # Needs a publicly hosted file that describes Chabeau
   - auth/basic-cimd
-  # Clients with a secret aren't supported
-  - auth/token-endpoint-auth-basic
-  - auth/token-endpoint-auth-post
-  - auth/pre-registration

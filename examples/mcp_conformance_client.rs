@@ -6,7 +6,7 @@
 use chabeau::app::elicitation::{answer, question_form};
 use chabeau::core::config::data::{Config, McpServerConfig};
 use chabeau::core::mcp_auth::McpTokenStore;
-use chabeau::core::oauth::{authorize, discover_oauth, register_oauth_client};
+use chabeau::core::oauth::{authorize, discover_oauth, register_oauth_client, OAuthClient};
 use chabeau::core::tool_call::ToolCallRequest;
 use chabeau::mcp::client::{execute_tool_call, send_answer, McpClientManager};
 use chabeau::mcp::events::McpServerEvent;
@@ -160,18 +160,22 @@ impl Client {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let redirect_uri = format!("http://127.0.0.1:{port}/oauth/callback");
-        let client_id = match self.context["client_id"].as_str() {
-            Some(client_id) => client_id.to_owned(),
+        let metadata = &discovery.metadata;
+        let client = match self.context["client_id"].as_str() {
+            Some(id) => {
+                let secret = self.context["client_secret"].as_str();
+                OAuthClient::new(id, secret.unwrap_or_default(), metadata)?
+            }
             None => {
-                let endpoint = discovery.metadata.registration_endpoint.as_deref();
+                let endpoint = metadata.registration_endpoint.as_deref();
                 let endpoint = endpoint.ok_or("Automatic registration isn't available.")?;
-                register_oauth_client(endpoint, &redirect_uri).await?
+                register_oauth_client(endpoint, metadata, &redirect_uri).await?
             }
         };
         let open = |url: &reqwest::Url| {
             tokio::spawn(reqwest::get(url.clone()));
         };
-        let grant = authorize(&discovery, &client_id, scope, listener, &redirect_uri, open).await?;
+        let grant = authorize(&discovery, &client, scope, listener, &redirect_uri, open).await?;
         self.store.set_oauth_grant(SERVER_ID, &grant)?;
         self.store.set_token(SERVER_ID, &grant.access_token)?;
         println!("Signed in");

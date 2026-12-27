@@ -11,7 +11,6 @@ Items are removed when completed.
 - Lorebook/world info support for character cards — [OPEN]
 - Microphone/speaker support? — [OPEN]
 - MCP: host a client ID metadata document, since automatic client registration is deprecated — [OPEN]
-- MCP: support OAuth clients that have a secret — [OPEN]
 - MCP: add tests for mcp_list_resources execution across transports — [OPEN]
 - MCP: support the tasks extension — [OPEN]
 

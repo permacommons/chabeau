@@ -222,6 +222,8 @@ mod tests {
             scope: None,
             expires_at_epoch_s,
             client_id: None,
+            client_secret: None,
+            client_auth_method: Default::default(),
             redirect_uri: None,
             authorization_endpoint: None,
             token_endpoint: Some(format!("{base_url}/token")),

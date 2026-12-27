@@ -3,15 +3,20 @@
 
 use std::error::Error;
 
-use super::prompts::{prompt_bool_with_default, prompt_optional, prompt_required};
+use super::prompts::{
+    prompt_bool_with_default, prompt_optional, prompt_optional_secret, prompt_required,
+};
 use super::{McpCommands, McpOauthCommands, McpTokenCommands};
 use crate::auth::prompt_provider_token;
 use crate::core::config::data::{Config, McpServerConfig};
-use crate::core::mcp_auth::McpTokenStore;
+use crate::core::mcp_auth::{McpOAuthGrant, McpTokenStore};
 use crate::core::oauth::{
-    authorize, discover_oauth, register_oauth_client, validate_oauth_endpoint_url, OAuthDiscovery,
+    authorize, discover_oauth, register_oauth_client, validate_oauth_endpoint_url, OAuthClient,
+    OAuthDiscovery,
 };
 use crate::utils::browser::open_in_browser;
+
+const CLIENT_SECRET_PROMPT: &str = "OAuth client secret (optional): ";
 
 pub(super) async fn handle_mcp_command(
     command: McpCommands,
@@ -130,7 +135,7 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
             let should_setup_oauth = prompt_bool_with_default("Configure OAuth now", true)?;
             if should_setup_oauth {
                 if let Err(err) =
-                    add_oauth_grant_for_server(&server, Some(discovery), advanced, None).await
+                    add_oauth_grant_for_server(&server, Some(discovery), advanced, None, None).await
                 {
                     eprintln!("⚠️ OAuth setup skipped: {err}");
                 }
@@ -340,9 +345,11 @@ async fn handle_mcp_oauth(command: McpOauthCommands) -> Result<(), Box<dyn Error
             server,
             advanced,
             scope,
+            port,
         } => {
             let server_config = resolve_mcp_server(&config, &server)?;
-            add_oauth_grant_for_server(server_config, None, advanced, scope.as_deref()).await?;
+            add_oauth_grant_for_server(server_config, None, advanced, scope.as_deref(), port)
+                .await?;
         }
         McpOauthCommands::Remove { server } => {
             let server_config = resolve_mcp_server(&config, &server)?;
@@ -357,6 +364,7 @@ async fn add_oauth_grant_for_server(
     discovery: Option<OAuthDiscovery>,
     advanced: bool,
     additional_scope: Option<&str>,
+    port: Option<u16>,
 ) -> Result<(), Box<dyn Error>> {
     let store = McpTokenStore::new();
     let mut discovery = match discovery {
@@ -379,7 +387,6 @@ async fn add_oauth_grant_for_server(
             println!("Cancelled.");
             return Ok(());
         }
-        remove_oauth_grant_for_server(server).await?;
     }
     let scope = discovery.scope(previous.as_ref(), additional_scope.unwrap_or_default());
 
@@ -394,29 +401,35 @@ async fn add_oauth_grant_for_server(
         "Ignoring registration endpoint and continuing without automatic client registration.",
     );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let known_client = reusable_oauth_client(previous.as_ref(), &discovery).filter(|_| !advanced);
+    // The client may be registered with this port only.
+    let previous_port = previous.as_ref().and_then(redirect_port);
+    let port = port.or(previous_port.filter(|_| known_client.is_some()));
+    let port = port.unwrap_or(0);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|err| format!("Can't wait for the sign-in on port {port}: {err}. Choose another one with `--port`."))?;
     let port = listener.local_addr()?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}/oauth/callback");
-    let client_id =
-        choose_oauth_client_id(&discovery, server.id.as_str(), &redirect_uri, advanced).await?;
+    let client = match known_client {
+        Some(client) => {
+            println!("Using the stored OAuth client. To use another one, add `-a`.");
+            client
+        }
+        None => choose_oauth_client(&discovery, &server.id, &redirect_uri, advanced).await?,
+    };
 
-    let grant = authorize(
-        &discovery,
-        &client_id,
-        scope,
-        listener,
-        &redirect_uri,
-        |url| {
-            if open_in_browser(url).is_ok() {
-                println!("Opened OAuth authorization URL in your browser.");
-            } else {
-                eprintln!(
-                    "⚠️ Could not launch browser automatically. Open this URL manually:\n{url}"
-                );
-            }
-            println!("Waiting for OAuth redirect on {redirect_uri} ...");
-        },
-    )
+    if previous.is_some() {
+        remove_oauth_grant_for_server(server).await?;
+    }
+    let grant = authorize(&discovery, &client, scope, listener, &redirect_uri, |url| {
+        if open_in_browser(url).is_ok() {
+            println!("Opened OAuth authorization URL in your browser.");
+        } else {
+            eprintln!("⚠️ Could not launch browser automatically. Open this URL manually:\n{url}");
+        }
+        println!("Waiting for OAuth redirect on {redirect_uri} ...");
+    })
     .await?;
     store.set_oauth_grant(&server.id, &grant)?;
     store.set_token(&server.id, &grant.access_token)?;
@@ -424,43 +437,68 @@ async fn add_oauth_grant_for_server(
     Ok(())
 }
 
-/// Registers Chabeau with the authorization server, or asks for the ID of an existing
-/// registration.
-async fn choose_oauth_client_id(
+/// Registers Chabeau with the authorization server, or asks for an existing registration.
+async fn choose_oauth_client(
     discovery: &OAuthDiscovery,
     server_id: &str,
     redirect_uri: &str,
     advanced: bool,
-) -> Result<String, Box<dyn Error>> {
+) -> Result<OAuthClient, Box<dyn Error>> {
+    let metadata = &discovery.metadata;
     if advanced {
+        println!("Redirect URI: {redirect_uri}");
         let client_id = prompt_optional("OAuth client id (optional): ")?;
         if !client_id.is_empty() {
-            return Ok(client_id);
+            let secret = prompt_optional_secret(CLIENT_SECRET_PROMPT)?;
+            return Ok(OAuthClient::new(&client_id, &secret, metadata)?);
         }
     }
-    match discovery.metadata.registration_endpoint.as_deref() {
+    match metadata.registration_endpoint.as_deref() {
         Some(endpoint) => {
             if !advanced {
                 println!(
                     "Trying automatic OAuth client registration. To provide a client id yourself, run `chabeau mcp oauth add {server_id} -a`."
                 );
             }
-            match register_oauth_client(endpoint, redirect_uri).await {
-                Ok(client_id) => {
+            match register_oauth_client(endpoint, metadata, redirect_uri).await {
+                Ok(client) => {
                     println!("Registered OAuth client automatically.");
-                    return Ok(client_id);
+                    return Ok(client);
                 }
                 Err(err) => eprintln!("⚠️ OAuth client registration failed: {err}"),
             }
         }
         None => println!("The authorization server doesn't offer automatic client registration."),
     }
-    println!("Register Chabeau with the authorization server, with a redirect URI on 127.0.0.1.");
+    println!(
+        "Register Chabeau with the authorization server, with this redirect URI: {redirect_uri}"
+    );
+    println!("If it has to be the same every time, choose a port with `--port`.");
     let client_id = prompt_optional("OAuth client id: ")?;
     if client_id.is_empty() {
         return Err("Signing in requires an OAuth client id.".into());
     }
-    Ok(client_id)
+    let secret = prompt_optional_secret(CLIENT_SECRET_PROMPT)?;
+    Ok(OAuthClient::new(&client_id, &secret, metadata)?)
+}
+
+/// The client of the previous sign-in, if its secret would have to be entered again
+/// otherwise. Clients belong to one authorization server.
+pub(super) fn reusable_oauth_client(
+    previous: Option<&McpOAuthGrant>,
+    discovery: &OAuthDiscovery,
+) -> Option<OAuthClient> {
+    let same_server = |grant: &&McpOAuthGrant| {
+        grant.issuer == discovery.metadata.issuer
+            && grant.token_endpoint == discovery.metadata.token_endpoint
+    };
+    let client = OAuthClient::from_grant(previous.filter(same_server)?)?;
+    client.has_secret().then_some(client)
+}
+
+fn redirect_port(grant: &McpOAuthGrant) -> Option<u16> {
+    let url = reqwest::Url::parse(grant.redirect_uri.as_deref()?).ok()?;
+    url.port()
 }
 
 async fn remove_oauth_grant_for_server(server: &McpServerConfig) -> Result<(), Box<dyn Error>> {
@@ -477,13 +515,13 @@ async fn remove_oauth_grant_for_server(server: &McpServerConfig) -> Result<(), B
         if let Err(err) = validate_oauth_endpoint_url("revocation_endpoint", revocation_endpoint) {
             eprintln!("⚠️ {err} Removing local grant only.");
         } else {
-            let client = reqwest::Client::new();
-            match client
-                .post(revocation_endpoint)
-                .form(&[("token", grant.access_token.as_str())])
-                .send()
-                .await
-            {
+            let request = reqwest::Client::new().post(revocation_endpoint);
+            let form = [("token", grant.access_token.as_str())];
+            let request = match OAuthClient::from_grant(&grant) {
+                Some(client) => client.send_form(request, &form),
+                None => request.form(&form),
+            };
+            match request.send().await {
                 Ok(response) if response.status().is_success() => {
                     println!("OAuth token revoked at server endpoint.");
                 }

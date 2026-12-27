@@ -282,20 +282,22 @@ fn test_mcp_command_parsing() {
                 command: McpOauthCommands::Add {
                     server,
                     advanced: false,
-                    scope: None
+                    scope: None,
+                    port: None
                 }
             }
         },
         server == "agpedia"
     );
     assert_command!(
-        ["mcp", "oauth", "add", "agpedia", "-a", "--scope", "a b"],
+        ["mcp", "oauth", "add", "agpedia", "-a", "--scope", "a b", "--port", "8123"],
         Commands::Mcp {
             command: McpCommands::Oauth {
                 command: McpOauthCommands::Add {
                     server,
                     advanced: true,
-                    scope: Some(scope)
+                    scope: Some(scope),
+                    port: Some(8123)
                 }
             }
         },
@@ -562,4 +564,35 @@ fn files_can_be_attached_to_a_chat_or_a_single_message() {
     };
     assert_eq!(files(&attach), ["a.pdf"]);
     assert_eq!(prompt.join(" "), "What is this?");
+}
+
+#[test]
+fn oauth_clients_with_a_secret_are_only_reused_for_the_same_server() {
+    use super::mcp::reusable_oauth_client;
+    use crate::core::mcp_auth::McpOAuthGrant;
+    use crate::core::oauth::OAuthDiscovery;
+
+    let discovery = |server: &str| OAuthDiscovery {
+        metadata: serde_json::from_value(serde_json::json!({
+            "issuer": server,
+            "token_endpoint": format!("{server}/token"),
+        }))
+        .unwrap(),
+        resource: "https://mcp.example".into(),
+        scopes: Vec::new(),
+    };
+    let mut grant: McpOAuthGrant = serde_json::from_value(serde_json::json!({
+        "access_token": "a",
+        "client_id": "id",
+        "client_secret": "s",
+        "issuer": "https://a.example",
+        "token_endpoint": "https://a.example/token",
+    }))
+    .unwrap();
+    let client = reusable_oauth_client(Some(&grant), &discovery("https://a.example"));
+    assert_eq!(client.unwrap().id, "id");
+    assert!(reusable_oauth_client(Some(&grant), &discovery("https://b.example")).is_none());
+    assert!(reusable_oauth_client(None, &discovery("https://a.example")).is_none());
+    grant.client_secret = None;
+    assert!(reusable_oauth_client(Some(&grant), &discovery("https://a.example")).is_none());
 }

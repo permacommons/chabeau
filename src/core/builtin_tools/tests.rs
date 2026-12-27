@@ -15,7 +15,10 @@ fn definitions_for_single(name: &str, config: &Config) -> Tool {
     let spec = find_spec_by_model_name(name).expect("spec");
     let mut config = config.clone();
     config.builtin_tools.enabled = vec![spec.id.to_string()];
-    definitions(&config).into_iter().next().expect("definition")
+    definitions(&config, None)
+        .into_iter()
+        .next()
+        .expect("definition")
 }
 
 fn tool_request(name: &str, args: Value) -> ToolCallRequest {
@@ -47,6 +50,7 @@ pub(super) fn test_context(config: Config) -> BuiltinToolContext {
             protocol: crate::core::providers::ProviderProtocol::default(),
         },
         input_images: Vec::new(),
+        style_references: Vec::new(),
         images_in_context: 0,
         usage_log: Default::default(),
     }
@@ -66,7 +70,7 @@ fn specs_cover_toolbox_and_defaults_are_off() {
         assert!(find_spec_by_id(spec.id).is_some());
     }
     let config = Config::default();
-    assert!(definitions(&config).is_empty());
+    assert!(definitions(&config, None).is_empty());
     assert!(!config.builtin_tools.cross_provider_access);
     assert!(!config.builtin_tools.allow_interactive_commands);
 
@@ -91,7 +95,7 @@ fn definitions_include_only_enabled_tools_in_canonical_order() {
         "unknown".to_string(),
         "read_file".to_string(),
     ];
-    let definitions: Vec<Tool> = definitions(&config);
+    let definitions: Vec<Tool> = definitions(&config, None);
     let names: Vec<&str> = definitions
         .iter()
         .map(|definition| definition.name.as_str())
@@ -119,7 +123,7 @@ fn definitions_include_only_enabled_tools_in_canonical_order() {
     assert!(find_spec_by_model_name("builtin_memory_list").is_none());
     let mut legacy_config = Config::default();
     legacy_config.builtin_tools.enabled = vec!["memory_list".to_string()];
-    assert!(super::definitions(&legacy_config).is_empty());
+    assert!(super::definitions(&legacy_config, None).is_empty());
 }
 
 #[test]
@@ -1129,4 +1133,62 @@ fn view_image_suggests_checking_edits_only_with_run_prompt() {
     ] {
         assert!(validate_arguments(spec, &invalid, &config).is_err());
     }
+}
+
+#[tokio::test]
+async fn venice_options_are_offered_and_sent_for_venice_only() {
+    use super::{resolve_style_references, validate_arguments};
+
+    let mut config = Config::default();
+    config.builtin_tools.enabled = vec!["run_prompt".into()];
+    let offers = |config: &Config, protocol| {
+        let tool = definitions(config, protocol).remove(0);
+        tool.input_schema["properties"]
+            .get("venice_options")
+            .is_some()
+    };
+    assert!(offers(&config, Some(ImageGenerationProtocol::Venice)));
+    assert!(!offers(
+        &config,
+        Some(ImageGenerationProtocol::OpenAiImages)
+    ));
+    config.builtin_tools.cross_provider_access = true;
+    assert!(offers(&config, None));
+
+    let image = test_png_attachment(4, 4);
+    let id = image.reference_id().expect("id");
+    let arguments = json!({
+        "model": "m", "prompt": "a canal", "model_kind": "image",
+        "venice_options": {"seed": 7, "style_references": [{"image": id}]},
+    });
+    let spec = find_spec_by_model_name(RUN_PROMPT_TOOL).expect("spec");
+    assert!(validate_arguments(spec, &arguments, &config).is_ok());
+    for invalid in [json!({"variants": 5}), json!({"safe_mode": true})] {
+        let mut arguments = arguments.clone();
+        arguments["venice_options"] = invalid;
+        assert!(validate_arguments(spec, &arguments, &config).is_err());
+    }
+
+    let request = tool_request(RUN_PROMPT_TOOL, arguments);
+    let payload = json!({"images": [image.data]}).to_string();
+    let (base_url, server) = mock_json_http("application/json", payload).await;
+    config.venice_safe_mode = Some(true);
+    let mut context = test_context(config);
+    context.active_provider.base_url = base_url;
+    context.active_provider.protocol.image_protocol = Some(ImageGenerationProtocol::Venice);
+    let images = [image.clone()];
+    context.style_references = resolve_style_references(&request, images.iter()).expect("images");
+    assert!(resolve_style_references(&request, [].iter()).is_err());
+    run_tool(&context, &request).await;
+    let (_, body) = server.await.expect("server");
+    assert_eq!(body["seed"], 7);
+    assert_eq!(body["safe_mode"], true);
+    assert_eq!(body["style_references"][0]["image"], image.to_data_uri());
+
+    context.active_provider.protocol.image_protocol = Some(ImageGenerationProtocol::OpenAiImages);
+    let rejected = run_tool(&context, &request).await;
+    assert!(
+        rejected.contains("doesn't support venice_options"),
+        "{rejected}"
+    );
 }

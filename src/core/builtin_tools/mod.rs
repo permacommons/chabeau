@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use crate::api::Tool;
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
+use crate::core::image_generation::{venice, ImageGenerationProtocol};
 use crate::core::tool_call::{ToolCallOutput, ToolCallRequest};
 
 pub const BUILTIN_TOOLS_SERVER_ID: &str = "builtin";
@@ -318,6 +319,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                         "items": {"type": "string"},
                         "description": "Optional ids (`img_...`) of images in this conversation to edit or combine. Put the main image first. Some models accept fewer images."
                     },
+                    "venice_options": venice::options_schema(),
                     "model_kind": {
                         "type": "string",
                         "enum": ["auto", "chat", "image"],
@@ -521,18 +523,27 @@ pub fn description_for_config(spec: &BuiltinToolSpec, config: &Config) -> String
     }
 }
 
-pub fn definitions(config: &Config) -> Vec<Tool> {
+/// The tools to offer to a chat model of a provider with this image protocol.
+pub fn definitions(config: &Config, image_protocol: Option<ImageGenerationProtocol>) -> Vec<Tool> {
+    // The options take up space in every request, so they are only described if they can
+    // be used.
+    let can_use_venice = image_protocol == Some(ImageGenerationProtocol::Venice)
+        || config.builtin_tools.cross_provider_access;
     enabled_specs(&config.builtin_tools.enabled)
         .into_iter()
         .map(|spec| {
             let description = description_for_config(spec, config);
+            let mut parameters = parameters_for_config(spec, config);
+            if spec.id == "run_prompt" && !can_use_venice {
+                remove_schema_properties(&mut parameters, &["venice_options"]);
+            }
             Tool {
                 name: spec.name.to_string(),
                 description: Some(match spec.warning {
                     Some(warning) => format!("[Built-in] {warning} {description}"),
                     None => format!("[Built-in] {description}"),
                 }),
-                input_schema: parameters_for_config(spec, config),
+                input_schema: parameters,
             }
         })
         .collect()
@@ -638,6 +649,8 @@ pub struct BuiltinToolContext {
     pub active_provider: crate::core::providers::ProviderSession,
     /// Images named by the request's image id argument.
     pub input_images: Vec<ImageAttachment>,
+    /// Images named by the `style_references` in the options for Venice.
+    pub style_references: Vec<ImageAttachment>,
     /// Images the next request to the current model already carries.
     pub images_in_context: usize,
     /// Where to add what requests to models use.
@@ -670,34 +683,60 @@ pub fn resolve_input_images<'a>(
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
-        .map(str::trim);
-    ids.map(|id| {
-        available
-            .clone()
-            .rev()
-            .find(|image| {
-                image
-                    .reference_id()
-                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(id))
-            })
-            .cloned()
-            .ok_or_else(|| {
-                let known: Vec<String> = recent_images(available.clone())
-                    .into_iter()
-                    .map(|(id, _)| id)
-                    .collect();
-                if known.is_empty() {
-                    format!("Unknown image id '{id}': this conversation has no usable images.")
-                } else {
-                    format!(
-                        "Unknown image id '{id}'. Available image ids: {}.",
-                        known.join(", ")
-                    )
-                }
-            })
-    })
-    .collect()
+        .filter_map(Value::as_str);
+    find_images(ids, available)
+}
+
+/// Look up the images whose style a new image on Venice should follow.
+pub fn resolve_style_references<'a>(
+    request: &ToolCallRequest,
+    available: impl DoubleEndedIterator<Item = &'a ImageAttachment> + Clone,
+) -> Result<Vec<ImageAttachment>, String> {
+    if !request.tool_name.eq_ignore_ascii_case(RUN_PROMPT_TOOL) {
+        return Ok(Vec::new());
+    }
+    let options = request
+        .arguments
+        .as_ref()
+        .and_then(|a| a.get("venice_options"));
+    let references = options.and_then(|options| options[venice::STYLE_REFERENCES].as_array());
+    let references = references.into_iter().flatten();
+    // Every reference needs an image, as both are matched by their position.
+    let ids = references.map(|reference| reference["image"].as_str().unwrap_or_default());
+    find_images(ids, available)
+}
+
+fn find_images<'a, 'b>(
+    ids: impl Iterator<Item = &'b str>,
+    available: impl DoubleEndedIterator<Item = &'a ImageAttachment> + Clone,
+) -> Result<Vec<ImageAttachment>, String> {
+    ids.map(str::trim)
+        .map(|id| {
+            available
+                .clone()
+                .rev()
+                .find(|image| {
+                    image
+                        .reference_id()
+                        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(id))
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    let known: Vec<String> = recent_images(available.clone())
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .collect();
+                    if known.is_empty() {
+                        format!("Unknown image id '{id}': this conversation has no usable images.")
+                    } else {
+                        format!(
+                            "Unknown image id '{id}'. Available image ids: {}.",
+                            known.join(", ")
+                        )
+                    }
+                })
+        })
+        .collect()
 }
 
 /// Most recent distinct images that tools can use, oldest first, with their ids.

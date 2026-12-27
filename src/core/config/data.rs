@@ -206,6 +206,9 @@ pub struct Config {
     pub refine_prefix: Option<String>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
+    /// Whether Venice blurs adult content in images. Off by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venice_safe_mode: Option<bool>,
     #[serde(default)]
     pub builtin_tools: BuiltinToolsConfig,
 }

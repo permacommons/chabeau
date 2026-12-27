@@ -15,7 +15,10 @@ use crate::core::builtin_providers::load_builtin_providers;
 use crate::core::chat_stream::request_chat_completion;
 use crate::core::config::data::Config;
 use crate::core::image::{fit_image_for_model, inspect_image, ImageAttachment};
-use crate::core::image_generation::{request_image_generation, ImageGenerationParams};
+use crate::core::image_generation::venice::{self, VeniceImageSettings};
+use crate::core::image_generation::{
+    request_image_generation, ImageGenerationParams, ImageGenerationProtocol,
+};
 use crate::core::model_info::ModelTarget;
 use crate::core::tool_call::ToolCallOutput;
 use crate::core::usage::RequestKind;
@@ -1144,6 +1147,11 @@ async fn list_models_for_provider(
         {
             line.push_str(" [image-edit]");
         }
+        if session.protocol.image_protocol == Some(ImageGenerationProtocol::Venice) {
+            if let Some(options) = venice::describe_model_options(model) {
+                line.push_str(&format!(" {{{options}}}"));
+            }
+        }
         if default_model.is_some_and(|default| default.eq_ignore_ascii_case(&model.id)) {
             line.push_str(" (default)");
         }
@@ -1284,10 +1292,16 @@ async fn run_image_prompt(
     provider: &str,
     model: &str,
     prompt: &str,
+    options: Option<&Map<String, Value>>,
 ) -> Result<ToolCallOutput, String> {
     let protocol = session.protocol.image_protocol.ok_or_else(|| {
         format!("Provider '{provider}' does not support image generation for model '{model}'.")
     })?;
+    if options.is_some() && protocol != ImageGenerationProtocol::Venice {
+        return Err(format!(
+            "Provider '{provider}' doesn't support venice_options."
+        ));
+    }
     let params = ImageGenerationParams {
         client: context.client.clone(),
         base_url: session.base_url.clone(),
@@ -1297,6 +1311,11 @@ async fn run_image_prompt(
         model: model.to_string(),
         prompt: prompt.to_string(),
         input_images: context.input_images.clone(),
+        venice: VeniceImageSettings {
+            safe_mode: context.config.venice_safe_mode.unwrap_or(false),
+            options: options.cloned().unwrap_or_default(),
+            style_references: context.style_references.clone(),
+        },
         cancel_token: CancellationToken::new(),
         stream_id: 0,
     };
@@ -1437,8 +1456,15 @@ pub(crate) async fn run_prompt(
     } else {
         ModelKind::Image
     };
+    let options = arguments.get("venice_options").and_then(Value::as_object);
+    let options = options.filter(|options| !options.is_empty());
     if kind.is_image() {
-        return run_image_prompt(context, &session, &provider, model, prompt).await;
+        return run_image_prompt(context, &session, &provider, model, prompt, options).await;
+    }
+    if options.is_some() {
+        return Err(format!(
+            "venice_options need an image model, which '{model}' isn't."
+        ));
     }
     let request = ChatRequest {
         model: model.to_string(),

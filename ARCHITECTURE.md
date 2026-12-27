@@ -908,7 +908,7 @@ injected.
 
 | Protocol | Endpoint | Body | Images in response |
 | --- | --- | --- | --- |
-| `venice` | `POST image/generate` | `{model, prompt, format: "png"}` | `images[]` |
+| `venice` | `POST image/generate` | `{model, prompt, format: "png", safe_mode}` | `images[]` |
 | `openai-images` | `POST images/generations` | `{model, prompt, output_format: "png"}`; DALL-E models use `response_format: "b64_json"` instead | `data[].b64_json` |
 | `openrouter-images` | `POST images` | `{model, prompt, response_format: "b64_json"}` | `data[].b64_json` |
 
@@ -929,12 +929,12 @@ clearing/replacing the previous assistant image response while preserving log
 rewrite behavior. `/refine`, MCP tools/sampling, and default
 character/persona/preset loading are disabled or bypassed in image mode;
 `chabeau say` rejects image models until image output handling is defined for
-headless mode. Image options beyond the description are intentionally deferred.
+headless mode. Image mode has no options beyond the description.
 
 ## Image editing and viewing
 `ImageGenerationParams.input_images` turns a generation request into an edit.
-Image mode always leaves it empty; `builtin_run_prompt` fills it from its
-`input_images` argument.
+Image mode fills it with the images attached to the description, `builtin_run_prompt`
+from its `input_images` argument.
 
 - **Ids.** `ImageAttachment::reference_id` derives `img_<hash>` from the content
   hash cached by `inspect_image`, the same hash that names session image files.
@@ -959,6 +959,17 @@ Image mode always leaves it empty; `builtin_run_prompt` fills it from its
   "inpaint"`) remain `ModelKind::Other`, so they stay out of the model picker;
   `requires_source_image` rejects them when no source image is given. Requests
   with source images skip model-kind detection.
+
+`src/core/image_generation/venice.rs` has the options that only Venice offers, as the
+`venice_options` argument of `builtin_run_prompt`. Their names and values are those of
+Venice's API, so they are passed on unchanged, except for style references, which name
+images by id. Left out are fields that Chabeau decides itself (`return_binary` and
+`safe_mode`, from `Config.venice_safe_mode`), and `inpaint` and `anon_user_id`, which are
+disabled or meant for services with their own users. Options that an edit doesn't support
+are errors, as Venice might ignore them. Editing one image with `quality` uses
+`image/multi-edit`, as `image/edit` lacks it. The schema takes about 3 KB in each request,
+so `definitions` only includes it if Venice can be reached. `builtin_models` lists the
+values that each model accepts from the `constraints` in Venice's model list.
 
 `builtin_view_image` lets the chat model look at images. It returns
 `ToolCallOutput::ModelImages`, whose images go to the model instead of the
@@ -1319,7 +1330,8 @@ Paths are relative to `src/`. Every source file is listed.
     - `tests.rs` – Tool specification and execution tests
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
   - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, scaling, data-URI parsing, and MCP image extraction helpers
-  - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI/OpenRouter/Venice transport/response decoding
+  - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI/OpenRouter transport/response decoding
+  - `image_generation/venice.rs` – Image requests to Venice and their options
   - `input_support.rs` – Leaves out attachments that the current model doesn't accept
   - `config/` – Configuration data, defaults, caching, and persistence
     - `data.rs` – Configuration data types and pure helpers

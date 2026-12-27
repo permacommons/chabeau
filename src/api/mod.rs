@@ -76,6 +76,13 @@ pub struct ModelSpecInfo {
     /// The size of the context on Venice.
     #[serde(default, rename = "availableContextTokens")]
     pub context_tokens: Option<Value>,
+    /// The values that image models on Venice accept.
+    #[serde(default)]
+    pub constraints: Option<Value>,
+    #[serde(default, rename = "supportsWebSearch")]
+    pub supports_web_search: bool,
+    #[serde(default, rename = "supportsStyleReferences")]
+    pub supports_style_references: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

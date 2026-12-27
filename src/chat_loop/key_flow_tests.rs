@@ -1403,6 +1403,63 @@ async fn compose_key_selects_and_steps_through_messages() {
 }
 
 #[tokio::test]
+async fn alt_arrows_step_through_messages_and_replies() {
+    let selected = |app: &App| app.ui.selected_edit_message_index();
+    let mut flow = flow_with_draft("my draft").await;
+    flow.update(|app| {
+        app.ui.messages.clear();
+        for role in [
+            TranscriptRole::User,
+            TranscriptRole::Assistant,
+            TranscriptRole::ToolCall,
+            TranscriptRole::AppInfo,
+            TranscriptRole::User,
+        ] {
+            app.ui.messages.push_back(Message::new(role, "text"));
+        }
+    })
+    .await;
+
+    flow.press_with(KeyCode::Down, ALT).await;
+    assert_eq!(
+        flow.read(selected).await,
+        None,
+        "nothing to go forward from"
+    );
+    for (code, modifiers, expected, title) in [
+        (KeyCode::Up, ALT, 4, "Select user message (↑/↓/m"),
+        (KeyCode::Up, ALT, 1, "Select assistant message (↑/↓/m"),
+        (KeyCode::Char('m'), KeyModifiers::NONE, 0, "Select user"),
+        (KeyCode::Up, KeyModifiers::NONE, 4, "Select user"),
+        (KeyCode::Down, ALT, 0, "Select user"),
+        (KeyCode::Down, KeyModifiers::NONE, 1, "Select assistant"),
+        // The arrow keys stay with one kind after its letter, but not with Alt.
+        (KeyCode::Char('p'), KeyModifiers::NONE, 4, "message (↑/↓/p"),
+        (KeyCode::Up, KeyModifiers::NONE, 0, "message (↑/↓/p"),
+        (KeyCode::Down, ALT, 1, "message (↑/↓/m"),
+    ] {
+        flow.press_with(code, modifiers).await;
+        assert_eq!(flow.read(selected).await, Some(expected), "{code:?}");
+        assert!(flow.render().await.contains(title), "{title}");
+    }
+    flow.press(KeyCode::Esc).await;
+    assert_eq!(flow.input().await, "my draft");
+
+    compose(&mut flow, 'm', CTRL).await;
+    assert_eq!(flow.read(selected).await, Some(4));
+}
+
+#[tokio::test]
+async fn alt_arrows_leave_unfinished_edits_alone() {
+    for (mode, mut flow) in text_mode_flows("one\ntwo", 7).await {
+        flow.press_with(KeyCode::Up, ALT).await;
+        let is_selecting = flow.read(|app| app.ui.in_edit_select_mode()).await;
+        assert!(!is_selecting, "{mode}");
+        assert_eq!(input_with_cursor(&flow).await, "one\ntwo|", "{mode}");
+    }
+}
+
+#[tokio::test]
 async fn compose_panel_covers_links() {
     use crate::ui::osc_state::take_render_state;
     let mut flow = KeyFlow::with_default_app();

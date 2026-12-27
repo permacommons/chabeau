@@ -62,6 +62,11 @@ pub const COMPOSE_GROUPS: [ComposeGroup; 3] = [
                 "Replies",
                 ComposeCommand::SelectMessage(EditSelectTarget::Assistant),
             ),
+            (
+                'm',
+                "Any message",
+                ComposeCommand::SelectMessage(EditSelectTarget::Any),
+            ),
         ],
     },
 ];
@@ -100,12 +105,13 @@ impl ComposeCommand {
             {
                 (false, "Finish or cancel this first")
             }
-            Self::SelectMessage(EditSelectTarget::User) => {
-                (ui.last_user_message_index().is_some(), "No user messages")
-            }
-            Self::SelectMessage(EditSelectTarget::Assistant) => (
-                ui.last_assistant_message_index().is_some(),
-                "No assistant messages",
+            Self::SelectMessage(target) => (
+                ui.last_selectable_message(target).is_some(),
+                match target {
+                    EditSelectTarget::User => "No user messages",
+                    EditSelectTarget::Assistant => "No assistant messages",
+                    EditSelectTarget::Any => "No messages",
+                },
             ),
         };
         (!is_available).then_some(reason)
@@ -156,7 +162,7 @@ impl ComposeCommand {
                 copy(Some(text), "Copied thinking", "Can't copy")
             }
             Self::SelectMessage(target) => {
-                select_previous_message(app, target, ctx);
+                step_through_messages(app, target, Direction::Back, ctx);
                 None
             }
         }
@@ -181,36 +187,36 @@ pub fn shows_compose_panel(app: &App) -> bool {
     started.is_some_and(|started| started.elapsed() >= PANEL_DELAY) && can_compose(app)
 }
 
-/// Selects the latest message of a kind, or the one before if one is selected already.
-pub fn select_previous_message(app: &mut App, target: EditSelectTarget, ctx: AppActionContext) {
-    let ui = &app.ui;
-    let current = ui
-        .selected_edit_message_index()
-        .filter(|_| ui.edit_select_target() == Some(target));
-    let (latest, previous) = match target {
-        EditSelectTarget::User => (
-            ui.last_user_message_index(),
-            current.and_then(|current| ui.prev_user_message_index(current)),
-        ),
-        EditSelectTarget::Assistant => (
-            ui.last_assistant_message_index(),
-            current.and_then(|current| ui.prev_assistant_message_index(current)),
-        ),
-    };
-    let Some(index) = previous.or(latest) else {
-        let command = ComposeCommand::SelectMessage(target);
-        if let Some(reason) = command.unavailable(app) {
-            app.conversation().set_status(reason);
-        }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Back,
+    Forward,
+}
+
+/// Selects the latest message of a kind, or goes on from the selected one if it was
+/// selected as that kind. `Any` always goes on from the selected message.
+pub fn step_through_messages(
+    app: &mut App,
+    target: EditSelectTarget,
+    direction: Direction,
+    ctx: AppActionContext,
+) {
+    if let Some(reason) = ComposeCommand::SelectMessage(target).unavailable(app) {
+        app.conversation().set_status(reason);
         return;
-    };
-    app.ui.enter_edit_select_mode(target);
-    match target {
-        EditSelectTarget::User => app.ui.set_selected_user_message_index(index),
-        EditSelectTarget::Assistant => app.ui.set_selected_assistant_message_index(index),
     }
-    app.conversation()
-        .scroll_index_into_view(index, ctx.term_width, ctx.term_height);
+    let ui = &app.ui;
+    let goes_on = target == EditSelectTarget::Any || ui.edit_select_target() == Some(target);
+    let index = match ui.selected_edit_message_index().filter(|_| goes_on) {
+        None => ui.last_selectable_message(target),
+        Some(from) if direction == Direction::Back => ui.previous_selectable_message(target, from),
+        Some(from) => ui.next_selectable_message(target, from),
+    };
+    if let Some(index) = index {
+        app.ui.select_message(target, index);
+        app.conversation()
+            .scroll_index_into_view(index, ctx.term_width, ctx.term_height);
+    }
 }
 
 #[cfg(test)]

@@ -124,6 +124,19 @@ pub enum EditSelectTarget {
 
     /// Select an assistant message for editing.
     Assistant,
+
+    /// Select a message of either kind.
+    Any,
+}
+
+impl EditSelectTarget {
+    pub fn includes(self, message: &Message) -> bool {
+        match self {
+            Self::User => message.is_user(),
+            Self::Assistant => message.is_assistant(),
+            Self::Any => message.is_user() || message.is_assistant(),
+        }
+    }
 }
 
 /// Current UI interaction mode.
@@ -136,7 +149,7 @@ pub enum UiMode {
     EditSelect {
         /// Index of the currently selected message.
         selected_index: usize,
-        /// Whether selecting user or assistant messages.
+        /// Which messages can be selected.
         target: EditSelectTarget,
     },
 
@@ -358,46 +371,6 @@ impl UiState {
         }
     }
 
-    pub fn selected_user_message_index(&self) -> Option<usize> {
-        match self.mode {
-            UiMode::EditSelect {
-                selected_index,
-                target: EditSelectTarget::User,
-            } => Some(selected_index),
-            _ => None,
-        }
-    }
-
-    pub fn set_selected_user_message_index(&mut self, index: usize) {
-        if let UiMode::EditSelect {
-            selected_index,
-            target: EditSelectTarget::User,
-        } = &mut self.mode
-        {
-            *selected_index = index;
-        }
-    }
-
-    pub fn selected_assistant_message_index(&self) -> Option<usize> {
-        match self.mode {
-            UiMode::EditSelect {
-                selected_index,
-                target: EditSelectTarget::Assistant,
-            } => Some(selected_index),
-            _ => None,
-        }
-    }
-
-    pub fn set_selected_assistant_message_index(&mut self, index: usize) {
-        if let UiMode::EditSelect {
-            selected_index,
-            target: EditSelectTarget::Assistant,
-        } = &mut self.mode
-        {
-            *selected_index = index;
-        }
-    }
-
     pub fn in_block_select_mode(&self) -> bool {
         matches!(self.mode, UiMode::BlockSelect { .. })
     }
@@ -416,90 +389,43 @@ impl UiState {
         }
     }
 
-    fn last_message_index_with_role(&self, role: TranscriptRole) -> Option<usize> {
-        self.messages
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, m)| m.role == role)
-            .map(|(i, _)| i)
-    }
-
-    fn prev_message_index_with_role(
+    fn selectable_messages(
         &self,
-        role: TranscriptRole,
-        from_index: usize,
-    ) -> Option<usize> {
-        if from_index == 0 {
-            return None;
-        }
-
-        self.messages
-            .iter()
-            .enumerate()
-            .take(from_index)
-            .rev()
-            .find(|(_, m)| m.role == role)
-            .map(|(i, _)| i)
+        target: EditSelectTarget,
+    ) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        let messages = self.messages.iter().enumerate();
+        messages
+            .filter(move |(_, message)| target.includes(message))
+            .map(|(index, _)| index)
     }
 
-    fn next_message_index_with_role(
+    pub fn last_selectable_message(&self, target: EditSelectTarget) -> Option<usize> {
+        self.selectable_messages(target).next_back()
+    }
+
+    /// The message before another one. After the first comes the last.
+    pub fn previous_selectable_message(
         &self,
-        role: TranscriptRole,
-        from_index: usize,
+        target: EditSelectTarget,
+        from: usize,
     ) -> Option<usize> {
-        self.messages
-            .iter()
-            .enumerate()
-            .skip(from_index + 1)
-            .find(|(_, m)| m.role == role)
-            .map(|(i, _)| i)
+        let mut earlier = self.selectable_messages(target).rev();
+        earlier
+            .find(|index| *index < from)
+            .or_else(|| self.last_selectable_message(target))
     }
 
-    fn first_message_index_with_role(&self, role: TranscriptRole) -> Option<usize> {
-        self.messages
-            .iter()
-            .enumerate()
-            .find(|(_, m)| m.role == role)
-            .map(|(i, _)| i)
-    }
-
-    pub fn last_user_message_index(&self) -> Option<usize> {
-        self.last_message_index_with_role(TranscriptRole::User)
-    }
-
-    pub fn prev_user_message_index(&self, from_index: usize) -> Option<usize> {
-        self.prev_message_index_with_role(TranscriptRole::User, from_index)
-    }
-
-    pub fn next_user_message_index(&self, from_index: usize) -> Option<usize> {
-        self.next_message_index_with_role(TranscriptRole::User, from_index)
-    }
-
-    pub fn first_user_message_index(&self) -> Option<usize> {
-        self.first_message_index_with_role(TranscriptRole::User)
-    }
-
-    pub fn last_assistant_message_index(&self) -> Option<usize> {
-        self.last_message_index_with_role(TranscriptRole::Assistant)
+    /// The message after another one. After the last comes the first.
+    pub fn next_selectable_message(&self, target: EditSelectTarget, from: usize) -> Option<usize> {
+        self.selectable_messages(target)
+            .find(|index| *index > from)
+            .or_else(|| self.selectable_messages(target).next())
     }
 
     /// The latest reply that has text.
     pub fn latest_reply(&self) -> Option<&Message> {
         let mut replies = self.messages.iter().rev().filter(|it| it.is_assistant());
         replies.find(|reply| !reply.content.trim().is_empty())
-    }
-
-    pub fn prev_assistant_message_index(&self, from_index: usize) -> Option<usize> {
-        self.prev_message_index_with_role(TranscriptRole::Assistant, from_index)
-    }
-
-    pub fn next_assistant_message_index(&self, from_index: usize) -> Option<usize> {
-        self.next_message_index_with_role(TranscriptRole::Assistant, from_index)
-    }
-
-    pub fn first_assistant_message_index(&self) -> Option<usize> {
-        self.first_message_index_with_role(TranscriptRole::Assistant)
     }
 
     fn assistant_turn_bounds(&self, selected_index: usize) -> Option<(usize, usize)> {
@@ -525,6 +451,14 @@ impl UiState {
             .map(|(index, _)| index)
             .unwrap_or(self.messages.len());
         Some((start, end))
+    }
+
+    /// Images that belong to a message. For a reply, that includes those of tools.
+    pub fn images_of_message(&self, index: usize) -> Vec<ImageAttachment> {
+        match self.messages.get(index) {
+            Some(message) if message.is_user() => message.images.clone(),
+            _ => self.assistant_turn_images(index),
+        }
     }
 
     /// Count images attached to an assistant message and any tool results in
@@ -565,18 +499,17 @@ impl UiState {
 
     /// Enters edit-select mode for the requested transcript role, if available.
     pub fn enter_edit_select_mode(&mut self, target: EditSelectTarget) {
-        let start_index = match target {
-            EditSelectTarget::User => self.last_user_message_index(),
-            EditSelectTarget::Assistant => self.last_assistant_message_index(),
-        };
-
-        if let Some(idx) = start_index {
-            self.focus_transcript();
-            self.set_mode(UiMode::EditSelect {
-                selected_index: idx,
-                target,
-            });
+        if let Some(index) = self.last_selectable_message(target) {
+            self.select_message(target, index);
         }
+    }
+
+    pub fn select_message(&mut self, target: EditSelectTarget, index: usize) {
+        self.focus_transcript();
+        self.set_mode(UiMode::EditSelect {
+            selected_index: index,
+            target,
+        });
     }
 
     /// Leaves edit-select mode and returns to typing mode.
@@ -1617,6 +1550,23 @@ mod tests {
             .iter()
             .flatten()
             .all(|kind| kind.image_meta().is_none()));
+    }
+
+    #[test]
+    fn images_of_a_user_message_are_its_own() {
+        use crate::core::message::{Message, TranscriptRole};
+        use crate::utils::test_utils::test_png_attachment;
+
+        let mut ui = UiState::new_basic(Theme::dark_default(), true, true, None);
+        let own = test_png_attachment(16, 16);
+        let message = Message::new(TranscriptRole::User, "look");
+        ui.messages.push_back(message.with_images(vec![own]));
+        let reply = Message::new(TranscriptRole::Assistant, "here");
+        let images = vec![test_png_attachment(8, 8), test_png_attachment(4, 4)];
+        ui.messages.push_back(reply.with_images(images));
+
+        assert_eq!(ui.images_of_message(0).len(), 1);
+        assert_eq!(ui.images_of_message(1).len(), 2);
     }
 
     #[test]

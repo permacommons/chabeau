@@ -26,12 +26,15 @@ const IDLE_SLEEP_MS: u64 = 50;
 const INPUT_BURST_POLL_INTERVAL_MS: u64 = 1;
 const INPUT_BURST_WINDOW_MS: u64 = 200;
 
+use crate::app::ui_state::EditSelectTarget;
 use crate::app::{
     ActionQueue, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
     ComposeAction, InspectAction, InspectMode, StreamingAction,
 };
 use crate::character::CharacterService;
-use crate::chat_loop::compose::{can_compose, shows_compose_panel, ComposeCommand};
+use crate::chat_loop::compose::{
+    can_compose, shows_compose_panel, step_through_messages, ComposeCommand, Direction,
+};
 use crate::chat_loop::renderer::ui;
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
 use crate::core::model_info;
@@ -251,6 +254,27 @@ async fn handle_compose_key(
     .await
 }
 
+/// Steps through all messages with Alt+Up and Alt+Down, whatever has the focus.
+async fn handle_message_key(app: &AppHandle, key: &event::KeyEvent, ctx: AppActionContext) -> bool {
+    let direction = match key.code {
+        _ if key.modifiers != KeyModifiers::ALT => return false,
+        event::KeyCode::Up => Direction::Back,
+        event::KeyCode::Down => Direction::Forward,
+        _ => return false,
+    };
+    app.update(|app| {
+        if !can_compose(app) {
+            return false;
+        }
+        // Without a selection, there is nothing to go forward from.
+        if direction == Direction::Back || app.ui.in_edit_select_mode() {
+            step_through_messages(app, EditSelectTarget::Any, direction, ctx);
+        }
+        true
+    })
+    .await
+}
+
 /// Pastes with Ctrl+V. Some terminals keep it for themselves, so Alt+V works too.
 fn handle_paste_key(dispatcher: &AppActionDispatcher, key: &event::KeyEvent) -> bool {
     let pastes = key.code == event::KeyCode::Char('v')
@@ -280,7 +304,9 @@ async fn route_keyboard_event(
         term_width: term_size.width,
         term_height: term_size.height,
     };
-    if handle_compose_key(app, dispatcher, &key, ctx).await {
+    if handle_compose_key(app, dispatcher, &key, ctx).await
+        || handle_message_key(app, &key, ctx).await
+    {
         return KeyResult::Handled;
     }
 

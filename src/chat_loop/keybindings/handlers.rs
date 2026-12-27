@@ -15,7 +15,7 @@ use crate::app::{
     ExitPrompt, FormAction, InputAction, InspectAction, InspectMode, PickerAction, StatusAction,
     StreamingAction,
 };
-use crate::chat_loop::compose::select_previous_message;
+use crate::chat_loop::compose::{step_through_messages, Direction};
 use crate::chat_loop::keybindings::registry::{KeyHandler, KeyResult};
 use crate::chat_loop::modes::{
     handle_block_select_mode_event, handle_ctrl_j_shortcut, handle_edit_select_mode_event,
@@ -552,8 +552,10 @@ impl KeyHandler for CtrlPHandler {
             term_width,
             term_height,
         };
-        app.update(|app| select_previous_message(app, EditSelectTarget::User, ctx))
-            .await;
+        app.update(|app| {
+            step_through_messages(app, EditSelectTarget::User, Direction::Back, ctx);
+        })
+        .await;
         KeyResult::Handled
     }
 }

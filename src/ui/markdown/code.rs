@@ -30,6 +30,7 @@ fn plain_codeblock_lines(code_block_lines: &[String], theme: &Theme) -> Vec<Line
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flush_code_block_buffer(
     code_block_lines: &mut Vec<String>,
+    source: String,
     syntax_enabled: bool,
     language_hint: Option<&str>,
     theme: &Theme,
@@ -53,6 +54,9 @@ pub(super) fn flush_code_block_buffer(
     let indent = (list_indent > 0).then(|| " ".repeat(list_indent));
 
     if let Some(metadata) = span_metadata {
+        let lang = language_hint.filter(|&s| !s.is_empty());
+        let source = source.strip_suffix('\n').unwrap_or(&source);
+        let code_block_kind = SpanKind::code_block(lang, block_index, source);
         for mut line in produced_lines {
             let has_indent = if let Some(indent) = indent.as_ref() {
                 line.spans.insert(0, Span::raw(indent.clone()));
@@ -60,9 +64,6 @@ pub(super) fn flush_code_block_buffer(
             } else {
                 false
             };
-
-            let lang = language_hint.filter(|&s| !s.is_empty());
-            let code_block_kind = SpanKind::code_block(lang, block_index);
 
             let mut line_metadata = Vec::with_capacity(line.spans.len());
             for (i, _) in line.spans.iter().enumerate() {

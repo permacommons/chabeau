@@ -71,7 +71,7 @@ The MCP server shown in the videos above is "[MCP Research Friend](https://githu
 - Saved chat sessions with `/save`, `/load`, `/sessions`, and `chabeau resume`
 - Syntax highlighting for fenced code blocks (Python, Bash, JavaScript, and more)
 - Inline block selection (Ctrl+B) to copy or save fenced code blocks
-- User message selection (Ctrl+P) to revisit and copy prior prompts
+- User message selection (Ctrl+P) to revisit and copy prior prompts, and `/copy` for the latest reply
 - Assistant message editing (Ctrl+X) to revise or truncate assistant responses without resending; selected messages containing images can be saved with `s` (single files or numbered multi-image exports)
 - Images, PDFs, audio, video and text files in your messages with `/attach`, and pasted screenshots
 - The model's thinking in a separate panel with `/thinking`, where the provider sends it
@@ -811,17 +811,18 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
 - Unsent text is kept while you edit an earlier message or enter a filename. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
 - The input supports common editor keys: Ctrl+Left/Right moves by word, Ctrl+Z/Ctrl+Y undoes and redoes by word, and Shift with a movement key selects text.
-- Ctrl+G starts an input command: press `c` to copy the selection, `x` to cut it, `v` to paste the last copied or cut text, or `a` to select everything. Copied and cut text also goes to the system clipboard when a clipboard tool is available.
+- Ctrl+G starts a command: press `c` to copy the selection, `x` to cut it, `v` to paste, or `a` to select everything in the input. You can keep Ctrl pressed. If the system clipboard isn't available, copying and pasting still works within the input.
+- To copy the whole transcript or the text in the thinking panel, press Tab until it has the focus, then Ctrl+G `c`. The transcript has the same format as with `/dump`.
 - PgUp/PgDn scroll the focused area — the transcript, the thinking panel, or the multi-line input — by a page at a time.
 - Ctrl+N repeats your most recent `/refine` prompt on the latest assistant reply.
-- Ctrl+X selects assistant messages; when the selected message has images, press `s` to save them.
+- Ctrl+X selects assistant messages: press `c` to copy one with its Markdown formatting, or `s` to save its images. `/copy` copies the latest reply.
 - Tab switches focus between the transcript, the thinking panel (if it is open and has text), and the input, unless the current input starts with `/`. When it does, Tab autocompletes slash commands. The active region shows a `›`; the inactive one shows a `·`.
 - Ctrl+O opens the inspect view for picker items—providers include their ID, base URL, and auth mode; themes show their ID and every color override; character cards expand to the full v2 definition.
 - Ctrl+D on an empty input prints the transcript and exits, after asking whether to save an unsaved conversation. Ctrl+C exits without saving; if the conversation is unsaved, press it twice.
 
 ### Mousewheel
 
-Chabeau avoids capturing the mouse so selection operations (copy/paste) work as expected. Some terminals treat mousewheel events as cursor key input, so scrolling moves the conversation. Others reveal terminal history; in that case, use the cursor keys or PgUp/PgDn instead.
+Chabeau avoids capturing the mouse so selection operations (copy/paste) work as expected. Text selected with the mouse has a line break at the end of each row on the screen; to copy a reply without them, use `/copy`, or Ctrl+B for code. Some terminals treat mousewheel events as cursor key input, so scrolling moves the conversation. Others reveal terminal history; in that case, use the cursor keys or PgUp/PgDn instead.
 
 ### External Editor
 
@@ -859,6 +860,7 @@ scripts/tui start --api anthropic --model claude-opus-5-6
 scripts/tui send "think I like trees"
 scripts/tui wait       # until the screen stops changing, or for a given text
 scripts/tui requests   # what Chabeau sent
+scripts/tui clipboard  # what Chabeau copied
 scripts/tui attach     # use it yourself; leave with Ctrl+B, D
 scripts/tui stop
 ```

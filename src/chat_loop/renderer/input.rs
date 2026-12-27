@@ -1,7 +1,7 @@
 //! The input area: text, title, activity and status.
 
 use super::{pending_session_delete, truncate_to_width};
-use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt};
+use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt, UiFocus};
 use crate::app::{App, ExitPrompt};
 use crate::core::attachments::Attachment;
 use crate::core::message::TranscriptRole;
@@ -413,7 +413,11 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
         && app.active_picker().is_none()
         && app.ui.tool_prompt().is_none()
     {
-        Cow::Borrowed("Input command: c=Copy • x=Cut • v=Paste • a=Select all • Esc=Cancel")
+        Cow::Borrowed(match app.ui.focus {
+            UiFocus::Transcript => "Transcript command: c=Copy all • Esc=Cancel",
+            UiFocus::Thinking => "Thinking command: c=Copy all • Esc=Cancel",
+            UiFocus::Input => "Input command: c=Copy • x=Cut • v=Paste • a=Select all • Esc=Cancel",
+        })
     } else if app.ui.in_edit_select_mode() {
         match app.ui.edit_select_target() {
             Some(EditSelectTarget::Assistant) => {
@@ -424,13 +428,13 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
                     .unwrap_or(0);
                 match image_count {
                     0 => Cow::Borrowed(
-                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • Esc=Cancel)",
+                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • c=Copy • Del=Truncate • Esc=Cancel)",
                     ),
                     1 => Cow::Borrowed(
-                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • s=Save image • Del=Truncate • Esc=Cancel)",
+                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • c=Copy • s=Save image • Del=Truncate • Esc=Cancel)",
                     ),
                     _ => Cow::Borrowed(
-                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • s=Save images • Del=Truncate • Esc=Cancel)",
+                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • c=Copy • s=Save images • Del=Truncate • Esc=Cancel)",
                     ),
                 }
             }

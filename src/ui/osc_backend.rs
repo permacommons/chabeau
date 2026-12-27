@@ -30,6 +30,18 @@ pub struct OscBackend<W: Write> {
     cached_cells: HashMap<(u16, u16), Cell>,
     prev_links: LinkEvents,
     graphics: ImageGraphics,
+    /// Whether the terminal fills erased cells with the background color.
+    erases_in_color: bool,
+    #[cfg(test)]
+    test_columns: Option<u16>,
+}
+
+/// The blank end of a row.
+#[derive(Debug, Clone)]
+struct BlankTail {
+    start: u16,
+    /// What its cells look like.
+    cell: Cell,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -63,7 +75,47 @@ where
                 spans: HashSet::new(),
             },
             graphics: ImageGraphics::new(image_protocol),
+            // GNU Screen uses the default background instead.
+            erases_in_color: std::env::var_os("STY").is_none(),
+            #[cfg(test)]
+            test_columns: None,
         }
+    }
+
+    fn columns(&self) -> Option<u16> {
+        #[cfg(test)]
+        return self.test_columns;
+        #[cfg(not(test))]
+        self.inner.size().ok().map(|size| size.width)
+    }
+
+    /// Finds the blank end of a row, if erasing it looks the same as writing spaces.
+    /// `is_fixed` tells which cells have to be written.
+    fn blank_tail(
+        &self,
+        y: u16,
+        columns: u16,
+        is_fixed: impl Fn(&(u16, u16)) -> bool,
+    ) -> Option<BlankTail> {
+        const EMPTY: &Cell = &Cell::EMPTY;
+        let visible = Modifier::REVERSED | Modifier::UNDERLINED | Modifier::CROSSED_OUT;
+        let mut start = columns;
+        let mut tail: Option<&Cell> = None;
+        for x in (0..columns).rev() {
+            let cell = self.cached_cells.get(&(x, y)).unwrap_or(EMPTY);
+            let is_blank = cell.symbol() == " " && !cell.modifier.intersects(visible);
+            let continues = tail.is_none_or(|tail| tail.bg == cell.bg);
+            if !is_blank || !continues || is_fixed(&(x, y)) {
+                // The glyph before may reach into the blank cells.
+                let end = x.saturating_add(drawn_width(cell).max(cell.cell_width()).max(1));
+                start = start.max(end);
+                break;
+            }
+            start = x;
+            tail = Some(cell);
+        }
+        let cell = tail.filter(|_| start < columns)?.clone();
+        Some(BlankTail { start, cell })
     }
 
     fn hyperlink_events(&self, state: &OscRenderState) -> LinkEvents {
@@ -112,7 +164,7 @@ where
     ) {
         let mut added = Vec::new();
         if !replaced.is_empty() {
-            let columns = self.inner.size().map_or(0, |size| size.width);
+            let columns = self.columns().unwrap_or(0);
             for (x, y, width) in replaced {
                 // Multiplexers can also misplace the text after such a glyph.
                 let end = x.saturating_add(*width).max(columns);
@@ -319,9 +371,36 @@ where
             self.queue_suffix()?;
         }
 
+        let columns = self.columns().filter(|_| self.erases_in_color);
+        // Erasing also affects cells that didn't change, which would damage images.
+        let image_rows: HashSet<u16> = render_state
+            .images
+            .iter()
+            .flat_map(|image| image.y..image.y.saturating_add(image.rows))
+            .collect();
+        let mut tail: Option<(u16, Option<BlankTail>)> = None;
+
         let mut cells = changed_cells.iter().peekable();
         while let Some((x, y, cell)) = cells.next() {
             let (x, y) = (*x, *y);
+
+            // Terminals copy written spaces along with selected text, but not erased cells.
+            if tail.as_ref().is_none_or(|(row, _)| *row != y) {
+                let columns = columns.filter(|_| !image_rows.contains(&y));
+                let found = columns.and_then(|columns| self.blank_tail(y, columns, has_link_event));
+                tail = Some((y, found));
+            }
+            if let Some((_, Some(tail))) = &tail {
+                if x >= tail.start {
+                    queue!(self.inner, MoveTo(tail.start, y))?;
+                    pen.queue_style(&tail.cell, &mut self.inner)?;
+                    queue!(self.inner, Clear(CrosstermClearType::UntilNewLine))?;
+                    last_pos = None;
+                    while cells.next_if(|(_, next_y, _)| *next_y == y).is_some() {}
+                    continue;
+                }
+            }
+
             let covered = x..x.saturating_add(cell.cell_width().max(1));
             let drawn = x..x.saturating_add(drawn_width(cell).max(cell.cell_width()));
 
@@ -446,6 +525,11 @@ struct Pen {
 impl Pen {
     /// Print `cell` at the cursor, emitting only the style changes it needs.
     fn queue_cell<W: Write>(&mut self, cell: &Cell, w: &mut W) -> io::Result<()> {
+        self.queue_style(cell, w)?;
+        queue!(w, Print(cell.symbol()))
+    }
+
+    fn queue_style<W: Write>(&mut self, cell: &Cell, w: &mut W) -> io::Result<()> {
         if cell.modifier != self.modifier {
             let diff = ModifierDiff {
                 from: self.modifier,
@@ -465,7 +549,7 @@ impl Pen {
             self.fg = cell.fg;
             self.bg = cell.bg;
         }
-        queue!(w, Print(cell.symbol()))
+        Ok(())
     }
 }
 
@@ -1402,5 +1486,65 @@ mod tests {
         assert!(cleared.contains("    "), "{cleared:?}");
 
         set_render_state(OscRenderState::default());
+    }
+
+    /// Draws rows as wide as the terminal, and returns what was sent.
+    fn draw_full_rows(
+        backend: &mut OscBackend<RecordingWriter>,
+        storage: &Rc<RefCell<Vec<u8>>>,
+        previous: &Buffer,
+        next: &Buffer,
+    ) -> String {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        storage.borrow_mut().clear();
+        backend.test_columns = Some(next.area.width);
+        backend.draw(previous.diff(next).into_iter()).unwrap();
+        String::from_utf8(storage.borrow().clone()).unwrap()
+    }
+
+    #[test]
+    fn blank_ends_of_rows_are_erased_instead_of_written() {
+        let (mut backend, storage) = backend_with_recorder();
+        backend.erases_in_color = true;
+        let blue = Style::default().bg(Color::Blue);
+        let row = |text: &str| {
+            let mut buffer = Buffer::empty(ratatui::layout::Rect::new(0, 0, 12, 1));
+            buffer.set_style(buffer.area, blue);
+            buffer.set_string(0, 0, text, blue);
+            buffer
+        };
+        let empty = Buffer::empty(ratatui::layout::Rect::new(0, 0, 12, 1));
+
+        let sent = draw_full_rows(&mut backend, &storage, &empty, &row("a   bc"));
+        assert!(sent.contains("a   bc\x1b[1;7H\x1b[K"), "{sent:?}");
+
+        // The spaces before the removed text are erased as well.
+        let sent = draw_full_rows(&mut backend, &storage, &row("a   bc"), &row("a"));
+        assert!(sent.contains("\x1b[1;2H"), "{sent:?}");
+        assert!(sent.contains("\x1b[K") && !sent.contains(' '), "{sent:?}");
+
+        // Text at the end of the row keeps the spaces before it.
+        let sent = draw_full_rows(&mut backend, &storage, &row("a"), &row("a         │"));
+        assert!(!sent.contains("\x1b[K"), "{sent:?}");
+    }
+
+    #[test]
+    fn erasing_spares_glyphs_links_and_highlights() {
+        let (mut backend, _) = backend_with_recorder();
+        let mut set = |x, cell: Cell| backend.cached_cells.insert((x, 0), cell);
+        set(0, cell_with_symbol("👩\u{200d}👩\u{200d}👧"));
+        let mut underlined = cell_with_symbol(" ");
+        underlined.modifier = Modifier::UNDERLINED;
+        backend.cached_cells.insert((0, 1), underlined);
+
+        let start = |y, fixed: Option<(u16, u16)>| {
+            let tail = backend.blank_tail(y, 10, |position| Some(*position) == fixed);
+            tail.map(|tail| tail.start)
+        };
+        assert_eq!(start(0, None), Some(6), "three emoji of two columns");
+        assert_eq!(start(0, Some((8, 0))), Some(9));
+        assert_eq!(start(1, None), Some(1));
+        assert_eq!(start(2, None), Some(0));
+        assert_eq!(start(2, Some((9, 2))), None);
     }
 }

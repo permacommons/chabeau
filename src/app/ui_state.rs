@@ -243,7 +243,7 @@ pub struct UiState {
     input_cursor_at_line_end: bool,
     /// Text last copied or cut from the input.
     input_clipboard: String,
-    /// Ctrl+G was pressed and the next key selects an input command.
+    /// Ctrl+G was pressed and the next key selects a command for the focused pane.
     pub input_command_pending: bool,
     /// Files that placeholders in unsent text can refer to.
     pub(super) attachments: Vec<UserAttachment>,
@@ -1720,10 +1720,7 @@ fn splice_last_message_layout(
         for line_meta in &mut new_message_metadata {
             for kind in line_meta {
                 if let SpanKind::CodeBlock(ref mut meta) = kind {
-                    *meta = crate::ui::span::CodeBlockMeta::new(
-                        meta.language().map(String::from),
-                        meta.block_index() + offset,
-                    );
+                    meta.set_block_index(meta.block_index() + offset);
                 }
             }
         }

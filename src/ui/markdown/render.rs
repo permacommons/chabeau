@@ -257,6 +257,7 @@ pub(super) struct MarkdownRenderer<'a> {
     current_item_index: usize,
     in_code_block: Option<String>,
     code_block_lines: Vec<String>,
+    code_block_source: String,
     code_block_count: usize,
     table_renderer: Option<TableRenderer>,
     pending_data_image: Option<PendingDataImage>,
@@ -302,6 +303,7 @@ impl<'a> MarkdownRenderer<'a> {
             current_item_index: 0,
             in_code_block: None,
             code_block_lines: Vec::new(),
+            code_block_source: String::new(),
             code_block_count: 0,
             table_renderer: None,
             pending_data_image: None,
@@ -522,6 +524,7 @@ impl<'a> MarkdownRenderer<'a> {
                         self.flush_current_spans(true);
                         self.in_code_block = Some(language_hint_from_codeblock_kind(kind));
                         self.code_block_lines.clear();
+                        self.code_block_source.clear();
                     }
                     Tag::Emphasis => {
                         let style = self
@@ -765,6 +768,7 @@ impl<'a> MarkdownRenderer<'a> {
                         pending.alt.push_str(&text);
                     } else if self.in_code_block.is_some() {
                         push_codeblock_text(&mut self.code_block_lines, &text);
+                        self.code_block_source.push_str(&text);
                     } else {
                         let span = Span::styled(
                             detab(&text),
@@ -1024,6 +1028,7 @@ impl<'a> MarkdownRenderer<'a> {
         };
         flush_code_block_buffer(
             &mut self.code_block_lines,
+            std::mem::take(&mut self.code_block_source),
             self.config.syntax_highlighting,
             self.in_code_block.as_deref(),
             self.theme,

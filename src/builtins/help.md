@@ -14,7 +14,7 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+D: Exit when input is empty (prints transcript), offering to save an unsaved conversation; otherwise [Del]
 - Ctrl+C: Exit without saving (no transcript); press twice if the conversation is unsaved
 - Ctrl+P: Edit previous messages (select mode; C=copy)
-- Ctrl+X: Edit assistant messages (select mode; s=save image(s) when present)
+- Ctrl+X: Edit assistant messages (select mode; C=copy, S=save image(s) when present)
 - Ctrl+B: Select code blocks (copy `c`, save `s`)
 - Ctrl+L: Clear status message
 - Ctrl+O: Inspect tool calls/results (Esc=Close, Tab=Toggle request/response, D=Decode, C=Copy payload, S=Save attachments)
@@ -38,7 +38,7 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Shift with any movement key: Select text; typing or deleting replaces the selection
 - Ctrl+V or Alt+V: Paste the system clipboard, including images and copied files
 - Attached files appear as placeholders such as `[Image #1]`, which can be deleted but not edited
-- Ctrl+G, then a key: `c` copies the selection, `x` cuts it, `v` pastes the last copied or cut text, `a` selects everything
+- Ctrl+G, then a key: `c` copies the selection, `x` cuts it, `v` pastes like Ctrl+V, `a` selects everything. If the transcript or the thinking panel has the focus (Tab), `c` copies all of it.
 
 Some terminals keep certain combinations for themselves, or send Ctrl+Backspace as a plain Backspace. Alt+Backspace and Ctrl+W work in most of them.
 

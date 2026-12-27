@@ -97,7 +97,7 @@ impl PageQuestion {
                 Some(crate::app::actions::copy_text(
                     link,
                     "Copied link".into(),
-                    "Can't copy the link: no system clipboard".into(),
+                    "Can't copy the link".into(),
                 ))
             }
             outcome => {

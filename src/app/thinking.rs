@@ -51,6 +51,10 @@ pub struct ThinkingPanel {
 }
 
 impl ThinkingPanel {
+    pub fn text(&self) -> &str {
+        self.text.trim_end()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }

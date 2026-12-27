@@ -266,17 +266,19 @@ pub async fn handle_exit_prompt_key(
             return Some(KeyResult::Exit);
         }
         match prompt {
-            ExitPrompt::Save => match key.code {
-                // Pressing it twice must neither lose the conversation nor save it.
-                _ if is_ctrl('d') => app.ui.exit_prompt = Some(prompt),
-                KeyCode::Char('y' | 'Y') if is_plain(key) => dispatcher
-                    .dispatch_input_many([CommandAction::SaveAndQuit], AppActionContext::default()),
-                KeyCode::Char('n' | 'N') if is_plain(key) => {
+            ExitPrompt::Save => {
+                let confirms = matches!(key.code, KeyCode::Char('y' | 'Y')) && is_plain(key);
+                let declines = matches!(key.code, KeyCode::Char('n' | 'N')) && is_plain(key);
+                if confirms || is_ctrl('d') {
+                    dispatcher.dispatch_input_many(
+                        [CommandAction::SaveAndQuit],
+                        AppActionContext::default(),
+                    );
+                } else if declines {
                     app.ui.print_transcript_on_exit = true;
                     return Some(KeyResult::Exit);
                 }
-                _ => {}
-            },
+            }
             // Typing just continues. Elsewhere, such as in a picker or a tool
             // prompt, the key could trigger something the user isn't looking at.
             ExitPrompt::ConfirmDiscard => {

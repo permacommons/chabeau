@@ -230,8 +230,8 @@ Run `chabeau resume` to start with the session picker, or
 `chabeau --session <session-id>` to start from a specific session.
 
 If you quit with Ctrl+D and the conversation has changes that aren't saved,
-Chabeau asks whether to save it: `y` saves and quits, `n` quits without saving,
-and any other key returns to the chat. A session that already has a name keeps it.
+Chabeau asks whether to save it: `y` or Ctrl+D again saves and quits, `n` quits
+without saving, and any other key returns to the chat. A session that already has a name keeps it.
 With Ctrl+C, press it a second time to quit without saving.
 
 `/clear` starts a new session, so saving afterwards doesn't overwrite the earlier
@@ -818,7 +818,7 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - While a message is selected, `p` and `r` go on to your previous message or the previous reply. Press `c` to copy it with its Markdown formatting, or `s` to save its images. `/copy` also copies the latest reply.
 - Tab switches focus between the transcript, the thinking panel (if it is open and has text), and the input, unless the current input starts with `/`. When it does, Tab autocompletes slash commands. The active region shows a `›`; the inactive one shows a `·`.
 - Ctrl+O opens the inspect view for picker items—providers include their ID, base URL, and auth mode; themes show their ID and every color override; character cards expand to the full v2 definition.
-- Ctrl+D on an empty input prints the transcript and exits, after asking whether to save an unsaved conversation. Ctrl+C exits without saving; if the conversation is unsaved, press it twice.
+- Ctrl+D on an empty input prints the transcript and exits, after asking whether to save an unsaved conversation; press it again to save. Ctrl+C exits without saving; if the conversation is unsaved, press it twice.
 
 ### Mousewheel
 

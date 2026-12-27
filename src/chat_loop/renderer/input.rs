@@ -367,7 +367,7 @@ fn input_line<'a>(
 fn exit_prompt_title(prompt: ExitPrompt, input_width: u16) -> &'static str {
     let (long, short) = match prompt {
         ExitPrompt::Save => (
-            "Save session before quitting? (y=Save • n=Don't save • Esc=Cancel)",
+            "Save session before quitting? (y/Ctrl+D=Save • n=Don't save • Esc=Cancel)",
             "Save session? (y/n • Esc)",
         ),
         ExitPrompt::ConfirmDiscard => (

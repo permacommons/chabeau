@@ -11,7 +11,7 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - F4: Toggle compose mode (Enter=new line, Alt+Enter=send)
 - Ctrl+R: Retry last response
 - Ctrl+N: Re-run the most recent `/refine` prompt
-- Ctrl+D: Exit when input is empty (prints transcript), offering to save an unsaved conversation; otherwise [Del]
+- Ctrl+D: Exit when input is empty (prints transcript), offering to save an unsaved conversation (press it again to save); otherwise [Del]
 - Ctrl+C: Exit without saving (no transcript); press twice if the conversation is unsaved
 - Ctrl+P: Edit previous messages (select mode; C=copy)
 - Ctrl+X, then a key: Run a command such as copying the last reply (see below)

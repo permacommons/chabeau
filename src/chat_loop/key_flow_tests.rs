@@ -2027,7 +2027,6 @@ async fn ctrl_d_can_be_declined_or_cancelled() {
     let mut flow = flow_with_conversation().await;
     for cancel in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char('q')] {
         flow.press_with(KeyCode::Char('d'), CTRL).await;
-        flow.press_with(KeyCode::Char('d'), CTRL).await;
         assert!(flow
             .render()
             .await
@@ -2042,6 +2041,23 @@ async fn ctrl_d_can_be_declined_or_cancelled() {
     flow.press(KeyCode::Char('n')).await;
     assert!(flow.exit_requested);
     assert!(exit_state(&flow).await.2, "the transcript is printed");
+}
+
+#[test]
+fn ctrl_d_pressed_twice_saves_and_quits() {
+    let data_dir = tempfile::tempdir().expect("tempdir");
+    let mut env_guard = TestEnvVarGuard::new();
+    env_guard.set_var("CHABEAU_DATA_DIR", data_dir.path());
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut flow = flow_with_conversation().await;
+        flow.press_with(KeyCode::Char('d'), CTRL).await;
+        assert!(flow.read(|app| app.has_unsaved_conversation()).await);
+        flow.press_with(KeyCode::Char('d'), CTRL).await;
+        assert!(!flow.read(|app| app.has_unsaved_conversation()).await);
+        assert_eq!(exit_state(&flow).await, (None, true, true));
+    });
 }
 
 #[test]

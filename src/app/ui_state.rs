@@ -190,7 +190,7 @@ struct StashedDraft {
 /// A question to answer before quitting with an unsaved conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitPrompt {
-    /// Ctrl+D: save the session first?
+    /// Ctrl+D: save the session first? Pressing it again saves.
     Save,
     /// Ctrl+C: press it again to quit without saving.
     ConfirmDiscard,

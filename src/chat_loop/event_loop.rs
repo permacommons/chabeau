@@ -26,16 +26,14 @@ const IDLE_SLEEP_MS: u64 = 50;
 const INPUT_BURST_POLL_INTERVAL_MS: u64 = 1;
 const INPUT_BURST_WINDOW_MS: u64 = 200;
 
-use crate::app::ui_state::UiFocus;
-use crate::app::App;
 use crate::app::{
     ActionQueue, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
-    CommandAction, ComposeAction, InspectAction, InspectMode, StreamingAction,
+    ComposeAction, InspectAction, InspectMode, StreamingAction,
 };
 use crate::character::CharacterService;
+use crate::chat_loop::compose::{can_compose, shows_compose_panel, ComposeCommand};
 use crate::chat_loop::renderer::ui;
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
-use crate::core::export::conversation_text;
 use crate::core::model_info;
 use crate::core::tool_call::ToolCallOutput;
 use crate::core::user_attachments::LoadedFile;
@@ -64,8 +62,7 @@ use super::executors::model_loader::{
 use super::executors::ExecutorContext;
 use super::keybindings::{
     build_mode_aware_registry, handle_exit_prompt_key, input_edit_for_key, key_focuses_input,
-    InputCommand, KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult,
-    ModeAwareRegistry,
+    KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult, ModeAwareRegistry,
 };
 use super::lifecycle::{
     apply_cursor_color_to_terminal, restore_terminal, setup_terminal, SharedTerminal,
@@ -224,111 +221,47 @@ async fn edit_input(app: &AppHandle, key: &event::KeyEvent, term_width: u16) -> 
     .await
 }
 
-/// Handles Ctrl+G and the key after it, which runs a command on the input, or on the
-/// transcript or thinking panel if they have the focus. Returns whether the key was used up. Any key that is
-/// not a command cancels.
-async fn handle_input_command_key(
+/// Handles Ctrl+X and the key after it, which runs a command. Any key that is not a
+/// command cancels. Returns whether the key was used up.
+async fn handle_compose_key(
     app: &AppHandle,
     dispatcher: &AppActionDispatcher,
     key: &event::KeyEvent,
-    accepts_text: bool,
+    ctx: AppActionContext,
 ) -> bool {
-    let is_ctrl = |c| key.code == event::KeyCode::Char(c) && key.modifiers == KeyModifiers::CONTROL;
-
-    let was_pending = app
-        .update(|app| std::mem::take(&mut app.ui.input_command_pending))
-        .await;
-    if !accepts_text {
-        return false;
-    }
-    if !was_pending {
-        if is_ctrl('g') {
-            app.update(|app| {
-                app.ui.input_command_pending = true;
-            })
-            .await;
-            return true;
+    let starts = key.code == event::KeyCode::Char('x') && key.modifiers == KeyModifiers::CONTROL;
+    app.update(|app| {
+        let was_composing = app.ui.compose_started.take().is_some();
+        if !can_compose(app) {
+            // The key was not meant for what has opened since.
+            return was_composing;
         }
-        // Some terminals keep Ctrl+V for themselves, so Alt+V works too.
-        let is_alt_v = key.code == event::KeyCode::Char('v') && key.modifiers == KeyModifiers::ALT;
-        if is_ctrl('v') || is_alt_v {
-            paste_clipboard(dispatcher);
-            return true;
-        }
-        return false;
-    }
-
-    let Some(command) = InputCommand::for_key(key) else {
-        return true;
-    };
-    if command == InputCommand::Paste {
-        paste_clipboard(dispatcher);
-        return true;
-    }
-    let copy = app
-        .update(|app| {
-            if app.ui.is_input_focused() {
-                run_input_command(app, command)
-            } else {
-                run_pane_command(app, command)
+        if was_composing {
+            let command = ComposeCommand::for_key(key);
+            if let Some(action) = command.and_then(|command| command.run(app, ctx)) {
+                dispatcher.dispatch_input_many([action], ctx);
             }
-        })
-        .await;
-    if let Some(copy) = copy {
-        dispatcher.dispatch_input_many([copy], AppActionContext::default());
-    }
-    true
-}
-
-fn paste_clipboard(dispatcher: &AppActionDispatcher) {
-    dispatcher.dispatch_input_many(
-        [ComposeAction::PasteClipboard { image_only: false }],
-        AppActionContext::default(),
-    );
-}
-
-/// Copies all of the transcript or the thinking panel, which is the only command they have.
-fn run_pane_command(app: &mut App, command: InputCommand) -> Option<CommandAction> {
-    if command != InputCommand::Copy {
-        return None;
-    }
-    let (text, copied) = if app.ui.focus == UiFocus::Thinking {
-        (Some(app.ui.thinking.text().to_string()), "Copied thinking")
-    } else {
-        let name = app.persona_manager.get_display_name();
-        let text = conversation_text(&app.ui.messages, &name);
-        (text, "Copied transcript")
-    };
-    let Some(text) = text.filter(|text| !text.is_empty()) else {
-        app.conversation().set_status("Nothing to copy");
-        return None;
-    };
-    Some(CommandAction::CopyText {
-        text,
-        copied: copied.to_string(),
-        failed: "Can't copy".to_string(),
-    })
-}
-
-fn run_input_command(app: &mut App, command: InputCommand) -> Option<CommandAction> {
-    let (taken, action) = match command {
-        InputCommand::SelectAll => {
-            app.ui.select_all_input();
-            return None;
+            return true;
         }
-        InputCommand::Copy => (app.ui.take_input_selection(false), "Copied"),
-        InputCommand::Cut => (app.ui.take_input_selection(true), "Cut"),
-        InputCommand::Paste => return None,
-    };
-    let Some(text) = taken else {
-        app.conversation().set_status("Nothing selected");
-        return None;
-    };
-    Some(CommandAction::CopyText {
-        text,
-        copied: format!("{action} selection"),
-        failed: format!("{action} selection, but only within Chabeau"),
+        if starts {
+            app.ui.compose_started = Some(Instant::now());
+        }
+        starts
     })
+    .await
+}
+
+/// Pastes with Ctrl+V. Some terminals keep it for themselves, so Alt+V works too.
+fn handle_paste_key(dispatcher: &AppActionDispatcher, key: &event::KeyEvent) -> bool {
+    let pastes = key.code == event::KeyCode::Char('v')
+        && matches!(key.modifiers, KeyModifiers::CONTROL | KeyModifiers::ALT);
+    if pastes {
+        dispatcher.dispatch_input_many(
+            [ComposeAction::PasteClipboard { image_only: false }],
+            AppActionContext::default(),
+        );
+    }
+    pastes
 }
 
 /// Finds out who a key is for. The result is `NotHandled` if it did nothing.
@@ -343,6 +276,14 @@ async fn route_keyboard_event(
         return result;
     }
 
+    let ctx = AppActionContext {
+        term_width: term_size.width,
+        term_height: term_size.height,
+    };
+    if handle_compose_key(app, dispatcher, &key, ctx).await {
+        return KeyResult::Handled;
+    }
+
     let (context, inspect_mode) = app
         .read(|app| {
             if app.forms.is_open() {
@@ -355,18 +296,12 @@ async fn route_keyboard_event(
         .await;
 
     if let Some(action) = inspect_mode.and_then(|mode| inspect_shortcut(&key, mode)) {
-        dispatcher.dispatch_input_many(
-            [action],
-            AppActionContext {
-                term_width: term_size.width,
-                term_height: term_size.height,
-            },
-        );
+        dispatcher.dispatch_input_many([action], ctx);
         return KeyResult::Handled;
     }
 
     let accepts_text = context.accepts_text() && inspect_mode.is_none();
-    if handle_input_command_key(app, dispatcher, &key, accepts_text).await {
+    if accepts_text && handle_paste_key(dispatcher, &key) {
         return KeyResult::Handled;
     }
 
@@ -988,6 +923,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let mut indicator_visible = false;
     let mut last_indicator_frame = Instant::now() - frame_duration;
     let mut tool_prompt_visible = false;
+    let mut compose_panel_visible = false;
     let mut last_tool_prompt_frame = Instant::now() - frame_duration;
     let mut last_image_generation = image_prepare::generation();
     let mut last_model_generation = model_info::generation();
@@ -1160,6 +1096,12 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
                 request_redraw = true;
                 last_tool_prompt_frame = now;
             }
+        }
+
+        let compose_panel_now = app.read(shows_compose_panel).await;
+        if compose_panel_now != compose_panel_visible {
+            compose_panel_visible = compose_panel_now;
+            request_redraw = true;
         }
 
         let image_pending = image_prepare::has_pending();

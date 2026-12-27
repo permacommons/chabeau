@@ -71,9 +71,7 @@ pub(crate) fn handle_log(app: &mut App, invocation: CommandInvocation<'_>) -> Co
 }
 
 pub(crate) fn handle_copy(app: &mut App, _invocation: CommandInvocation<'_>) -> CommandResult {
-    let replies = app.ui.messages.iter().rev();
-    let mut replies = replies.filter(|message| message.is_assistant());
-    let Some(reply) = replies.find(|reply| !reply.content.trim().is_empty()) else {
+    let Some(reply) = app.ui.latest_reply() else {
         app.conversation().set_status("No reply to copy");
         return CommandResult::Continue;
     };

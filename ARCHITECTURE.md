@@ -1031,7 +1031,7 @@ Image-only assistant turns are retained in history, logged/dumped with an
 `[Image]` placeholder, and represented as `[Image]` when replayed to providers.
 
 Images are saved through the file-prompt flow, which handles any `Attachment`:
-`Ctrl+X` assistant selection accepts `s` to save one image directly or all images in
+Selecting replies (`Ctrl+X`, then `r`) accepts `s` to save one image directly or all images in
 the selected assistant turn (including tool-result images) with numbered names.
 `FilePromptKind::SaveAttachments` asks for another name if one is taken, and
 `attachments::save_attachments` writes the files.
@@ -1265,6 +1265,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `test_helpers.rs` – Character card builders for tests
   - `tests_integration.rs` – Character import, selection, and conversation tests
 - `chat_loop/` – Mode-aware chat loop orchestrating UI flows, keybindings, and command routing
+  - `compose.rs` – Commands run by Ctrl+X and a letter: one table for the keys, the panel and why a command is unavailable
   - `event_loop.rs` – Async terminal loop orchestration, event polling, terminal handoffs, and stream dispatch
   - `event_loop_tests.rs` – Paste, stream processing, and reducer-level loop tests
   - `event_reader.rs` – Pausable terminal input reader with acknowledged editor suspend/resume coordination
@@ -1278,7 +1279,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `model_loader.rs` – Async model list fetcher that dispatches picker loaded/failed actions
   - `keybindings/` – Mode-aware keybinding registry and handlers
     - `handlers.rs` – Keybinding handler implementations organized by mode and category
-    - `input_keys.rs` – Keys of the text input, including Ctrl+G commands
+    - `input_keys.rs` – Keys that go to the text input whatever has the focus
     - `mod.rs` – Loop actions and construction of the default registry
     - `registry.rs` – Keybinding registry system with handler trait and result types
   - `key_flow_tests.rs` – End-to-end key routing tests

@@ -54,12 +54,17 @@ pub fn write_file(
         })
 }
 
+/// Whether a message is part of the exported conversation.
+pub fn is_exported(message: &Message) -> bool {
+    !message.role.is_app() || message.role == TranscriptRole::AppLog
+}
+
 /// The conversation as plain text, or `None` if there is nothing to export.
 /// Of the app's own messages, only log entries are included.
 pub fn conversation_text(messages: &VecDeque<Message>, user_display_name: &str) -> Option<String> {
     let mut text = String::new();
     for msg in messages {
-        if msg.role.is_app() && msg.role != TranscriptRole::AppLog {
+        if !is_exported(msg) {
             continue;
         }
         let content = if msg.content.is_empty() && msg.has_images() {

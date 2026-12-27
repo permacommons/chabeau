@@ -12,7 +12,7 @@ pub use crate::ui::input_edit::input_edit_for_key;
 pub use handlers::{
     handle_exit_prompt_key, scroll_block_into_view, wrap_next_index, wrap_previous_index,
 };
-pub use input_keys::{key_focuses_input, InputCommand};
+pub use input_keys::key_focuses_input;
 pub use registry::{
     KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult, ModeAwareRegistry,
 };
@@ -169,16 +169,6 @@ pub fn build_mode_aware_registry(
             KeyContext::EditSelect,
             KeyPattern::ctrl(KeyCode::Char('p')),
             Box::new(CtrlPHandler),
-        )
-        .register_for_context(
-            KeyContext::Typing,
-            KeyPattern::ctrl(KeyCode::Char('x')),
-            Box::new(CtrlXHandler),
-        )
-        .register_for_context(
-            KeyContext::EditSelect,
-            KeyPattern::ctrl(KeyCode::Char('x')),
-            Box::new(CtrlXHandler),
         )
         // Complex handlers that need dependencies
         .register_for_context(

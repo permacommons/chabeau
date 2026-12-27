@@ -358,6 +358,7 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
 }
 
 /// Copies with the first of the tools that works.
+#[cfg_attr(test, allow(dead_code))]
 fn copy_with(tools: &[(&str, &[&str])], text: &str, timeout: Duration) -> Result<(), String> {
     let mut failed = Vec::new();
     for (cmd, args) in tools {
@@ -376,6 +377,7 @@ fn copy_with(tools: &[(&str, &[&str])], text: &str, timeout: Duration) -> Result
 }
 
 /// Runs a command that reads the text.
+#[cfg_attr(test, allow(dead_code))]
 fn write_within(cmd: &str, args: &[&str], text: &str, timeout: Duration) -> Result<(), ToolError> {
     let deadline = Instant::now() + timeout;
     let mut child = Command::new(cmd)

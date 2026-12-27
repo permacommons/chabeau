@@ -510,22 +510,6 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
         };
         let title = tool_prompt_title(prompt, input_width, tool_prompt_frame);
         Cow::Owned(title)
-    } else if let Some(prompt) = app.ui.mcp_prompt_input() {
-        let label = prompt
-            .pending_args
-            .get(prompt.next_index)
-            .and_then(|arg| arg.title.as_deref())
-            .unwrap_or_else(|| {
-                prompt
-                    .pending_args
-                    .get(prompt.next_index)
-                    .map(|arg| arg.name.as_str())
-                    .unwrap_or("value")
-            });
-        Cow::Owned(format!(
-            "Prompt {} on {}: {} (Enter=Next • Esc=Cancel)",
-            prompt.prompt_name, prompt.server_name, label
-        ))
     } else if let Some(prompt) = app.ui.file_prompt() {
         match prompt.kind {
             FilePromptKind::SaveAttachments

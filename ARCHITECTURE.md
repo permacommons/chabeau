@@ -823,7 +823,8 @@ paused typing, so that text meant for the chat doesn't answer them. While a form
 ## MCP slash commands and prompt invocation
 Slash command routing is defined in `src/commands/mod.rs` with MCP handlers
 under `src/commands/handlers/mcp.rs` and prompt parsing in
-`src/commands/mcp_prompt_parser.rs`.
+`src/commands/mcp_prompt_parser.rs`. If required arguments are missing, or none were
+given, `prompt_form` asks for them in a form.
 
 Session commands live in `src/commands/handlers/session.rs`: `/save` writes the
 current `App` state through `session_store`, while `/load` and `/sessions` open
@@ -1167,7 +1168,6 @@ Paths are relative to `src/`. Every source file is listed.
       - `mod.rs` – Input action types and routing
       - `status.rs` – Status line actions
     - `file_prompt.rs` – File prompt handlers for conversation dump and code block save-to-file flows
-    - `mcp_prompt.rs` – MCP prompt handler for collecting and validating sequential prompt arguments
     - `mod.rs` – Action and command types, dispatcher, and top-level reducers
     - `picker.rs` – Picker action handlers (navigation, selection, escape)
     - `queue.rs` – Action queue that keeps user actions in order around blocking jobs

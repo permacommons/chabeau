@@ -1,5 +1,5 @@
 use super::{add_info_and_focus, required_arg, usage_status};
-use crate::app::{App, BlockingJob};
+use crate::app::{App, AppCommand, BlockingJob};
 use crate::commands::mcp_prompt_parser::{parse_prompt_args, validate_prompt_args};
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
@@ -8,6 +8,9 @@ use crate::core::config::ConfigChange;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::message::AppMessageKind;
 use crate::core::tool_call::McpPromptRequest;
+use crate::ui::form::{Field, FieldValue, Form, FormOutcome};
+use rust_mcp_schema::{Prompt, PromptArgument};
+use std::collections::HashMap;
 
 const USAGE_MCP: &str = "Usage: /mcp <server-id> [on|off|forget]";
 const USAGE_YOLO: &str = "Usage: /yolo <server-id|tools> [on|off]";
@@ -79,32 +82,61 @@ pub(crate) fn handle_prompt_invocation(app: &mut App, input: &str) -> Option<Com
         return Some(CommandResult::Continue);
     }
 
-    let collected = parsed_args;
-    let mut missing = Vec::new();
-    for arg in &prompt.arguments {
-        if arg.required.unwrap_or(false) && !collected.contains_key(&arg.name) {
-            missing.push(prompt_argument_from_schema(arg));
-        }
-    }
-
-    if !missing.is_empty() {
-        app.ui
-            .start_mcp_prompt_input(crate::app::ui_state::McpPromptInput {
+    let is_missing = |arg: &PromptArgument| {
+        arg.required.unwrap_or(false) && !parsed_args.contains_key(&arg.name)
+    };
+    if prompt.arguments.iter().any(is_missing)
+        || (parsed_args.is_empty() && !prompt.arguments.is_empty())
+    {
+        let form = prompt_form(&server_name, prompt, &parsed_args);
+        let prompt_name = prompt.name.clone();
+        app.forms.open(form, move |_, outcome, _| {
+            Some(AppCommand::RunMcpPrompt(McpPromptRequest {
                 server_id: server_id_label,
-                server_name,
-                prompt_name: prompt.name.clone(),
-                pending_args: missing,
-                collected,
-                next_index: 0,
-            });
+                prompt_name,
+                arguments: prompt_arguments(outcome)?,
+            }))
+        });
         return Some(CommandResult::Continue);
     }
 
     Some(CommandResult::RunMcpPrompt(McpPromptRequest {
         server_id: server_id_label,
         prompt_name: prompt.name.clone(),
-        arguments: collected,
+        arguments: parsed_args,
     }))
+}
+
+/// Asks for the arguments of a prompt, starting with those that are known.
+fn prompt_form(server_name: &str, prompt: &Prompt, known: &HashMap<String, String>) -> Form {
+    let name = |title: &Option<String>, name: &str| {
+        let title = title.as_deref().filter(|title| !title.trim().is_empty());
+        title.unwrap_or(name).to_owned()
+    };
+    let title = name(&prompt.title, &prompt.name);
+    let form = Form::new(format!("{title} ({server_name})"))
+        .text(prompt.description.as_deref().unwrap_or_default())
+        .submit_label(Some("run"));
+    prompt.arguments.iter().fold(form, |form, arg| {
+        let value = known.get(&arg.name).map_or("", String::as_str);
+        form.field(
+            Field::text(&arg.name, name(&arg.title, &arg.name), value)
+                .description(arg.description.as_deref().unwrap_or_default())
+                .required(arg.required.unwrap_or(false)),
+        )
+    })
+}
+
+/// Returns `None` if the user closed the form.
+fn prompt_arguments(outcome: FormOutcome) -> Option<HashMap<String, String>> {
+    let FormOutcome::Submitted(values) = outcome else {
+        return None;
+    };
+    let arguments = values.into_iter().filter_map(|(name, value)| match value {
+        FieldValue::Text(text) => Some((name, text)),
+        _ => None,
+    });
+    Some(arguments.collect())
 }
 
 pub(crate) fn handle_mcp(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
@@ -648,17 +680,6 @@ pub(crate) fn build_mcp_server_output(
     }
 
     output
-}
-
-fn prompt_argument_from_schema(
-    arg: &rust_mcp_schema::PromptArgument,
-) -> crate::app::ui_state::McpPromptArgument {
-    crate::app::ui_state::McpPromptArgument {
-        name: arg.name.clone(),
-        title: arg.title.clone(),
-        description: arg.description.clone(),
-        required: arg.required.unwrap_or(false),
-    }
 }
 
 #[derive(Clone, Copy)]

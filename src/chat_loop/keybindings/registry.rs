@@ -148,8 +148,6 @@ pub enum KeyContext {
     FilePrompt,
     /// Tool permission prompt mode
     ToolPrompt,
-    /// MCP prompt argument input
-    McpPromptInput,
     /// Picker is open (model/theme selection)
     Picker,
     /// A form is open on top of everything else
@@ -158,12 +156,7 @@ pub enum KeyContext {
 
 impl KeyContext {
     /// Contexts where keys can edit the input.
-    pub const TEXT_INPUT: [Self; 4] = [
-        Self::Typing,
-        Self::InPlaceEdit,
-        Self::FilePrompt,
-        Self::McpPromptInput,
-    ];
+    pub const TEXT_INPUT: [Self; 3] = [Self::Typing, Self::InPlaceEdit, Self::FilePrompt];
 
     /// Whether unhandled keys in this context edit the input.
     pub fn accepts_text(&self) -> bool {
@@ -183,7 +176,6 @@ impl KeyContext {
             UiMode::InPlaceEdit { .. } => KeyContext::InPlaceEdit,
             UiMode::FilePrompt(_) => KeyContext::FilePrompt,
             UiMode::ToolPrompt(_) => KeyContext::ToolPrompt,
-            UiMode::McpPromptInput(_) => KeyContext::McpPromptInput,
         }
     }
 }

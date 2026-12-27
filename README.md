@@ -474,6 +474,7 @@ Chabeau lets you connect MCP servers (HTTP or stdio) and use their tools/resourc
 - Instead of a form, a server can ask you to open a web page, for example to sign in. Chabeau shows the full address, warns about suspicious ones, and opens nothing until you press `O`. `C` copies the link instead.
 - While a tool runs, its progress is shown next to the activity indicator, if the server reports it. Tool calls can take as long as they need; press `Esc` to interrupt one. To end calls of a server that take too long, set `tool_timeout` in `[[mcp_servers]]` to a number of seconds, or use `chabeau mcp edit <server-id> -a`. The time starts again whenever the server reports progress.
 - If a tool requires approval, Chabeau prompts you; use `/yolo <server-id> on|off` (or `chabeau set mcp <server-id> yolo on|off`) for per-server auto-approve.
+- Run a prompt that a server offers with `/<server-id>:<prompt>`. Chabeau shows a form for its arguments, unless you give them right away, such as `/weather:forecast city="New York"`.
 - Servers can send instructions that explain to the model how to use them. They are added to the system prompt, below everything else in it. `/mcp <server-id>` shows them and their size. To leave them out, set `instructions = false` for the server in `[[mcp_servers]]`, or use `chabeau mcp edit <server-id> -a`.
 - Servers can mark tools as read-only or destructive. The prompt and `/mcp <server-id>` show this. For a read-only tool, `R` allows all tools that this server marks as read-only for the rest of the session, except those you blocked. Chabeau can't check whether the server tells the truth, so nothing is allowed without asking.
 - `--disable-mcp` turns MCP off for a session. `--debug-mcp` writes verbose MCP logs to `mcp.log`.
@@ -791,7 +792,7 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - Alt+Enter (or Ctrl+J) to start a new line; Enter sends. Arrow keys always act on the focused area.
 - Compose mode (F4) flips the newline/send defaults; focus behavior stays the same.
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
-- Unsent text is kept while you edit an earlier message or answer a filename or MCP prompt. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
+- Unsent text is kept while you edit an earlier message or enter a filename. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
 - The input supports common editor keys: Ctrl+Left/Right moves by word, Ctrl+Z/Ctrl+Y undoes and redoes by word, and Shift with a movement key selects text.
 - Ctrl+G starts an input command: press `c` to copy the selection, `x` to cut it, `v` to paste the last copied or cut text, or `a` to select everything. Copied and cut text also goes to the system clipboard when a clipboard tool is available.
 - PgUp/PgDn scroll the focused area — the transcript, the thinking panel, or the multi-line input — by a page at a time.

@@ -50,7 +50,7 @@ pub use actions::apply_actions;
 pub use actions::{
     ActionQueue, AppAction, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
     BlockingAction, CommandAction, ComposeAction, FilePromptAction, FormAction, InputAction,
-    InspectAction, McpPromptAction, PickerAction, PromptAction, StatusAction, StreamingAction,
+    InspectAction, PickerAction, StatusAction, StreamingAction,
 };
 pub use blocking::BlockingJob;
 pub use inspect::{InspectController, InspectMode, InspectState, ToolInspectKind, ToolInspectView};

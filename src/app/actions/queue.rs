@@ -73,7 +73,7 @@ impl ActionQueue {
 fn waits_for_job(action: &AppAction) -> bool {
     match action {
         AppAction::Blocking(_) => false,
-        AppAction::Picker(_) | AppAction::Prompt(_) | AppAction::Form(_) => true,
+        AppAction::Picker(_) | AppAction::FilePrompt(_) | AppAction::Form(_) => true,
         AppAction::Input(action) => match action {
             InputAction::Inspect(_) => true,
             InputAction::Command(action) => matches!(

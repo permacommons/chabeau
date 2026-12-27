@@ -85,11 +85,6 @@ pub fn build_mode_aware_registry(
             Box::new(EscapeHandler),
         )
         .register_for_context(
-            KeyContext::McpPromptInput,
-            KeyPattern::simple(KeyCode::Esc),
-            Box::new(EscapeHandler),
-        )
-        .register_for_context(
             KeyContext::Typing,
             KeyPattern::ctrl(KeyCode::Char('l')),
             Box::new(CtrlLHandler),
@@ -223,21 +218,7 @@ pub fn build_mode_aware_registry(
             }),
         )
         .register_for_context(
-            KeyContext::McpPromptInput,
-            KeyPattern::simple(KeyCode::Enter),
-            Box::new(EnterHandler {
-                stream_service: stream_service.clone(),
-            }),
-        )
-        .register_for_context(
             KeyContext::FilePrompt,
-            KeyPattern::with_modifiers(KeyCode::Enter, KeyModifiers::ALT),
-            Box::new(AltEnterHandler {
-                stream_service: stream_service.clone(),
-            }),
-        )
-        .register_for_context(
-            KeyContext::McpPromptInput,
             KeyPattern::with_modifiers(KeyCode::Enter, KeyModifiers::ALT),
             Box::new(AltEnterHandler {
                 stream_service: stream_service.clone(),
@@ -301,11 +282,6 @@ pub fn build_mode_aware_registry(
         )
         .register_for_context(
             KeyContext::FilePrompt,
-            KeyPattern::ctrl(KeyCode::Char('c')),
-            Box::new(CtrlCHandler),
-        )
-        .register_for_context(
-            KeyContext::McpPromptInput,
             KeyPattern::ctrl(KeyCode::Char('c')),
             Box::new(CtrlCHandler),
         )

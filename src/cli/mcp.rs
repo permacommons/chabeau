@@ -94,6 +94,8 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
+        instructions: None,
         yolo: Some(false),
     };
     configure_mcp_transport_fields(&mut server, false, advanced)?;
@@ -669,6 +671,21 @@ fn configure_mcp_transport_fields(
         } else if !is_edit {
             server.protocol_version = None;
         }
+
+        let timeout_input = prompt_optional(&format!(
+            "Seconds after which tool calls without progress end (0 = no limit) [{}]: ",
+            server.tool_timeout.unwrap_or(0)
+        ))?;
+        if !timeout_input.is_empty() {
+            let seconds: u64 = timeout_input
+                .parse()
+                .map_err(|_| format!("'{timeout_input}' is not a number of seconds"))?;
+            server.tool_timeout = (seconds > 0).then_some(seconds);
+        }
+
+        let label = "Send the server's instructions to the model";
+        let sends_instructions = prompt_bool_with_default(label, server.sends_instructions())?;
+        server.instructions = (!sends_instructions).then_some(false);
 
         let tools_default = server
             .allowed_tools

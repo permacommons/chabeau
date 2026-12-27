@@ -31,6 +31,7 @@ use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig, WrappedCursorLayout};
 use crate::core::user_attachments::UserAttachment;
+use crate::mcp::tools::McpToolHint;
 use crate::ui::span::SpanKind;
 use crate::ui::theme::Theme;
 use ratatui::prelude::Size;
@@ -99,6 +100,7 @@ pub struct ToolPrompt {
     pub args_summary: String,
     pub raw_arguments: String,
     pub batch_index: usize,
+    pub hint: Option<McpToolHint>,
 }
 
 /// Serializable MCP tool permission request captured from stream actions.
@@ -111,6 +113,7 @@ pub struct ToolPromptRequest {
     pub args_summary: String,
     pub raw_arguments: String,
     pub batch_index: usize,
+    pub hint: Option<McpToolHint>,
 }
 
 /// Descriptor for one MCP prompt argument collected interactively.
@@ -1305,6 +1308,7 @@ impl UiState {
             args_summary: request.args_summary,
             raw_arguments: request.raw_arguments,
             batch_index: request.batch_index,
+            hint: request.hint,
         }));
     }
 

@@ -53,6 +53,11 @@ impl Request {
         Self::new("subscriptions/listen", params)
     }
 
+    pub(crate) fn is_tool_call(&self) -> bool {
+        self.method == "tools/call"
+    }
+
+    /// Asks for progress reports if it is a tool call.
     pub(crate) fn to_message(&self, id: &RequestId, protocol_version: &str) -> Value {
         let mut params = self.params.clone();
         if is_modern(protocol_version) {
@@ -60,6 +65,10 @@ impl Request {
             if let Some(meta) = meta.as_object_mut() {
                 meta.extend(metadata(protocol_version));
             }
+        }
+        if self.is_tool_call() {
+            let meta = params.entry("_meta").or_insert_with(|| json!({}));
+            meta["progressToken"] = json!(id);
         }
         let mut message = json!({"jsonrpc": "2.0", "id": id, "method": self.method});
         if !params.is_empty() {

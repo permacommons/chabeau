@@ -96,7 +96,7 @@ pub(super) fn handle_sampling_permission_decision(
     app.clear_status();
 
     match decision {
-        ToolPermissionDecision::AllowOnce => {}
+        ToolPermissionDecision::AllowOnce | ToolPermissionDecision::AllowReadOnly => {}
         ToolPermissionDecision::AllowSession | ToolPermissionDecision::Block => app
             .mcp_permissions
             .record(&request.server_id, crate::mcp::MCP_SAMPLING_TOOL, decision),
@@ -221,6 +221,7 @@ fn advance_sampling_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCom
         args_summary,
         raw_arguments,
         batch_index: 0,
+        hint: None,
     });
     None
 }

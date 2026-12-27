@@ -2073,3 +2073,35 @@ async fn open_forms_take_all_input_and_leave_the_draft_alone() {
     assert_eq!(status.unwrap(), r#"Submitted([("name", Text("Ada L."))])"#);
     assert_eq!(draft, "My draft");
 }
+
+#[tokio::test]
+async fn read_only_tools_have_a_key_of_their_own() {
+    use crate::app::ui_state::ToolPromptRequest;
+    use crate::mcp::tools::McpToolHint;
+    let mut flow = KeyFlow::new(create_test_app());
+    for (hint, expected) in [
+        (Some(McpToolHint::ReadOnly), KeyResult::Handled),
+        (Some(McpToolHint::Destructive), KeyResult::NotHandled),
+        (None, KeyResult::NotHandled),
+    ] {
+        flow.update(|app| {
+            app.ui.start_tool_prompt(ToolPromptRequest {
+                server_id: "alpha".into(),
+                server_name: "Alpha".into(),
+                tool_name: "read".into(),
+                display_name: Some("Allow Alpha to run read?".into()),
+                args_summary: String::new(),
+                raw_arguments: String::new(),
+                batch_index: 0,
+                hint,
+            })
+        })
+        .await;
+        let screen = flow.render().await;
+        assert_eq!(
+            screen.contains("(A/S/R/D/B"),
+            hint == Some(McpToolHint::ReadOnly)
+        );
+        assert_eq!(flow.press(KeyCode::Char('r')).await, expected);
+    }
+}

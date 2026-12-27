@@ -291,6 +291,14 @@ pub fn create_test_app() -> App {
 }
 
 #[cfg(test)]
+/// An enabled HTTP server without further settings.
+pub fn test_mcp_server(id: &str) -> crate::core::config::data::McpServerConfig {
+    let config = serde_json::json!({
+        "id": id, "display_name": id, "base_url": "https://mcp.example.com",
+    });
+    serde_json::from_value(config).expect("server config")
+}
+
 pub fn create_test_message(role: &str, content: &str) -> Message {
     Message::new(
         crate::core::message::TranscriptRole::try_from(role.to_string())

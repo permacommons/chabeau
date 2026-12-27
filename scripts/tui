@@ -70,11 +70,16 @@ class Session:
         self.dir = SESSIONS / name
         self.state_file = self.dir / "state.json"
 
+    def command(self, name):
+        """What to type for a command in this session."""
+        option = "" if self.name == "default" else f"--name {self.name} "
+        return f"scripts/tui {option}{name}"
+
     def load(self):
         try:
             state = json.loads(self.state_file.read_text())
         except FileNotFoundError:
-            fail(f"no session '{self.name}' is running. Use `scripts/tui start`.")
+            fail(f"no session '{self.name}' is running. Use `{self.command('start')}`.")
         self.runtime = Path(state["runtime"])
         self.supervisor = state["supervisor"]
         return self
@@ -83,8 +88,18 @@ class Session:
         command = ["tmux", "-S", str(self.runtime / "tmux"), "-f", "/dev/null", *args]
         result = subprocess.run(command, capture_output=True, text=True)
         if check and result.returncode != 0:
-            fail(f"the terminal is gone ({result.stderr.strip()}). Use `scripts/tui stop`.")
+            fail(f"the terminal is gone ({result.stderr.strip()}). Use `{self.command('stop')}`.")
         return result.stdout
+
+    def attach(self):
+        """Hands the current terminal over to the session."""
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            fail("this needs a terminal. Use `screen` to print the screen instead.")
+        self.is_dead()  # Fails if the session is gone.
+        print("Press Ctrl+B, then D to leave. Press Ctrl+B twice to send it to Chabeau.", flush=True)
+        time.sleep(1.5)
+        os.environ.pop("TMUX", None)
+        os.execvp("tmux", ["tmux", "-S", str(self.runtime / "tmux"), "attach", "-t", "app"])
 
     def screen(self, color=False):
         text = self.tmux("capture-pane", "-p", "-t", "app", *(["-e"] if color else []))
@@ -229,7 +244,10 @@ def find_binary(args):
 def start(session, args):
     check_requirements(args)
     if session.dir.exists():
-        fail(f"session '{session.name}' exists already. Use `scripts/tui stop` first, or another --name.")
+        fail(
+            f"session '{session.name}' exists already. Use `{session.command('attach')}` to open it, "
+            f"`{session.command('stop')}` to end it, or another --name."
+        )
     binary = find_binary(args)
     if args.mcp:
         mcp_tools.install()
@@ -427,6 +445,7 @@ def parse_arguments():
     command = commands.add_parser("requests", help="print the chat requests that Chabeau sent")
     command.add_argument("--last", type=int, metavar="N", help="only the last ones")
     command.add_argument("--all", action="store_true", help="include others, such as for model lists")
+    commands.add_parser("attach", help="open the session in this terminal, to use it yourself")
     commands.add_parser("stop", help="stop everything and delete the session")
     return parser.parse_args()
 
@@ -456,6 +475,8 @@ def main():
         session.tmux("resize-window", "-t", "app", "-x", width, "-y", height)
     elif args.command == "screen":
         print(session.screen(args.color))
+    elif args.command == "attach":
+        session.attach()
     elif args.command == "requests":
         show_requests(session, args)
     elif args.command == "stop":

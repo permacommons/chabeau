@@ -471,7 +471,10 @@ Chabeau lets you connect MCP servers (HTTP or stdio) and use their tools/resourc
 - Servers can ask your chat model for text while they run a tool ("sampling"). Chabeau asks you first, and tells the model if you decline.
 - Servers can also ask you questions while they run a tool ("elicitation"). A form opens, and your answers go only to the server, not to the chat or the log. Move with `Tab` and the arrow keys, choose with `←`/`→` and `Space` (typing finds an option), and send with `Enter` on the last field or with `Ctrl+S`. `Ctrl+D` declines, `Esc` cancels. `/yolo` never answers for you. Don't enter passwords: servers aren't allowed to ask for them in a form.
 - Instead of a form, a server can ask you to open a web page, for example to sign in. Chabeau shows the full address, warns about suspicious ones, and opens nothing until you press `O`. `C` copies the link instead.
+- While a tool runs, its progress is shown next to the activity indicator, if the server reports it. Tool calls can take as long as they need; press `Esc` to interrupt one. To end calls of a server that take too long, set `tool_timeout` in `[[mcp_servers]]` to a number of seconds, or use `chabeau mcp edit <server-id> -a`. The time starts again whenever the server reports progress.
 - If a tool requires approval, Chabeau prompts you; use `/yolo <server-id> on|off` (or `chabeau set mcp <server-id> yolo on|off`) for per-server auto-approve.
+- Servers can send instructions that explain to the model how to use them. They are added to the system prompt, below everything else in it. `/mcp <server-id>` shows them and their size. To leave them out, set `instructions = false` for the server in `[[mcp_servers]]`, or use `chabeau mcp edit <server-id> -a`.
+- Servers can mark tools as read-only or destructive. The prompt and `/mcp <server-id>` show this. For a read-only tool, `R` allows all tools that this server marks as read-only for the rest of the session, except those you blocked. Chabeau can't check whether the server tells the truth, so nothing is allowed without asking.
 - `--disable-mcp` turns MCP off for a session. `--debug-mcp` writes verbose MCP logs to `mcp.log`.
 
 ## Built-in Tools
@@ -837,6 +840,7 @@ scripts/tui start --api anthropic --model claude-opus-5-6
 scripts/tui send "think I like trees"
 scripts/tui wait       # until the screen stops changing, or for a given text
 scripts/tui requests   # what Chabeau sent
+scripts/tui attach     # use it yourself; leave with Ctrl+B, D
 scripts/tui stop
 ```
 

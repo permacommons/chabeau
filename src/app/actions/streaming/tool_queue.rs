@@ -16,6 +16,7 @@ use crate::core::tool_history::{
     summarize_arguments, ToolFailureKind, ToolResultRecord, ToolResultStatus,
 };
 use crate::mcp::permissions::ToolPermissionDecision;
+use crate::mcp::tools::McpToolHint;
 use std::collections::VecDeque;
 
 pub(super) fn prepare_tool_flow(
@@ -103,10 +104,17 @@ pub(super) fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option
         return Some(run_tool_command(request, app.session.current_stream_id));
     }
 
-    if let Some(decision) = app
+    let server = app.mcp.server(&request.server_id);
+    let hint = server.and_then(|server| server.tool_hint(&request.tool_name));
+    let mut decision = app
         .mcp_permissions
-        .decision_for(&request.server_id, &request.tool_name)
+        .decision_for(&request.server_id, &request.tool_name);
+    if hint == Some(McpToolHint::ReadOnly)
+        && app.mcp_permissions.allows_read_only(&request.server_id)
     {
+        decision = decision.or(Some(ToolPermissionDecision::AllowReadOnly));
+    }
+    if let Some(decision) = decision {
         if decision == ToolPermissionDecision::Block {
             tool_calls::record_refusal(app, request, ToolResultStatus::Blocked, ctx);
             return advance_tool_queue(app, ctx);
@@ -144,7 +152,8 @@ pub(super) fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option
             format!("Allow {label} on {server_name}?")
         }
     } else {
-        format!("Allow {} to run {}?", server_name, tool_name)
+        let hint = hint.map_or_else(String::new, |hint| format!(", marked {}", hint.label()));
+        format!("Allow {server_name} to run {tool_name}{hint}?")
     };
     app.session.tool_pipeline.active_tool_request = Some(request);
     app.ui.start_tool_prompt(ToolPromptRequest {
@@ -155,6 +164,7 @@ pub(super) fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option
         args_summary,
         raw_arguments,
         batch_index,
+        hint,
     });
     None
 }
@@ -743,5 +753,65 @@ mod tests {
 
         prepare_stream_params_for_message(&mut app, "Next".into(), default_ctx());
         assert_eq!(app.usage_log.turn().requests, 0);
+    }
+
+    #[test]
+    fn read_only_tools_of_a_server_can_be_allowed_together() {
+        let mut app = create_test_app();
+        let schema = ToolInputSchema::new(vec![], None, None);
+        add_test_tool(&mut app, "alpha", "unknown", schema);
+        let tool = |name: &str, annotations: Value| {
+            serde_json::json!({
+                "name": name, "inputSchema": {"type": "object"}, "annotations": annotations,
+            })
+        };
+        let tools = serde_json::json!({"tools": [
+            tool("read", serde_json::json!({"readOnlyHint": true, "destructiveHint": true})),
+            tool("list", serde_json::json!({"readOnlyHint": true})),
+            tool("secrets", serde_json::json!({"readOnlyHint": true})),
+            tool("wipe", serde_json::json!({"destructiveHint": true})),
+            tool("other", serde_json::json!({"readOnlyHint": false})),
+        ]});
+        let tools = crate::mcp::tools::McpToolList::parse(&tools).unwrap();
+        let server = app.mcp.server_mut("alpha").unwrap();
+        server.set_cached_tools(tools);
+
+        // Returns the question, unless the tool runs without one.
+        let ask = |app: &mut App, name: &str| {
+            app.ui.cancel_tool_prompt();
+            let call = PendingToolCall {
+                id: Some("call-1".into()),
+                name: Some(name.into()),
+                arguments: "{}".into(),
+            };
+            let command = prepare_tool_flow(app, vec![(0, call)], default_ctx());
+            let question = app.ui.tool_prompt()?.display_name.clone();
+            assert!(command.is_none());
+            question
+        };
+        let decide = |app: &mut App, decision| {
+            let action = StreamingAction::ToolPermissionDecision { decision };
+            handle_streaming_action(app, action, default_ctx())
+        };
+
+        assert!(ask(&mut app, "secrets").is_some());
+        decide(&mut app, ToolPermissionDecision::Block);
+        let question = ask(&mut app, "read").unwrap();
+        assert!(question.ends_with("to run read, marked read-only?"));
+        let command = decide(&mut app, ToolPermissionDecision::AllowReadOnly);
+        assert!(matches!(command, Some(AppCommand::RunMcpTool(..))));
+
+        assert_eq!(ask(&mut app, "list"), None);
+        assert!(app.session.tool_pipeline.active_tool_request.is_some());
+        let question = ask(&mut app, "wipe").unwrap();
+        assert!(question.ends_with("to run wipe, marked destructive?"));
+        assert!(ask(&mut app, "other").unwrap().ends_with("run other?"));
+
+        let blocked = tool_results(&app).len();
+        assert_eq!(ask(&mut app, "secrets"), None);
+        assert_eq!(tool_results(&app).len(), blocked + 1, "still blocked");
+
+        app.mcp_permissions.clear_server("alpha");
+        assert!(ask(&mut app, "list").is_some());
     }
 }

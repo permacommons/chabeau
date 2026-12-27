@@ -735,6 +735,7 @@ fn permission_note_moves_the_lines_after_it() {
         args_summary: String::new(),
         raw_arguments: String::new(),
         batch_index: 1,
+        hint: None,
     });
     let all = screen(&mut app, 60, 20);
     let mut previous = 0;
@@ -754,4 +755,40 @@ fn permission_note_moves_the_lines_after_it() {
         let part: Vec<&str> = part.lines().skip(1).take(4).collect();
         assert_eq!(part, all[offset..offset + 4], "at {offset}");
     }
+}
+
+#[test]
+fn progress_of_tool_calls_is_next_to_the_activity() {
+    use crate::core::tool_call::ToolCallRequest;
+    let mut app = create_test_app();
+    let server = crate::utils::test_utils::test_mcp_server("alpha");
+    app.config.mcp_servers.push(server);
+    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
+    app.session.tool_pipeline.active_tool_request = Some(ToolCallRequest {
+        server_id: "alpha".into(),
+        tool_name: "index".into(),
+        arguments: None,
+        raw_arguments: String::new(),
+        tool_call_id: None,
+    });
+    app.begin_mcp_operation();
+    let reports = app.mcp.server("alpha").unwrap().progress.clone();
+    let _call = reports.track(&rust_mcp_schema::RequestId::Integer(1));
+    let mut title = |report: serde_json::Value, width: u16| {
+        let mut params = serde_json::json!({"progressToken": 1});
+        let fields = report.as_object().unwrap().clone();
+        params.as_object_mut().unwrap().extend(fields);
+        reports.report(&serde_json::from_value(params).unwrap());
+        let screen = screen(&mut app, width, 12);
+        let start = screen.find("retry)").expect("title") + "retry)".len();
+        screen[start..].lines().next().unwrap().to_owned()
+    };
+
+    let report = serde_json::json!({"progress": 3, "total": 10, "message": "Indexing files"});
+    assert!(title(report.clone(), 100).contains(" [MCP 3/10: Indexing files]"));
+    assert!(title(report.clone(), 77).contains(" [MCP 3/10: Inde"));
+    assert!(title(report.clone(), 77).contains("…]"));
+    assert!(title(report.clone(), 68).contains(" [MCP 3/10]"));
+    assert!(title(report, 62).contains(" [MCP]"));
+    assert!(title(serde_json::json!({"progress": 4}), 100).contains(" [MCP]"));
 }

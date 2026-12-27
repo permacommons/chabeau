@@ -745,14 +745,24 @@ to the app as if it were a request, with an ID that only Chabeau uses. `send_ans
 hands the app's answer back to the waiting call, which repeats its request with the answer and the server's `requestState`. There is no way to tell the server
 that the user declined sampling, so the call ends with an error result for the model.
 
-The time limit of a request pauses while the app owes the server an answer
-(`OpenQuestions::within`): for questions to the user without a limit, for sampling for five
-minutes.
+Requests have a time limit (`TimeLimit` in `client/input.rs`), except for tool calls, which
+only have one if the user sets `tool_timeout`. A lost connection or a server that quits ends
+them anyway. The limit pauses while the app owes the server an answer: for questions to the
+user without a limit, for sampling for five minutes. Progress starts it again.
+
+What servers say about themselves is a claim, not a fact. Hints such as `readOnlyHint` are
+shown, and only have an effect after the user allowed the read-only tools of a server.
+Instructions are added at the end of the system prompt, each in a section that names the
+server and that it can't end itself.
+
+Tool calls ask for progress reports, with the request's ID as the token. `ProgressReports`
+(`src/mcp/progress.rs`) keeps the latest one per open call, and the renderer reads it when it
+draws the activity indicator anyway. Frequent reports therefore cause no events or redraws.
 
 Questions to the user ("elicitation") arrive as raw JSON, as the types of `rust-mcp-schema`
 would sort the fields by name. `src/app/elicitation.rs` turns them into a form and its
 outcome into the answer, and checks the addresses of web pages.
-`src/app/actions/elicitation.rs` opens the form and sends the answer with
+`src/app/actions/streaming/elicitation.rs` opens the form and sends the answer with
 `AppCommand::AnswerMcpServer`. It doesn't look at tool permissions, so only the user can
 answer. Older servers can also end a request with error `-32042` and a list of pages that the
 user has to open; `client/input.rs` asks about each and then repeats the request.
@@ -1347,6 +1357,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `stdio.rs` – Stdio transport list adapters
     - `streamable_http.rs` – Streamable HTTP list adapters plus shared SSE buffering/parsing utilities
   - `mod.rs` – MCP module exports and tool name constants
+  - `progress.rs` – Progress of tool calls, as servers report it
   - `message.rs` – Messages from servers
   - `permissions.rs` – Per-tool permission decision store
   - `tools.rs` – Tools of servers, and the names under which models see them

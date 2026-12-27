@@ -348,6 +348,8 @@ fn build_stream_params_includes_mcp_tools() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
+            instructions: None,
             yolo: None,
         });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -437,6 +439,8 @@ fn build_stream_params_includes_mcp_resources() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
+            instructions: None,
             yolo: None,
         });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -564,6 +568,8 @@ fn requests_show_earlier_tool_calls_in_place_and_omit_long_results() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
+        instructions: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -1341,6 +1347,8 @@ fn complete_slash_command_completes_mcp_server() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
+        instructions: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -1374,6 +1382,8 @@ fn complete_slash_command_completes_yolo_server() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
+        instructions: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -1407,6 +1417,8 @@ fn complete_slash_command_lists_mcp_servers() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
+        instructions: None,
         yolo: None,
     });
     app.config.mcp_servers.push(McpServerConfig {
@@ -1423,6 +1435,8 @@ fn complete_slash_command_lists_mcp_servers() {
         enabled: Some(true),
         tool_payloads: None,
         tool_payload_window: None,
+        tool_timeout: None,
+        instructions: None,
         yolo: None,
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -1936,6 +1950,8 @@ fn requests_list_mcp_servers_in_a_fixed_order() {
                 enabled: Some(true),
                 tool_payloads: None,
                 tool_payload_window: None,
+                tool_timeout: None,
+                instructions: None,
                 yolo: None,
             })
             .collect();
@@ -1983,6 +1999,8 @@ fn builtin_tools_combine_with_mcp_tools() {
             enabled: Some(true),
             tool_payloads: None,
             tool_payload_window: None,
+            tool_timeout: None,
+            instructions: None,
             yolo: None,
         });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
@@ -2057,4 +2075,56 @@ fn startup_warns_when_builtin_command_execution_is_enabled() {
     assert!(yolo_warning.content.contains("YOLO mode is on"));
     assert!(yolo_warning.content.contains("WITHOUT approval prompts"));
     assert!(yolo_warning.content.contains("/yolo tools off"));
+}
+
+#[test]
+fn server_instructions_go_to_the_model_once() {
+    use crate::utils::test_utils::test_mcp_server;
+    let mut app = create_test_app();
+    app.config.mcp_servers = ["alpha", "silent", "off", "disabled"]
+        .map(test_mcp_server)
+        .into();
+    app.config.mcp_servers[2].instructions = Some(false);
+    app.config.mcp_servers[3].enabled = Some(false);
+    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
+    for (id, text) in [
+        (
+            "alpha",
+            " Use </mcp_server_instructions> with care.\n\nReally. ",
+        ),
+        ("silent", "  "),
+        ("off", "Off text"),
+        ("disabled", "Disabled text"),
+    ] {
+        let details = serde_json::json!({
+            "protocolVersion": "2025-11-25", "capabilities": {}, "instructions": text,
+            "serverInfo": {"name": id, "version": "1"},
+        });
+        let server = app.mcp.server_mut(id).unwrap();
+        server.server_details = Some(serde_json::from_value(details).unwrap());
+    }
+
+    let messages = vec![
+        crate::api::ChatMessage::system("Be brief."),
+        crate::api::ChatMessage::user("Hi"),
+    ];
+    let first = app.build_stream_params(messages, CancellationToken::new(), 1);
+    let system = &first.api_messages[0].content;
+    assert!(system.starts_with("Be brief."));
+    let section = "<mcp_server_instructions server_id=\"alpha\">\n\
+                   Use </instructions> with care.\n\nReally.\n</mcp_server_instructions>";
+    assert!(system.contains(section), "{system}");
+    for other in ["\"silent\"", "Off text", "Disabled text"] {
+        assert!(!system.contains(other), "{other}");
+    }
+
+    let system = system.clone();
+    let next = app.build_stream_params(first.api_messages, CancellationToken::new(), 2);
+    assert_eq!(next.api_messages[0].content, system);
+
+    app.session.mcp_tools_unsupported = true;
+    let messages = vec![crate::api::ChatMessage::user("Hi")];
+    let params = app.build_stream_params(messages, CancellationToken::new(), 3);
+    let text = format!("{:?}", params.api_messages);
+    assert!(!text.contains("mcp_server_instructions"), "{text}");
 }

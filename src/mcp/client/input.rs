@@ -4,8 +4,11 @@
 //! They answer with what they need instead, and get the request again together with that
 //! input. The app sees these questions as if the server had sent requests.
 
+use super::request::Request;
+use super::REQUEST_TIMEOUT;
 use crate::mcp::events::McpEventSink;
 use crate::mcp::message::{ServerMessage, ServerRequest, ELICITATION_METHOD};
+use crate::mcp::progress::TrackedCall;
 use crate::mcp::{MCP_DECLINED_BY_USER, MCP_SAMPLING_TOOL};
 use rust_mcp_schema::{RequestId, RpcError};
 use serde_json::{json, Map, Value};
@@ -85,22 +88,54 @@ impl OpenQuestions {
         let mut limits = questions.values().map(|question| question.excused_until);
         limits.any(|until| until.is_none_or(|until| now < until))
     }
+}
 
-    /// Waits for something that the server does, such as answering a request. The time
-    /// during which the server waits for the app doesn't count.
-    pub(super) async fn within<T>(
-        &self,
-        limit: Duration,
-        work: impl Future<Output = T>,
-    ) -> Option<T> {
+/// How long to wait for the answer to a request.
+pub(super) struct TimeLimit<'a> {
+    limit: Option<Duration>,
+    questions: &'a OpenQuestions,
+    call: Option<TrackedCall>,
+}
+
+impl<'a> TimeLimit<'a> {
+    /// Tool calls can take as long as they need, unless there is a limit for the server.
+    pub(super) fn new(
+        request: &Request,
+        id: &RequestId,
+        events: &'a McpEventSink,
+        tool_timeout: Option<Duration>,
+    ) -> Self {
+        let is_call = request.is_tool_call();
+        Self {
+            limit: if is_call {
+                tool_timeout
+            } else {
+                Some(REQUEST_TIMEOUT)
+            },
+            questions: &events.open_questions,
+            call: is_call.then(|| events.progress.track(id)).flatten(),
+        }
+    }
+
+    /// Returns nothing if the work takes too long. The time during which the server waits
+    /// for the app doesn't count, and progress starts the time again.
+    pub(super) async fn apply<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        let Some(limit) = self.limit else {
+            return Some(work.await);
+        };
         tokio::pin!(work);
         let mut remaining = limit;
+        let mut reports = 0;
         while !remaining.is_zero() {
             let step = remaining.min(LIMIT_STEP);
             if let Ok(output) = tokio::time::timeout(step, &mut work).await {
                 return Some(output);
             }
-            if !self.excuses_server() {
+            let new_reports = self.call.as_ref().map_or(0, TrackedCall::report_count);
+            if new_reports > reports {
+                reports = new_reports;
+                remaining = limit;
+            } else if !self.questions.excuses_server() {
                 remaining -= step;
             }
         }
@@ -277,7 +312,46 @@ mod tests {
     /// How many seconds a server gets that answers after `pause` seconds.
     async fn time_limit(questions: &OpenQuestions, pause: u64) -> Option<()> {
         let work = tokio::time::sleep(Duration::from_secs(pause));
-        questions.within(Duration::from_secs(60), work).await
+        let limit = TimeLimit {
+            limit: Some(Duration::from_secs(60)),
+            questions,
+            call: None,
+        };
+        limit.apply(work).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tool_calls_have_their_own_limit() {
+        let events = McpEventSink {
+            server_id: "alpha".into(),
+            stale_lists: Default::default(),
+            open_questions: Default::default(),
+            progress: Default::default(),
+            event_tx: None,
+        };
+        let id = RequestId::Integer(7);
+        let is_in_time = |method: &str, tool_timeout: Option<u64>, seconds: u64| {
+            let request = Request::new(method, Map::new());
+            let tool_timeout = tool_timeout.map(Duration::from_secs);
+            let limit = TimeLimit::new(&request, &id, &events, tool_timeout);
+            let work = tokio::time::sleep(Duration::from_secs(seconds));
+            async move { limit.apply(work).await.is_some() }
+        };
+        assert!(!is_in_time("tools/list", None, 61).await);
+        assert!(is_in_time("tools/call", None, 100_000).await);
+        assert!(!is_in_time("tools/call", Some(30), 31).await);
+
+        let reports = async {
+            for progress in 1..=3 {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                let report = json!({"progressToken": 7, "progress": progress});
+                events
+                    .progress
+                    .report(&serde_json::from_value(report).unwrap());
+            }
+        };
+        let (in_time, ()) = tokio::join!(is_in_time("tools/call", Some(30), 89), reports);
+        assert!(in_time);
     }
 
     #[tokio::test(start_paused = true)]

@@ -62,9 +62,12 @@ pub(super) fn handle_tool_permission_decision(
 
         match decision {
             ToolPermissionDecision::AllowOnce => {}
-            ToolPermissionDecision::AllowSession | ToolPermissionDecision::Block => app
-                .mcp_permissions
-                .record(&request.server_id, &request.tool_name, decision),
+            ToolPermissionDecision::AllowSession
+            | ToolPermissionDecision::AllowReadOnly
+            | ToolPermissionDecision::Block => {
+                app.mcp_permissions
+                    .record(&request.server_id, &request.tool_name, decision)
+            }
             ToolPermissionDecision::DenyOnce => {}
         }
 

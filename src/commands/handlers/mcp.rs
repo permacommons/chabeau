@@ -527,7 +527,10 @@ pub(crate) fn build_mcp_server_output(
         } else {
             output.push_str("**Tools:**\n");
             for tool in &list.tools {
-                output.push_str(&format!("- {}\n", tool.name));
+                let hint = tool
+                    .hint()
+                    .map_or_else(String::new, |hint| format!(" (marked {})", hint.label()));
+                output.push_str(&format!("- {}{hint}\n", tool.name));
             }
             if let Some(warning) = server.too_many_tools_warning() {
                 output.push_str(&format!("\n{warning}\n"));
@@ -618,6 +621,26 @@ pub(crate) fn build_mcp_server_output(
         }
     } else {
         output.push_str("**Prompts:** no cached listing yet.\n");
+    }
+
+    output.push('\n');
+    match server.instructions() {
+        Some(instructions) => {
+            let size = instructions.chars().count();
+            let use_note = if server.config.sends_instructions() {
+                "sent to the model with every request"
+            } else {
+                "not sent to the model, as they are turned off"
+            };
+            output.push_str(&format!(
+                "**Instructions:** {size} characters, {use_note}.\n\n"
+            ));
+            for line in instructions.lines() {
+                output.push_str(&format!("> {line}\n"));
+            }
+        }
+        None if server.server_details.is_some() => output.push_str("**Instructions:** none.\n"),
+        None => output.push_str("**Instructions:** unknown (not connected).\n"),
     }
 
     if let Some(err) = &server.last_error {

@@ -318,6 +318,10 @@ The primary renderer is `src/chat_loop/renderer/`. It also updates the
 input scroll offset on every frame from the drawn input height, so edits, text
 replacement, and terminal resizes need no separate scroll bookkeeping.
 
+The wrapped lines of the chat are cached in `UiState`. `renderer/transcript.rs` only copies
+and highlights the visible ones, so the length of the chat doesn't affect the time per frame.
+`benches/frame.rs` measures this.
+
 `src/chat_loop/event_loop.rs` dynamically adjusts polling/sleep behavior based
 on activity (typing, animation, idle) to reduce idle CPU usage while preserving
 interactive responsiveness.

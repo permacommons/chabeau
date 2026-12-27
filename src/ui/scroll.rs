@@ -354,14 +354,13 @@ impl ScrollCalculator {
         crate::ui::layout::LayoutEngine::layout_messages(messages, theme, &cfg)
     }
 
-    /// Apply edit-selection highlighting to already cached layout output.
-    #[allow(clippy::too_many_arguments)]
+    /// Highlights the selected message in some lines of a layout, from `first_line` on.
     pub fn apply_edit_selection_highlight(
         lines: &mut [Line<'static>],
+        first_line: usize,
         span_metadata: &[Vec<SpanKind>],
         message_spans: &[crate::ui::layout::MessageLineSpan],
         selected_index: Option<usize>,
-        highlight: Style,
         width: Option<usize>,
         theme: &Theme,
     ) {
@@ -371,14 +370,12 @@ impl ScrollCalculator {
         let Some(span) = message_spans.get(sel) else {
             return;
         };
-        let highlight_style = theme.selection_highlight_style.patch(highlight);
-        for (offset, (line, kinds)) in lines
-            .iter_mut()
-            .skip(span.start)
-            .take(span.len)
-            .zip(span_metadata.iter().skip(span.start))
-            .enumerate()
-        {
+        let highlight_style = theme.selection_highlight_style;
+        for (index, (line, kinds)) in lines.iter_mut().zip(span_metadata).enumerate() {
+            let offset = (first_line + index).checked_sub(span.start);
+            let Some(offset) = offset.filter(|offset| *offset < span.len) else {
+                continue;
+            };
             let include_empty = offset < span.len.saturating_sub(1);
             let has_content = kinds
                 .iter()
@@ -402,16 +399,14 @@ impl ScrollCalculator {
     /// clamp the result to the maximum scroll.
     pub fn scroll_offset_to_line_start(
         lines: &[Line],
-        terminal_width: u16,
         available_height: u16,
         line_index: usize,
-    ) -> u16 {
-        let prefix = &lines[..line_index.min(lines.len())];
-        let wrapped_to_start = Self::calculate_wrapped_line_count(prefix, terminal_width);
-        if wrapped_to_start > available_height.saturating_sub(1) {
-            wrapped_to_start.saturating_sub(1)
+    ) -> usize {
+        let line = line_index.min(lines.len());
+        if line > usize::from(available_height.saturating_sub(1)) {
+            line - 1
         } else {
-            wrapped_to_start
+            line
         }
     }
 
@@ -445,105 +440,6 @@ impl ScrollCalculator {
         crate::ui::layout::LayoutEngine::layout_messages(&subset, theme, &cfg).lines
     }
 
-    /// Calculate how many wrapped lines the given lines will take
-    pub fn calculate_wrapped_line_count(lines: &[Line], _terminal_width: u16) -> u16 {
-        // Lines provided by the unified layout pipeline are already width-aware.
-        // Do not perform any additional wrapping here. This is the single source of truth
-        // for visual line counts used by scroll calculations.
-        lines.len() as u16
-    }
-
-    /// Calculate how many lines a single text string will wrap to
-    #[cfg(test)]
-    fn calculate_word_wrapped_lines_with_leading(text: &str, terminal_width: u16) -> u16 {
-        let width = terminal_width as usize;
-        if width == 0 {
-            return 1;
-        }
-
-        // Always at least one visual line
-        let mut line_count: u16 = 1;
-        let mut current_len: usize;
-
-        // Count leading spaces explicitly (tabs should be detabbed earlier in markdown)
-        let mut chars = text.chars().peekable();
-        let mut leading_spaces = 0usize;
-        while let Some(&ch) = chars.peek() {
-            if ch == ' ' {
-                leading_spaces += 1;
-                chars.next();
-            } else {
-                break;
-            }
-        }
-        if leading_spaces >= width {
-            line_count = line_count.saturating_add((leading_spaces / width) as u16);
-            current_len = leading_spaces % width;
-        } else {
-            current_len = leading_spaces;
-        }
-
-        // Process remainder as words, but break overlong words to avoid undercounting.
-        let remainder: String = chars.collect();
-        for word in remainder.split_whitespace() {
-            let mut word_len = word.chars().count();
-
-            // Insert a single space before the word if not at line start
-            if current_len > 0 {
-                if current_len + 1 > width {
-                    line_count = line_count.saturating_add(1);
-                    current_len = 0;
-                } else {
-                    current_len += 1;
-                }
-            }
-
-            // Place the word, chunking if it exceeds the available width
-            loop {
-                let space_left = width.saturating_sub(current_len);
-                if word_len <= space_left {
-                    current_len += word_len;
-                    break;
-                }
-                if space_left > 0 {
-                    // Fill the current line and wrap
-                    word_len -= space_left;
-                    line_count = line_count.saturating_add(1);
-                    current_len = 0;
-                } else {
-                    // No space left, wrap to new line
-                    line_count = line_count.saturating_add(1);
-                    current_len = 0;
-                }
-            }
-        }
-
-        line_count.max(1)
-    }
-
-    // Wrapper only for tests that reference the original name
-    #[cfg(test)]
-    fn calculate_word_wrapped_lines(text: &str, terminal_width: u16) -> u16 {
-        Self::calculate_word_wrapped_lines_with_leading(text, terminal_width)
-    }
-
-    /// Calculate scroll offset to show the bottom of all messages
-    #[cfg(test)]
-    pub fn calculate_scroll_to_bottom(
-        messages: &VecDeque<Message>,
-        terminal_width: u16,
-        available_height: u16,
-    ) -> u16 {
-        let lines = Self::build_display_lines(messages);
-        let total_wrapped_lines = Self::calculate_wrapped_line_count(&lines, terminal_width);
-
-        if total_wrapped_lines > available_height {
-            total_wrapped_lines.saturating_sub(available_height)
-        } else {
-            0
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn calculate_scroll_to_message_with_flags_and_inline_images(
         messages: &VecDeque<Message>,
@@ -554,7 +450,7 @@ impl ScrollCalculator {
         terminal_width: u16,
         available_height: u16,
         inline_images: bool,
-    ) -> u16 {
+    ) -> usize {
         let lines = Self::build_display_lines_up_to_with_flags_and_width_and_inline_images(
             messages,
             theme,
@@ -564,23 +460,7 @@ impl ScrollCalculator {
             Some(terminal_width as usize),
             inline_images,
         );
-        let wrapped_lines = Self::calculate_wrapped_line_count(&lines, terminal_width);
-
-        if wrapped_lines > available_height {
-            wrapped_lines.saturating_sub(available_height)
-        } else {
-            0
-        }
-    }
-
-    /// Calculate maximum scroll offset
-    #[cfg(test)]
-    pub fn calculate_max_scroll_offset(
-        messages: &VecDeque<Message>,
-        terminal_width: u16,
-        available_height: u16,
-    ) -> u16 {
-        Self::calculate_scroll_to_bottom(messages, terminal_width, available_height)
+        lines.len().saturating_sub(usize::from(available_height))
     }
 }
 
@@ -694,45 +574,6 @@ mod tests {
     }
 
     #[test]
-    fn test_calculate_word_wrapped_lines_single_line() {
-        // Text that fits in one line
-        let wrapped = ScrollCalculator::calculate_word_wrapped_lines("Hello world", 20);
-        assert_eq!(wrapped, 1);
-    }
-
-    #[test]
-    fn test_calculate_word_wrapped_lines_multiple_lines() {
-        // Text that needs to wrap
-        let text = "This is a very long sentence that will definitely need to wrap";
-        let wrapped = ScrollCalculator::calculate_word_wrapped_lines(text, 20);
-        assert!(wrapped > 1);
-    }
-
-    #[test]
-    fn test_calculate_word_wrapped_lines_exact_fit() {
-        // Text that exactly fits the width
-        let wrapped = ScrollCalculator::calculate_word_wrapped_lines("Hello world test", 16);
-        assert_eq!(wrapped, 1);
-    }
-
-    #[test]
-    fn test_calculate_word_wrapped_lines_single_word_too_long() {
-        // Single word longer than width should wrap across multiple lines
-        let wrapped = ScrollCalculator::calculate_word_wrapped_lines(
-            "supercalifragilisticexpialidocious",
-            10,
-        );
-        assert!(wrapped > 1);
-    }
-
-    #[test]
-    fn test_calculate_wrapped_line_count_empty_lines() {
-        let lines = vec![Line::from(""), Line::from(""), Line::from("")];
-        let count = ScrollCalculator::calculate_wrapped_line_count(&lines, 80);
-        assert_eq!(count, 3);
-    }
-
-    #[test]
     fn test_calculate_wrapped_line_count_mixed_content() {
         // Build content via the unified layout engine and compare line counts at different widths
         let theme = Theme::dark_default();
@@ -760,13 +601,6 @@ mod tests {
         // at least as many lines, and wrapping should add extra lines relative to the wide view
         assert!(lines_narrow.len() >= lines_wide.len());
         assert!(lines_narrow.len() > lines_wide.len());
-    }
-
-    #[test]
-    fn test_calculate_wrapped_line_count_zero_width() {
-        let lines = vec![Line::from("Any content")];
-        let count = ScrollCalculator::calculate_wrapped_line_count(&lines, 0);
-        assert_eq!(count, 1);
     }
 
     #[test]
@@ -962,28 +796,6 @@ mod tests {
     }
 
     #[test]
-    fn test_calculate_scroll_to_bottom_no_scroll_needed() {
-        let messages = create_test_messages();
-        let scroll = ScrollCalculator::calculate_scroll_to_bottom(&messages, 80, 20);
-        // With wide terminal and high available height, no scroll needed
-        assert_eq!(scroll, 0);
-    }
-
-    #[test]
-    fn test_calculate_scroll_to_bottom_scroll_needed() {
-        let mut messages = VecDeque::new();
-        // Create many messages to force scrolling
-        for i in 0..10 {
-            messages.push_back(create_test_message("user", &format!("Message {i}")));
-            messages.push_back(create_test_message("assistant", &format!("Response {i}")));
-        }
-
-        let scroll = ScrollCalculator::calculate_scroll_to_bottom(&messages, 80, 5);
-        // With low available height, should need to scroll
-        assert!(scroll > 0);
-    }
-
-    #[test]
     fn test_calculate_scroll_to_message() {
         let messages = create_test_messages();
 
@@ -1001,16 +813,6 @@ mod tests {
                 &messages, &theme, true, true, 3, 80, 2, false,
             );
         assert!(scroll_later > 0);
-    }
-
-    #[test]
-    fn test_calculate_max_scroll_offset() {
-        let messages = create_test_messages();
-        let max_scroll = ScrollCalculator::calculate_max_scroll_offset(&messages, 80, 5);
-        let scroll_to_bottom = ScrollCalculator::calculate_scroll_to_bottom(&messages, 80, 5);
-
-        // Max scroll should equal scroll to bottom
-        assert_eq!(max_scroll, scroll_to_bottom);
     }
 
     #[test]
@@ -1068,32 +870,6 @@ mod tests {
         assert!(lines[3].to_string().starts_with("     Line 4"));
         // Fifth line should be empty spacing
         assert_eq!(lines[4].to_string(), "");
-    }
-
-    #[test]
-    fn test_word_wrapping_with_long_paragraph() {
-        let long_text = "This is a very long paragraph that contains many words and should definitely wrap across multiple lines when displayed in a narrow terminal window. The wrapping should be word-based, not character-based, to match ratatui's behavior.";
-
-        let wrapped_narrow = ScrollCalculator::calculate_word_wrapped_lines(long_text, 40);
-        let wrapped_wide = ScrollCalculator::calculate_word_wrapped_lines(long_text, 300); // Use wider width
-
-        // Should wrap more with narrow width
-        assert!(wrapped_narrow > wrapped_wide);
-        assert!(wrapped_narrow > 3); // Should definitely wrap
-        assert_eq!(wrapped_wide, 1); // Should fit in one line when wide enough
-    }
-
-    #[test]
-    fn test_trimming_behavior() {
-        let lines = vec![
-            Line::from("  "),            // Only whitespace
-            Line::from("   content   "), // Content with surrounding whitespace
-            Line::from(""),              // Empty
-        ];
-
-        let count = ScrollCalculator::calculate_wrapped_line_count(&lines, 80);
-        // All should count as single lines due to trimming
-        assert_eq!(count, 3);
     }
 
     #[test]
@@ -1170,10 +946,10 @@ mod tests {
         let mut highlighted = base.clone();
         ScrollCalculator::apply_edit_selection_highlight(
             &mut highlighted.lines,
+            0,
             &highlighted.span_metadata,
             &highlighted.message_spans,
             Some(selected),
-            Style::default(),
             width,
             &theme,
         );
@@ -1212,11 +988,10 @@ mod tests {
             TLine::from("bbb bbb bbb bbb"),
             TLine::from("ccc"),
         ];
-        let width = 5u16;
         let available = 5u16;
-        let off0 = ScrollCalculator::scroll_offset_to_line_start(&lines, width, available, 0);
-        let off1 = ScrollCalculator::scroll_offset_to_line_start(&lines, width, available, 1);
-        let off2 = ScrollCalculator::scroll_offset_to_line_start(&lines, width, available, 2);
+        let off0 = ScrollCalculator::scroll_offset_to_line_start(&lines, available, 0);
+        let off1 = ScrollCalculator::scroll_offset_to_line_start(&lines, available, 1);
+        let off2 = ScrollCalculator::scroll_offset_to_line_start(&lines, available, 2);
         assert_eq!(off0, 0);
         assert!(off1 >= 1); // starts after first line
         assert!(off2 >= off1); // further down the view

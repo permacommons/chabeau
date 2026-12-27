@@ -792,7 +792,7 @@ fn scroll_index_into_view_reuses_cached_layout() {
     let expected = spans[3]
         .start
         .saturating_add(spans[3].len)
-        .saturating_sub(available as usize) as u16;
+        .saturating_sub(available as usize);
     assert_eq!(app.ui.scroll_offset, expected);
     assert_eq!(app.get_prewrapped_lines_cached(width).as_ptr(), lines_ptr);
     assert_eq!(
@@ -1482,7 +1482,7 @@ fn test_scroll_height_consistency_with_tables_regression() {
     // Get the height that the renderer will actually use (prewrapped with width)
     let renderer_height = {
         let lines = app.get_prewrapped_lines_cached(width);
-        lines.len() as u16
+        lines.len()
     };
 
     // Get the height that scroll calculations currently use
@@ -1563,7 +1563,7 @@ Some additional text after the table."#;
     // Get the height that the renderer will actually use (prewrapped with narrow width)
     let renderer_height = {
         let lines = app.get_prewrapped_lines_cached(width);
-        lines.len() as u16
+        lines.len()
     };
 
     // Get the height that scroll calculations currently use (widthless, then scroll heuristic)
@@ -1630,7 +1630,7 @@ fn streaming_table_with_cache_invalidation_consistency() {
         }
 
         // The key test: prewrap cache and scroll calculation should give same height
-        let prewrap_height = app.get_prewrapped_lines_cached(width).len() as u16;
+        let prewrap_height = app.get_prewrapped_lines_cached(width).len();
         let scroll_calc_height = app.ui.calculate_wrapped_line_count(width);
 
         assert_eq!(
@@ -1663,7 +1663,7 @@ fn test_page_up_down_and_home_end_behavior() {
     assert!(max_scroll > 0);
 
     // Start in the middle
-    let step = available_height.saturating_sub(1);
+    let step = usize::from(available_height.saturating_sub(1));
     app.ui.scroll_offset = (step * 2).min(max_scroll);
 
     // Page up reduces by step, not below 0

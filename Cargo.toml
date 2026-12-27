@@ -90,6 +90,11 @@ harness = false
 required-features = ["bench"]
 
 [[bench]]
+name = "frame"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
 name = "sixel"
 harness = false
 required-features = ["bench"]

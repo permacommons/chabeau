@@ -45,3 +45,7 @@ impl AppHandle {
         f(&mut guard)
     }
 }
+
+/// Draws the whole screen. For benches.
+#[cfg(feature = "bench")]
+pub use renderer::ui as draw_frame;

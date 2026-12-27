@@ -4,8 +4,8 @@ use crate::app::ui_state::ToolPrompt;
 use crate::app::App;
 use crate::chat_loop::title::build_main_title;
 use crate::core::message::{AppMessageKind, TranscriptRole};
-use crate::ui::layout::{LayoutConfig, LayoutEngine, TableOverflowPolicy};
 use crate::ui::osc_state::{compute_render_state, set_render_state, OscRenderState};
+use crate::ui::scroll::ScrollCalculator;
 use crate::ui::span::SpanKind;
 use ratatui::{
     layout::Rect,
@@ -16,126 +16,76 @@ use ratatui::{
 };
 use std::collections::VecDeque;
 
+/// Draws the visible lines only, so that long chats don't make each frame slower.
 pub(super) fn render_transcript(
     f: &mut Frame,
     app: &mut App,
     transcript_area: Rect,
     available_height: u16,
 ) {
-    // Use cached prewrapped lines in normal mode for faster redraws.
-    // Otherwise, build lines with selection/highlight and prewrap on the fly.
-    let tool_prompt = app.ui.tool_prompt().cloned();
-    let use_prompt_layout =
-        tool_prompt.is_some() && !app.ui.in_edit_select_mode() && !app.ui.in_block_select_mode();
-
-    let (mut lines, mut span_metadata, message_spans) = if use_prompt_layout {
-        let layout_cfg = LayoutConfig {
-            width: Some(transcript_area.width as usize),
-            markdown_enabled: app.ui.markdown_enabled,
-            syntax_enabled: app.ui.syntax_enabled,
-            table_overflow_policy: TableOverflowPolicy::WrapCells,
-            user_display_name: Some(app.ui.user_display_name.clone()),
-            inline_images: app.ui.inline_images_enabled,
-        };
-        let layout = LayoutEngine::layout_messages(&app.ui.messages, &app.ui.theme, &layout_cfg);
-        (
-            layout.lines,
-            layout.span_metadata,
-            Some(layout.message_spans),
-        )
-    } else if !app.ui.in_edit_select_mode() && !app.ui.in_block_select_mode() {
-        let lines = app
-            .get_prewrapped_lines_cached(transcript_area.width)
-            .clone();
-        let metadata = app
-            .get_prewrapped_span_metadata_cached(transcript_area.width)
-            .clone();
-        (lines, metadata, None)
-    } else if app.ui.in_edit_select_mode() {
-        let mut lines = app
-            .get_prewrapped_lines_cached(transcript_area.width)
-            .clone();
-        let metadata = app
-            .get_prewrapped_span_metadata_cached(transcript_area.width)
-            .clone();
-        let message_spans = app
-            .get_prewrapped_message_spans_cached(transcript_area.width)
-            .clone();
-        let selected_index = app.ui.selected_edit_message_index().filter(|&sel| {
-            app.ui.messages.get(sel).is_some_and(|message| {
-                message.role == crate::core::message::TranscriptRole::User
-                    || message.role == crate::core::message::TranscriptRole::Assistant
-            })
-        });
-        crate::ui::scroll::ScrollCalculator::apply_edit_selection_highlight(
-            &mut lines,
-            &metadata,
-            &message_spans,
-            selected_index,
-            Style::default(),
-            Some(transcript_area.width as usize),
-            &app.ui.theme,
-        );
-        (lines, metadata, None)
-    } else if app.ui.in_block_select_mode() {
-        // Use cache with highlighting applied in-place
-        let mut lines = app
-            .get_prewrapped_lines_cached(transcript_area.width)
-            .clone();
-        let metadata = app
-            .get_prewrapped_span_metadata_cached(transcript_area.width)
-            .clone();
-
-        if let Some(selected_idx) = app.ui.selected_block_index() {
-            apply_code_block_highlight(
-                &mut lines,
-                &metadata,
-                selected_idx,
-                &app.ui.theme,
-                transcript_area.width as usize,
-            );
-        }
-
-        (lines, metadata, None)
-    } else {
-        unreachable!()
-    };
-
-    if let (Some(prompt), Some(spans)) = (tool_prompt.as_ref(), message_spans.as_ref()) {
-        if let Some(insert_at) =
-            tool_prompt_insert_index(&app.ui.messages, prompt, spans, lines.len())
-        {
-            let info_style = app.ui.theme.app_message_style(AppMessageKind::Info);
-            let text_style = info_style
-                .text_style
-                .add_modifier(Modifier::DIM | Modifier::ITALIC);
-            let line = Line::from(Span::styled(
-                "(waiting for permission)".to_string(),
-                text_style,
-            ));
-            lines.insert(insert_at, line);
-            span_metadata.insert(insert_at, vec![SpanKind::Text]);
-        }
-    }
-
-    // Compute maximum scroll via UiState helper
-    let max_offset = app
-        .ui
-        .calculate_max_scroll_offset(available_height, transcript_area.width);
-
-    // Clamp the user-controlled scroll offset
+    let width = transcript_area.width;
+    let max_offset = app.ui.calculate_max_scroll_offset(available_height, width);
     let scroll_offset = app.ui.scroll_offset.min(max_offset);
+    app.ui.get_prewrapped_lines_cached(width);
+    let Some(layout) = app.ui.prewrap_cache() else {
+        return;
+    };
+    let theme = &app.ui.theme;
 
     // Create enhanced title with version, provider, model name and logging status
-    let title_text = build_main_title(app, transcript_area.width);
-    let block = Block::default().title(Span::styled(title_text, app.ui.theme.title_style));
+    let title_text = build_main_title(app, width);
+    let block = Block::default().title(Span::styled(title_text, theme.title_style));
     let inner_area = block.inner(transcript_area);
-    let suppress_links = suppress_link_rendering(app);
+    let rows = usize::from(inner_area.height);
 
-    let mut messages_lines = lines.clone();
+    let is_selecting = app.ui.in_edit_select_mode() || app.ui.in_block_select_mode();
+    let waiting_at = app
+        .ui
+        .tool_prompt()
+        .filter(|_| !is_selecting)
+        .and_then(|prompt| {
+            let line_count = layout.lines.len();
+            tool_prompt_insert_index(&app.ui.messages, prompt, &layout.message_spans, line_count)
+        });
+    let waiting_row = waiting_at
+        .and_then(|line| line.checked_sub(scroll_offset))
+        .filter(|row| *row < rows);
+
+    // The note about the permission moves the lines after it down by one.
+    let is_past_note = waiting_at.is_some_and(|line| line < scroll_offset);
+    let first_line = scroll_offset - usize::from(is_past_note);
+    let first_line = first_line.min(layout.lines.len());
+    let line_count = rows - usize::from(waiting_row.is_some());
+    let end_line = (first_line + line_count).min(layout.lines.len());
+    let mut lines = layout.lines[first_line..end_line].to_vec();
+    let metadata = &layout.span_metadata[first_line..end_line];
+
+    if app.ui.in_edit_select_mode() {
+        let selected_index = app.ui.selected_edit_message_index().filter(|&selected| {
+            app.ui.messages.get(selected).is_some_and(|message| {
+                matches!(
+                    message.role,
+                    TranscriptRole::User | TranscriptRole::Assistant
+                )
+            })
+        });
+        ScrollCalculator::apply_edit_selection_highlight(
+            &mut lines,
+            first_line,
+            metadata,
+            &layout.message_spans,
+            selected_index,
+            Some(usize::from(width)),
+            theme,
+        );
+    } else if let Some(selected) = app.ui.selected_block_index() {
+        apply_code_block_highlight(&mut lines, metadata, selected, theme, usize::from(width));
+    }
+
+    let suppress_links = suppress_link_rendering(app);
     if suppress_links {
-        for (line, kinds) in messages_lines.iter_mut().zip(span_metadata.iter()) {
-            for (span, kind) in line.spans.iter_mut().zip(kinds.iter()) {
+        for (line, kinds) in lines.iter_mut().zip(metadata) {
+            for (span, kind) in line.spans.iter_mut().zip(kinds) {
                 if matches!(kind, SpanKind::Link(_)) {
                     span.style = span.style.remove_modifier(
                         Modifier::UNDERLINED | Modifier::SLOW_BLINK | Modifier::RAPID_BLINK,
@@ -145,25 +95,44 @@ pub(super) fn render_transcript(
         }
     }
 
-    let messages_paragraph = Paragraph::new(messages_lines)
-        .style(Style::default().bg(app.ui.theme.background_color))
-        .block(block)
-        .scroll((scroll_offset, app.ui.horizontal_scroll_offset));
+    if let Some(row) = waiting_row {
+        let style = theme.app_message_style(AppMessageKind::Info).text_style;
+        let style = style.add_modifier(Modifier::DIM | Modifier::ITALIC);
+        let note = Line::from(Span::styled("(waiting for permission)", style));
+        lines.insert(row.min(lines.len()), note);
+    }
 
+    let messages_paragraph = Paragraph::new(lines)
+        .style(Style::default().bg(theme.background_color))
+        .block(block)
+        .scroll((0, app.ui.horizontal_scroll_offset));
     f.render_widget(messages_paragraph, transcript_area);
 
-    if suppress_links {
-        set_render_state(OscRenderState::default());
-    } else {
-        let state = compute_render_state(
-            inner_area,
-            &lines,
-            &span_metadata,
-            scroll_offset as usize,
-            app.ui.horizontal_scroll_offset,
-        );
-        set_render_state(state);
+    let mut state = OscRenderState::default();
+    if !suppress_links {
+        // Images are always completely above or below the note.
+        let above = waiting_row.unwrap_or(rows);
+        for (from, to, line) in [
+            (0, above, first_line),
+            (above + 1, rows, first_line + above),
+        ] {
+            let area = Rect {
+                y: inner_area.y + from.min(rows) as u16,
+                height: to.saturating_sub(from) as u16,
+                ..inner_area
+            };
+            let part = compute_render_state(
+                area,
+                &layout.lines,
+                &layout.span_metadata,
+                line,
+                app.ui.horizontal_scroll_offset,
+            );
+            state.spans.extend(part.spans);
+            state.images.extend(part.images);
+        }
     }
+    set_render_state(state);
 }
 
 fn suppress_link_rendering(app: &App) -> bool {

@@ -572,12 +572,9 @@ impl<'a> ConversationController<'a> {
 
     pub fn update_scroll_position(&mut self, available_height: u16, terminal_width: u16) {
         if self.ui.auto_scroll {
-            let total_wrapped_lines = self.ui.calculate_wrapped_line_count(terminal_width);
-            if total_wrapped_lines > available_height {
-                self.ui.scroll_offset = total_wrapped_lines.saturating_sub(available_height);
-            } else {
-                self.ui.scroll_offset = 0;
-            }
+            self.ui.scroll_offset = self
+                .ui
+                .calculate_max_scroll_offset(available_height, terminal_width);
         }
     }
 
@@ -586,7 +583,7 @@ impl<'a> ConversationController<'a> {
         message_index: usize,
         terminal_width: u16,
         available_height: u16,
-    ) -> u16 {
+    ) -> usize {
         ScrollCalculator::calculate_scroll_to_message_with_flags_and_inline_images(
             &self.ui.messages,
             &self.ui.theme,
@@ -609,8 +606,7 @@ impl<'a> ConversationController<'a> {
             .get(index)
             .map(|span| span.start.saturating_add(span.len))
             .unwrap_or(0);
-        let offset = end_line.saturating_sub(available_height as usize);
-        self.ui.scroll_offset = offset.min(u16::MAX as usize) as u16;
+        self.ui.scroll_offset = end_line.saturating_sub(usize::from(available_height));
     }
 
     pub fn calculate_available_height(&self, term_height: u16, input_area_height: u16) -> u16 {

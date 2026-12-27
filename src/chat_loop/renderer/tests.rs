@@ -691,3 +691,67 @@ fn edit_select_title_advertises_image_save() {
     );
     assert!(input_title_base(&app, 80).contains("Save image filename"));
 }
+
+fn screen(app: &mut App, width: u16, height: u16) -> String {
+    use ratatui::{backend::TestBackend, Terminal};
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| ui(f, app)).unwrap();
+    let cells = &terminal.backend().buffer().content;
+    let rows = cells.chunks(usize::from(width));
+    let rows = rows.map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>());
+    rows.collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn chats_can_have_more_lines_than_fit_in_16_bits() {
+    let mut app = create_test_app();
+    app.ui.markdown_enabled = false;
+    let text: String = (0..70_000).map(|line| format!("line {line}\n")).collect();
+    let message =
+        crate::core::message::Message::new(crate::core::message::TranscriptRole::Assistant, text);
+    app.ui.messages.push_back(message);
+    app.ui.scroll_to_bottom_view(16, 80);
+    let bottom = screen(&mut app, 80, 21);
+    assert!(bottom.contains("line 69999"), "{bottom}");
+    app.ui.page_up(16);
+    let above = screen(&mut app, 80, 21);
+    assert!(above.contains("line 69980"), "{above}");
+}
+
+#[test]
+fn permission_note_moves_the_lines_after_it() {
+    use crate::app::ui_state::ToolPromptRequest;
+    use crate::core::message::{Message, TranscriptRole};
+    let mut app = create_test_app();
+    for name in ["first", "second", "third"] {
+        let message = Message::new(TranscriptRole::ToolCall, name);
+        app.ui.messages.push_back(message);
+    }
+    app.ui.start_tool_prompt(ToolPromptRequest {
+        server_id: "alpha".into(),
+        server_name: "Alpha".into(),
+        tool_name: "second".into(),
+        display_name: None,
+        args_summary: String::new(),
+        raw_arguments: String::new(),
+        batch_index: 1,
+    });
+    let all = screen(&mut app, 60, 20);
+    let mut previous = 0;
+    for part in ["first", "second", "(waiting for permission)", "third"] {
+        let position = all.find(part).unwrap_or_else(|| panic!("{part}: {all}"));
+        assert!(position > previous, "{part}: {all}");
+        previous = position;
+    }
+
+    // A small window shows a part of the same lines at each position.
+    let all: Vec<&str> = all.lines().skip(1).collect();
+    let max_scroll = app.ui.calculate_max_scroll_offset(4, 60);
+    assert!(max_scroll > 1);
+    for offset in 0..=max_scroll {
+        app.ui.scroll_offset = offset;
+        let part = screen(&mut app, 60, 8);
+        let part: Vec<&str> = part.lines().skip(1).take(4).collect();
+        assert_eq!(part, all[offset..offset + 4], "at {offset}");
+    }
+}

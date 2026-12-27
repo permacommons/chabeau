@@ -278,7 +278,7 @@ const COMMANDS: &[Command] = &[
             },
             CommandUsage {
                 syntax: "/mcp <server-id> forget",
-                description: "Clear cached MCP data for a server.",
+                description: "Disable an MCP server and erase its tool results from the conversation, along with its cached data and your permission choices for this session.",
             },
         ],
         extra_help: &[],
@@ -444,6 +444,10 @@ const COMMANDS: &[Command] = &[
                 syntax: "/character <name>",
                 description: "Load the specified character card for this session.",
             },
+            CommandUsage {
+                syntax: "/character off",
+                description: "Chat without a character.",
+            },
         ],
         extra_help: &[],
         handler: super::handlers::config::handle_character,
@@ -459,6 +463,10 @@ const COMMANDS: &[Command] = &[
                 syntax: "/persona <id>",
                 description: "Activate the specified persona for this session.",
             },
+            CommandUsage {
+                syntax: "/persona off",
+                description: "Stop using a persona.",
+            },
         ],
         extra_help: &[],
         handler: super::handlers::config::handle_persona,
@@ -473,6 +481,10 @@ const COMMANDS: &[Command] = &[
             CommandUsage {
                 syntax: "/preset <id>",
                 description: "Activate the specified preset for this session.",
+            },
+            CommandUsage {
+                syntax: "/preset off",
+                description: "Stop using a preset.",
             },
         ],
         extra_help: &[],

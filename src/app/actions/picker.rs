@@ -352,6 +352,12 @@ fn handle_picker_backspace(app: &mut App) {
                 app.picker.filter_efforts();
             }
         }
+        Some(PickerMode::Commands) => {
+            if let Some(state) = app.command_picker_state_mut() {
+                state.search_filter.pop();
+                app.picker.filter_commands();
+            }
+        }
         Some(PickerMode::SavedSession) => {
             if let Some(state) = app.saved_session_picker_state_mut() {
                 if !state.search_filter.is_empty() {
@@ -419,6 +425,12 @@ fn extend_picker_filter(app: &mut App, text: &str) {
             if let Some(state) = app.effort_picker_state_mut() {
                 state.search_filter.push_str(text);
                 app.picker.filter_efforts();
+            }
+        }
+        Some(PickerMode::Commands) => {
+            if let Some(state) = app.command_picker_state_mut() {
+                state.search_filter.push_str(text);
+                app.picker.filter_commands();
             }
         }
         Some(PickerMode::SavedSession) => {
@@ -539,7 +551,7 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) -> Option<AppComma
         Some(PickerMode::Persona) => {
             app.close_picker();
         }
-        Some(PickerMode::Preset | PickerMode::Effort) => {
+        Some(PickerMode::Preset | PickerMode::Effort | PickerMode::Commands) => {
             app.close_picker();
         }
         Some(PickerMode::SavedSession) => return close_session_picker(app),
@@ -682,6 +694,8 @@ fn handle_picker_apply_selection(
             Some(job.into())
         }
         PickerMode::Tools => Some(save_tools_selection(app).into()),
+        // The event loop runs these, since some of them stand for a key.
+        PickerMode::Commands => None,
     }
 }
 
@@ -770,6 +784,9 @@ fn open_model_picker(app: &mut App) -> Option<AppCommand> {
 
 fn handle_picker_delete(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
     let mode = app.current_picker_mode()?;
+    if mode == PickerMode::Commands {
+        return None;
+    }
     if mode == PickerMode::SavedSession {
         request_session_delete(app);
         return None;
@@ -847,7 +864,7 @@ fn handle_picker_delete(app: &mut App, ctx: AppActionContext) -> Option<AppComma
                 None
             },
         ),
-        PickerMode::SavedSession | PickerMode::Tools => return None,
+        PickerMode::SavedSession | PickerMode::Tools | PickerMode::Commands => return None,
     };
 
     let job = BlockingJob::save_config(change, move |app, saved, ctx| match saved {

@@ -8,14 +8,12 @@
 //! - Mode-specific handlers (picker, edit select, block select)
 
 use crate::app::thinking::ThinkingPanel;
-use crate::app::ui_state::EditSelectTarget;
 use crate::app::ui_state::UiFocus;
 use crate::app::{
     App, AppAction, AppActionContext, AppActionDispatcher, CommandAction, ComposeAction,
     ExitPrompt, FormAction, InputAction, InspectAction, InspectMode, PickerAction, StatusAction,
     StreamingAction,
 };
-use crate::chat_loop::compose::{step_through_messages, Direction};
 use crate::chat_loop::keybindings::registry::{KeyHandler, KeyResult};
 use crate::chat_loop::modes::{
     handle_block_select_mode_event, handle_ctrl_j_shortcut, handle_edit_select_mode_event,
@@ -196,6 +194,8 @@ impl KeyHandler for EscapeHandler {
                     actions.push(InputAction::Compose(ComposeAction::CancelFilePrompt).into());
                 } else if app.ui.in_place_edit_index().is_some() {
                     actions.push(InputAction::Compose(ComposeAction::CancelInPlaceEdit).into());
+                } else if app.ui.is_completing_command() {
+                    actions.push(InputAction::Compose(ComposeAction::FinishInput).into());
                 } else if app.has_interruptible_activity() {
                     actions.push(StreamingAction::CancelStreaming.into());
                 }
@@ -534,35 +534,6 @@ impl KeyHandler for CtrlBHandler {
         .await
     }
 }
-
-/// Handler for Ctrl+P (edit select mode)
-pub struct CtrlPHandler;
-
-#[async_trait::async_trait]
-impl KeyHandler for CtrlPHandler {
-    async fn handle(
-        &self,
-        app: &AppHandle,
-        _dispatcher: &AppActionDispatcher,
-        _key: &KeyEvent,
-        term_width: u16,
-        term_height: u16,
-    ) -> KeyResult {
-        let ctx = AppActionContext {
-            term_width,
-            term_height,
-        };
-        app.update(|app| {
-            step_through_messages(app, EditSelectTarget::User, Direction::Back, ctx);
-        })
-        .await;
-        KeyResult::Handled
-    }
-}
-
-// ============================================================================
-// Complex Operation Handlers
-// ============================================================================
 
 /// Handler for Ctrl+J (send in compose mode, newline otherwise)
 pub struct CtrlJHandler {

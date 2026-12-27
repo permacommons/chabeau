@@ -1,9 +1,9 @@
 use super::actions::set_status_message;
 use super::blocking::save_config;
 use super::picker::{
-    self, ActivePicker, CharacterPickerState, EffortPickerState, ModelPickerState,
-    PersonaPickerState, PickerController, PickerMode, PresetPickerState, ProviderPickerState,
-    ThemePickerState, ToolsPickerState,
+    self, ActivePicker, CharacterPickerState, CommandPickerState, EffortPickerState,
+    ModelPickerState, PersonaPickerState, PickerController, PickerMode, PresetPickerState,
+    ProviderPickerState, ThemePickerState, ToolsPickerState,
 };
 use super::ui_state::ActivityKind;
 use super::{App, AppCommand, BlockingJob};
@@ -114,6 +114,16 @@ impl App {
         self.picker
             .active_mut()
             .and_then(ActivePicker::provider_state_mut)
+    }
+
+    pub fn command_picker_state(&self) -> Option<&CommandPickerState> {
+        self.picker.active().and_then(ActivePicker::command_state)
+    }
+
+    pub fn command_picker_state_mut(&mut self) -> Option<&mut CommandPickerState> {
+        self.picker
+            .active_mut()
+            .and_then(ActivePicker::command_state_mut)
     }
 
     pub fn tools_picker_state(&self) -> Option<&ToolsPickerState> {
@@ -327,9 +337,7 @@ impl App {
             return None;
         };
         if character_name == picker::TURN_OFF_CHARACTER_ID {
-            self.session.clear_character();
-            self.conversation()
-                .set_status("Character mode disabled".to_string());
+            self.turn_off_character();
             self.close_picker();
             return None;
         }
@@ -399,12 +407,8 @@ impl App {
             .map(|s| s.to_string());
 
         if let Some(persona_id) = persona_id {
-            // Check if user selected "turn off persona"
-            if persona_id == "[turn_off_persona]" {
-                self.persona_manager.clear_active_persona();
-                self.ui.update_user_display_name("You".to_string());
-                self.conversation()
-                    .set_status("Persona deactivated".to_string());
+            if persona_id == picker::TURN_OFF_PERSONA_ID {
+                self.turn_off_persona();
                 self.close_picker();
                 return None;
             }
@@ -456,6 +460,17 @@ impl App {
         }
         self.close_picker();
         command
+    }
+
+    pub fn turn_off_character(&mut self) {
+        self.session.clear_character();
+        self.conversation().set_status("Character mode disabled");
+    }
+
+    pub fn turn_off_persona(&mut self) {
+        self.persona_manager.clear_active_persona();
+        self.ui.update_user_display_name("You".to_string());
+        self.conversation().set_status("Persona deactivated");
     }
 
     /// Filter personas based on search term and update picker

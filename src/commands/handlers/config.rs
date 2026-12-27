@@ -170,6 +170,9 @@ pub(crate) fn handle_thinking(app: &mut App, invocation: CommandInvocation<'_>) 
 pub(crate) fn handle_character(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
     if invocation.args_text().is_empty() {
         CommandResult::OpenCharacterPicker
+    } else if invocation.args_text().eq_ignore_ascii_case("off") {
+        app.turn_off_character();
+        CommandResult::Continue
     } else {
         let character_name = invocation.args_text().to_string();
         let mut service = app.character_service.clone();
@@ -204,6 +207,11 @@ pub(crate) fn handle_persona(app: &mut App, invocation: CommandInvocation<'_>) -
     let Some(persona_id) = required_arg(app, &invocation, 0, "Usage: /persona <id>") else {
         return CommandResult::Continue;
     };
+
+    if persona_id.eq_ignore_ascii_case("off") {
+        app.turn_off_persona();
+        return CommandResult::Continue;
+    }
 
     match app.persona_manager.set_active_persona(persona_id) {
         Ok(()) => {

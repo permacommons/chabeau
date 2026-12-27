@@ -14,7 +14,7 @@
 //!
 //! # Layout
 //! Shared types and helpers live here. Mode-specific [`PickerController`]
-//! methods live in `effort`, `model_provider`, `theme`, `roleplay`,
+//! methods live in `commands`, `effort`, `model_provider`, `theme`, `roleplay`,
 //! `saved_session` and `tools`.
 //!
 //! # Call flow entrypoints
@@ -31,6 +31,7 @@ use crate::ui::picker::{PickerItem, PickerState, SortMode};
 use crate::ui::theme::Theme;
 use std::collections::{HashMap, HashSet};
 
+mod commands;
 mod effort;
 mod inspect;
 mod model_provider;
@@ -38,6 +39,7 @@ mod roleplay;
 mod saved_session;
 mod theme;
 mod tools;
+pub use commands::{CommandDetails, CommandPickerState};
 pub(crate) use inspect::build_inspect_text;
 pub(crate) use tools::web_search_behavior_summary;
 
@@ -96,6 +98,7 @@ pub enum PickerMode {
     Effort,
     SavedSession,
     Tools,
+    Commands,
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +221,7 @@ pub enum PickerData {
     Effort(EffortPickerState),
     SavedSession(SavedSessionPickerState),
     Tools(Box<ToolsPickerState>),
+    Commands(CommandPickerState),
 }
 
 impl PickerData {
@@ -232,6 +236,7 @@ impl PickerData {
             PickerData::Effort(_) => PickerMode::Effort,
             PickerData::SavedSession(_) => PickerMode::SavedSession,
             PickerData::Tools(_) => PickerMode::Tools,
+            PickerData::Commands(_) => PickerMode::Commands,
         }
     }
 
@@ -245,7 +250,8 @@ impl PickerData {
             | PickerData::Persona(_)
             | PickerData::Preset(_)
             | PickerData::Effort(_)
-            | PickerData::Tools(_) => true,
+            | PickerData::Tools(_)
+            | PickerData::Commands(_) => true,
         }
     }
 
@@ -267,6 +273,7 @@ impl PickerData {
             PickerMode::Effort => "Pick Effort",
             PickerMode::SavedSession => "Load Session",
             PickerMode::Tools => "Built-in Tools",
+            PickerMode::Commands => "Commands",
         }
     }
 
@@ -281,6 +288,7 @@ impl PickerData {
             PickerData::Effort(state) => &state.search_filter,
             PickerData::SavedSession(state) => &state.search_filter,
             PickerData::Tools(state) => &state.search_filter,
+            PickerData::Commands(state) => &state.search_filter,
         }
     }
 
@@ -295,6 +303,7 @@ impl PickerData {
             PickerData::Effort(state) => &state.all_items,
             PickerData::SavedSession(state) => &state.all_items,
             PickerData::Tools(state) => &state.all_items,
+            PickerData::Commands(state) => &state.all_items,
         }
     }
 }
@@ -384,6 +393,7 @@ picker_state_accessors! {
     (Preset, preset_state, preset_state_mut, PresetPickerState),
     (Effort, effort_state, effort_state_mut, EffortPickerState),
     (SavedSession, saved_session_state, saved_session_state_mut, SavedSessionPickerState),
+    (Commands, command_state, command_state_mut, CommandPickerState),
 }
 
 impl PickerData {
@@ -559,7 +569,7 @@ impl PickerController {
     pub fn sort_items(&mut self) {
         if matches!(
             self.current_mode(),
-            Some(PickerMode::Tools | PickerMode::Effort)
+            Some(PickerMode::Tools | PickerMode::Effort | PickerMode::Commands)
         ) {
             if let Some(session) = self.active_mut() {
                 if session.state.selected >= session.state.items.len() {
@@ -653,6 +663,14 @@ impl PickerController {
                     "{} ({} of {} enabled - filter: '{}' - {} matches)",
                     base_title, enabled_count, total_tools, search_filter, filtered_count
                 )
+            };
+            return;
+        }
+        if mode == PickerMode::Commands {
+            picker.title = if search_filter.is_empty() {
+                base_title.to_string()
+            } else {
+                format!("{base_title}: {search_filter}")
             };
             return;
         }

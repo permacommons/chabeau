@@ -136,8 +136,8 @@ Each entry lists the places to touch, in order. Paths are relative to `src/`.
 
 | To add | Start here | Then |
 | --- | --- | --- |
-| Slash command | Handler in `commands/handlers/` | Add a `Command` entry in `commands/registry.rs`; `/help` lists it from there |
-| Key binding | Handler in `chat_loop/keybindings/handlers.rs` | Register it per `KeyContext` in `keybindings/mod.rs`, list it in `builtins/help.md`, cover it in `key_flow_tests.rs` |
+| Slash command | Handler in `commands/handlers/` | Add a `Command` entry in `commands/registry.rs`; `/help` lists it from there. Add an entry in `chat_loop/palette.rs` |
+| Key binding | Handler in `chat_loop/keybindings/handlers.rs` | Register it per `KeyContext` in `keybindings/mod.rs`, list it in `builtins/help.md` and `chat_loop/palette.rs`, cover it in `key_flow_tests.rs` |
 | Text editing key | `input_edit_for_key` in `ui/input_edit.rs` | Applies to the text input and to forms |
 | `chabeau set` key | Field in `core/config/data.rs` | Implement `SettingHandler` in `cli/settings/handlers/`, register it in `cli/settings/registry.rs` |
 | Built-in tool | `BuiltinToolSpec` in `core/builtin_tools/mod.rs` | Implement it in `operations.rs`, add its id to `execute_tool`, update the expected tool count in `tests.rs` |
@@ -236,8 +236,11 @@ Key modules and responsibilities:
   backing, plus the shared open/filter/sort/title helpers. Mode-specific
   `PickerController` methods live in sibling files: `model_provider.rs`
   (model/provider pickers and preview revert), `theme.rs`, `roleplay.rs`
-  (character/persona/preset pickers), `effort.rs`, and `tools.rs` (checkbox-based built-in
-  tool enablement picker).
+  (character/persona/preset pickers), `effort.rs`, `tools.rs` (checkbox-based built-in
+  tool enablement picker), and `commands.rs` (search of the command palette).
+- `src/chat_loop/palette.rs` — the command palette. An entry stands for a slash
+  command, a Ctrl+X command or a shortcut and runs it the usual way, so nothing is
+  implemented twice. A test checks that every slash command has an entry.
 - `src/app/actions/mod.rs` — root action and command contracts, plus
   top-level reducer fan-out (`apply_action`).
 - `src/app/actions/queue.rs` — `ActionQueue`, which decides which actions can
@@ -1222,6 +1225,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `mod.rs` – `App` struct, initialization, and module exports
   - `persona_tests.rs` – Persona command, picker, and persistence tests
   - `picker/` – Picker state and controller behind all TUI selection dialogs
+    - `commands.rs` – Command palette: ranked search over a list in a fixed order
     - `effort.rs` – Reasoning effort picker, in level order
     - `inspect.rs` – Metadata and detail text for picker items
     - `mod.rs` – Picker state types and shared open/filter/sort/title helpers
@@ -1286,12 +1290,14 @@ Paths are relative to `src/`. Every source file is listed.
   - `lifecycle.rs` – Terminal setup/teardown helpers and resource guards
   - `mod.rs` – Module exports and the shared `AppHandle`
   - `modes.rs` – Mode-aware key handlers and text interaction utilities
+  - `palette.rs` – Command palette (Ctrl+P): what it lists, why an entry is unavailable, and running it
   - `session_picker.rs` – Saved-session picker rendering: rows with age, excerpt pane, and footer
   - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
   - `renderer/` – Terminal interface rendering
     - `input.rs` – Input area with its title, activity and status
     - `mod.rs` – Layout of the screen, thinking panel, and which window is on top
     - `overlays.rs` – Inspect window and plain picker
+    - `palette.rs` – Command palette window
     - `tests.rs` – Renderer tests
     - `transcript.rs` – Chat area with the highlights of select modes
   - `title.rs` – Header bar rendering

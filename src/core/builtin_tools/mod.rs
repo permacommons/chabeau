@@ -292,7 +292,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             group: "Models",
             summary: "Send a one-shot prompt to a provider/model and return its response or image, or edit images from this conversation.",
             warning: None,
-            description: "Send a one-shot prompt to the current provider's model and return the text response. If the target is an image model, generate images with the prompt and attach them to the tool result. To edit or combine images already in this conversation, pass their ids in `input_images` and describe the change in the prompt; use a model marked [image-edit] by builtin_models. The nested call has no tools and no conversation history.",
+            description: "Send a one-shot prompt to the current provider's model and return the text response. If the target is an image model, generate images with the prompt and attach them to the tool result. To edit or combine images already in this conversation, pass their ids in `input_images` and describe the change in the prompt. The nested call has no tools and no conversation history.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -511,10 +511,18 @@ pub fn description_for_config(spec: &BuiltinToolSpec, config: &Config) -> String
         "models" if config.builtin_tools.cross_provider_access => {
             "List models for a provider with limit/offset pagination and mark the default/current model. Set resource=\"providers\" to list available providers; provider defaults to the current provider for resource=\"models\" and cannot be used with resource=\"providers\".".to_string()
         }
-        "run_prompt" if config.builtin_tools.cross_provider_access => format!(
-            "{} Any configured provider can be targeted by passing `provider`; it defaults to the current provider.",
-            spec.description
-        ),
+        "run_prompt" => {
+            let mut description = spec.description.to_string();
+            if is_id_enabled(&config.builtin_tools.enabled, "models") {
+                description.push_str(&format!(
+                    " {MODELS_TOOL} marks models that can edit images with [image-edit]."
+                ));
+            }
+            if config.builtin_tools.cross_provider_access {
+                description.push_str(" Any configured provider can be targeted by passing `provider`; it defaults to the current provider.");
+            }
+            description
+        }
         "view_image" if is_id_enabled(&config.builtin_tools.enabled, "run_prompt") => format!(
             "{} Use it to check images you generated or edited with {RUN_PROMPT_TOOL} when the result matters, and edit again if something is wrong.",
             spec.description
@@ -530,16 +538,8 @@ pub fn definitions(config: &Config, image_protocol: Option<ImageGenerationProtoc
         .map(|spec| {
             let description = description_for_config(spec, config);
             let mut parameters = parameters_for_config(spec, config);
-            // The options take up space in every request, so only those that can be used
-            // are described.
-            if spec.id == "run_prompt" && !config.builtin_tools.cross_provider_access {
-                match image_protocol {
-                    None => remove_schema_properties(&mut parameters, &["image_options"]),
-                    protocol => {
-                        parameters["properties"]["image_options"] =
-                            options::options_schema(protocol)
-                    }
-                }
+            if spec.id == "run_prompt" {
+                adapt_image_options(&mut parameters, config, image_protocol);
             }
             Tool {
                 name: spec.name.to_string(),
@@ -551,6 +551,30 @@ pub fn definitions(config: &Config, image_protocol: Option<ImageGenerationProtoc
             }
         })
         .collect()
+}
+
+/// The options take up space in every request, so only those that can be used are described.
+fn adapt_image_options(
+    parameters: &mut Value,
+    config: &Config,
+    image_protocol: Option<ImageGenerationProtocol>,
+) {
+    let cross_provider = config.builtin_tools.cross_provider_access;
+    if !cross_provider {
+        if image_protocol.is_none() {
+            return remove_schema_properties(parameters, &["image_options"]);
+        }
+        parameters["properties"]["image_options"] = options::options_schema(image_protocol);
+    }
+    // OpenAI's list of models doesn't have the values.
+    let lists_values =
+        cross_provider || image_protocol != Some(ImageGenerationProtocol::OpenAiImages);
+    if lists_values && is_id_enabled(&config.builtin_tools.enabled, "models") {
+        let description = &mut parameters["properties"]["image_options"]["description"];
+        let text = description.as_str().unwrap_or_default();
+        *description =
+            format!("{text} {MODELS_TOOL} lists the values that a model accepts.").into();
+    }
 }
 
 pub fn validate_arguments(

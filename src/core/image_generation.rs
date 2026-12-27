@@ -375,8 +375,9 @@ mod tests {
         assert_eq!(body["model"], "venice-sd35");
         assert_eq!(body["prompt"], "a quiet canal");
         assert_eq!(body["format"], "png");
-        assert_eq!(body.as_object().unwrap().len(), 4);
+        assert_eq!(body.as_object().unwrap().len(), 5);
         assert_eq!(body["safe_mode"], false);
+        assert_eq!(body["hide_watermark"], true);
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].mime_type, "image/png");
         assert_eq!(

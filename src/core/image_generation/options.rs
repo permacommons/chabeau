@@ -42,6 +42,8 @@ const VENICE_EDIT_OPTIONS: [&str; 7] = [
     "disable_prompt_optimization_thinking",
 ];
 
+const OPTIONS_DESCRIPTION: &str = "Optional settings for image models. Only set what the user asks for or the task needs, as some cost extra.";
+
 /// What a request contains besides the model, the prompt and source images.
 #[derive(Debug, Clone, Default)]
 pub struct ImageOptions {
@@ -58,7 +60,7 @@ pub fn options_schema(protocol: Option<ImageGenerationProtocol>) -> Value {
     let mut schema = json!({
         "type": "object",
         "additionalProperties": false,
-        "description": "Optional settings for image models. Values that a model accepts are listed by builtin_models.",
+        "description": OPTIONS_DESCRIPTION,
         "properties": {
             "aspect_ratio": {
                 "type": "string",
@@ -83,7 +85,7 @@ pub fn options_schema(protocol: Option<ImageGenerationProtocol>) -> Value {
             },
             "variants": {
                 "type": "integer", "minimum": 1, "maximum": 10,
-                "description": "Number of images to generate. Each one is charged. Many models only support 1."
+                "description": "Number of images to generate. Each one is charged."
             },
             "seed": {
                 "type": "integer", "minimum": -999999999, "maximum": 999999999,
@@ -134,10 +136,6 @@ pub fn options_schema(protocol: Option<ImageGenerationProtocol>) -> Value {
                 "type": "integer", "minimum": 0, "maximum": 100,
                 "description": "Only for models that use LoRAs."
             },
-            "enable_web_search": {
-                "type": "boolean",
-                "description": "Let the model look up current information. Costs extra."
-            },
             "enhance_prompt": {
                 "type": "boolean",
                 "description": "Let Venice add detail to the prompt first. Costs extra and takes longer."
@@ -146,17 +144,13 @@ pub fn options_schema(protocol: Option<ImageGenerationProtocol>) -> Value {
                 "type": "boolean",
                 "description": "Skip a thinking step that some models do first, to be faster."
             },
-            "hide_watermark": {
-                "type": "boolean",
-                "description": "Leave out Venice's watermark."
-            },
             "embed_exif_metadata": {
                 "type": "boolean",
                 "description": "Store information about how the image was generated in the file."
             }
         }
     });
-    let venice_edits = format!("Edits only support {}.", VENICE_EDIT_OPTIONS.join(", "));
+    let edit_options = VENICE_EDIT_OPTIONS.join(", ");
     let properties = schema["properties"].as_object_mut();
     let properties = properties.expect("the schema has properties");
     let note = match protocol {
@@ -166,26 +160,25 @@ pub fn options_schema(protocol: Option<ImageGenerationProtocol>) -> Value {
             for side in ["width", "height"] {
                 properties[side]["maximum"] = 4096.into();
             }
-            venice_edits
+            format!("Edits only support {edit_options}.")
         }
         Some(OpenRouterImages) => {
             properties.retain(|name, _| OPENROUTER_OPTIONS.contains(&name.as_str()));
+            properties["variants"]["description"] =
+                "Number of images to generate. Each one is charged. Many models only support 1."
+                    .into();
             return schema;
         }
         Some(OpenAiImages) => {
             properties.retain(|name, _| OPENAI_OPTIONS.contains(&name.as_str()));
             properties["width"]["description"] =
                 "In pixels, together with height. All models support 1024x1024, 1536x1024 and 1024x1536. Newer ones also support other multiples of 16, up to 3840 per side and an aspect ratio of 3:1.".into();
-            properties["variants"]["description"] =
-                "Number of images to generate. Each one is charged.".into();
-            // The list of models doesn't have the accepted values.
-            schema["description"] = "Optional settings for image models.".into();
             return schema;
         }
         None => {
             let openai = OPENAI_OPTIONS.join(", ");
             format!(
-                "The provider openai only supports {openai}. The provider openrouter also supports aspect_ratio, resolution and seed. On venice, quality is low, medium or high, and variants is at most 4. {venice_edits}"
+                "The provider openai only supports {openai}. The provider openrouter also supports aspect_ratio, resolution and seed. On venice, quality is low, medium or high, and variants is at most 4. Edits on venice only support {edit_options}."
             )
         }
     };

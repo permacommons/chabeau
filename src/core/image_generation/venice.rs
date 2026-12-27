@@ -38,9 +38,6 @@ pub fn describe_model_options(model: &ModelInfo) -> Option<String> {
     if constraints["supportsTransparentBackground"] == true {
         parts.push("transparent_background".to_owned());
     }
-    if spec.supports_web_search && !is_edit {
-        parts.push("enable_web_search".to_owned());
-    }
     if spec.supports_style_references && !is_edit {
         parts.push(match number("maxStyleReferences") {
             Some(most) => format!("{STYLE_REFERENCES}: up to {most}"),
@@ -88,6 +85,7 @@ fn generate_body(params: &ImageGenerationParams) -> Value {
         }
     }
     body.entry("format").or_insert_with(|| "png".into());
+    body.insert("hide_watermark".into(), true.into());
     body.insert("model".into(), params.model.clone().into());
     body.insert("prompt".into(), params.prompt.clone().into());
     body.insert("safe_mode".into(), settings.venice_safe_mode.into());
@@ -205,8 +203,7 @@ mod tests {
     #[test]
     fn new_images_use_all_options() {
         let plain = generate_body(&params(json!({}), Vec::new()));
-        let expected =
-            json!({"model": "m", "prompt": "a canal", "format": "png", "safe_mode": false});
+        let expected = json!({"model": "m", "prompt": "a canal", "format": "png", "safe_mode": false, "hide_watermark": true});
         assert_eq!(plain, expected);
 
         let image = test_png_attachment(4, 4);
@@ -218,7 +215,7 @@ mod tests {
         params.options.venice_safe_mode = true;
         params.options.style_references = vec![image.clone()];
         let expected = json!({
-            "model": "m", "prompt": "a canal", "format": "webp", "safe_mode": true,
+            "model": "m", "prompt": "a canal", "format": "webp", "safe_mode": true, "hide_watermark": true,
             "aspect_ratio": "16:9", "variants": 2,
             "style_references": [{"image": image.to_data_uri(), "strength": 0.4}],
         });
@@ -252,7 +249,7 @@ mod tests {
             describe_model_options(&serde_json::from_value::<ModelInfo>(value).unwrap())
         };
         let model = json!({"id": "a", "type": "image", "model_spec": {
-        "supportsWebSearch": true, "supportsStyleReferences": true,
+        "supportsStyleReferences": true,
         "constraints": {
             "aspectRatios": ["1:1", "16:9"], "resolutions": ["1K", "2K"],
             "qualities": ["low", "high"], "steps": {"default": 0, "max": 0},
@@ -262,7 +259,7 @@ mod tests {
         assert_eq!(
             describe(model).unwrap(),
             "aspect_ratio: 1:1 16:9; resolution: 1K 2K; quality: low high; \
-             transparent_background; enable_web_search; style_references: up to 3; \
+             transparent_background; style_references: up to 3; \
              prompt: up to 5000 characters"
         );
         let old = json!({"id": "a", "type": "image", "model_spec": {

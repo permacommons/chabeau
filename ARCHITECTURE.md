@@ -908,7 +908,7 @@ injected.
 
 | Protocol | Endpoint | Body | Images in response |
 | --- | --- | --- | --- |
-| `venice` | `POST image/generate` | `{model, prompt, format: "png", safe_mode}` | `images[]` |
+| `venice` | `POST image/generate` | `{model, prompt, format: "png", safe_mode, hide_watermark: true}` | `images[]` |
 | `openai-images` | `POST images/generations` | `{model, prompt, output_format: "png"}`; DALL-E models use `response_format: "b64_json"` instead | `data[].b64_json` |
 | `openrouter-images` | `POST images` | `{model, prompt, response_format: "b64_json"}` | `data[].b64_json` |
 
@@ -972,8 +972,9 @@ silently. Whether a model supports them is left to the provider.
 - `builtin_models` lists the values that each model accepts: on Venice from the `constraints`
   in the model list, on OpenRouter from `images/models`, which needs a second request.
   OpenAI has no such list.
-- Left out for Venice are fields that Chabeau decides itself (`return_binary` and `safe_mode`,
-  from `Config.venice_safe_mode`), and `inpaint` and `anon_user_id`, which are disabled or
+- Left out for Venice are fields that Chabeau decides itself (`return_binary`,
+  `hide_watermark` and `safe_mode`, from `Config.venice_safe_mode`), `enable_web_search`, as
+  chat models can search themselves, and `inpaint` and `anon_user_id`, which are disabled or
   meant for services with their own users. Left out for OpenAI and OpenRouter are SVG and GIF
   output, which Chabeau can't show, compression, markup, edit state, moderation, and
   settings of the providers behind OpenRouter.

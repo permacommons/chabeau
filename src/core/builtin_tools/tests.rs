@@ -1165,7 +1165,11 @@ async fn image_options_are_offered_and_sent_where_supported() {
     });
     let spec = find_spec_by_model_name(RUN_PROMPT_TOOL).expect("spec");
     assert!(validate_arguments(spec, &arguments, &config).is_ok());
-    for invalid in [json!({"variants": 11}), json!({"safe_mode": true})] {
+    for invalid in [
+        json!({"variants": 11}),
+        json!({"safe_mode": true}),
+        json!({"hide_watermark": false}),
+    ] {
         let mut arguments = arguments.clone();
         arguments["image_options"] = invalid;
         assert!(validate_arguments(spec, &arguments, &config).is_err());
@@ -1228,4 +1232,22 @@ async fn openrouter_image_models_are_listed_with_their_options() {
     let listed = run_tool(&context, &request).await;
     assert!(listed.contains("couldn't be loaded"), "{listed}");
     assert!(listed.contains("- a/b [image]"), "{listed}");
+}
+
+#[test]
+fn run_prompt_mentions_the_models_tool_only_if_enabled() {
+    let mut config = Config::default();
+    let text = |config: &Config, protocol| {
+        let tools = definitions(config, Some(protocol));
+        let tool = tools.into_iter().find(|tool| tool.name == RUN_PROMPT_TOOL);
+        let tool = tool.expect("run_prompt");
+        format!("{:?} {}", tool.description, tool.input_schema)
+    };
+    config.builtin_tools.enabled = vec!["run_prompt".into()];
+    assert!(!text(&config, ImageGenerationProtocol::Venice).contains(MODELS_TOOL));
+    config.builtin_tools.enabled.push("models".into());
+    let lists_values = "builtin_models lists the values";
+    assert!(text(&config, ImageGenerationProtocol::Venice).contains(lists_values));
+    let openai = text(&config, ImageGenerationProtocol::OpenAiImages);
+    assert!(openai.contains("[image-edit]") && !openai.contains(lists_values));
 }

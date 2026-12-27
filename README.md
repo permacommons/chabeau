@@ -528,13 +528,13 @@ With **Run prompt** enabled, your chat model can also set image options, for exa
 
 Venice AI has more options:
 
-- **Content:** negative prompt, style preset, web search, and images in the conversation as style references
+- **Content:** negative prompt, style preset, and images in the conversation as style references
 - **Generation:** steps, CFG scale, LoRA strength, and Venice's prompt enhancement
-- **File:** whether to leave out the watermark and to embed metadata
+- **File:** whether to embed metadata
 
-Models support different options, and on Venice AI fewer of them for edits. On OpenRouter and Venice AI, the **Models** tool lists what each model accepts. Some options cost extra, such as higher resolution or quality, more variants, web search and prompt enhancement. Your chat model is only offered the options of its own provider, or all of them if cross-provider access is on.
+Models support different options, and on Venice AI fewer of them for edits. On OpenRouter and Venice AI, the **Models** tool lists what each model accepts. Some options cost extra, such as higher resolution or quality, more variants and prompt enhancement. Your chat model is only offered the options of its own provider, or all of them if cross-provider access is on.
 
-Venice AI can blur adult content in images. Chabeau turns this off, in image mode as well. To turn it on, add `venice_safe_mode = true` at the top of `config.toml`, before the first section in brackets.
+Chabeau always asks Venice AI to leave out its watermark, in image mode as well. It also turns off the blurring of adult content. To turn that on, add `venice_safe_mode = true` at the top of `config.toml`, before the first section in brackets.
 
 ### Viewing images
 

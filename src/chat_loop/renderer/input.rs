@@ -241,7 +241,7 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
             .collect();
         f.render_widget(Paragraph::new(lines).style(style), text_area);
 
-        // Suppress cursor when picker is open (like Ctrl+B/Ctrl+P modes)
+        // Suppress cursor when picker is open (as when selecting messages or code)
         if app.ui.is_input_active()
             && app.ui.is_input_focused()
             && app.active_picker().is_none()
@@ -475,6 +475,9 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
             Some(crate::app::PickerMode::Tools) => Cow::Borrowed(
                 "Toggle built-in tools (Space=toggle • Enter=save • Esc=cancel • Ctrl+C=quit)",
             ),
+            Some(crate::app::PickerMode::Commands) => {
+                Cow::Borrowed("Select a command (Type to search • Esc=cancel • Ctrl+C=quit)")
+            }
             _ => Cow::Borrowed("Make a selection (Esc=cancel • Ctrl+C=quit)"),
         }
     } else if let Some(prompt) = app.ui.tool_prompt() {
@@ -514,6 +517,12 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
             }
         }
         Cow::Owned(title)
+    } else if app.ui.is_completing_command() {
+        if app.ui.compose_mode {
+            Cow::Borrowed("Complete the command (Alt+Enter=run • Esc=cancel)")
+        } else {
+            Cow::Borrowed("Complete the command (Enter=run • Esc=cancel)")
+        }
     } else if app.ui.is_editing_assistant_message() {
         if app.ui.compose_mode {
             Cow::Owned(String::from("Edit message (F4: toggle compose mode)"))
@@ -537,7 +546,7 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
     } else if app.has_interruptible_activity() {
         Cow::Borrowed("Type a new message (Esc=interrupt • Ctrl+R=retry)")
     } else {
-        Cow::Borrowed("Type a new message (Alt+Enter=new line • Ctrl+C=quit • More: Type /help)")
+        Cow::Borrowed("Type a new message (Ctrl+P=commands • Alt+Enter=new line • Ctrl+C=quit)")
     }
 }
 

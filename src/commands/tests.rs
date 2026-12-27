@@ -645,7 +645,7 @@ fn character_command_registered_in_help() {
     assert!(commands.iter().any(|cmd| cmd.name == "character"));
 
     let character_cmd = commands.iter().find(|cmd| cmd.name == "character").unwrap();
-    assert_eq!(character_cmd.usages.len(), 2);
+    assert_eq!(character_cmd.usages.len(), 3);
     assert!(character_cmd.usages[0].syntax.contains("/character"));
     assert!(character_cmd.usages[1].syntax.contains("<name>"));
 }
@@ -2730,4 +2730,13 @@ fn mcp_prompts_ask_for_arguments_in_a_form() {
         };
         assert_eq!(request.arguments, expected);
     }
+}
+
+#[test]
+fn off_ends_the_character_and_the_persona() {
+    let mut app = create_test_app();
+    process_input(&mut app, "/character off");
+    assert_eq!(app.ui.status.as_deref(), Some("Character mode disabled"));
+    process_input(&mut app, "/persona OFF");
+    assert_eq!(app.ui.status.as_deref(), Some("Persona deactivated"));
 }

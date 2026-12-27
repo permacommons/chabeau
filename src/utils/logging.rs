@@ -203,6 +203,10 @@ impl LoggingState {
         Ok(self.writer.as_ref().expect("writer was just started"))
     }
 
+    pub fn has_file(&self) -> bool {
+        self.file_path.is_some()
+    }
+
     pub fn is_active(&self) -> bool {
         self.is_active
     }

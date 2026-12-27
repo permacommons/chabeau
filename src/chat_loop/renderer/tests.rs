@@ -222,7 +222,7 @@ fn input_title_resets_after_stream_completion() {
     let idle_title = input_title_base(&app, 80).to_string();
     assert_eq!(
         idle_title,
-        "Type a new message (Alt+Enter=new line • Ctrl+C=quit • More: Type /help)"
+        "Type a new message (Ctrl+P=commands • Alt+Enter=new line • Ctrl+C=quit)"
     );
 
     let commands = apply_actions(
@@ -251,7 +251,7 @@ fn input_title_resets_after_stream_completion() {
     assert!(completion_commands.is_empty());
     assert_eq!(
         input_title_base(&app, 80).to_string(),
-        "Type a new message (Alt+Enter=new line • Ctrl+C=quit • More: Type /help)"
+        "Type a new message (Ctrl+P=commands • Alt+Enter=new line • Ctrl+C=quit)"
     );
 }
 

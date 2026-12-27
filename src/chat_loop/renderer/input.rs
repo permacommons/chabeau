@@ -412,46 +412,27 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
         Cow::Borrowed("Answer in the window (Esc=cancel • Ctrl+C=quit)")
     } else if is_composing(app) {
         Cow::Borrowed("Ctrl+X, then a key (Esc=Cancel)")
-    } else if app.ui.in_edit_select_mode() {
-        match app.ui.edit_select_target() {
-            Some(EditSelectTarget::Assistant) => {
-                let image_count = app
-                    .ui
-                    .selected_assistant_message_index()
-                    .map(|index| app.ui.assistant_turn_image_count(index))
-                    .unwrap_or(0);
-                match image_count {
-                    0 => Cow::Borrowed(
-                        "Select assistant message (↑/↓/r • Enter=Edit→Truncate • e=Edit in place • c=Copy • Del=Truncate • Esc=Cancel)",
-                    ),
-                    1 => Cow::Borrowed(
-                        "Select assistant message (↑/↓/r • Enter=Edit→Truncate • e=Edit in place • c=Copy • s=Save image • Del=Truncate • Esc=Cancel)",
-                    ),
-                    _ => Cow::Borrowed(
-                        "Select assistant message (↑/↓/r • Enter=Edit→Truncate • e=Edit in place • c=Copy • s=Save images • Del=Truncate • Esc=Cancel)",
-                    ),
-                }
-            }
-            _ => {
-                let image_count = app
-                    .ui
-                    .selected_user_message_index()
-                    .and_then(|index| app.ui.messages.get(index))
-                    .map(|message| message.images.len())
-                    .unwrap_or(0);
-                match image_count {
-                    0 => Cow::Borrowed(
-                        "Select user message (↑/↓/p • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • Esc=Cancel)",
-                    ),
-                    1 => Cow::Borrowed(
-                        "Select user message (↑/↓/p • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • s=Save image • Esc=Cancel)",
-                    ),
-                    _ => Cow::Borrowed(
-                        "Select user message (↑/↓/p • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • s=Save images • Esc=Cancel)",
-                    ),
-                }
-            }
-        }
+    } else if let Some(index) = app.ui.selected_edit_message_index() {
+        let is_user = app.ui.messages.get(index).is_some_and(|it| it.is_user());
+        let kind = if is_user { "user" } else { "assistant" };
+        let letter = match app.ui.edit_select_target() {
+            Some(EditSelectTarget::User) => "p",
+            Some(EditSelectTarget::Assistant) => "r",
+            _ => "m",
+        };
+        let image_count = if is_user {
+            app.ui.messages[index].images.len()
+        } else {
+            app.ui.assistant_turn_image_count(index)
+        };
+        let save = match image_count {
+            0 => "",
+            1 => " • s=Save image",
+            _ => " • s=Save images",
+        };
+        Cow::Owned(format!(
+            "Select {kind} message (↑/↓/{letter} • Enter=Edit→Truncate • e=Edit in place • c=Copy{save} • Del=Truncate • Esc=Cancel)"
+        ))
     } else if app.ui.in_block_select_mode() {
         Cow::Borrowed("Select code block (↑/↓ • c=Copy • s=Save • Esc=Cancel)")
     } else if app.active_picker().is_some() {

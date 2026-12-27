@@ -66,7 +66,9 @@ pub(super) fn submit_description(
         app.scroll_to_latest(term_width, term_height);
         (cancel_token, stream_id)
     };
-    let index = app.ui.last_user_message_index()?;
+    let index = app
+        .ui
+        .last_selectable_message(crate::app::ui_state::EditSelectTarget::User)?;
     let message = &app.ui.messages[index];
     let (prompt, input_images) = (message.text_with_files(), message.images.clone());
     let left_out: Vec<_> = message.media.iter().map(|f| f.label.as_str()).collect();

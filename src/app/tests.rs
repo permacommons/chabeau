@@ -1454,11 +1454,11 @@ fn complete_slash_command_lists_mcp_servers() {
 }
 
 #[test]
-fn test_last_and_first_user_message_index() {
+fn test_last_user_message_index() {
+    use crate::app::ui_state::EditSelectTarget::User;
     let mut app = create_test_app();
     // No messages
-    assert_eq!(app.ui.last_user_message_index(), None);
-    assert_eq!(app.ui.first_user_message_index(), None);
+    assert_eq!(app.ui.last_selectable_message(User), None);
 
     // Add messages: user, assistant, user
     app.ui.messages.push_back(create_test_message("user", "u1"));
@@ -1467,8 +1467,7 @@ fn test_last_and_first_user_message_index() {
         .push_back(create_test_message("assistant", "a1"));
     app.ui.messages.push_back(create_test_message("user", "u2"));
 
-    assert_eq!(app.ui.first_user_message_index(), Some(0));
-    assert_eq!(app.ui.last_user_message_index(), Some(2));
+    assert_eq!(app.ui.last_selectable_message(User), Some(2));
 }
 
 #[test]
@@ -1707,6 +1706,7 @@ fn test_page_up_down_and_home_end_behavior() {
 
 #[test]
 fn test_prev_next_user_message_index_navigation() {
+    use crate::app::ui_state::EditSelectTarget::User;
     let mut app = create_test_app();
     // indices: 0 user, 1 assistant, 2 app, 3 user
     app.ui.messages.push_back(create_test_message("user", "u1"));
@@ -1720,13 +1720,13 @@ fn test_prev_next_user_message_index_navigation() {
     app.ui.messages.push_back(create_test_message("user", "u2"));
 
     // From index 3 (user) prev should be 0 (skipping non-user)
-    assert_eq!(app.ui.prev_user_message_index(3), Some(0));
+    assert_eq!(app.ui.previous_selectable_message(User, 3), Some(0));
     // From index 0 next should be 3 (skipping non-user)
-    assert_eq!(app.ui.next_user_message_index(0), Some(3));
+    assert_eq!(app.ui.next_selectable_message(User, 0), Some(3));
     // From index 1 prev should be 0
-    assert_eq!(app.ui.prev_user_message_index(1), Some(0));
+    assert_eq!(app.ui.previous_selectable_message(User, 1), Some(0));
     // From index 1 next should be 3
-    assert_eq!(app.ui.next_user_message_index(1), Some(3));
+    assert_eq!(app.ui.next_selectable_message(User, 1), Some(3));
 }
 
 #[test]

@@ -811,11 +811,12 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
 - Unsent text is kept while you edit an earlier message or enter a filename. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
 - The input supports common editor keys: Ctrl+Left/Right moves by word, Ctrl+Z/Ctrl+Y undoes and redoes by word, and Shift with a movement key selects text.
-- Ctrl+X, then a letter, runs a command: `c`, `x`, `v` and `a` copy, cut, paste and select all in the input; `l`, `t` and `k` copy the last reply, the transcript (in the format of `/dump`) and the thinking; `p` and `r` select your messages and replies. You can keep Ctrl pressed. If you wait a moment, the keys are shown above the input.
+- Ctrl+X, then a letter, runs a command: `c`, `x`, `v` and `a` copy, cut, paste and select all in the input; `l`, `t` and `k` copy the last reply, the transcript (in the format of `/dump`) and the thinking; `p`, `r` and `m` select your messages, replies, or either. You can keep Ctrl pressed. If you wait a moment, the keys are shown above the input.
 - If the system clipboard isn't available, copying and pasting still works within the input.
 - PgUp/PgDn scroll the focused area — the transcript, the thinking panel, or the multi-line input — by a page at a time.
 - Ctrl+N repeats your most recent `/refine` prompt on the latest assistant reply.
-- While a message is selected, `p` and `r` go on to your previous message or the previous reply. Press `c` to copy it with its Markdown formatting, or `s` to save its images. `/copy` also copies the latest reply.
+- Alt+Up selects the latest message, yours or a reply. Alt+Up and Alt+Down then step through them. If your terminal keeps these keys for itself, use Ctrl+X `m`.
+- While a message is selected, `p`, `r` and `m` go on to your previous message, the previous reply, or either. Press `c` to copy it with its Markdown formatting, or `s` to save its images. `/copy` also copies the latest reply.
 - Tab switches focus between the transcript, the thinking panel (if it is open and has text), and the input, unless the current input starts with `/`. When it does, Tab autocompletes slash commands. The active region shows a `›`; the inactive one shows a `·`.
 - Ctrl+O opens the inspect view for picker items—providers include their ID, base URL, and auth mode; themes show their ID and every color override; character cards expand to the full v2 definition.
 - Ctrl+D on an empty input prints the transcript and exits, after asking whether to save an unsaved conversation; press it again to save. Ctrl+C exits without saving; if the conversation is unsaved, press it twice.

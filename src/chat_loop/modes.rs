@@ -8,7 +8,7 @@ use crate::app::{
     AppActionContext, AppActionDispatcher, CommandAction, ComposeAction, FilePromptAction,
     InputAction, PickerAction, StatusAction, StreamingAction,
 };
-use crate::chat_loop::compose::select_previous_message;
+use crate::chat_loop::compose::{step_through_messages, Direction};
 use crate::core::attachments::Attachment;
 use crate::core::chat_stream::ChatStreamService;
 use crate::ui::span::code_block_source;
@@ -78,12 +78,14 @@ pub async fn handle_edit_select_mode_event(
         term_height,
     };
     app.update(|app| {
-        if !app.ui.in_edit_select_mode() {
+        let selected = app.ui.selected_edit_message_index();
+        let (Some(target), Some(index)) = (app.ui.edit_select_target(), selected) else {
             return false;
-        }
-
-        let Some(target) = app.ui.edit_select_target() else {
-            return false;
+        };
+        let message = app.ui.messages.get(index);
+        let Some(message) = message.filter(|message| target.includes(message)) else {
+            app.ui.exit_edit_select_mode();
+            return true;
         };
 
         match key.code {
@@ -92,181 +94,60 @@ pub async fn handle_edit_select_mode_event(
                 true
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                match target {
-                    EditSelectTarget::User => {
-                        if let Some(current) = app.ui.selected_user_message_index() {
-                            let prev = {
-                                let ui = &app.ui;
-                                ui.prev_user_message_index(current)
-                                    .or_else(|| ui.last_user_message_index())
-                            };
-                            if let Some(prev) = prev {
-                                app.ui.set_selected_user_message_index(prev);
-                                app.conversation().scroll_index_into_view(
-                                    prev,
-                                    term_width,
-                                    term_height,
-                                );
-                            }
-                        } else if let Some(last) = app.ui.last_user_message_index() {
-                            app.ui.set_selected_user_message_index(last);
-                        }
-                    }
-                    EditSelectTarget::Assistant => {
-                        if let Some(current) = app.ui.selected_assistant_message_index() {
-                            let prev = {
-                                let ui = &app.ui;
-                                ui.prev_assistant_message_index(current)
-                                    .or_else(|| ui.last_assistant_message_index())
-                            };
-                            if let Some(prev) = prev {
-                                app.ui.set_selected_assistant_message_index(prev);
-                                app.conversation().scroll_index_into_view(
-                                    prev,
-                                    term_width,
-                                    term_height,
-                                );
-                            }
-                        } else if let Some(last) = app.ui.last_assistant_message_index() {
-                            app.ui.set_selected_assistant_message_index(last);
-                        }
-                    }
-                }
+                step_through_messages(app, target, Direction::Back, ctx);
                 true
             }
-
             KeyCode::Down | KeyCode::Char('j') => {
-                match target {
-                    EditSelectTarget::User => {
-                        if let Some(current) = app.ui.selected_user_message_index() {
-                            let next = {
-                                let ui = &app.ui;
-                                ui.next_user_message_index(current)
-                                    .or_else(|| ui.first_user_message_index())
-                            };
-                            if let Some(next) = next {
-                                app.ui.set_selected_user_message_index(next);
-                                app.conversation().scroll_index_into_view(
-                                    next,
-                                    term_width,
-                                    term_height,
-                                );
-                            }
-                        } else if let Some(last) = app.ui.last_user_message_index() {
-                            app.ui.set_selected_user_message_index(last);
-                        }
-                    }
-                    EditSelectTarget::Assistant => {
-                        if let Some(current) = app.ui.selected_assistant_message_index() {
-                            let next = {
-                                let ui = &app.ui;
-                                ui.next_assistant_message_index(current)
-                                    .or_else(|| ui.first_assistant_message_index())
-                            };
-                            if let Some(next) = next {
-                                app.ui.set_selected_assistant_message_index(next);
-                                app.conversation().scroll_index_into_view(
-                                    next,
-                                    term_width,
-                                    term_height,
-                                );
-                            }
-                        } else if let Some(last) = app.ui.last_assistant_message_index() {
-                            app.ui.set_selected_assistant_message_index(last);
-                        }
-                    }
-                }
+                step_through_messages(app, target, Direction::Forward, ctx);
                 true
             }
             KeyCode::Enter | KeyCode::Delete => {
-                let selected = match target {
-                    EditSelectTarget::User => app.ui.selected_user_message_index(),
-                    EditSelectTarget::Assistant => app.ui.selected_assistant_message_index(),
+                let action = if key.code == KeyCode::Enter {
+                    CommandAction::EditFromMessage { index }
+                } else {
+                    CommandAction::DeleteFromMessage { index }
                 };
-                if let Some(index) = selected {
-                    let action = if key.code == KeyCode::Enter {
-                        CommandAction::EditFromMessage { index }
-                    } else {
-                        CommandAction::DeleteFromMessage { index }
-                    };
-                    dispatcher.dispatch_input_many([action], ctx);
-                }
+                dispatcher.dispatch_input_many([action], ctx);
                 true
             }
             // The letters that select messages after Ctrl+X go on without it.
             KeyCode::Char('p' | 'P') => {
-                select_previous_message(app, EditSelectTarget::User, ctx);
+                step_through_messages(app, EditSelectTarget::User, Direction::Back, ctx);
                 true
             }
             KeyCode::Char('r' | 'R') => {
-                select_previous_message(app, EditSelectTarget::Assistant, ctx);
+                step_through_messages(app, EditSelectTarget::Assistant, Direction::Back, ctx);
                 true
             }
-            KeyCode::Char('E') | KeyCode::Char('e') => {
-                let idx_opt = match target {
-                    EditSelectTarget::User => app.ui.selected_user_message_index(),
-                    EditSelectTarget::Assistant => app.ui.selected_assistant_message_index(),
+            KeyCode::Char('m' | 'M') => {
+                step_through_messages(app, EditSelectTarget::Any, Direction::Back, ctx);
+                true
+            }
+            KeyCode::Char('e' | 'E') => {
+                let message = message.clone();
+                app.ui.stash_draft();
+                app.ui.restore_attachments(&message);
+                app.ui.set_input_text(message.content);
+                app.ui.start_in_place_edit(index);
+                true
+            }
+            KeyCode::Char('c' | 'C') => {
+                let copied = if message.is_user() {
+                    "Copied message"
+                } else {
+                    "Copied reply"
                 };
-
-                if let Some(idx) = idx_opt {
-                    if idx < app.ui.messages.len() {
-                        let role_matches = match target {
-                            EditSelectTarget::User => app.ui.messages[idx].is_user(),
-                            EditSelectTarget::Assistant => app.ui.messages[idx].is_assistant(),
-                        };
-
-                        if role_matches {
-                            let message = app.ui.messages[idx].clone();
-                            app.ui.stash_draft();
-                            app.ui.restore_attachments(&message);
-                            app.ui.set_input_text(message.content);
-                            app.ui.start_in_place_edit(idx);
-                            app.ui.exit_edit_select_mode();
-                        }
-                    }
+                if message.content.trim().is_empty() {
+                    app.conversation()
+                        .set_status("Selected message has no text");
+                } else {
+                    let copy = copy_action(message.content.clone(), copied);
+                    dispatcher.dispatch_input_many([copy], ctx);
                 }
                 true
             }
-            KeyCode::Char('c') | KeyCode::Char('C') => {
-                let (selected, copied) = match target {
-                    EditSelectTarget::User => {
-                        (app.ui.selected_user_message_index(), "Copied message")
-                    }
-                    EditSelectTarget::Assistant => {
-                        (app.ui.selected_assistant_message_index(), "Copied reply")
-                    }
-                };
-                let message = selected.and_then(|index| app.ui.messages.get(index));
-                match message.map(|message| message.content.clone()) {
-                    Some(text) if !text.trim().is_empty() => {
-                        dispatcher.dispatch_input_many([copy_action(text, copied)], ctx);
-                    }
-                    Some(_) => app
-                        .conversation()
-                        .set_status("Selected message has no text"),
-                    None => {}
-                }
-                true
-            }
-            KeyCode::Char('s') | KeyCode::Char('S') => {
-                let idx_opt = match target {
-                    EditSelectTarget::User => app.ui.selected_user_message_index(),
-                    EditSelectTarget::Assistant => app.ui.selected_assistant_message_index(),
-                };
-                let Some(idx) = idx_opt else {
-                    return true;
-                };
-                let Some(message) = app.ui.messages.get(idx) else {
-                    return true;
-                };
-                let role_matches = match target {
-                    EditSelectTarget::User => message.is_user(),
-                    EditSelectTarget::Assistant => message.is_assistant(),
-                };
-                if !role_matches {
-                    return true;
-                }
-                let images = app.ui.assistant_turn_images(idx);
+            KeyCode::Char('s' | 'S') => {
+                let images = app.ui.images_of_message(index);
                 if images.is_empty() {
                     app.conversation()
                         .set_status("Selected message has no images");

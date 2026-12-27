@@ -14,6 +14,7 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+D: Exit when input is empty (prints transcript), offering to save an unsaved conversation (press it again to save); otherwise [Del]
 - Ctrl+C: Exit without saving (no transcript); press twice if the conversation is unsaved
 - Ctrl+P: Edit previous messages (select mode; C=copy)
+- Alt+Up/Down: Select a message, yours or a reply, and step through them
 - Ctrl+X, then a key: Run a command such as copying the last reply (see below)
 - Ctrl+B: Select code blocks (copy `c`, save `s`)
 - Ctrl+L: Clear status message
@@ -37,8 +38,9 @@ Press Ctrl+X, then one of these keys. You can keep Ctrl pressed. If you wait a m
 - `k`: Copy the thinking of the current turn
 - `p`: Select your messages, like Ctrl+P (Enter=Edit, E=Edit in place, C=Copy, S=Save image(s), Del=Truncate)
 - `r`: Select replies, with the same keys
+- `m`: Select any message, like Alt+Up
 
-While selecting, `p` and `r` alone go to the message or reply before, and from the first one back to the last.
+While selecting, `p`, `r` and `m` alone go to the one before, and from the first one back to the last.
 
 ## Editing Text
 

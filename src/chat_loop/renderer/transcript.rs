@@ -17,11 +17,13 @@ use ratatui::{
 use std::collections::VecDeque;
 
 /// Draws the visible lines only, so that long chats don't make each frame slower.
+/// Something else is drawn over the last `covered` rows.
 pub(super) fn render_transcript(
     f: &mut Frame,
     app: &mut App,
     transcript_area: Rect,
     available_height: u16,
+    covered: u16,
 ) {
     let width = transcript_area.width;
     let max_offset = app.ui.calculate_max_scroll_offset(available_height, width);
@@ -112,13 +114,14 @@ pub(super) fn render_transcript(
     if !suppress_links {
         // Images are always completely above or below the note.
         let above = waiting_row.unwrap_or(rows);
+        let uncovered = rows.saturating_sub(usize::from(covered));
         for (from, to, line) in [
             (0, above, first_line),
             (above + 1, rows, first_line + above),
         ] {
             let area = Rect {
                 y: inner_area.y + from.min(rows) as u16,
-                height: to.saturating_sub(from) as u16,
+                height: to.min(uncovered).saturating_sub(from) as u16,
                 ..inner_area
             };
             let part = compute_render_state(

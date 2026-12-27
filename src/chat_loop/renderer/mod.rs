@@ -8,16 +8,19 @@
 //! Scroll state and OSC hyperlink metadata are recomputed only when necessary
 //! to keep redraws responsive.
 
+mod compose;
 mod input;
 mod overlays;
 mod transcript;
 
+use self::compose::{compose_panel_area, render_compose_panel};
 use self::input::render_input;
 use self::overlays::{render_inspect, render_picker};
 use self::transcript::render_transcript;
 use crate::app::thinking::PanelPlacement;
 use crate::app::ui_state::UiFocus;
 use crate::app::{App, PickerMode};
+use crate::chat_loop::compose::shows_compose_panel;
 use crate::chat_loop::session_picker::render_session_picker_modal;
 use crate::chat_loop::tools_picker::render_tools_picker_modal;
 use crate::ui::form::render_form;
@@ -25,7 +28,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Padding, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap},
     Frame,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -68,7 +71,14 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     let available_height = app
         .conversation()
         .calculate_available_height(chat_size.height, input_area_height);
-    render_transcript(f, app, transcript_area, available_height);
+    let compose_panel = shows_compose_panel(app)
+        .then(|| compose_panel_area(app, above_input))
+        .flatten();
+    let covered = compose_panel.map_or(0, |panel| transcript_area.bottom().saturating_sub(panel.y));
+    render_transcript(f, app, transcript_area, available_height, covered);
+    if let Some(panel) = compose_panel {
+        render_compose_panel(f, app, panel);
+    }
     render_input(f, app, input_area);
 
     // An overlay could cover the exit prompt.

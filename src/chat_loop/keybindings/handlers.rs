@@ -15,6 +15,7 @@ use crate::app::{
     ExitPrompt, FormAction, InputAction, InspectAction, InspectMode, PickerAction, StatusAction,
     StreamingAction,
 };
+use crate::chat_loop::compose::select_previous_message;
 use crate::chat_loop::keybindings::registry::{KeyHandler, KeyResult};
 use crate::chat_loop::modes::{
     handle_block_select_mode_event, handle_ctrl_j_shortcut, handle_edit_select_mode_event,
@@ -545,94 +546,13 @@ impl KeyHandler for CtrlPHandler {
         term_width: u16,
         term_height: u16,
     ) -> KeyResult {
-        app.update(|app| {
-            if app.ui.last_user_message_index().is_none() {
-                app.conversation().set_status("No user messages");
-                return KeyResult::Handled;
-            }
-
-            if app.ui.in_edit_select_mode()
-                && app.ui.edit_select_target() == Some(EditSelectTarget::User)
-            {
-                if let Some(current) = app.ui.selected_user_message_index() {
-                    let prev = {
-                        let ui = &app.ui;
-                        ui.prev_user_message_index(current)
-                            .or_else(|| ui.last_user_message_index())
-                    };
-                    if let Some(prev) = prev {
-                        app.ui.set_selected_user_message_index(prev);
-                    }
-                } else if let Some(last) = app.ui.last_user_message_index() {
-                    app.ui.set_selected_user_message_index(last);
-                }
-            } else {
-                app.ui.enter_edit_select_mode(EditSelectTarget::User);
-                if let Some(last) = app.ui.last_user_message_index() {
-                    app.ui.set_selected_user_message_index(last);
-                }
-            }
-
-            if let Some(idx) = app.ui.selected_user_message_index() {
-                app.conversation()
-                    .scroll_index_into_view(idx, term_width, term_height);
-            }
-
-            KeyResult::Handled
-        })
-        .await
-    }
-}
-
-/// Handler for Ctrl+X (assistant edit select mode)
-pub struct CtrlXHandler;
-
-#[async_trait::async_trait]
-impl KeyHandler for CtrlXHandler {
-    async fn handle(
-        &self,
-        app: &AppHandle,
-        _dispatcher: &AppActionDispatcher,
-        _key: &KeyEvent,
-        term_width: u16,
-        term_height: u16,
-    ) -> KeyResult {
-        app.update(|app| {
-            if app.ui.last_assistant_message_index().is_none() {
-                app.conversation().set_status("No assistant messages");
-                return KeyResult::Handled;
-            }
-
-            if app.ui.in_edit_select_mode()
-                && app.ui.edit_select_target() == Some(EditSelectTarget::Assistant)
-            {
-                if let Some(current) = app.ui.selected_assistant_message_index() {
-                    let prev = {
-                        let ui = &app.ui;
-                        ui.prev_assistant_message_index(current)
-                            .or_else(|| ui.last_assistant_message_index())
-                    };
-                    if let Some(prev) = prev {
-                        app.ui.set_selected_assistant_message_index(prev);
-                    }
-                } else if let Some(last) = app.ui.last_assistant_message_index() {
-                    app.ui.set_selected_assistant_message_index(last);
-                }
-            } else {
-                app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
-                if let Some(last) = app.ui.last_assistant_message_index() {
-                    app.ui.set_selected_assistant_message_index(last);
-                }
-            }
-
-            if let Some(idx) = app.ui.selected_assistant_message_index() {
-                app.conversation()
-                    .scroll_index_into_view(idx, term_width, term_height);
-            }
-
-            KeyResult::Handled
-        })
-        .await
+        let ctx = AppActionContext {
+            term_width,
+            term_height,
+        };
+        app.update(|app| select_previous_message(app, EditSelectTarget::User, ctx))
+            .await;
+        KeyResult::Handled
     }
 }
 

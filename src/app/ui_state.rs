@@ -243,8 +243,8 @@ pub struct UiState {
     input_cursor_at_line_end: bool,
     /// Text last copied or cut from the input.
     input_clipboard: String,
-    /// Ctrl+G was pressed and the next key selects a command for the focused pane.
-    pub input_command_pending: bool,
+    /// When Ctrl+X was pressed, if the next key selects a command.
+    pub compose_started: Option<Instant>,
     /// Files that placeholders in unsent text can refer to.
     pub(super) attachments: Vec<UserAttachment>,
     /// The status that reports attached files, and their placeholders.
@@ -482,6 +482,12 @@ impl UiState {
 
     pub fn last_assistant_message_index(&self) -> Option<usize> {
         self.last_message_index_with_role(TranscriptRole::Assistant)
+    }
+
+    /// The latest reply that has text.
+    pub fn latest_reply(&self) -> Option<&Message> {
+        let mut replies = self.messages.iter().rev().filter(|it| it.is_assistant());
+        replies.find(|reply| !reply.content.trim().is_empty())
     }
 
     pub fn prev_assistant_message_index(&self, from_index: usize) -> Option<usize> {
@@ -753,7 +759,7 @@ impl UiState {
             input_revision: 0,
             input_cursor_at_line_end: false,
             input_clipboard: String::new(),
-            input_command_pending: false,
+            compose_started: None,
             attached_status: None,
             retry_status: None,
             attachments: Vec::new(),

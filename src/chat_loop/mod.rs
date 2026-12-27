@@ -4,6 +4,7 @@
 //! lifting to internal modules that handle lifecycle management, event polling, and
 //! mode-specific behaviour.
 
+pub(crate) mod compose;
 mod event_loop;
 mod event_reader;
 mod executors;

@@ -14,11 +14,11 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+D: Exit when input is empty (prints transcript), offering to save an unsaved conversation; otherwise [Del]
 - Ctrl+C: Exit without saving (no transcript); press twice if the conversation is unsaved
 - Ctrl+P: Edit previous messages (select mode; C=copy)
-- Ctrl+X: Edit assistant messages (select mode; C=copy, S=save image(s) when present)
+- Ctrl+X, then a key: Run a command such as copying the last reply (see below)
 - Ctrl+B: Select code blocks (copy `c`, save `s`)
 - Ctrl+L: Clear status message
 - Ctrl+O: Inspect tool calls/results (Esc=Close, Tab=Toggle request/response, D=Decode, C=Copy payload, S=Save attachments)
-- Tab: Switch focus between transcript, thinking panel (if it is open) and input (`›` marks the active area, `·` the inactive) unless the current input starts with `/`, in which case it autocompletes slash commands and `/attach` file names. Tab stays on the transcript while you're in message-select (Ctrl+P/Ctrl+X) or block-select (Ctrl+B) mode until you exit or finish selecting.
+- Tab: Switch focus between transcript, thinking panel (if it is open) and input (`›` marks the active area, `·` the inactive) unless the current input starts with `/`, in which case it autocompletes slash commands and `/attach` file names. Tab stays on the transcript while you're in message-select (Ctrl+P or Ctrl+X, then `p` or `r`) or block-select (Ctrl+B) mode until you exit or finish selecting.
 - Shift+Tab: Switch focus in the opposite direction
 - Ctrl+T: Open in external editor (requires `$EDITOR` to be set)
 - In forms, such as questions from MCP servers: Tab/↑/↓=Move, ←/→=Choose, Space=Toggle, Ctrl+S=Send, Ctrl+D=Decline, Esc=Cancel
@@ -26,6 +26,17 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Arrow keys: Move within the focused area; Up/Down scroll when the transcript or thinking panel is focused
 - PageUp/PageDown: Move one page in the focused area
 - Home/End: Jump to top/bottom of history, or to the start/end of the line in the input
+
+## Commands After Ctrl+X
+
+Press Ctrl+X, then one of these keys. You can keep Ctrl pressed. If you wait a moment, the keys are shown above the input. Esc cancels.
+
+- `c`, `x`, `v`, `a`: Copy, cut, paste or select all in the input
+- `l`: Copy the last reply
+- `t`: Copy the transcript
+- `k`: Copy the thinking of the current turn
+- `p`: Select your messages, like Ctrl+P (Enter=Edit, E=Edit in place, C=Copy, S=Save image(s), Del=Truncate)
+- `r`: Select replies, with the same keys
 
 ## Editing Text
 
@@ -38,7 +49,7 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Shift with any movement key: Select text; typing or deleting replaces the selection
 - Ctrl+V or Alt+V: Paste the system clipboard, including images and copied files
 - Attached files appear as placeholders such as `[Image #1]`, which can be deleted but not edited
-- Ctrl+G, then a key: `c` copies the selection, `x` cuts it, `v` pastes like Ctrl+V, `a` selects everything. If the transcript or the thinking panel has the focus (Tab), `c` copies all of it.
+- Ctrl+X, then `c`, `x`, `v` or `a`: Copy, cut, paste or select all
 
 Some terminals keep certain combinations for themselves, or send Ctrl+Backspace as a plain Backspace. Alt+Backspace and Ctrl+W work in most of them.
 

@@ -1040,11 +1040,10 @@ async fn draft_returns_after_in_place_edit() {
 
 #[tokio::test]
 async fn draft_returns_after_rewound_message_is_sent() {
-    for (select, loaded) in [('p', "question"), ('x', "answer")] {
+    for (select, loaded) in [('p', "question"), ('r', "answer")] {
         let mut flow = flow_with_draft("my draft").await;
 
-        flow.press_with(KeyCode::Char(select), KeyModifiers::CONTROL)
-            .await;
+        compose(&mut flow, select, KeyModifiers::NONE).await;
         flow.press(KeyCode::Enter).await;
         assert_eq!(flow.input().await, loaded);
         flow.type_text("!").await;
@@ -1084,8 +1083,7 @@ async fn draft_returns_after_filename_prompt() {
 async fn nested_prompts_restore_drafts_in_order() {
     let mut flow = flow_with_draft("my draft").await;
 
-    flow.press_with(KeyCode::Char('x'), KeyModifiers::CONTROL)
-        .await;
+    compose(&mut flow, 'r', KeyModifiers::NONE).await;
     flow.press(KeyCode::Enter).await;
     flow.type_text("!").await;
     flow.update(|app| app.ui.start_file_prompt_dump("dump.txt".into()))
@@ -1271,37 +1269,47 @@ async fn plain_movement_drops_the_selection() {
     }
 }
 
+/// Presses Ctrl+X and a letter.
+async fn compose(flow: &mut KeyFlow, letter: char, modifiers: KeyModifiers) {
+    flow.press_with(KeyCode::Char('x'), CTRL).await;
+    flow.press_with(KeyCode::Char(letter), modifiers).await;
+}
+
+/// Acts as if Ctrl+X had been pressed long enough ago for the panel to show.
+async fn wait_for_compose_panel(flow: &KeyFlow) {
+    flow.update(|app| {
+        let started = app.ui.compose_started.as_mut().expect("Ctrl+X pressed");
+        *started -= Duration::from_secs(1);
+    })
+    .await;
+}
+
 #[tokio::test]
-async fn command_key_copies_cuts_and_pastes() {
-    for (mode, mut flow) in text_mode_flows("one two", 7).await {
-        let command = |c| {
-            [
-                (KeyCode::Char('g'), CTRL),
-                (KeyCode::Char(c), KeyModifiers::NONE),
-            ]
-        };
-        flow.press_with(KeyCode::Left, CTRL | SHIFT).await;
-        for (code, modifiers) in command('c') {
-            flow.press_with(code, modifiers).await;
-        }
-        assert_eq!(flow.status().await.as_deref(), Some("Copied selection"));
-        assert_eq!(input_with_cursor(&flow).await, "one |two", "{mode}");
+async fn compose_key_copies_cuts_and_pastes() {
+    for modifiers in [KeyModifiers::NONE, CTRL] {
+        for (mode, mut flow) in text_mode_flows("one two", 7).await {
+            flow.press_with(KeyCode::Left, CTRL | SHIFT).await;
+            compose(&mut flow, 'c', modifiers).await;
+            assert_eq!(flow.status().await.as_deref(), Some("Copied selection"));
+            assert_eq!(input_with_cursor(&flow).await, "one |two", "{mode}");
 
-        for (code, modifiers) in command('v') {
-            flow.press_with(code, modifiers).await;
-        }
-        assert_eq!(input_with_cursor(&flow).await, "one clip|two", "{mode}");
+            compose(&mut flow, 'v', modifiers).await;
+            assert_eq!(input_with_cursor(&flow).await, "one clip|two", "{mode}");
 
-        for (code, modifiers) in command('a').into_iter().chain(command('x')) {
-            flow.press_with(code, modifiers).await;
+            compose(&mut flow, 'a', modifiers).await;
+            compose(&mut flow, 'x', modifiers).await;
+            assert_eq!(flow.input().await, "", "{mode}");
+            assert_eq!(flow.status().await.as_deref(), Some("Cut selection"));
+
+            compose(&mut flow, 'c', modifiers).await;
+            assert_eq!(flow.status().await.as_deref(), Some("Nothing selected"));
+            assert!(!flow.exit_requested, "{mode}");
         }
-        assert_eq!(flow.input().await, "", "{mode}");
-        assert_eq!(flow.status().await.as_deref(), Some("Cut selection"));
     }
 }
 
 #[tokio::test]
-async fn command_key_shows_its_options_and_cancels_cleanly() {
+async fn compose_key_shows_its_options_and_cancels_cleanly() {
     let mut flow = KeyFlow::with_default_app();
     flow.type_text("draft").await;
 
@@ -1311,41 +1319,137 @@ async fn command_key_shows_its_options_and_cancels_cleanly() {
         KeyCode::Tab,
         KeyCode::Enter,
     ] {
-        flow.press_with(KeyCode::Char('g'), CTRL).await;
-        assert!(flow.render().await.contains("a=Select all"));
+        flow.press_with(KeyCode::Char('x'), CTRL).await;
+        let screen = flow.render().await;
+        assert!(screen.contains("Ctrl+X, then a key"));
+        assert!(!screen.contains("a Select all"), "the panel comes later");
+        wait_for_compose_panel(&flow).await;
+        assert!(flow.render().await.contains("a Select all"));
+
         flow.press(cancel).await;
-        assert!(!flow.render().await.contains("a=Select all"));
+        assert!(!flow.render().await.contains("a Select all"));
         assert_eq!(flow.input().await, "draft", "after {cancel:?}");
         assert!(flow.read(|app| app.ui.is_input_focused()).await);
     }
     assert!(flow.commands.is_empty());
-
-    flow.press_with(KeyCode::Char('g'), CTRL).await;
-    flow.press_with(KeyCode::Char('c'), CTRL).await;
-    assert!(!flow.exit_requested);
-    assert_eq!(flow.status().await.as_deref(), Some("Nothing selected"));
 }
 
 #[tokio::test]
-async fn command_key_copies_the_focused_transcript() {
-    let mut flow = KeyFlow::with_default_app();
-    flow.type_text("draft").await;
-    flow.update(|app| app.ui.focus_transcript()).await;
+async fn compose_commands_do_not_depend_on_the_focus() {
+    use crate::app::ui_state::UiFocus;
+    for focus in [UiFocus::Input, UiFocus::Transcript] {
+        let mut flow = KeyFlow::with_default_app();
+        for (letter, expected) in [
+            ('l', "No reply to copy"),
+            ('t', "Nothing to copy"),
+            ('k', "No thinking to copy"),
+            ('p', "No user messages"),
+            ('r', "No assistant messages"),
+        ] {
+            flow.update(|app| app.ui.focus = focus).await;
+            compose(&mut flow, letter, KeyModifiers::NONE).await;
+            assert_eq!(flow.status().await.as_deref(), Some(expected));
+        }
 
-    for (reply, expected) in [
-        (None, "Nothing to copy"),
-        (Some("a reply"), "Copied transcript"),
-    ] {
-        let reply = reply.map(|text| Message::new(TranscriptRole::Assistant, text));
-        flow.update(|app| app.ui.messages.extend(reply)).await;
-        flow.press_with(KeyCode::Char('g'), CTRL).await;
-        assert!(flow.render().await.contains("c=Copy all"));
-        flow.press_with(KeyCode::Char('c'), CTRL).await;
-        assert_eq!(flow.status().await.as_deref(), Some(expected));
-        assert!(!flow.exit_requested);
+        flow.update(|app| {
+            for (role, text) in [
+                (TranscriptRole::User, "question"),
+                (TranscriptRole::Assistant, "answer"),
+            ] {
+                app.ui.messages.push_back(Message::new(role, text));
+            }
+            app.ui.thinking.push("Hm");
+        })
+        .await;
+        for (letter, expected) in [
+            ('l', "Copied reply"),
+            ('t', "Copied transcript"),
+            ('k', "Copied thinking"),
+        ] {
+            flow.update(|app| app.ui.focus = focus).await;
+            compose(&mut flow, letter, KeyModifiers::NONE).await;
+            assert_eq!(flow.status().await.as_deref(), Some(expected));
+        }
     }
-    assert!(flow.read(|app| app.ui.is_transcript_focused()).await);
-    assert_eq!(flow.input().await, "draft");
+}
+
+#[tokio::test]
+async fn compose_key_selects_and_steps_through_messages() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.update(|app| {
+        for role in [TranscriptRole::User, TranscriptRole::Assistant].repeat(2) {
+            app.ui.messages.push_back(Message::new(role, "text"));
+        }
+    })
+    .await;
+    for (letter, expected) in [('r', 3), ('r', 1), ('r', 3), ('p', 2), ('p', 0), ('r', 3)] {
+        compose(&mut flow, letter, CTRL).await;
+        let selected = flow.read(|app| app.ui.selected_edit_message_index()).await;
+        assert_eq!(selected, Some(expected));
+    }
+    compose(&mut flow, 'x', CTRL).await;
+    assert_eq!(
+        flow.status().await.as_deref(),
+        Some("Finish or cancel the selection first")
+    );
+}
+
+#[tokio::test]
+async fn compose_panel_covers_links() {
+    use crate::ui::osc_state::take_render_state;
+    let mut flow = KeyFlow::with_default_app();
+    flow.update(|app| {
+        let links = "[link](https://a.example)\n\n".repeat(30);
+        let reply = Message::new(TranscriptRole::Assistant, links);
+        app.ui.messages.push_back(reply);
+    })
+    .await;
+    flow.render().await;
+    let all = take_render_state().spans;
+
+    flow.press_with(KeyCode::Char('x'), CTRL).await;
+    wait_for_compose_panel(&flow).await;
+    let screen = flow.render().await;
+    let panel = screen.lines().position(|line| line.starts_with("Commands"));
+    let panel = panel.expect("the panel is shown") as u16;
+    let visible = take_render_state().spans;
+    assert!(all.iter().any(|link| link.y >= panel));
+    assert!(!visible.is_empty() && visible.iter().all(|link| link.y < panel));
+}
+
+#[tokio::test]
+async fn compose_panel_fits_narrow_and_low_terminals() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.press_with(KeyCode::Char('x'), CTRL).await;
+    wait_for_compose_panel(&flow).await;
+
+    for (width, height, expected) in [
+        (80, 24, true),
+        (30, 24, true),
+        (24, 24, true),
+        (80, 7, false),
+    ] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        flow.update(|app| {
+            terminal.draw(|f| ui(f, app)).expect("frame should render");
+        })
+        .await;
+        let cells = &terminal.backend().buffer().content;
+        let screen: String = cells.iter().map(|cell| cell.symbol()).collect();
+        for label in [
+            "c Copy",
+            "a Select all",
+            "k Thinking",
+            "p Your",
+            "r Replies",
+        ] {
+            assert_eq!(
+                screen.contains(label),
+                expected,
+                "{label} at {width}×{height}"
+            );
+        }
+    }
 }
 
 /// Text drawn in reverse video in the input area, one entry per row.
@@ -1511,9 +1615,9 @@ async fn paste_filters_the_open_picker() {
 
 #[tokio::test]
 async fn paste_is_ignored_where_text_is_not_accepted() {
-    for select in ['p', 'x'] {
+    for select in ['p', 'r'] {
         let mut flow = flow_with_draft("my draft").await;
-        flow.press_with(KeyCode::Char(select), CTRL).await;
+        compose(&mut flow, select, KeyModifiers::NONE).await;
         flow.paste("stray").await;
         flow.press(KeyCode::Esc).await;
         assert_eq!(flow.input().await, "my draft");
@@ -1537,7 +1641,7 @@ async fn flow_with_assistant_edit() -> KeyFlow {
         }
     })
     .await;
-    flow.press_with(KeyCode::Char('x'), CTRL).await;
+    compose(&mut flow, 'r', KeyModifiers::NONE).await;
     flow.press(KeyCode::Enter).await;
     flow.type_text("!").await;
     flow
@@ -1546,10 +1650,10 @@ async fn flow_with_assistant_edit() -> KeyFlow {
 #[tokio::test]
 async fn assistant_edit_survives_message_selection() {
     // Cancel the selection, or edit another message in place and cancel that.
-    for select in ['p', 'x'] {
+    for select in ['p', 'r'] {
         for keys in [&[KeyCode::Esc][..], &[KeyCode::Char('e'), KeyCode::Esc]] {
             let mut flow = flow_with_assistant_edit().await;
-            flow.press_with(KeyCode::Char(select), CTRL).await;
+            compose(&mut flow, select, KeyModifiers::NONE).await;
             for key in keys {
                 flow.press(*key).await;
             }
@@ -2002,12 +2106,6 @@ async fn tab_and_shift_tab_reach_the_thinking_panel() {
     assert!(flow.render().await.contains("(scrolled up)"));
     flow.press(KeyCode::End).await;
     assert!(!flow.render().await.contains("(scrolled up)"));
-
-    for c in ['g', 'c'] {
-        flow.press_with(KeyCode::Char(c), KeyModifiers::CONTROL)
-            .await;
-    }
-    assert_eq!(flow.status().await.as_deref(), Some("Copied thinking"));
 }
 
 #[tokio::test]

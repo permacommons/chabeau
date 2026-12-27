@@ -1,8 +1,9 @@
 //! The input area: text, title, activity and status.
 
 use super::{pending_session_delete, truncate_to_width};
-use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt, UiFocus};
+use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt};
 use crate::app::{App, ExitPrompt};
+use crate::chat_loop::compose::is_composing;
 use crate::core::attachments::Attachment;
 use crate::core::message::TranscriptRole;
 use crate::core::text_wrapping::{display_text, VisualLine};
@@ -389,7 +390,7 @@ fn attachment_warning(
 ) -> Option<String> {
     let (first, reason) = rejected.first()?;
     if app.ui.exit_prompt.is_some()
-        || app.ui.input_command_pending
+        || is_composing(app)
         || app.active_picker().is_some()
         || app.forms.is_open()
     {
@@ -409,15 +410,8 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
         Cow::Borrowed(exit_prompt_title(prompt, input_width))
     } else if app.forms.is_open() {
         Cow::Borrowed("Answer in the window (Esc=cancel • Ctrl+C=quit)")
-    } else if app.ui.input_command_pending
-        && app.active_picker().is_none()
-        && app.ui.tool_prompt().is_none()
-    {
-        Cow::Borrowed(match app.ui.focus {
-            UiFocus::Transcript => "Transcript command: c=Copy all • Esc=Cancel",
-            UiFocus::Thinking => "Thinking command: c=Copy all • Esc=Cancel",
-            UiFocus::Input => "Input command: c=Copy • x=Cut • v=Paste • a=Select all • Esc=Cancel",
-        })
+    } else if is_composing(app) {
+        Cow::Borrowed("Ctrl+X, then a key (Esc=Cancel)")
     } else if app.ui.in_edit_select_mode() {
         match app.ui.edit_select_target() {
             Some(EditSelectTarget::Assistant) => {

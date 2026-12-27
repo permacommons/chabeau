@@ -7,6 +7,7 @@ use crate::core::attachments::Attachment;
 use crate::core::message::TranscriptRole;
 use crate::core::text_wrapping::{display_text, VisualLine};
 use crate::mcp::progress::Progress;
+use crate::mcp::tools::McpToolHint;
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -585,23 +586,22 @@ fn tool_prompt_title(prompt: &ToolPrompt, width: u16, frame: &str) -> String {
         format!(" {}", frame)
     };
 
-    if let Some(display_name) = prompt.display_name.as_deref() {
-        let mut candidates = Vec::new();
-        candidates.push(format!(
-            "❓ {} (A=once • S=session • D/Esc=deny • B=block • Ctrl+O=inspect){}",
-            display_name, frame_suffix
-        ));
-        candidates.push(format!(
-            "❓ {} (A=once • S=session • D=deny • B=block • Ctrl+O=inspect){}",
-            display_name, frame_suffix
-        ));
-        candidates.push(format!(
-            "❓ {} (A/S/D/B • Ctrl+O){}",
-            display_name, frame_suffix
-        ));
-        candidates.push(format!("❓ {} (A/S/D/B){}", display_name, frame_suffix));
-        candidates.push(format!("❓ {}{}", display_name, frame_suffix));
+    let (read_only, read_only_key) = if prompt.hint == Some(McpToolHint::ReadOnly) {
+        (" • R=all read-only", "/R")
+    } else {
+        ("", "")
+    };
 
+    if let Some(display_name) = prompt.display_name.as_deref() {
+        let choices = [
+            format!(" (A=once • S=session{read_only} • D/Esc=deny • B=block • Ctrl+O=inspect)"),
+            format!(" (A=once • S=session{read_only} • D=deny • B=block • Ctrl+O=inspect)"),
+            format!(" (A=once • S=session{read_only} • D=deny • B=block)"),
+            format!(" (A/S{read_only_key}/D/B • Ctrl+O)"),
+            format!(" (A/S{read_only_key}/D/B)"),
+            String::new(),
+        ];
+        let candidates = choices.map(|choices| format!("❓ {display_name}{choices}{frame_suffix}"));
         for candidate in candidates {
             if UnicodeWidthStr::width(candidate.as_str()) <= available {
                 return candidate;
@@ -618,27 +618,32 @@ fn tool_prompt_title(prompt: &ToolPrompt, width: u16, frame: &str) -> String {
 
     let mut candidates = Vec::new();
     candidates.push(format!(
-        "❓ Allow {} on {}? (A=once • S=session • D/Esc=deny • B=block • Ctrl+O=inspect){}",
+        "❓ Allow {} on {}? (A=once • S=session{read_only} • D/Esc=deny • B=block • Ctrl+O=inspect){}",
         tool, server, frame_suffix
     ));
     candidates.push(format!(
-        "❓ Allow {} on {}? (A=once • S=session • D=deny • B=block • Ctrl+O=inspect){}",
+        "❓ Allow {} on {}? (A=once • S=session{read_only} • D=deny • B=block • Ctrl+O=inspect){}",
         tool, server, frame_suffix
     ));
     candidates.push(format!(
-        "❓ Allow {} on {}? (A/S/D/B • Ctrl+O){}",
+        "❓ Allow {} on {}? (A/S{read_only_key}/D/B • Ctrl+O){}",
         tool, server, frame_suffix
     ));
     candidates.push(format!(
-        "❓ {} on {}? (A/S/D/B • Ctrl+O){}",
+        "❓ {} on {}? (A/S{read_only_key}/D/B • Ctrl+O){}",
         tool, server, frame_suffix
     ));
-    candidates.push(format!("❓ {}? (A/S/D/B • Ctrl+O){}", tool, frame_suffix));
     candidates.push(format!(
-        "❓ Tool permission (A/S/D/B • Ctrl+O){}",
+        "❓ {}? (A/S{read_only_key}/D/B • Ctrl+O){}",
+        tool, frame_suffix
+    ));
+    candidates.push(format!(
+        "❓ Tool permission (A/S{read_only_key}/D/B • Ctrl+O){}",
         frame_suffix
     ));
-    candidates.push("❓ Tool permission (A/S/D/B • Ctrl+O)".to_string());
+    candidates.push(format!(
+        "❓ Tool permission (A/S{read_only_key}/D/B • Ctrl+O)"
+    ));
     candidates.push("❓ Tool permission".to_string());
 
     for candidate in candidates {

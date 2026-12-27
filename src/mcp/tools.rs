@@ -26,6 +26,37 @@ pub struct McpTool {
     pub input_schema: Map<String, Value>,
 }
 
+/// What a server claims that a tool does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpToolHint {
+    ReadOnly,
+    Destructive,
+}
+
+impl McpToolHint {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::Destructive => "destructive",
+        }
+    }
+}
+
+impl McpTool {
+    /// `None` if the server doesn't say. The specification considers such tools to be
+    /// possibly destructive.
+    pub fn hint(&self) -> Option<McpToolHint> {
+        let annotations = self.annotations.as_ref()?;
+        if annotations["readOnlyHint"] == true {
+            Some(McpToolHint::ReadOnly)
+        } else if annotations["destructiveHint"] == true {
+            Some(McpToolHint::Destructive)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct McpToolList {
     pub tools: Vec<McpTool>,
@@ -85,6 +116,11 @@ impl McpToolResult {
 }
 
 impl McpServerState {
+    pub fn tool_hint(&self, name: &str) -> Option<McpToolHint> {
+        let mut tools = self.cached_tools.iter().flat_map(|list| &list.tools);
+        tools.find(|tool| tool.name == name)?.hint()
+    }
+
     fn allowed_tools_list(&self) -> impl Iterator<Item = &McpTool> {
         let tools = self.cached_tools.iter().flat_map(|list| &list.tools);
         tools.filter(|tool| {

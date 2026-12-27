@@ -811,6 +811,7 @@ mod tests {
                 args_summary: "q=pending".to_string(),
                 raw_arguments: "{\"q\":\"pending\"}".to_string(),
                 batch_index: 0,
+                hint: None,
             });
 
         let cmd = handle_inspect_action(&mut app, InspectAction::Open, ctx);

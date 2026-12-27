@@ -735,6 +735,7 @@ fn permission_note_moves_the_lines_after_it() {
         args_summary: String::new(),
         raw_arguments: String::new(),
         batch_index: 1,
+        hint: None,
     });
     let all = screen(&mut app, 60, 20);
     let mut previous = 0;

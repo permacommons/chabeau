@@ -1,9 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolPermissionDecision {
     AllowOnce,
     AllowSession,
+    /// Also allows the other tools that the server marks as read-only.
+    AllowReadOnly,
     DenyOnce,
     Block,
 }
@@ -11,12 +13,19 @@ pub enum ToolPermissionDecision {
 #[derive(Debug, Default)]
 pub struct ToolPermissionStore {
     decisions: HashMap<String, HashMap<String, ToolPermissionDecision>>,
+    /// Servers whose read-only tools are allowed.
+    read_only: HashSet<String>,
 }
 
 impl ToolPermissionStore {
     pub fn record(&mut self, server_id: &str, tool_name: &str, decision: ToolPermissionDecision) {
-        if matches!(decision, ToolPermissionDecision::DenyOnce) {
-            return;
+        match decision {
+            ToolPermissionDecision::DenyOnce => return,
+            ToolPermissionDecision::AllowReadOnly => {
+                self.read_only.insert(server_id.to_string());
+                return;
+            }
+            _ => {}
         }
         self.decisions
             .entry(server_id.to_string())
@@ -46,8 +55,15 @@ impl ToolPermissionStore {
         decision
     }
 
+    /// Whether tools that this server marks as read-only are allowed, unless there is a
+    /// decision for the tool itself.
+    pub fn allows_read_only(&self, server_id: &str) -> bool {
+        self.read_only.contains(server_id)
+    }
+
     pub fn clear_server(&mut self, server_id: &str) {
         self.decisions.remove(server_id);
+        self.read_only.remove(server_id);
     }
 }
 

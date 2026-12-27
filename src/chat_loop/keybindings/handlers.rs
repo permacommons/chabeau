@@ -24,6 +24,7 @@ use crate::chat_loop::{AppHandle, KeyLoopAction};
 use crate::core::chat_stream::ChatStreamService;
 use crate::core::message::TranscriptRole;
 use crate::mcp::permissions::ToolPermissionDecision;
+use crate::mcp::tools::McpToolHint;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
 use tracing::debug;
@@ -978,90 +979,34 @@ impl KeyHandler for ToolPromptDecisionHandler {
             return KeyResult::NotHandled;
         }
 
-        match key.code {
-            KeyCode::Enter => {
-                debug!("Tool prompt decision: allow once (enter)");
-                dispatcher.dispatch_many(
-                    [StreamingAction::ToolPermissionDecision {
-                        decision: ToolPermissionDecision::AllowOnce,
-                    }],
-                    AppActionContext {
-                        term_width,
-                        term_height,
-                    },
-                );
-                KeyResult::Handled
-            }
-            KeyCode::Esc => {
-                debug!("Tool prompt decision: deny once (esc)");
-                dispatcher.dispatch_many(
-                    [StreamingAction::ToolPermissionDecision {
-                        decision: ToolPermissionDecision::DenyOnce,
-                    }],
-                    AppActionContext {
-                        term_width,
-                        term_height,
-                    },
-                );
-                KeyResult::Handled
-            }
+        let decision = match key.code {
+            KeyCode::Enter => ToolPermissionDecision::AllowOnce,
+            KeyCode::Esc => ToolPermissionDecision::DenyOnce,
             KeyCode::Char(ch) => match ch.to_ascii_lowercase() {
-                'a' => {
-                    debug!("Tool prompt decision: allow once (a)");
-                    dispatcher.dispatch_many(
-                        [StreamingAction::ToolPermissionDecision {
-                            decision: ToolPermissionDecision::AllowOnce,
-                        }],
-                        AppActionContext {
-                            term_width,
-                            term_height,
-                        },
-                    );
-                    KeyResult::Handled
+                'a' => ToolPermissionDecision::AllowOnce,
+                's' => ToolPermissionDecision::AllowSession,
+                'r' => {
+                    let hint = app.read(|app| app.ui.tool_prompt().and_then(|p| p.hint));
+                    if hint.await != Some(McpToolHint::ReadOnly) {
+                        return KeyResult::NotHandled;
+                    }
+                    ToolPermissionDecision::AllowReadOnly
                 }
-                's' => {
-                    debug!("Tool prompt decision: allow session (s)");
-                    dispatcher.dispatch_many(
-                        [StreamingAction::ToolPermissionDecision {
-                            decision: ToolPermissionDecision::AllowSession,
-                        }],
-                        AppActionContext {
-                            term_width,
-                            term_height,
-                        },
-                    );
-                    KeyResult::Handled
-                }
-                'd' => {
-                    debug!("Tool prompt decision: deny once (d)");
-                    dispatcher.dispatch_many(
-                        [StreamingAction::ToolPermissionDecision {
-                            decision: ToolPermissionDecision::DenyOnce,
-                        }],
-                        AppActionContext {
-                            term_width,
-                            term_height,
-                        },
-                    );
-                    KeyResult::Handled
-                }
-                'b' => {
-                    debug!("Tool prompt decision: block (b)");
-                    dispatcher.dispatch_many(
-                        [StreamingAction::ToolPermissionDecision {
-                            decision: ToolPermissionDecision::Block,
-                        }],
-                        AppActionContext {
-                            term_width,
-                            term_height,
-                        },
-                    );
-                    KeyResult::Handled
-                }
-                _ => KeyResult::NotHandled,
+                'd' => ToolPermissionDecision::DenyOnce,
+                'b' => ToolPermissionDecision::Block,
+                _ => return KeyResult::NotHandled,
             },
-            _ => KeyResult::NotHandled,
-        }
+            _ => return KeyResult::NotHandled,
+        };
+        debug!(?decision, "Tool prompt decision");
+        dispatcher.dispatch_many(
+            [StreamingAction::ToolPermissionDecision { decision }],
+            AppActionContext {
+                term_width,
+                term_height,
+            },
+        );
+        KeyResult::Handled
     }
 }
 

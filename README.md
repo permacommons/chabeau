@@ -473,6 +473,7 @@ Chabeau lets you connect MCP servers (HTTP or stdio) and use their tools/resourc
 - Instead of a form, a server can ask you to open a web page, for example to sign in. Chabeau shows the full address, warns about suspicious ones, and opens nothing until you press `O`. `C` copies the link instead.
 - While a tool runs, its progress is shown next to the activity indicator, if the server reports it. Tool calls can take as long as they need; press `Esc` to interrupt one. To end calls of a server that take too long, set `tool_timeout` in `[[mcp_servers]]` to a number of seconds, or use `chabeau mcp edit <server-id> -a`. The time starts again whenever the server reports progress.
 - If a tool requires approval, Chabeau prompts you; use `/yolo <server-id> on|off` (or `chabeau set mcp <server-id> yolo on|off`) for per-server auto-approve.
+- Servers can mark tools as read-only or destructive. The prompt and `/mcp <server-id>` show this. For a read-only tool, `R` allows all tools that this server marks as read-only for the rest of the session, except those you blocked. Chabeau can't check whether the server tells the truth, so nothing is allowed without asking.
 - `--disable-mcp` turns MCP off for a session. `--debug-mcp` writes verbose MCP logs to `mcp.log`.
 
 ## Built-in Tools

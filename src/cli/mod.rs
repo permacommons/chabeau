@@ -383,6 +383,9 @@ pub enum McpOauthCommands {
         /// Additional permissions to request, separated by spaces
         #[arg(long, value_name = "SCOPES")]
         scope: Option<String>,
+        /// Port of the redirect URI, if the authorization server only accepts a fixed one
+        #[arg(long)]
+        port: Option<u16>,
     },
     /// Remove (revoke + delete) OAuth grant for an MCP server
     Remove {

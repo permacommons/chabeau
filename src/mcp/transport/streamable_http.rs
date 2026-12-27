@@ -1,62 +1,68 @@
 //! Streamable HTTP transport utilities.
 //!
-//! These helpers parse SSE `data:` frames.
+//! These helpers read server-sent events.
 
-use crate::mcp::message::ServerMessage;
 use futures_util::StreamExt;
+use std::time::Duration;
 
-/// Incremental SSE line buffer resilient to chunked network boundaries.
-#[derive(Default)]
-pub struct SseLineBuffer {
-    buffer: Vec<u8>,
+/// A complete event of a stream.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SseEvent {
+    /// Where to continue if the stream ends after this event. Empty if that is no longer
+    /// possible.
+    pub id: Option<String>,
+    /// How long to wait before reconnecting.
+    pub retry: Option<Duration>,
+    pub data: String,
 }
 
-impl SseLineBuffer {
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+/// Incremental event parser resilient to chunked network boundaries.
+#[derive(Default)]
+struct SseParser {
+    buffer: Vec<u8>,
+    event: SseEvent,
+}
+
+impl SseParser {
+    /// Returns the events that this chunk completes.
+    fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         self.buffer.extend_from_slice(chunk);
-        self.drain_lines(false)
+        let mut events = Vec::new();
+        let mut start = 0;
+        while let Some(length) = self.buffer[start..].iter().position(|b| *b == b'\n') {
+            let line = String::from_utf8_lossy(&self.buffer[start..start + length]);
+            start += length + 1;
+            let line = line.strip_suffix('\r').unwrap_or(&line);
+            if !line.is_empty() {
+                add_line(&mut self.event, line);
+            } else if self.event != SseEvent::default() {
+                events.push(std::mem::take(&mut self.event));
+            }
+        }
+        self.buffer.drain(..start);
+        events
     }
 
-    pub fn finish(&mut self) -> Vec<String> {
-        self.drain_lines(true)
+    /// Returns the data of an event that the server didn't complete.
+    fn finish(mut self) -> String {
+        add_line(&mut self.event, &String::from_utf8_lossy(&self.buffer));
+        self.event.data
     }
+}
 
-    fn drain_lines(&mut self, flush: bool) -> Vec<String> {
-        let mut lines = Vec::new();
-        let mut search_index = 0;
-
-        while let Some(relative_pos) = self.buffer[search_index..].iter().position(|b| *b == b'\n')
-        {
-            let newline_index = search_index + relative_pos;
-            let mut line_end = newline_index;
-            if line_end > search_index && self.buffer[line_end - 1] == b'\r' {
-                line_end -= 1;
+fn add_line(event: &mut SseEvent, line: &str) {
+    let (name, value) = line.split_once(':').unwrap_or((line, ""));
+    let value = value.trim();
+    match name {
+        "id" => event.id = Some(value.to_owned()),
+        "retry" => event.retry = value.parse().ok().map(Duration::from_millis),
+        "data" => {
+            if !event.data.is_empty() {
+                event.data.push('\n');
             }
-
-            let line_bytes = &self.buffer[search_index..line_end];
-            if let Ok(text) = std::str::from_utf8(line_bytes) {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    lines.push(trimmed.to_string());
-                }
-            }
-
-            search_index = newline_index + 1;
+            event.data.push_str(value);
         }
-
-        if flush {
-            if let Ok(text) = std::str::from_utf8(&self.buffer[search_index..]) {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    lines.push(trimmed.to_string());
-                }
-            }
-            self.buffer.clear();
-        } else if search_index > 0 {
-            self.buffer.drain(..search_index);
-        }
-
-        lines
+        _ => {}
     }
 }
 
@@ -69,64 +75,30 @@ pub fn is_event_stream_content_type(content_type: &str) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("text/event-stream"))
 }
 
-/// Extracts the JSON payload from an SSE `data:` line.
-pub fn sse_data_payload(line: &str) -> Option<&str> {
-    line.strip_prefix("data:").map(str::trim)
-}
-
-/// Reads SSE frames until a terminal MCP response/error message is received.
+/// Passes on events until `handle` returns something or the stream ends.
 ///
-/// Server-initiated requests and notifications are surfaced through the
-/// callback before the terminal message is returned.
-pub async fn next_sse_server_message(
+/// Servers may forget to complete the last event, so its data is passed on as well. It has
+/// no ID then, as it may be cut off.
+pub async fn read_events<T>(
     response: reqwest::Response,
-    mut on_message: impl FnMut(&ServerMessage),
-) -> Result<ServerMessage, String> {
+    mut handle: impl FnMut(SseEvent) -> Option<T>,
+) -> Result<Option<T>, reqwest::Error> {
     let mut stream = response.bytes_stream();
-    let mut buffer = SseLineBuffer::default();
-
+    let mut parser = SseParser::default();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|err| err.to_string())?;
-        for line in buffer.push(&chunk) {
-            if let Some(message) = decode_sse_line(&line)? {
-                on_message(&message);
-                if matches!(
-                    message,
-                    ServerMessage::Response(_) | ServerMessage::Error(_)
-                ) {
-                    return Ok(message);
-                }
-            }
+        if let Some(result) = parser.push(&chunk?).into_iter().find_map(&mut handle) {
+            return Ok(Some(result));
         }
     }
-
-    for line in buffer.finish() {
-        if let Some(message) = decode_sse_line(&line)? {
-            on_message(&message);
-            if matches!(
-                message,
-                ServerMessage::Response(_) | ServerMessage::Error(_)
-            ) {
-                return Ok(message);
-            }
-        }
-    }
-
-    Err("Empty event-stream response.".to_string())
-}
-
-fn decode_sse_line(line: &str) -> Result<Option<ServerMessage>, String> {
-    let Some(payload) = sse_data_payload(line) else {
-        return Ok(None);
-    };
-
-    if payload.is_empty() {
+    let data = parser.finish();
+    // The rest of a message that was cut off is no message.
+    if serde_json::from_str::<serde::de::IgnoredAny>(&data).is_err() {
         return Ok(None);
     }
-
-    serde_json::from_str::<ServerMessage>(payload)
-        .map(Some)
-        .map_err(|err| err.to_string())
+    Ok(handle(SseEvent {
+        data,
+        ..SseEvent::default()
+    }))
 }
 
 #[cfg(test)]
@@ -134,11 +106,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sse_buffer_handles_partial_lines() {
-        let mut buffer = SseLineBuffer::default();
-        assert!(buffer.push(b"data: one").is_empty());
-        assert_eq!(buffer.push(b"\n\n"), vec!["data: one"]);
-        assert!(buffer.finish().is_empty());
+    fn events_are_complete_after_an_empty_line() {
+        let mut parser = SseParser::default();
+        assert!(parser.push(b"id: 1\r\nretry: 50\r\nda").is_empty());
+        assert!(parser.push(b"ta: one\r\ndata:two\r\n").is_empty());
+        let event = SseEvent {
+            id: Some("1".into()),
+            retry: Some(Duration::from_millis(50)),
+            data: "one\ntwo".into(),
+        };
+        assert_eq!(parser.push(b"\r\n: comment\n\n\n"), [event]);
+        assert!(parser.push(b"id: 2\ndata: cut o").is_empty());
+        assert_eq!(parser.finish(), "cut o");
     }
 
     #[test]
@@ -147,11 +126,5 @@ mod tests {
             "text/event-stream; charset=utf-8"
         ));
         assert!(!is_event_stream_content_type("application/json"));
-    }
-
-    #[test]
-    fn extracts_sse_payload() {
-        assert_eq!(sse_data_payload("data: {\"id\":1}"), Some("{\"id\":1}"));
-        assert_eq!(sse_data_payload("event: ping"), None);
     }
 }

@@ -116,26 +116,6 @@ pub struct ToolPromptRequest {
     pub hint: Option<McpToolHint>,
 }
 
-/// Descriptor for one MCP prompt argument collected interactively.
-#[derive(Debug, Clone)]
-pub struct McpPromptArgument {
-    pub name: String,
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub required: bool,
-}
-
-/// Interactive MCP prompt argument collection session.
-#[derive(Debug, Clone)]
-pub struct McpPromptInput {
-    pub server_id: String,
-    pub server_name: String,
-    pub prompt_name: String,
-    pub pending_args: Vec<McpPromptArgument>,
-    pub collected: std::collections::HashMap<String, String>,
-    pub next_index: usize,
-}
-
 /// Target message type for edit-select operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditSelectTarget {
@@ -177,9 +157,6 @@ pub enum UiMode {
 
     /// Prompting for tool permission approval.
     ToolPrompt(ToolPrompt),
-
-    /// Prompting for MCP prompt arguments.
-    McpPromptInput(McpPromptInput),
 }
 
 /// Which UI pane currently has focus.
@@ -308,7 +285,6 @@ impl UiState {
                 | UiMode::InPlaceEdit { .. }
                 | UiMode::FilePrompt(_)
                 | UiMode::ToolPrompt(_)
-                | UiMode::McpPromptInput(_)
         )
     }
 
@@ -1245,14 +1221,6 @@ impl UiState {
         }
     }
 
-    pub fn mcp_prompt_input(&self) -> Option<&McpPromptInput> {
-        if let UiMode::McpPromptInput(ref prompt) = self.mode {
-            Some(prompt)
-        } else {
-            None
-        }
-    }
-
     pub fn start_file_prompt_dump(&mut self, filename: String) {
         self.focus_input();
         self.set_mode(UiMode::FilePrompt(FilePrompt {
@@ -1312,27 +1280,11 @@ impl UiState {
         }));
     }
 
-    pub fn start_mcp_prompt_input(&mut self, prompt: McpPromptInput) {
-        self.focus_input();
-        if self.mcp_prompt_input().is_none() {
-            self.stash_draft();
-        }
-        self.set_mode(UiMode::McpPromptInput(prompt));
-        self.clear_input();
-    }
-
     pub fn cancel_tool_prompt(&mut self) {
         if let UiMode::ToolPrompt(_) = self.mode {
             self.set_mode(UiMode::Typing);
         }
         self.focus_input();
-    }
-
-    pub fn cancel_mcp_prompt_input(&mut self) {
-        if let UiMode::McpPromptInput(_) = self.mode {
-            self.set_mode(UiMode::Typing);
-        }
-        self.finish_input();
     }
 
     /// Scroll to the very top of the output area and disable auto-scroll.

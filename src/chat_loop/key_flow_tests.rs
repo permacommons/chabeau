@@ -5,7 +5,7 @@
 use super::*;
 use crate::app::actions::{AppActionEnvelope, AppCommand};
 use crate::app::picker::PickerMode;
-use crate::app::ui_state::{EditSelectTarget, McpPromptArgument, McpPromptInput};
+use crate::app::ui_state::EditSelectTarget;
 use crate::app::{App, BlockingAction, ExitPrompt};
 use crate::core::message::{Message, TranscriptRole};
 use crate::core::session_store::{save_session, SessionSaveData, SessionSummary};
@@ -1082,35 +1082,6 @@ async fn nested_prompts_restore_drafts_in_order() {
     assert_eq!(flow.input().await, "my draft");
 }
 
-#[tokio::test]
-async fn draft_returns_after_mcp_prompt_arguments() {
-    let argument = |name: &str| McpPromptArgument {
-        name: name.into(),
-        title: None,
-        description: None,
-        required: true,
-    };
-    let mut flow = flow_with_draft("my draft").await;
-    let prompt = McpPromptInput {
-        server_id: "server".into(),
-        server_name: "Server".into(),
-        prompt_name: "prompt".into(),
-        pending_args: vec![argument("first"), argument("second")],
-        collected: Default::default(),
-        next_index: 0,
-    };
-    flow.update(|app| app.ui.start_mcp_prompt_input(prompt))
-        .await;
-
-    for value in ["one", "two"] {
-        assert_eq!(flow.input().await, "");
-        flow.type_text(value).await;
-        flow.press(KeyCode::Enter).await;
-    }
-
-    assert_eq!(flow.input().await, "my draft");
-}
-
 const CTRL: KeyModifiers = KeyModifiers::CONTROL;
 const ALT: KeyModifiers = KeyModifiers::ALT;
 const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
@@ -1119,7 +1090,7 @@ const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
 /// cursor at `cursor`.
 async fn text_mode_flows(text: &str, cursor: usize) -> Vec<(&'static str, KeyFlow)> {
     let mut flows = Vec::new();
-    for mode in ["typing", "in-place edit", "file prompt", "mcp prompt"] {
+    for mode in ["typing", "in-place edit", "file prompt"] {
         let flow = KeyFlow::with_default_app();
         flow.update(|app| {
             app.ui.focus_input();
@@ -1131,14 +1102,6 @@ async fn text_mode_flows(text: &str, cursor: usize) -> Vec<(&'static str, KeyFlo
                     app.ui.start_in_place_edit(0);
                 }
                 "file prompt" => app.ui.start_file_prompt_dump("dump.txt".into()),
-                "mcp prompt" => app.ui.start_mcp_prompt_input(McpPromptInput {
-                    server_id: "server".into(),
-                    server_name: "Server".into(),
-                    prompt_name: "prompt".into(),
-                    pending_args: Vec::new(),
-                    collected: Default::default(),
-                    next_index: 0,
-                }),
                 _ => {}
             }
             app.ui.set_input_text_with_cursor(text.to_string(), cursor);

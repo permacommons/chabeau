@@ -677,6 +677,11 @@ and the per-server `yolo` flag.
 HTTP auth tokens and OAuth grants are stored via `McpTokenStore` in
 `src/core/mcp_auth.rs`. The browser flow and token refresh live in `src/core/oauth.rs`.
 
+`src/core/oauth/client.rs` registers Chabeau with an authorization server, and adds the
+client's ID and secret to requests the way the server supports. The secret is part of the
+stored grant, as refreshing and revoking tokens need it too. It is only used for the
+authorization server that it was entered for.
+
 `src/core/oauth/discovery.rs` follows the authorization rules of the MCP specification. A
 request without a token shows where the server describes its authorization servers and
 which scopes it wants. Metadata is only used if it is about the MCP server or the issuer
@@ -782,7 +787,13 @@ server's state is gone. Servers without a handshake only report what was asked f
 listener sends `subscriptions/listen` for the lists that they can report. The answer is the
 stream; over stdio, reports arrive between other messages.
 
-Such servers also say how long a list is valid (`ttlMs`). `StaleLists` keeps this for lists
+Servers of the older protocol may close the stream of a response before they send it, so that
+long requests don't need an open connection. If the stream had an event ID, `read_answer`
+continues it the same way, after the pause that the server asked for. The time limit of the
+request still applies, and a server that can't be reached is tried five times. An ID only
+counts once its event is complete, as a message could be lost otherwise.
+
+Servers without a handshake also say how long a list is valid (`ttlMs`). `StaleLists` keeps this for lists
 whose changes aren't reported. `McpClientManager::reload_expired_lists` runs when the user
 sends a message and reloads those that are too old, at most once a minute. The message goes
 out with the old list, and nothing waits for the new one.
@@ -812,7 +823,8 @@ paused typing, so that text meant for the chat doesn't answer them. While a form
 ## MCP slash commands and prompt invocation
 Slash command routing is defined in `src/commands/mod.rs` with MCP handlers
 under `src/commands/handlers/mcp.rs` and prompt parsing in
-`src/commands/mcp_prompt_parser.rs`.
+`src/commands/mcp_prompt_parser.rs`. If required arguments are missing, or none were
+given, `prompt_form` asks for them in a form.
 
 Session commands live in `src/commands/handlers/session.rs`: `/save` writes the
 current `App` state through `session_store`, while `/load` and `/sessions` open
@@ -1156,7 +1168,6 @@ Paths are relative to `src/`. Every source file is listed.
       - `mod.rs` – Input action types and routing
       - `status.rs` – Status line actions
     - `file_prompt.rs` – File prompt handlers for conversation dump and code block save-to-file flows
-    - `mcp_prompt.rs` – MCP prompt handler for collecting and validating sequential prompt arguments
     - `mod.rs` – Action and command types, dispatcher, and top-level reducers
     - `picker.rs` – Picker action handlers (navigation, selection, escape)
     - `queue.rs` – Action queue that keeps user actions in order around blocking jobs
@@ -1325,6 +1336,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `model_info.rs` – What Chabeau finds out from providers about their models
   - `mod.rs` – Core module declarations and shared constants
   - `oauth.rs` – MCP OAuth browser flow, callback handling, and token refresh helpers
+  - `oauth/client.rs` – OAuth clients with and without a secret, and automatic registration
   - `oauth/discovery.rs` – Finds out where and with which scopes to sign in to an MCP server
   - `persona.rs` – Persona management and variable substitution
   - `preset.rs` – System instruction preset management
@@ -1355,7 +1367,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `transport/` – MCP transport implementations and shared interfaces
     - `mod.rs` – Shared transport enums and list-fetch helpers
     - `stdio.rs` – Stdio transport list adapters
-    - `streamable_http.rs` – Streamable HTTP list adapters plus shared SSE buffering/parsing utilities
+    - `streamable_http.rs` – Reads the events of SSE streams, with IDs and pauses for reconnecting
   - `mod.rs` – MCP module exports and tool name constants
   - `progress.rs` – Progress of tool calls, as servers report it
   - `message.rs` – Messages from servers

@@ -23,7 +23,6 @@
 mod file_prompt;
 mod image_generation;
 mod input;
-mod mcp_prompt;
 mod picker;
 mod queue;
 mod streaming;
@@ -54,7 +53,7 @@ pub enum AppAction {
     Streaming(StreamingAction),
     Input(InputAction),
     Picker(PickerAction),
-    Prompt(PromptAction),
+    FilePrompt(FilePromptAction),
     Blocking(BlockingAction),
     Form(FormAction),
 }
@@ -250,12 +249,6 @@ pub enum FormAction {
     Key(ratatui::crossterm::event::KeyEvent),
 }
 
-/// Actions for modal prompt flows (file and MCP argument prompts).
-pub enum PromptAction {
-    File(FilePromptAction),
-    Mcp(McpPromptAction),
-}
-
 /// Actions that export to a file, from a file prompt or directly.
 pub enum FilePromptAction {
     /// Saves under a generated name, and asks for another if it is taken.
@@ -284,11 +277,6 @@ pub enum FilePromptAction {
     },
 }
 
-/// Actions emitted by the MCP prompt-argument modal.
-pub enum McpPromptAction {
-    CompleteArg { value: String },
-}
-
 impl From<StreamingAction> for AppAction {
     fn from(value: StreamingAction) -> Self {
         Self::Streaming(value)
@@ -313,21 +301,9 @@ impl From<FormAction> for AppAction {
     }
 }
 
-impl From<PromptAction> for AppAction {
-    fn from(value: PromptAction) -> Self {
-        Self::Prompt(value)
-    }
-}
-
 impl From<FilePromptAction> for AppAction {
     fn from(value: FilePromptAction) -> Self {
-        Self::Prompt(PromptAction::File(value))
-    }
-}
-
-impl From<McpPromptAction> for AppAction {
-    fn from(value: McpPromptAction) -> Self {
-        Self::Prompt(PromptAction::Mcp(value))
+        Self::FilePrompt(value)
     }
 }
 
@@ -467,12 +443,7 @@ pub fn apply_action(app: &mut App, action: AppAction, ctx: AppActionContext) -> 
         AppAction::Picker(action) => picker::handle_picker_action(app, action, ctx),
         AppAction::Blocking(action) => handle_blocking_action(app, action, ctx),
         AppAction::Form(FormAction::Key(key)) => app.handle_form_key(&key, ctx),
-        AppAction::Prompt(PromptAction::File(action)) => {
-            file_prompt::handle_file_prompt_action(app, action, ctx)
-        }
-        AppAction::Prompt(PromptAction::Mcp(action)) => {
-            mcp_prompt::handle_mcp_prompt_action(app, action, ctx)
-        }
+        AppAction::FilePrompt(action) => file_prompt::handle_file_prompt_action(app, action, ctx),
     }
 }
 

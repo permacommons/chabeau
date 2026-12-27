@@ -2651,3 +2651,71 @@ fn mcp_command_shows_instructions_and_hints() {
     server.config.instructions = Some(false);
     assert!(output(server).contains("not sent to the model"));
 }
+
+#[test]
+fn mcp_prompts_ask_for_arguments_in_a_form() {
+    use crate::app::{AppActionContext, AppCommand};
+    use crate::utils::test_utils::test_mcp_server;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = create_test_app();
+    app.config.mcp_servers = vec![test_mcp_server("alpha")];
+    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
+    let prompts = serde_json::json!({"prompts": [
+        {"name": "weather", "arguments": [
+            {"name": "city", "required": true}, {"name": "state", "title": "State or region"}
+        ]},
+        {"name": "optional", "arguments": [{"name": "topic"}]},
+        {"name": "simple"}
+    ]});
+    app.mcp.server_mut("alpha").unwrap().cached_prompts =
+        Some(serde_json::from_value(prompts).unwrap());
+    let press = |app: &mut App, code: KeyCode| {
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        app.handle_form_key(&key, AppActionContext::default())
+    };
+    let arguments = |pairs: &[(&str, &str)]| {
+        let pairs = pairs.iter();
+        pairs
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect::<HashMap<_, _>>()
+    };
+
+    process_input(&mut app, "/alpha:weather state=CA");
+    assert!(app.forms.current().unwrap().title().contains("weather"));
+    // The city is required.
+    for _ in 0..2 {
+        assert!(press(&mut app, KeyCode::Enter).is_none());
+    }
+    assert!(app.forms.is_open());
+    press(&mut app, KeyCode::Char('X'));
+    press(&mut app, KeyCode::Enter);
+    let Some(AppCommand::RunMcpPrompt(request)) = press(&mut app, KeyCode::Enter) else {
+        panic!("expected the prompt to run");
+    };
+    assert_eq!(request.prompt_name, "weather");
+    assert_eq!(
+        request.arguments,
+        arguments(&[("city", "X"), ("state", "CA")])
+    );
+
+    process_input(&mut app, "/alpha:optional");
+    let Some(AppCommand::RunMcpPrompt(request)) = press(&mut app, KeyCode::Enter) else {
+        panic!("expected the prompt to run");
+    };
+    assert!(request.arguments.is_empty());
+    process_input(&mut app, "/alpha:weather");
+    assert!(press(&mut app, KeyCode::Esc).is_none());
+    assert!(!app.forms.is_open());
+
+    for (input, expected) in [
+        ("/alpha:simple", arguments(&[])),
+        ("/alpha:optional tea", arguments(&[("topic", "tea")])),
+        ("/alpha:weather city=Rome", arguments(&[("city", "Rome")])),
+    ] {
+        let CommandResult::RunMcpPrompt(request) = process_input(&mut app, input) else {
+            panic!("{input} should run at once");
+        };
+        assert_eq!(request.arguments, expected);
+    }
+}

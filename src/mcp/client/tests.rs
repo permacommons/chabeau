@@ -777,7 +777,7 @@ fn unchanged_tools_are_kept() {
 /// Answers with what `answer` returns for the headers and the message, as status and body.
 /// Text is sent as an event stream. Without an answer, it closes the connection.
 async fn answering_server(
-    answer: impl Fn(&HashMap<String, String>, &Value) -> Option<(u16, Value)> + Send + 'static,
+    mut answer: impl FnMut(&HashMap<String, String>, &Value) -> Option<(u16, Value)> + Send + 'static,
 ) -> McpServerConfig {
     use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1276,4 +1276,55 @@ async fn unusable_questions_end_the_request() {
     drop(events);
     let result = execute_tool_call(&mut call, &tool_call("sample")).await;
     assert!(result.unwrap_err().contains("nothing can answer"));
+}
+
+#[tokio::test]
+async fn responses_continue_when_their_stream_ends_early() {
+    use serde_json::json;
+    let continued = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = continued.clone();
+    let mut request_id = Value::Null;
+    let config = answering_server(move |headers, message| {
+        let start = "id: a\nretry: 1\ndata:\n\n";
+        match message["method"].as_str() {
+            Some("initialize") => return Some((200, handshake())),
+            Some("tools/call") => {
+                request_id = message["id"].clone();
+                return Some(match message["params"]["name"].as_str() {
+                    Some("refused") => (200, start.replace('a', "gone").into()),
+                    Some("no-id") => (200, "retry: 1\ndata:\n\n".into()),
+                    _ => (200, start.into()),
+                });
+            }
+            Some(_) => return Some((202, json!({}))),
+            None => {}
+        }
+        let Some(id) = headers.get("last-event-id") else {
+            return Some((405, json!({})));
+        };
+        let mut log = log.lock().unwrap();
+        log.push(id.clone());
+        let answer = json!({"jsonrpc": "2.0", "id": request_id, "result": {"content": []}});
+        match (id.as_str(), log.len()) {
+            ("a", _) => Some((200, "id: b\ndata:\n\n".into())),
+            // Can't be reached for a moment.
+            ("b", 2) => None,
+            ("b", 3) => Some((200, "id: c\ndata: {\"jsonrpc\":".into())),
+            ("b", _) => Some((200, format!("data: {answer}\n\n").into())),
+            _ => Some((404, json!({}))),
+        }
+    })
+    .await;
+    let manager = connect(config).await;
+    let mut call = manager.connection("alpha").unwrap();
+    let result = execute_tool_call(&mut call, &tool_call("long")).await;
+    assert!(result.unwrap().content.is_empty());
+    assert_eq!(*continued.lock().unwrap(), ["a", "b", "b", "b"]);
+
+    let result = execute_tool_call(&mut call, &tool_call("refused")).await;
+    let err = result.unwrap_err();
+    assert!(err.contains("couldn't be continued"), "{err}");
+    let result = execute_tool_call(&mut call, &tool_call("no-id")).await;
+    assert!(result.unwrap_err().contains("Empty event-stream"));
+    assert_eq!(continued.lock().unwrap().len(), 5);
 }

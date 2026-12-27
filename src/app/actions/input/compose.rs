@@ -26,10 +26,6 @@ pub(super) fn handle_compose_action(
             app.cancel_file_prompt();
             None
         }
-        ComposeAction::CancelMcpPromptInput => {
-            app.ui.cancel_mcp_prompt_input();
-            None
-        }
         ComposeAction::CancelInPlaceEdit => {
             if app.has_in_place_edit() {
                 app.cancel_in_place_edit();

@@ -17,11 +17,20 @@ pub(super) fn prompt_required(prompt: &str) -> Result<String, Box<dyn Error>> {
 }
 
 pub(super) fn prompt_optional(prompt: &str) -> Result<String, Box<dyn Error>> {
+    prompt_line(prompt, MaskMode::None)
+}
+
+/// Like `prompt_optional`, but only shows the end of what is typed.
+pub(super) fn prompt_optional_secret(prompt: &str) -> Result<String, Box<dyn Error>> {
+    prompt_line(prompt, MaskMode::RevealTail { tail_chars: 4 })
+}
+
+fn prompt_line(prompt: &str, mask_mode: MaskMode) -> Result<String, Box<dyn Error>> {
     if io::stdin().is_terminal() && io::stdout().is_terminal() {
         let options = LineEditorOptions {
             initial_text: String::new(),
             allow_cancel: true,
-            mask_mode: MaskMode::None,
+            mask_mode,
         };
         return prompt_line_editor(prompt, &options)
             .map(|value| value.trim().to_string())

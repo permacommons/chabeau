@@ -6,7 +6,7 @@ use crate::app::ui_state::{EditSelectTarget, FilePromptKind};
 use crate::app::InputEdit;
 use crate::app::{
     AppActionContext, AppActionDispatcher, CommandAction, ComposeAction, FilePromptAction,
-    InputAction, McpPromptAction, PickerAction, StatusAction, StreamingAction,
+    InputAction, PickerAction, StatusAction, StreamingAction,
 };
 use crate::core::attachments::Attachment;
 use crate::core::chat_stream::ChatStreamService;
@@ -568,23 +568,6 @@ pub async fn handle_enter_key(
 ) -> Result<Option<KeyLoopAction>, Box<dyn Error>> {
     let modifiers = key.modifiers;
 
-    let mcp_prompt_action = app
-        .read(|app| {
-            app.ui
-                .mcp_prompt_input()
-                .map(|_| app.ui.get_input_text().to_string())
-        })
-        .await;
-
-    if let Some(value) = mcp_prompt_action {
-        let ctx = AppActionContext {
-            term_width,
-            term_height,
-        };
-        dispatcher.dispatch_many([McpPromptAction::CompleteArg { value }], ctx);
-        return Ok(Some(KeyLoopAction::Continue));
-    }
-
     let file_prompt_action = app
         .read(|app| {
             app.ui.file_prompt().cloned().map(|prompt| {
@@ -759,7 +742,6 @@ mod tests {
     use super::*;
     use crate::app::actions::{
         apply_actions, AppAction, AppActionDispatcher, AppActionEnvelope, AppCommand, InputAction,
-        PromptAction,
     };
     use crate::core::chat_stream::ChatStreamService;
     use crate::core::message::{Message, TranscriptRole};
@@ -817,10 +799,8 @@ mod tests {
         assert!(super::handle_edit_select_mode_event(app, &dispatcher, &key, 80, 24).await);
         let mut envelope = rx.try_recv().expect("save action");
         assert!(rx.try_recv().is_err());
-        let AppAction::Prompt(PromptAction::File(FilePromptAction::SaveAttachments {
-            filename,
-            ..
-        })) = &mut envelope.action
+        let AppAction::FilePrompt(FilePromptAction::SaveAttachments { filename, .. }) =
+            &mut envelope.action
         else {
             panic!("unexpected action");
         };
@@ -899,10 +879,9 @@ mod tests {
             let envelopes: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
             assert_eq!(envelopes.len(), 1);
             match &envelopes[0].action {
-                AppAction::Prompt(PromptAction::File(FilePromptAction::CompleteDump {
-                    filename,
-                    ..
-                })) => assert_eq!(filename, "dump.txt"),
+                AppAction::FilePrompt(FilePromptAction::CompleteDump { filename, .. }) => {
+                    assert_eq!(filename, "dump.txt")
+                }
                 _ => panic!("unexpected action"),
             }
         });
@@ -1680,13 +1659,11 @@ mod tests {
             let envelopes: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
             assert_eq!(envelopes.len(), 1);
             match &envelopes[0].action {
-                AppAction::Prompt(PromptAction::File(
-                    FilePromptAction::CompleteSaveAttachments {
-                        filename,
-                        attachments,
-                        overwrite,
-                    },
-                )) => {
+                AppAction::FilePrompt(FilePromptAction::CompleteSaveAttachments {
+                    filename,
+                    attachments,
+                    overwrite,
+                }) => {
                     assert_eq!(filename, "chart.png");
                     assert_eq!(attachments.len(), 1);
                     assert!(!overwrite);

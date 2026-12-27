@@ -17,7 +17,6 @@ pub enum InputAction {
 pub enum ComposeAction {
     ToggleComposeMode,
     CancelFilePrompt,
-    CancelMcpPromptInput,
     CancelInPlaceEdit,
     FinishInput,
     /// Pasted text, for whichever part of the interface takes text right now.

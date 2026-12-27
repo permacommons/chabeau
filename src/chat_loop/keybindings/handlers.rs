@@ -193,8 +193,6 @@ impl KeyHandler for EscapeHandler {
                     actions.push(PickerAction::PickerEscape.into());
                 } else if app.ui.file_prompt().is_some() {
                     actions.push(InputAction::Compose(ComposeAction::CancelFilePrompt).into());
-                } else if app.ui.mcp_prompt_input().is_some() {
-                    actions.push(InputAction::Compose(ComposeAction::CancelMcpPromptInput).into());
                 } else if app.ui.in_place_edit_index().is_some() {
                     actions.push(InputAction::Compose(ComposeAction::CancelInPlaceEdit).into());
                 } else if app.has_interruptible_activity() {

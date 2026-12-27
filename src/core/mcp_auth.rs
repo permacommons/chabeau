@@ -1,4 +1,5 @@
 use crate::core::keyring::{open_entry, KeyringAccessError};
+use crate::core::oauth::ClientAuthMethod;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 
@@ -18,6 +19,10 @@ pub struct McpOAuthGrant {
     pub expires_at_epoch_s: Option<i64>,
     #[serde(default)]
     pub client_id: Option<String>,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub client_auth_method: ClientAuthMethod,
     #[serde(default)]
     pub redirect_uri: Option<String>,
     pub authorization_endpoint: Option<String>,

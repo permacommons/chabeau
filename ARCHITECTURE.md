@@ -709,6 +709,8 @@ The MCP client implementation is organized under `src/mcp/client/`:
   connect/refresh orchestration, and cached compiled JSON Schema validators for
   MCP tool input schemas.
 - `src/mcp/client/auth.rs` – shared access tokens of HTTP servers and their renewal.
+- `src/mcp/client/connection.rs` – `McpConnection`, a copy of what requests need to know about a
+  server, so that they can run without the manager.
 - `src/mcp/client/operations.rs` – protocol-level operations such as
   `execute_tool_call`, `execute_resource_read`, `execute_prompt`, and helpers for
   client result/error responses.
@@ -1334,8 +1336,9 @@ Paths are relative to `src/`. Every source file is listed.
   - `user_attachments.rs` – Files attached by the user: loading, labels, and their place in a message
 - `mcp/` – Model Context Protocol client integration
   - `client/` – MCP client orchestration, transport plumbing, protocol parsing, and operations
-    - `mod.rs` – Public MCP client manager API, state, and shared context types
+    - `mod.rs` – Public MCP client manager API and state
     - `auth.rs` – Shared access tokens of HTTP servers and their renewal
+    - `connection.rs` – What requests need to know about a server
     - `input.rs` – Input that servers ask for while they handle a request, and time limits
     - `operations.rs` – MCP `execute_*` entry points and shared request flow helpers
     - `protocol.rs` – MCP response parsing and protocol-version helpers

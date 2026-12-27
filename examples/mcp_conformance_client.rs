@@ -120,7 +120,7 @@ impl Client {
             tool_call_id: None,
         };
         loop {
-            let context = self.manager.tool_call_context(SERVER_ID);
+            let context = self.manager.connection(SERVER_ID);
             let mut context = context.ok_or("not connected")?;
             let call = execute_tool_call(&mut context, &request);
             tokio::pin!(call);
@@ -192,7 +192,7 @@ async fn answer_form(
     };
     let outcome = question_form(SERVER_ID, &params)?.submit();
     let outcome = outcome.ok_or("The form needs more than its default values.")?;
-    let context = manager.server_request_context(SERVER_ID);
+    let context = manager.connection(SERVER_ID);
     let mut context = context.ok_or("not connected")?;
     Ok(send_answer(&mut context, id, Ok(answer(outcome))).await?)
 }

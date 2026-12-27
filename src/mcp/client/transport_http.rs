@@ -24,10 +24,8 @@ use super::protocol::{self, Discovery};
 use super::request::{is_modern, Request};
 use super::{
     apply_streamable_http_client_post_headers, apply_streamable_http_protocol_version_header,
-    client_details_for, require_http_base_url, McpServerRequestContext,
-    MCP_HTTP_REQUEST_TIMEOUT_SECONDS,
+    client_details_for, require_http_base_url, McpConnection, MCP_HTTP_REQUEST_TIMEOUT_SECONDS,
 };
-use crate::core::config::data::McpServerConfig;
 use crate::core::oauth::BearerChallenge;
 use crate::mcp::events::{McpEventSink, McpList};
 use crate::mcp::message::ServerMessage;
@@ -71,17 +69,18 @@ pub(crate) struct HttpEndpoint {
 }
 
 impl HttpEndpoint {
-    fn from_context<C: StreamableHttpContext>(context: &C) -> Result<Self, String> {
+    fn from_connection(connection: &McpConnection) -> Result<Self, String> {
         Ok(Self {
-            client: context
-                .http_client()
+            client: connection
+                .http_client
+                .as_ref()
                 .ok_or_else(|| "MCP HTTP client not connected.".to_string())?
                 .clone(),
-            url: require_http_base_url(context.config())?,
-            headers: context.config().headers.clone(),
-            auth: context.auth().cloned(),
-            session_id: context.session_id().cloned(),
-            protocol_version: context.effective_protocol_version(),
+            url: require_http_base_url(&connection.config)?,
+            headers: connection.config.headers.clone(),
+            auth: connection.auth.clone(),
+            session_id: connection.session_id.clone(),
+            protocol_version: connection.effective_protocol_version(),
         })
     }
 
@@ -160,28 +159,6 @@ impl Drop for CancelGuard {
     }
 }
 
-/// Context contract required by streamable HTTP operation helpers.
-///
-/// Implementations provide access to auth/session state that is mutated as
-/// requests complete (for example when a server rotates `mcp-session-id`).
-pub(crate) trait StreamableHttpContext {
-    fn config(&self) -> &McpServerConfig;
-    fn auth(&self) -> Option<&McpHttpAuth>;
-    fn session_id(&self) -> Option<&String>;
-    fn http_client(&self) -> Option<&reqwest::Client>;
-    fn set_session_id(&mut self, session_id: Option<String>);
-    /// Request IDs must be unique within a session.
-    fn next_request_id(&self) -> i64;
-    /// Where to report other messages that arrive with a response.
-    fn events(&self) -> Option<&McpEventSink>;
-    fn negotiated_protocol_version(&self) -> Option<&str>;
-    fn set_negotiated_protocol_version(&mut self, protocol_version: Option<String>);
-
-    fn effective_protocol_version(&self) -> String {
-        protocol::effective_protocol_version(self.config(), self.negotiated_protocol_version())
-    }
-}
-
 /// Why a request has no answer.
 enum Failure {
     /// The server answered with something else, as it may not know the request.
@@ -210,32 +187,32 @@ impl From<reqwest::Error> for Failure {
 /// Finds out how to talk to the server, unless that is known already.
 ///
 /// Returns what the server says about itself if it works without a handshake. Otherwise
-/// the context has the ID of a session afterwards, if the server uses them.
-pub(crate) async fn ensure_session_context<C: StreamableHttpContext>(
-    context: &mut C,
+/// the connection has the ID of a session afterwards, if the server uses them.
+pub(crate) async fn ensure_session(
+    connection: &mut McpConnection,
 ) -> Result<Option<InitializeResult>, String> {
-    let known_version = context.negotiated_protocol_version();
-    if context.session_id().is_some() || known_version.is_some_and(is_modern) {
+    let known_version = connection.negotiated_protocol_version.as_deref();
+    if connection.session_id.is_some() || known_version.is_some_and(is_modern) {
         return Ok(None);
     }
-    let version = protocol::version_to_discover(context.config()).map(str::to_owned);
+    let version = protocol::version_to_discover(&connection.config).map(str::to_owned);
     let (None, Some(version)) = (known_version, version) else {
-        return initialize(context).await.map(|()| None);
+        return initialize(connection).await.map(|()| None);
     };
 
-    let discovery = if context.config().protocol_version.is_some() {
-        match discover(context, &version).await? {
+    let discovery = if connection.config.protocol_version.is_some() {
+        match discover(connection, &version).await? {
             Discovery::Legacy => return Err(protocol::unsupported_version(&version)),
             discovery => discovery,
         }
     } else {
-        let discovery = discover(context, &version);
+        let discovery = discover(connection, &version);
         match tokio::time::timeout(DISCOVERY_TIMEOUT, discovery).await {
             Ok(discovery) => discovery?,
             // It may ignore the question, or be slow to start.
-            Err(_) => match initialize(context).await {
+            Err(_) => match initialize(connection).await {
                 Ok(()) => return Ok(None),
-                Err(err) => match discover(context, &version).await {
+                Err(err) => match discover(connection, &version).await {
                     Ok(Discovery::Modern(details)) => Discovery::Modern(details),
                     _ => return Err(err),
                 },
@@ -244,30 +221,27 @@ pub(crate) async fn ensure_session_context<C: StreamableHttpContext>(
     };
     match discovery {
         Discovery::Modern(details) => {
-            context.set_negotiated_protocol_version(Some(version));
+            connection.negotiated_protocol_version = Some(version);
             Ok(Some(*details))
         }
-        Discovery::Legacy => initialize(context).await.map(|()| None),
+        Discovery::Legacy => initialize(connection).await.map(|()| None),
     }
 }
 
-async fn discover<C: StreamableHttpContext>(
-    context: &C,
-    version: &str,
-) -> Result<Discovery, String> {
+async fn discover(connection: &McpConnection, version: &str) -> Result<Discovery, String> {
     let endpoint = HttpEndpoint {
         protocol_version: version.to_owned(),
-        ..HttpEndpoint::from_context(context)?
+        ..HttpEndpoint::from_connection(connection)?
     };
     for _ in 0..protocol::MAX_DISCOVERY_ATTEMPTS {
-        match send_request(context, &endpoint, &Request::discover()).await {
+        match exchange_request(connection, &endpoint, &Request::discover()).await {
             Ok((message, _)) => {
                 if let Some(discovery) = protocol::parse_discovery(message, version)? {
                     return Ok(discovery);
                 }
             }
             Err(Failure::NotUnderstood(err)) => {
-                debug!(server_id = %context.config().id, %err, "MCP server needs a handshake");
+                debug!(server_id = %connection.config.id, %err, "MCP server needs a handshake");
                 return Ok(Discovery::Legacy);
             }
             Err(Failure::Other(err)) => return Err(err),
@@ -276,44 +250,44 @@ async fn discover<C: StreamableHttpContext>(
     Err(protocol::unsupported_version(version))
 }
 
-async fn initialize<C: StreamableHttpContext>(context: &mut C) -> Result<(), String> {
-    let client_details = client_details_for(context.config());
+async fn initialize(connection: &mut McpConnection) -> Result<(), String> {
+    let client_details = client_details_for(&connection.config);
     let request = RequestFromClient::InitializeRequest(client_details).into();
-    let response = send_request_with_context(context, &request).await?;
+    let response = send_request(connection, &request).await?;
     let initialize = protocol::parse_initialize_result(response)?;
-    context.set_negotiated_protocol_version(Some(initialize.protocol_version));
+    connection.negotiated_protocol_version = Some(initialize.protocol_version);
 
     send_notification(
-        context,
+        connection,
         NotificationFromClient::InitializedNotification(None),
     )
     .await
 }
 
-pub(crate) async fn send_request_with_context<C: StreamableHttpContext>(
-    context: &mut C,
+pub(crate) async fn send_request(
+    connection: &mut McpConnection,
     request: &Request,
 ) -> Result<ServerMessage, String> {
-    let endpoint = HttpEndpoint::from_context(context)?;
-    let (message, session_id) = send_request(context, &endpoint, request).await?;
+    let endpoint = HttpEndpoint::from_connection(connection)?;
+    let (message, session_id) = exchange_request(connection, &endpoint, request).await?;
     if session_id.is_some() && !endpoint.is_modern() {
-        context.set_session_id(session_id);
+        connection.session_id = session_id;
     }
     Ok(message)
 }
 
 /// Returns the response with the session ID, if it has one.
-async fn send_request<C: StreamableHttpContext>(
-    context: &C,
+async fn exchange_request(
+    connection: &McpConnection,
     endpoint: &HttpEndpoint,
     request: &Request,
 ) -> Result<(ServerMessage, Option<String>), Failure> {
-    let request_id = RequestId::Integer(context.next_request_id());
+    let request_id = RequestId::Integer(connection.next_http_request_id());
     let post = Post::new(request, &request_id, &endpoint.protocol_version);
     // The protocol doesn't allow to cancel the handshake.
     let can_cancel = !endpoint.is_modern() && request.method != "initialize";
     let mut guard = CancelGuard(can_cancel.then(|| (endpoint.clone(), request_id)));
-    let result = exchange_in_time(context, endpoint, &post).await;
+    let result = exchange_in_time(connection, endpoint, &post).await;
     if !matches!(&result, Err(Failure::Other(err)) if err == TIMED_OUT) {
         guard.disarm();
     }
@@ -341,13 +315,6 @@ impl Post {
             |request, (name, value)| request.header(name, value),
         )
     }
-}
-
-pub(crate) async fn send_message(
-    context: &mut McpServerRequestContext,
-    message: &impl Serialize,
-) -> Result<(), String> {
-    send_client_message_with_context(context, message).await
 }
 
 /// What to listen for on servers without sessions, which only send what was asked for.
@@ -531,8 +498,8 @@ async fn read_events(
     buffer.finish().iter().find_map(|line| handle(line))
 }
 
-async fn send_notification<C: StreamableHttpContext>(
-    context: &mut C,
+async fn send_notification(
+    connection: &mut McpConnection,
     notification: NotificationFromClient,
 ) -> Result<(), String> {
     let message = ClientMessage::from_message(
@@ -540,7 +507,7 @@ async fn send_notification<C: StreamableHttpContext>(
         None,
     )
     .map_err(|err| err.to_string())?;
-    send_client_message_with_context(context, &message).await
+    send_message(connection, &message).await
 }
 
 /// Posts a message, with a new access token if the server rejects the current one. The
@@ -619,16 +586,16 @@ fn insufficient_scope_message(server_id: &str, scope: Option<String>) -> String 
     )
 }
 
-async fn send_client_message_with_context<C: StreamableHttpContext>(
-    context: &mut C,
+pub(crate) async fn send_message(
+    connection: &mut McpConnection,
     message: &impl Serialize,
 ) -> Result<(), String> {
-    let endpoint = HttpEndpoint::from_context(context)?;
+    let endpoint = HttpEndpoint::from_connection(connection)?;
     let message = Post {
         payload: serde_json::to_string(message).map_err(|err| err.to_string())?,
         headers: Vec::new(),
     };
-    let response = post(&endpoint, &context.config().id, &message, REQUEST_TIMEOUT).await?;
+    let response = post(&endpoint, &connection.config.id, &message, REQUEST_TIMEOUT).await?;
     if !response.status().is_success() {
         return Err(format!("HTTP error: {}", response.status()));
     }
@@ -638,38 +605,31 @@ async fn send_client_message_with_context<C: StreamableHttpContext>(
         .and_then(|value| value.to_str().ok())
         .map(|value| value.to_string())
     {
-        context.set_session_id(Some(session_id));
+        connection.session_id = Some(session_id);
     }
 
     Ok(())
 }
 
-async fn exchange_in_time<C: StreamableHttpContext>(
-    context: &C,
+async fn exchange_in_time(
+    connection: &McpConnection,
     endpoint: &HttpEndpoint,
     message: &Post,
 ) -> Result<(ServerMessage, Option<String>), Failure> {
-    debug!(server_id = %context.config().id, "Sending MCP HTTP request");
-    let exchange = exchange_message(context, endpoint, message);
-    let result = match context.events() {
-        Some(events) => {
-            events
-                .open_questions
-                .within(REQUEST_TIMEOUT, exchange)
-                .await
-        }
-        None => tokio::time::timeout(REQUEST_TIMEOUT, exchange).await.ok(),
-    };
+    debug!(server_id = %connection.config.id, "Sending MCP HTTP request");
+    let exchange = exchange_message(connection, endpoint, message);
+    let open_questions = &connection.events.open_questions;
+    let result = open_questions.within(REQUEST_TIMEOUT, exchange).await;
     result.ok_or_else(|| Failure::Other(TIMED_OUT.to_string()))?
 }
 
 /// Posts a message and returns the response with the session ID, if it has one.
-async fn exchange_message<C: StreamableHttpContext>(
-    context: &C,
+async fn exchange_message(
+    connection: &McpConnection,
     endpoint: &HttpEndpoint,
     message: &Post,
 ) -> Result<(ServerMessage, Option<String>), Failure> {
-    let server_id = &context.config().id;
+    let server_id = &connection.config.id;
     let response = post(endpoint, server_id, message, NO_TIMEOUT).await?;
     let status = response.status();
     if !status.is_success() {
@@ -696,9 +656,7 @@ async fn exchange_message<C: StreamableHttpContext>(
 
     let server_message = if is_event_stream_content_type(&content_type) {
         next_sse_server_message(response, |message| {
-            if let Some(events) = context.events() {
-                endpoint.handle_message(message, events);
-            }
+            endpoint.handle_message(message, &connection.events);
         })
         .await
         .map_err(Failure::NotUnderstood)?
@@ -713,63 +671,35 @@ async fn exchange_message<C: StreamableHttpContext>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::config::data::{Config, McpServerConfig};
+    use crate::mcp::client::McpClientManager;
 
     #[test]
     fn ensure_session_requires_http_client() {
-        struct Dummy {
-            config: McpServerConfig,
-            session: Option<String>,
-        }
-        impl StreamableHttpContext for Dummy {
-            fn config(&self) -> &McpServerConfig {
-                &self.config
-            }
-            fn auth(&self) -> Option<&McpHttpAuth> {
-                None
-            }
-            fn session_id(&self) -> Option<&String> {
-                self.session.as_ref()
-            }
-            fn http_client(&self) -> Option<&reqwest::Client> {
-                None
-            }
-            fn set_session_id(&mut self, session_id: Option<String>) {
-                self.session = session_id;
-            }
-            fn next_request_id(&self) -> i64 {
-                0
-            }
-            fn events(&self) -> Option<&McpEventSink> {
-                None
-            }
-            fn negotiated_protocol_version(&self) -> Option<&str> {
-                None
-            }
-            fn set_negotiated_protocol_version(&mut self, _protocol_version: Option<String>) {}
-        }
-
-        let mut ctx = Dummy {
-            config: McpServerConfig {
-                id: "alpha".to_string(),
-                display_name: "Alpha".to_string(),
-                base_url: Some("https://example.com".to_string()),
-                command: None,
-                args: None,
-                env: None,
-                headers: None,
-                transport: Some("streamable-http".to_string()),
-                allowed_tools: None,
-                protocol_version: None,
-                enabled: Some(true),
-                tool_payloads: None,
-                tool_payload_window: None,
-                yolo: None,
-            },
-            session: None,
+        let server = McpServerConfig {
+            id: "alpha".to_string(),
+            display_name: "Alpha".to_string(),
+            base_url: Some("https://example.com".to_string()),
+            command: None,
+            args: None,
+            env: None,
+            headers: None,
+            transport: Some("streamable-http".to_string()),
+            allowed_tools: None,
+            protocol_version: None,
+            enabled: Some(true),
+            tool_payloads: None,
+            tool_payload_window: None,
+            yolo: None,
         };
+        let manager = McpClientManager::from_config(&Config {
+            mcp_servers: vec![server],
+            ..Config::default()
+        });
+        let mut connection = manager.connection("alpha").expect("connection");
         let rt = tokio::runtime::Runtime::new().expect("runtime");
         let err = rt
-            .block_on(ensure_session_context(&mut ctx))
+            .block_on(ensure_session(&mut connection))
             .expect_err("expected error");
         assert_eq!(err, "MCP HTTP client not connected.");
     }

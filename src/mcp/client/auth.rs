@@ -259,7 +259,7 @@ mod tests {
     }
 
     async fn call(manager: &McpClientManager) -> Result<(), String> {
-        let mut context = manager.tool_call_context("alpha").unwrap();
+        let mut connection = manager.connection("alpha").unwrap();
         let request = ToolCallRequest {
             server_id: "alpha".into(),
             tool_name: "ping".into(),
@@ -267,7 +267,9 @@ mod tests {
             raw_arguments: String::new(),
             tool_call_id: None,
         };
-        execute_tool_call(&mut context, &request).await.map(|_| ())
+        execute_tool_call(&mut connection, &request)
+            .await
+            .map(|_| ())
     }
 
     #[tokio::test]

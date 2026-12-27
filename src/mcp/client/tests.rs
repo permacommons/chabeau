@@ -1,5 +1,6 @@
 use super::*;
 use rust_mcp_schema::LATEST_PROTOCOL_VERSION;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -651,7 +652,7 @@ async fn http_tool_calls_pass_on_changed_lists_and_sampling_requests() {
     manager.refresh_tools("alpha").await;
 
     let request = tool_call("tool-0");
-    let mut call = manager.tool_call_context("alpha").unwrap();
+    let mut call = manager.connection("alpha").unwrap();
     execute_tool_call(&mut call, &request).await.unwrap();
     let changed = next_event(&mut events).await;
     assert!(matches!(changed, McpServerEvent::ListsChanged { server_id } if server_id == "alpha"));
@@ -706,7 +707,7 @@ async fn http_pings_are_answered_and_cancelled_calls_reported() {
     let server =
         ToolServer::start("data: {\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}\n\n").await;
     let (manager, mut events) = server.connect().await;
-    let mut call = manager.tool_call_context("alpha").unwrap();
+    let mut call = manager.connection("alpha").unwrap();
     let request = tool_call("slow");
     let call = execute_tool_call(&mut call, &request);
     let call = tokio::time::timeout(Duration::from_millis(200), call);
@@ -935,7 +936,7 @@ async fn http_tool_calls_repeat_arguments_in_headers() {
         arguments: arguments.as_object().cloned(),
         tool_call_id: None,
     };
-    let mut call = manager.tool_call_context("alpha").unwrap();
+    let mut call = manager.connection("alpha").unwrap();
     let result = execute_tool_call(&mut call, &request).await.unwrap();
     assert_eq!(result.structured_content, Some(serde_json::json!([21, 22])));
     assert_eq!(lists.load(Ordering::SeqCst), 2);
@@ -1152,8 +1153,8 @@ async fn asking_server() -> McpServerConfig {
 #[tokio::test]
 async fn requests_are_repeated_with_the_input_that_servers_need() {
     let (manager, mut events) = connect_with_events(asking_server().await).await;
-    let mut call = manager.tool_call_context("alpha").unwrap();
-    let mut answer = manager.server_request_context("alpha").unwrap();
+    let mut call = manager.connection("alpha").unwrap();
+    let mut answer = manager.connection("alpha").unwrap();
     for is_allowed in [true, false] {
         let request = tool_call("sample");
         let call = execute_tool_call(&mut call, &request);
@@ -1187,8 +1188,8 @@ async fn requests_are_repeated_with_the_input_that_servers_need() {
 #[tokio::test]
 async fn users_can_decline_questions_without_ending_the_request() {
     let (manager, mut events) = connect_with_events(asking_server().await).await;
-    let mut call = manager.tool_call_context("alpha").unwrap();
-    let mut answer = manager.server_request_context("alpha").unwrap();
+    let mut call = manager.connection("alpha").unwrap();
+    let mut answer = manager.connection("alpha").unwrap();
     let request = tool_call("elicit");
     let call = execute_tool_call(&mut call, &request);
     let user = async {
@@ -1232,8 +1233,8 @@ async fn requests_are_repeated_after_the_user_opened_a_page() {
     let mut config = config.await;
     config.protocol_version = Some("2025-11-25".into());
     let (manager, mut events) = connect_with_events(config).await;
-    let mut call = manager.tool_call_context("alpha").unwrap();
-    let mut answer = manager.server_request_context("alpha").unwrap();
+    let mut call = manager.connection("alpha").unwrap();
+    let mut answer = manager.connection("alpha").unwrap();
     for action in ["cancel", "accept"] {
         let request = tool_call("page");
         let call = execute_tool_call(&mut call, &request);
@@ -1255,7 +1256,7 @@ async fn requests_are_repeated_after_the_user_opened_a_page() {
 #[tokio::test]
 async fn unusable_questions_end_the_request() {
     let (manager, events) = connect_with_events(asking_server().await).await;
-    let mut call = manager.tool_call_context("alpha").unwrap();
+    let mut call = manager.connection("alpha").unwrap();
     for (tool, expected) in [
         ("roots", "can't give: roots/list"),
         ("endless", "keeps asking for input"),

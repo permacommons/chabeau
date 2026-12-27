@@ -314,7 +314,7 @@ terminal ownership.
 UI intents into state mutation plus deferred `AppCommand`s.
 
 ## UI rendering and performance safeguards
-The primary renderer is `src/chat_loop/renderer.rs`. It also updates the
+The primary renderer is `src/chat_loop/renderer/`. It also updates the
 input scroll offset on every frame from the drawn input height, so edits, text
 replacement, and terminal resizes need no separate scroll bookkeeping.
 
@@ -832,7 +832,7 @@ The chat loop schedules MCP refresh/call work via executor helpers in
 Tool inspection UI is managed by `InspectController`
 (`src/app/inspect.rs`) and input handlers in
 `src/app/actions/input/inspect.rs`. Rendering for inspection overlays lives
-in `src/chat_loop/renderer.rs`. A result's attachments are listed with their path once the
+in `src/chat_loop/renderer/overlays.rs`. A result's attachments are listed with their path once the
 session is saved (`SessionContext.saved_attachments`), and `s` exports them.
 
 ## Characters, personas, and presets
@@ -1236,7 +1236,12 @@ Paths are relative to `src/`. Every source file is listed.
   - `modes.rs` – Mode-aware key handlers and text interaction utilities
   - `session_picker.rs` – Saved-session picker rendering: rows with age, excerpt pane, and footer
   - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
-  - `renderer.rs` – Terminal interface rendering (chat area, input, pickers)
+  - `renderer/` – Terminal interface rendering
+    - `input.rs` – Input area with its title, activity and status
+    - `mod.rs` – Layout of the screen, thinking panel, and which window is on top
+    - `overlays.rs` – Inspect window and plain picker
+    - `tests.rs` – Renderer tests
+    - `transcript.rs` – Chat area with the highlights of select modes
   - `title.rs` – Header bar rendering
   - `tools_picker.rs` – Built-in `/tools` picker rendering: grouped rows, danger badges, detail pane, and footer
 - `cli/` – Command-line interface parsing and handling

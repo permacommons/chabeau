@@ -123,7 +123,6 @@ async fn try_draw_frame(
 
 struct EventProcessingOutcome {
     events_processed: bool,
-    request_redraw: bool,
     exit_requested: bool,
     launch_external_editor: bool,
     resized: bool,
@@ -139,10 +138,9 @@ async fn process_ui_events(
     mode_registry: &ModeAwareRegistry,
     dispatcher: &AppActionDispatcher,
     term_size: Size,
-) -> Result<EventProcessingOutcome, Box<dyn Error>> {
+) -> EventProcessingOutcome {
     let mut outcome = EventProcessingOutcome {
         events_processed: false,
-        request_redraw: false,
         exit_requested: false,
         launch_external_editor: false,
         resized: false,
@@ -155,46 +153,30 @@ async fn process_ui_events(
         outcome.events_processed = true;
         match ev {
             UiEvent::Crossterm(Event::Key(key)) if key.kind == KeyEventKind::Press => {
-                let keyboard_outcome =
-                    route_keyboard_event(app, mode_registry, dispatcher, key, term_size).await?;
-                if keyboard_outcome.exit_requested {
-                    outcome.exit_requested = true;
-                    outcome.request_redraw = true;
-                    break;
-                }
-                if keyboard_outcome.launch_external_editor {
-                    outcome.launch_external_editor = true;
-                    outcome.request_redraw = true;
-                    break;
-                }
-                if keyboard_outcome.request_redraw {
-                    outcome.request_redraw = true;
+                match route_keyboard_event(app, mode_registry, dispatcher, key, term_size).await {
+                    KeyResult::Exit => {
+                        outcome.exit_requested = true;
+                        break;
+                    }
+                    KeyResult::LaunchExternalEditor => {
+                        outcome.launch_external_editor = true;
+                        break;
+                    }
+                    KeyResult::Continue | KeyResult::Handled | KeyResult::NotHandled => {}
                 }
             }
             UiEvent::Crossterm(Event::Paste(text)) => {
                 app.update(|app| app.ui.exit_prompt = None).await;
                 handle_paste_event(dispatcher, term_size.width, term_size.height, text).await;
-                outcome.request_redraw = true;
             }
             UiEvent::Crossterm(Event::Resize(_, _)) => {
-                outcome.request_redraw = true;
                 outcome.resized = true;
             }
             UiEvent::Crossterm(_) => {}
         }
     }
 
-    if outcome.events_processed {
-        outcome.request_redraw = true;
-    }
-
-    Ok(outcome)
-}
-
-struct KeyboardEventOutcome {
-    request_redraw: bool,
-    exit_requested: bool,
-    launch_external_editor: bool,
+    outcome
 }
 
 /// Map a key to its action in the tool-call inspector, if it has one there.
@@ -322,49 +304,29 @@ async fn handle_input_command_key(
     true
 }
 
+/// Finds out who a key is for. The result is `NotHandled` if it did nothing.
 async fn route_keyboard_event(
     app: &AppHandle,
     mode_registry: &ModeAwareRegistry,
     dispatcher: &AppActionDispatcher,
     key: event::KeyEvent,
     term_size: Size,
-) -> Result<KeyboardEventOutcome, Box<dyn Error>> {
+) -> KeyResult {
     if let Some(result) = handle_exit_prompt_key(app, dispatcher, &key).await {
-        return Ok(KeyboardEventOutcome {
-            request_redraw: true,
-            exit_requested: result == KeyResult::Exit,
-            launch_external_editor: false,
-        });
+        return result;
     }
 
-    let context = app
+    let (context, inspect_mode) = app
         .read(|app| {
             if app.forms.is_open() {
-                return KeyContext::Form;
+                return (KeyContext::Form, None);
             }
             let picker_open = app.active_picker().is_some();
-            KeyContext::from_ui_mode(&app.ui.mode, picker_open)
+            let context = KeyContext::from_ui_mode(&app.ui.mode, picker_open);
+            (context, app.inspect_state().map(|state| state.mode))
         })
         .await;
-    if context == KeyContext::Form {
-        let execution = KeyExecutionContext { app, dispatcher };
-        let handling = KeyHandlingContext {
-            term_width: term_size.width,
-            term_height: term_size.height,
-        };
-        let result = mode_registry
-            .handle_key_event(&key, context, execution, handling)
-            .await;
-        return Ok(KeyboardEventOutcome {
-            request_redraw: true,
-            exit_requested: result == KeyResult::Exit,
-            launch_external_editor: false,
-        });
-    }
 
-    let inspect_mode = app
-        .read(|app| app.inspect_state().map(|state| state.mode))
-        .await;
     if let Some(action) = inspect_mode.and_then(|mode| inspect_shortcut(&key, mode)) {
         dispatcher.dispatch_input_many(
             [action],
@@ -373,122 +335,66 @@ async fn route_keyboard_event(
                 term_height: term_size.height,
             },
         );
-        return Ok(KeyboardEventOutcome {
-            request_redraw: true,
-            exit_requested: false,
-            launch_external_editor: false,
-        });
+        return KeyResult::Handled;
     }
 
     let accepts_text = context.accepts_text() && inspect_mode.is_none();
     if handle_input_command_key(app, dispatcher, &key, accepts_text).await {
-        return Ok(KeyboardEventOutcome {
-            request_redraw: true,
-            exit_requested: false,
-            launch_external_editor: false,
-        });
+        return KeyResult::Handled;
     }
 
-    if key.code == event::KeyCode::BackTab
-        && inspect_mode.is_none()
-        && !matches!(
-            context,
-            KeyContext::Picker | KeyContext::EditSelect | KeyContext::BlockSelect
-        )
-    {
-        app.update(|app| app.ui.focus_previous()).await;
-        return Ok(KeyboardEventOutcome {
-            request_redraw: true,
-            exit_requested: false,
-            launch_external_editor: false,
-        });
-    }
-
-    if key.code == event::KeyCode::Tab
-        && !matches!(context, KeyContext::Picker)
-        && key.modifiers.is_empty()
-    {
-        if matches!(context, KeyContext::EditSelect | KeyContext::BlockSelect) {
-            return Ok(KeyboardEventOutcome {
-                request_redraw: false,
-                exit_requested: false,
-                launch_external_editor: false,
-            });
+    // Pickers and forms have their own use for these keys.
+    if !matches!(context, KeyContext::Picker | KeyContext::Form) {
+        let is_selecting = matches!(context, KeyContext::EditSelect | KeyContext::BlockSelect);
+        if key.code == event::KeyCode::BackTab && inspect_mode.is_none() && !is_selecting {
+            app.update(|app| app.ui.focus_previous()).await;
+            return KeyResult::Handled;
         }
+        if key.code == event::KeyCode::Tab && key.modifiers.is_empty() {
+            if is_selecting {
+                return KeyResult::NotHandled;
+            }
+            return handle_tab(app, dispatcher).await;
+        }
+    }
 
-        let should_complete = app
-            .read(|app| {
-                let input = app.ui.get_input_text();
-                app.ui.is_input_active()
-                    && input[app.ui.leading_placeholders(input)..].starts_with('/')
-            })
-            .await;
-        let completes_path = app
-            .read(|app| crate::commands::path_argument(app).is_some())
-            .await;
-        if completes_path {
+    let execution = KeyExecutionContext { app, dispatcher };
+    let handling = KeyHandlingContext {
+        term_width: term_size.width,
+        term_height: term_size.height,
+    };
+    let result = mode_registry
+        .handle_key_event(&key, context, execution, handling)
+        .await;
+    if result == KeyResult::NotHandled
+        && accepts_text
+        && edit_input(app, &key, term_size.width).await
+    {
+        return KeyResult::Handled;
+    }
+    result
+}
+
+/// Completes a path or a command, or else moves the focus.
+async fn handle_tab(app: &AppHandle, dispatcher: &AppActionDispatcher) -> KeyResult {
+    app.update(|app| {
+        if crate::commands::path_argument(app).is_some() {
             dispatcher
                 .dispatch_input_many([ComposeAction::CompletePath], AppActionContext::default());
-            return Ok(KeyboardEventOutcome {
-                request_redraw: true,
-                exit_requested: false,
-                launch_external_editor: false,
-            });
+            return KeyResult::Handled;
         }
-
-        if should_complete {
-            let handled = app.update(|app| app.complete_slash_command()).await;
-            return Ok(KeyboardEventOutcome {
-                request_redraw: handled,
-                exit_requested: false,
-                launch_external_editor: false,
-            });
+        let input = app.ui.get_input_text();
+        let is_command = input[app.ui.leading_placeholders(input)..].starts_with('/');
+        if app.ui.is_input_active() && is_command {
+            if app.complete_slash_command() {
+                return KeyResult::Handled;
+            }
+            return KeyResult::NotHandled;
         }
-
-        app.update(|app| app.ui.toggle_focus()).await;
-        return Ok(KeyboardEventOutcome {
-            request_redraw: true,
-            exit_requested: false,
-            launch_external_editor: false,
-        });
-    }
-
-    let registry_result = mode_registry
-        .handle_key_event(
-            &key,
-            context,
-            KeyExecutionContext { app, dispatcher },
-            KeyHandlingContext {
-                term_width: term_size.width,
-                term_height: term_size.height,
-            },
-        )
-        .await;
-
-    let outcome = match registry_result {
-        KeyResult::Exit => KeyboardEventOutcome {
-            request_redraw: true,
-            exit_requested: true,
-            launch_external_editor: false,
-        },
-        KeyResult::LaunchExternalEditor => KeyboardEventOutcome {
-            request_redraw: true,
-            exit_requested: false,
-            launch_external_editor: true,
-        },
-        KeyResult::Continue | KeyResult::Handled => KeyboardEventOutcome {
-            request_redraw: true,
-            exit_requested: false,
-            launch_external_editor: false,
-        },
-        KeyResult::NotHandled => KeyboardEventOutcome {
-            request_redraw: accepts_text && edit_input(app, &key, term_size.width).await,
-            exit_requested: false,
-            launch_external_editor: false,
-        },
-    };
-
-    Ok(outcome)
+        app.ui.toggle_focus();
+        KeyResult::Handled
+    })
+    .await
 }
 
 pub(crate) async fn handle_paste_event(
@@ -1121,7 +1027,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             &action_dispatcher,
             term_size,
         )
-        .await?;
+        .await;
 
         if event_outcome.exit_requested {
             break 'main_loop Ok(());
@@ -1150,7 +1056,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             term_size = app.read(|app| app.ui.last_term_size).await;
         }
 
-        if event_outcome.request_redraw {
+        if event_outcome.events_processed {
             request_redraw = true;
         }
 

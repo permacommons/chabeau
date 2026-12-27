@@ -1387,6 +1387,14 @@ async fn compose_key_selects_and_steps_through_messages() {
         let selected = flow.read(|app| app.ui.selected_edit_message_index()).await;
         assert_eq!(selected, Some(expected));
     }
+    for modifiers in [KeyModifiers::NONE, CTRL] {
+        for (letter, expected) in [('r', 1), ('r', 3), ('p', 2), ('p', 0), ('p', 2), ('r', 3)] {
+            flow.press_with(KeyCode::Char(letter), modifiers).await;
+            let selected = flow.read(|app| app.ui.selected_edit_message_index()).await;
+            assert_eq!(selected, Some(expected), "{letter} with {modifiers:?}");
+        }
+    }
+    assert!(flow.commands.is_empty());
     compose(&mut flow, 'x', CTRL).await;
     assert_eq!(
         flow.status().await.as_deref(),

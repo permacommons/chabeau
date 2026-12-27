@@ -422,13 +422,13 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
                     .unwrap_or(0);
                 match image_count {
                     0 => Cow::Borrowed(
-                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • c=Copy • Del=Truncate • Esc=Cancel)",
+                        "Select assistant message (↑/↓/r • Enter=Edit→Truncate • e=Edit in place • c=Copy • Del=Truncate • Esc=Cancel)",
                     ),
                     1 => Cow::Borrowed(
-                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • c=Copy • s=Save image • Del=Truncate • Esc=Cancel)",
+                        "Select assistant message (↑/↓/r • Enter=Edit→Truncate • e=Edit in place • c=Copy • s=Save image • Del=Truncate • Esc=Cancel)",
                     ),
                     _ => Cow::Borrowed(
-                        "Select assistant message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • c=Copy • s=Save images • Del=Truncate • Esc=Cancel)",
+                        "Select assistant message (↑/↓/r • Enter=Edit→Truncate • e=Edit in place • c=Copy • s=Save images • Del=Truncate • Esc=Cancel)",
                     ),
                 }
             }
@@ -441,13 +441,13 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
                     .unwrap_or(0);
                 match image_count {
                     0 => Cow::Borrowed(
-                        "Select user message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • Esc=Cancel)",
+                        "Select user message (↑/↓/p • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • Esc=Cancel)",
                     ),
                     1 => Cow::Borrowed(
-                        "Select user message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • s=Save image • Esc=Cancel)",
+                        "Select user message (↑/↓/p • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • s=Save image • Esc=Cancel)",
                     ),
                     _ => Cow::Borrowed(
-                        "Select user message (↑/↓ • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • s=Save images • Esc=Cancel)",
+                        "Select user message (↑/↓/p • Enter=Edit→Truncate • e=Edit in place • Del=Truncate • c=Copy • s=Save images • Esc=Cancel)",
                     ),
                 }
             }

@@ -8,6 +8,7 @@ use crate::app::{
     AppActionContext, AppActionDispatcher, CommandAction, ComposeAction, FilePromptAction,
     InputAction, PickerAction, StatusAction, StreamingAction,
 };
+use crate::chat_loop::compose::select_previous_message;
 use crate::core::attachments::Attachment;
 use crate::core::chat_stream::ChatStreamService;
 use crate::ui::span::code_block_source;
@@ -190,6 +191,15 @@ pub async fn handle_edit_select_mode_event(
                     };
                     dispatcher.dispatch_input_many([action], ctx);
                 }
+                true
+            }
+            // The letters that select messages after Ctrl+X go on without it.
+            KeyCode::Char('p' | 'P') => {
+                select_previous_message(app, EditSelectTarget::User, ctx);
+                true
+            }
+            KeyCode::Char('r' | 'R') => {
+                select_previous_message(app, EditSelectTarget::Assistant, ctx);
                 true
             }
             KeyCode::Char('E') | KeyCode::Char('e') => {

@@ -38,6 +38,8 @@ Press Ctrl+X, then one of these keys. You can keep Ctrl pressed. If you wait a m
 - `p`: Select your messages, like Ctrl+P (Enter=Edit, E=Edit in place, C=Copy, S=Save image(s), Del=Truncate)
 - `r`: Select replies, with the same keys
 
+While selecting, `p` and `r` alone go to the message or reply before, and from the first one back to the last.
+
 ## Editing Text
 
 - Ctrl+Left/Right (or Alt): Move by word

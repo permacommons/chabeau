@@ -7,7 +7,7 @@ use crate::core::message::{Message, TranscriptRole};
 use crate::core::persona::PersonaManager;
 use crate::utils::test_utils::{
     create_test_app, create_test_message, create_test_message_with_role, push_tool_call,
-    with_test_config_env,
+    test_png_attachment, with_test_config_env,
 };
 use rust_mcp_schema::{
     Implementation, InitializeResult, ListPromptsResult, ListResourceTemplatesResult,
@@ -2730,6 +2730,35 @@ fn mcp_prompts_ask_for_arguments_in_a_form() {
         };
         assert_eq!(request.arguments, expected);
     }
+}
+
+#[test]
+fn forgetting_an_mcp_server_leaves_nothing_of_it_on_screen() {
+    let mut app = create_test_app();
+    for id in ["alpha", "beta"] {
+        let server = format!("id = \"{id}\"\ndisplay_name = \"{id}\"\ncommand = \"x\"");
+        let server = toml::from_str(&server).expect("server");
+        app.config.mcp_servers.push(server);
+        push_tool_call(&mut app, id, id, "{}", "result");
+    }
+    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
+    for (index, server) in [(0, "alpha"), (2, "beta")] {
+        app.ui.messages[index].content = format!("lookup | Arguments: q={server}-secret");
+        app.ui.messages[index + 1].images = vec![test_png_attachment(4, 4)];
+    }
+    let screen = |app: &mut App| -> String {
+        let lines = app.ui.get_prewrapped_lines_cached(80);
+        lines.iter().map(|line| line.to_string()).collect()
+    };
+    assert!(screen(&mut app).contains("alpha-secret"));
+
+    process_input(&mut app, "/mcp alpha forget");
+
+    let after = screen(&mut app);
+    assert!(!after.contains("alpha-secret"), "{after}");
+    assert!(after.contains("beta-secret"), "{after}");
+    let images: Vec<_> = app.ui.messages.iter().map(|it| it.images.len()).collect();
+    assert_eq!(images, [0, 0, 0, 1]);
 }
 
 #[test]

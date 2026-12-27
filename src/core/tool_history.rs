@@ -176,7 +176,8 @@ pub fn unique_call_id<'a>(id: String, messages: impl IntoIterator<Item = &'a Mes
         .expect("an unused number")
 }
 
-/// Erases what a server's tools were asked and what they returned.
+/// Erases what a server's tools were asked and what they returned, including the
+/// arguments and images that the transcript shows.
 pub fn forget_server<'a>(messages: impl IntoIterator<Item = &'a mut Message>, server_id: &str) {
     let mut messages: Vec<&mut Message> = messages.into_iter().collect();
     let mut forgotten = HashSet::new();
@@ -189,6 +190,7 @@ pub fn forget_server<'a>(messages: impl IntoIterator<Item = &'a mut Message>, se
             if matches {
                 result.content = FORGOTTEN.to_string();
                 result.files.clear();
+                message.images.clear();
                 forgotten.extend(result.tool_call_id.clone());
             }
         }
@@ -197,6 +199,7 @@ pub fn forget_server<'a>(messages: impl IntoIterator<Item = &'a mut Message>, se
         if let Some(ToolEntry::Call(call)) = message.tool.as_deref_mut() {
             if forgotten.contains(&call.id) {
                 call.arguments = "{}".to_string();
+                message.content = call.name.clone();
             }
         }
     }

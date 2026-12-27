@@ -437,6 +437,7 @@ fn handle_mcp_forget(app: &mut App, server_id: &str) -> CommandResult {
 
     app.mcp_permissions.clear_server(server_id);
     crate::core::tool_history::forget_server(&mut app.ui.messages, server_id);
+    app.ui.invalidate_prewrap_cache();
 
     CommandResult::Blocking(BlockingJob::save_config(change, move |app, saved, _| {
         app.conversation().set_status(format!(

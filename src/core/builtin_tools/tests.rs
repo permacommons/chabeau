@@ -1136,7 +1136,7 @@ fn view_image_suggests_checking_edits_only_with_run_prompt() {
 }
 
 #[tokio::test]
-async fn venice_options_are_offered_and_sent_for_venice_only() {
+async fn image_options_are_offered_and_sent_where_supported() {
     use super::{resolve_style_references, validate_arguments};
 
     let mut config = Config::default();
@@ -1144,10 +1144,14 @@ async fn venice_options_are_offered_and_sent_for_venice_only() {
     let offers = |config: &Config, protocol| {
         let tool = definitions(config, protocol).remove(0);
         tool.input_schema["properties"]
-            .get("venice_options")
+            .get("image_options")
             .is_some()
     };
     assert!(offers(&config, Some(ImageGenerationProtocol::Venice)));
+    assert!(offers(
+        &config,
+        Some(ImageGenerationProtocol::OpenRouterImages)
+    ));
     assert!(!offers(
         &config,
         Some(ImageGenerationProtocol::OpenAiImages)
@@ -1159,13 +1163,13 @@ async fn venice_options_are_offered_and_sent_for_venice_only() {
     let id = image.reference_id().expect("id");
     let arguments = json!({
         "model": "m", "prompt": "a canal", "model_kind": "image",
-        "venice_options": {"seed": 7, "style_references": [{"image": id}]},
+        "image_options": {"seed": 7, "style_references": [{"image": id}]},
     });
     let spec = find_spec_by_model_name(RUN_PROMPT_TOOL).expect("spec");
     assert!(validate_arguments(spec, &arguments, &config).is_ok());
-    for invalid in [json!({"variants": 5}), json!({"safe_mode": true})] {
+    for invalid in [json!({"variants": 11}), json!({"safe_mode": true})] {
         let mut arguments = arguments.clone();
-        arguments["venice_options"] = invalid;
+        arguments["image_options"] = invalid;
         assert!(validate_arguments(spec, &arguments, &config).is_err());
     }
 
@@ -1188,7 +1192,42 @@ async fn venice_options_are_offered_and_sent_for_venice_only() {
     context.active_provider.protocol.image_protocol = Some(ImageGenerationProtocol::OpenAiImages);
     let rejected = run_tool(&context, &request).await;
     assert!(
-        rejected.contains("doesn't support venice_options"),
+        rejected.contains("doesn't support image_options"),
         "{rejected}"
     );
+}
+
+#[tokio::test]
+async fn openrouter_image_models_are_listed_with_their_options() {
+    use crate::core::oauth::tests::MockServer;
+
+    let server = MockServer::start().await;
+    let model = json!({"id": "a/b", "architecture": {
+        "input_modalities": ["text"], "output_modalities": ["image"]}});
+    server.set(
+        "/v1/models?output_modalities=text,image",
+        200,
+        json!({"data": [model]}),
+    );
+    server.set(
+        "/v1/images/models",
+        200,
+        json!({"data": [{"id": "a/b", "supported_parameters": {
+            "resolution": {"type": "enum", "values": ["1K", "2K"]}}}]}),
+    );
+    let mut context = test_context(Config::default());
+    context.active_provider.base_url = format!("{}/v1", server.url);
+    context.active_provider.protocol.image_protocol =
+        Some(ImageGenerationProtocol::OpenRouterImages);
+    let request = tool_request(MODELS_TOOL, json!({}));
+    let listed = run_tool(&context, &request).await;
+    assert!(
+        listed.contains("- a/b [image] {resolution: 1K 2K}"),
+        "{listed}"
+    );
+
+    server.set("/v1/images/models", 500, json!({}));
+    let listed = run_tool(&context, &request).await;
+    assert!(listed.contains("couldn't be loaded"), "{listed}");
+    assert!(listed.contains("- a/b [image]"), "{listed}");
 }

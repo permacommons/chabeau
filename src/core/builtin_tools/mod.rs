@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::api::Tool;
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
-use crate::core::image_generation::{venice, ImageGenerationProtocol};
+use crate::core::image_generation::{options, ImageGenerationProtocol};
 use crate::core::tool_call::{ToolCallOutput, ToolCallRequest};
 
 pub const BUILTIN_TOOLS_SERVER_ID: &str = "builtin";
@@ -319,7 +319,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                         "items": {"type": "string"},
                         "description": "Optional ids (`img_...`) of images in this conversation to edit or combine. Put the main image first. Some models accept fewer images."
                     },
-                    "venice_options": venice::options_schema(),
+                    "image_options": options::options_schema(None),
                     "model_kind": {
                         "type": "string",
                         "enum": ["auto", "chat", "image"],
@@ -525,17 +525,21 @@ pub fn description_for_config(spec: &BuiltinToolSpec, config: &Config) -> String
 
 /// The tools to offer to a chat model of a provider with this image protocol.
 pub fn definitions(config: &Config, image_protocol: Option<ImageGenerationProtocol>) -> Vec<Tool> {
-    // The options take up space in every request, so they are only described if they can
-    // be used.
-    let can_use_venice = image_protocol == Some(ImageGenerationProtocol::Venice)
-        || config.builtin_tools.cross_provider_access;
     enabled_specs(&config.builtin_tools.enabled)
         .into_iter()
         .map(|spec| {
             let description = description_for_config(spec, config);
             let mut parameters = parameters_for_config(spec, config);
-            if spec.id == "run_prompt" && !can_use_venice {
-                remove_schema_properties(&mut parameters, &["venice_options"]);
+            // The options take up space in every request, so only those that can be used
+            // are described.
+            if spec.id == "run_prompt" && !config.builtin_tools.cross_provider_access {
+                match image_protocol.filter(|protocol| options::has_options(*protocol)) {
+                    None => remove_schema_properties(&mut parameters, &["image_options"]),
+                    protocol => {
+                        parameters["properties"]["image_options"] =
+                            options::options_schema(protocol)
+                    }
+                }
             }
             Tool {
                 name: spec.name.to_string(),
@@ -695,11 +699,11 @@ pub fn resolve_style_references<'a>(
     if !request.tool_name.eq_ignore_ascii_case(RUN_PROMPT_TOOL) {
         return Ok(Vec::new());
     }
-    let options = request
+    let image_options = request
         .arguments
         .as_ref()
-        .and_then(|a| a.get("venice_options"));
-    let references = options.and_then(|options| options[venice::STYLE_REFERENCES].as_array());
+        .and_then(|a| a.get("image_options"));
+    let references = image_options.and_then(|given| given[options::STYLE_REFERENCES].as_array());
     let references = references.into_iter().flatten();
     // Every reference needs an image, as both are matched by their position.
     let ids = references.map(|reference| reference["image"].as_str().unwrap_or_default());

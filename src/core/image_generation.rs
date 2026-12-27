@@ -1,5 +1,7 @@
 //! Image-generation request types and provider transport helpers.
 
+pub mod openrouter;
+pub mod options;
 pub mod venice;
 
 use serde::Deserialize;
@@ -100,8 +102,7 @@ pub struct ImageGenerationParams {
     pub prompt: String,
     /// Source images to edit; empty for text-to-image requests.
     pub input_images: Vec<ImageAttachment>,
-    /// Only used for Venice.
-    pub venice: venice::VeniceImageSettings,
+    pub options: options::ImageOptions,
     pub cancel_token: CancellationToken,
     pub stream_id: u64,
 }
@@ -124,10 +125,12 @@ fn image_alt(params: &ImageGenerationParams) -> String {
 pub async fn request_image_generation(
     params: &ImageGenerationParams,
 ) -> Result<Vec<ImageAttachment>, String> {
+    let is_edit = !params.input_images.is_empty();
+    options::check_options(params.protocol, &params.options.values, is_edit)?;
     let images = match params.protocol {
         ImageGenerationProtocol::Venice => venice::request_image(params).await,
         ImageGenerationProtocol::OpenAiImages => request_openai_image(params).await,
-        ImageGenerationProtocol::OpenRouterImages => request_openrouter_image(params).await,
+        ImageGenerationProtocol::OpenRouterImages => openrouter::request_image(params).await,
     }?;
     let alt = image_alt(params);
     Ok(images
@@ -201,30 +204,6 @@ async fn request_openai_image(
         "images/edits"
     };
     let payload = request_json_image_generation(params, endpoint, &body).await?;
-    decode_openai_compatible_image_response(&payload)
-}
-
-async fn request_openrouter_image(
-    params: &ImageGenerationParams,
-) -> Result<Vec<ImageAttachment>, String> {
-    let mut body = json!({
-        "model": params.model,
-        "prompt": params.prompt,
-        "response_format": "b64_json",
-    });
-    if !params.input_images.is_empty() {
-        body["input_references"] = params
-            .input_images
-            .iter()
-            .map(|image| {
-                json!({
-                    "type": "image_url",
-                    "image_url": { "url": image.to_data_uri() },
-                })
-            })
-            .collect();
-    }
-    let payload = request_json_image_generation(params, "images", &body).await?;
     decode_openai_compatible_image_response(&payload)
 }
 
@@ -375,7 +354,7 @@ mod tests {
             model: "venice-sd35".into(),
             prompt: "a quiet canal".into(),
             input_images: Vec::new(),
-            venice: Default::default(),
+            options: Default::default(),
             cancel_token: CancellationToken::new(),
             stream_id: 7,
         };
@@ -460,7 +439,7 @@ mod tests {
             model: "gpt-image-2.6-flare".into(),
             prompt: "a quiet canal".into(),
             input_images: Vec::new(),
-            venice: Default::default(),
+            options: Default::default(),
             cancel_token: CancellationToken::new(),
             stream_id: 8,
         };
@@ -501,7 +480,7 @@ mod tests {
             model: "openai/gpt-image-2.6-sunburst".into(),
             prompt: "a quiet canal".into(),
             input_images: Vec::new(),
-            venice: Default::default(),
+            options: Default::default(),
             cancel_token: CancellationToken::new(),
             stream_id: 9,
         };
@@ -534,7 +513,7 @@ mod tests {
             model: model.into(),
             prompt: "make the\nsky red".into(),
             input_images,
-            venice: Default::default(),
+            options: Default::default(),
             cancel_token: CancellationToken::new(),
             stream_id: 0,
         }

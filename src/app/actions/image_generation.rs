@@ -1,6 +1,6 @@
 use super::{App, AppActionContext, AppCommand};
 use crate::core::image::ImageAttachment;
-use crate::core::image_generation::venice::VeniceImageSettings;
+use crate::core::image_generation::options::ImageOptions;
 use crate::core::image_generation::{ImageGenerationParams, ImageGenerationProtocol};
 use crate::core::message::AppMessageKind;
 use tokio_util::sync::CancellationToken;
@@ -38,8 +38,8 @@ fn generate_image(
         model: app.session.model.clone(),
         prompt,
         input_images,
-        venice: VeniceImageSettings {
-            safe_mode: app.config.venice_safe_mode.unwrap_or(false),
+        options: ImageOptions {
+            venice_safe_mode: app.config.venice_safe_mode.unwrap_or(false),
             ..Default::default()
         },
         cancel_token,

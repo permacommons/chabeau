@@ -960,16 +960,23 @@ from its `input_images` argument.
   `requires_source_image` rejects them when no source image is given. Requests
   with source images skip model-kind detection.
 
-`src/core/image_generation/venice.rs` has the options that only Venice offers, as the
-`venice_options` argument of `builtin_run_prompt`. Their names and values are those of
-Venice's API, so they are passed on unchanged, except for style references, which name
-images by id. Left out are fields that Chabeau decides itself (`return_binary` and
-`safe_mode`, from `Config.venice_safe_mode`), and `inpaint` and `anon_user_id`, which are
-disabled or meant for services with their own users. Options that an edit doesn't support
-are errors, as Venice might ignore them. Editing one image with `quality` uses
-`image/multi-edit`, as `image/edit` lacks it. The schema takes about 3 KB in each request,
-so `definitions` only includes it if Venice can be reached. `builtin_models` lists the
-values that each model accepts from the `constraints` in Venice's model list.
+Chat models set options with the `image_options` argument of `builtin_run_prompt`, described
+in `src/core/image_generation/options.rs`. The names are those of Venice's API, which has the
+most options, so `venice.rs` passes them on unchanged, except for style references, which
+name images by id. `openrouter.rs` translates the ones that OpenRouter has too. Options or
+values that a provider lacks are errors, as it might ignore them silently. Whether a model
+supports them is left to the provider.
+
+- The schema takes up to 4 KB in each request, so `definitions` only includes the options of
+  the chat model's provider, or all of them with cross-provider access.
+- `builtin_models` lists the values that each model accepts: on Venice from the `constraints`
+  in the model list, on OpenRouter from `images/models`, which needs a second request.
+- Left out for Venice are fields that Chabeau decides itself (`return_binary` and `safe_mode`,
+  from `Config.venice_safe_mode`), and `inpaint` and `anon_user_id`, which are disabled or
+  meant for services with their own users. Left out for OpenRouter are SVG and GIF output,
+  which Chabeau can't show, compression, markup, edit state, and settings of the providers
+  behind it.
+- Editing one image on Venice with `quality` uses `image/multi-edit`, as `image/edit` lacks it.
 
 `builtin_view_image` lets the chat model look at images. It returns
 `ToolCallOutput::ModelImages`, whose images go to the model instead of the
@@ -1330,8 +1337,10 @@ Paths are relative to `src/`. Every source file is listed.
     - `tests.rs` – Tool specification and execution tests
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
   - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, scaling, data-URI parsing, and MCP image extraction helpers
-  - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI/OpenRouter transport/response decoding
-  - `image_generation/venice.rs` – Image requests to Venice and their options
+  - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI transport/response decoding
+  - `image_generation/openrouter.rs` – Image requests to OpenRouter
+  - `image_generation/options.rs` – Image options for chat models and which provider supports them
+  - `image_generation/venice.rs` – Image requests to Venice
   - `input_support.rs` – Leaves out attachments that the current model doesn't accept
   - `config/` – Configuration data, defaults, caching, and persistence
     - `data.rs` – Configuration data types and pure helpers

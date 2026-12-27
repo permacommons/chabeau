@@ -1,160 +1,13 @@
-//! Image requests to Venice, and the options that only Venice has.
+//! Image requests to Venice.
 
+use super::options::STYLE_REFERENCES;
 use super::{decode_inline_image, request_json_image_generation, send_image_request};
 use super::{ImageGenerationParams, ModelInfo};
 use crate::core::image::{decode_image_bytes, inspect_image_bytes, ImageAttachment};
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
-/// The option whose images are given as ids, which the caller has to look up.
-pub const STYLE_REFERENCES: &str = "style_references";
 const STYLE_PRESET: &str = "style_preset";
-
-/// Options that also apply to edits. The others are only for new images.
-const EDIT_OPTIONS: [&str; 7] = [
-    "aspect_ratio",
-    "resolution",
-    "quality",
-    "format",
-    "transparent_background",
-    "enhance_prompt",
-    "disable_prompt_optimization_thinking",
-];
-
-/// What a request to Venice contains besides the model, the prompt and source images.
-#[derive(Debug, Clone, Default)]
-pub struct VeniceImageSettings {
-    /// Whether Venice blurs adult content.
-    pub safe_mode: bool,
-    /// Options as described by [`options_schema`].
-    pub options: Map<String, Value>,
-    /// The images of the `style_references` option, in the same order.
-    pub style_references: Vec<ImageAttachment>,
-}
-
-/// Describes the options to a chat model. Apart from the images in `style_references`, they
-/// have the names and values of Venice's API.
-pub fn options_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "description": "Optional settings for image models on Venice AI; other providers don't support them. Values that a model accepts are listed by builtin_models. When editing, only aspect_ratio, resolution, quality, format, transparent_background, enhance_prompt and disable_prompt_optimization_thinking can be used.",
-        "properties": {
-            "aspect_ratio": {
-                "type": "string",
-                "description": "Such as \"16:9\". Preferred over width and height if the model lists aspect ratios. \"auto\" follows the source image."
-            },
-            "resolution": {
-                "type": "string",
-                "description": "Size tier, such as \"1K\", \"2K\" or \"4K\". Higher tiers can cost more."
-            },
-            "quality": {
-                "type": "string",
-                "enum": ["low", "medium", "high"],
-                "description": "Higher quality can cost more."
-            },
-            "width": {
-                "type": "integer", "minimum": 1, "maximum": 4096,
-                "description": "In pixels, for models without aspect ratios. Those render at most 1280 per side."
-            },
-            "height": {
-                "type": "integer", "minimum": 1, "maximum": 4096,
-                "description": "In pixels, like width."
-            },
-            "variants": {
-                "type": "integer", "minimum": 1, "maximum": 4,
-                "description": "Number of images to generate. Each one is charged."
-            },
-            "negative_prompt": {
-                "type": "string",
-                "description": "What should not be in the image."
-            },
-            "style_preset": {
-                "type": "string",
-                "description": "Name of a style, such as \"Photographic\", \"Cinematic\", \"Anime\", \"Watercolor\", \"Line Art\" or \"Pixel Art\"."
-            },
-            "style_references": {
-                "type": "array",
-                "minItems": 1,
-                "description": "Images in this conversation whose look the new image should follow.",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["image"],
-                    "properties": {
-                        "image": {"type": "string", "description": "Image id (`img_...`)."},
-                        "strength": {
-                            "type": "number", "minimum": 0.1, "maximum": 1,
-                            "description": "Default 0.5. Some models ignore it."
-                        }
-                    }
-                }
-            },
-            "seed": {
-                "type": "integer", "minimum": -999999999, "maximum": 999999999,
-                "description": "Reuse a seed to get similar images."
-            },
-            "steps": {
-                "type": "integer", "minimum": 1,
-                "description": "Number of inference steps."
-            },
-            "cfg_scale": {
-                "type": "number", "minimum": 0, "maximum": 20,
-                "description": "Above 0. Higher values follow the prompt more closely."
-            },
-            "lora_strength": {
-                "type": "integer", "minimum": 0, "maximum": 100,
-                "description": "Only for models that use LoRAs."
-            },
-            "format": {
-                "type": "string",
-                "enum": ["png", "webp", "jpeg"],
-                "description": "Default png."
-            },
-            "transparent_background": {
-                "type": "boolean",
-                "description": "Not with the jpeg format."
-            },
-            "enable_web_search": {
-                "type": "boolean",
-                "description": "Let the model look up current information. Costs extra."
-            },
-            "enhance_prompt": {
-                "type": "boolean",
-                "description": "Let Venice add detail to the prompt first. Costs extra and takes longer."
-            },
-            "disable_prompt_optimization_thinking": {
-                "type": "boolean",
-                "description": "Skip a thinking step that some models do first, to be faster."
-            },
-            "hide_watermark": {
-                "type": "boolean",
-                "description": "Leave out Venice's watermark."
-            },
-            "embed_exif_metadata": {
-                "type": "boolean",
-                "description": "Store information about how the image was generated in the file."
-            }
-        }
-    })
-}
-
-/// Fails if an option would have no effect.
-pub fn check_options(options: &Map<String, Value>, is_edit: bool) -> Result<(), String> {
-    let unusable: Vec<&str> = options
-        .keys()
-        .map(String::as_str)
-        .filter(|name| is_edit && !EDIT_OPTIONS.contains(name))
-        .collect();
-    if unusable.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "These venice_options can't be used to edit images: {}. Available: {}.",
-        unusable.join(", "),
-        EDIT_OPTIONS.join(", ")
-    ))
-}
 
 /// Lists what an image model accepts, by the names of the options.
 pub fn describe_model_options(model: &ModelInfo) -> Option<String> {
@@ -206,7 +59,6 @@ pub fn describe_model_options(model: &ModelInfo) -> Option<String> {
 pub(super) async fn request_image(
     params: &ImageGenerationParams,
 ) -> Result<Vec<ImageAttachment>, String> {
-    check_options(&params.venice.options, !params.input_images.is_empty())?;
     let result = if params.input_images.is_empty() {
         let body = generate_body(params);
         request_json_image_generation(params, "image/generate", &body)
@@ -219,7 +71,7 @@ pub(super) async fn request_image(
             .and_then(|bytes| Ok(vec![attachment_from_bytes(&bytes)?]))
     };
     match result {
-        Err(err) if is_about_style(&err, &params.venice.options) => {
+        Err(err) if is_about_style(&err, &params.options.values) => {
             let styles = fetch_styles(params).await;
             Err(styles.map_or(err.clone(), |styles| format!("{err}\nStyles: {styles}")))
         }
@@ -228,8 +80,8 @@ pub(super) async fn request_image(
 }
 
 fn generate_body(params: &ImageGenerationParams) -> Value {
-    let settings = &params.venice;
-    let mut body = settings.options.clone();
+    let settings = &params.options;
+    let mut body = settings.values.clone();
     if let Some(references) = body.get_mut(STYLE_REFERENCES).and_then(Value::as_array_mut) {
         for (reference, image) in references.iter_mut().zip(&settings.style_references) {
             reference["image"] = image.to_data_uri().into();
@@ -238,19 +90,19 @@ fn generate_body(params: &ImageGenerationParams) -> Value {
     body.entry("format").or_insert_with(|| "png".into());
     body.insert("model".into(), params.model.clone().into());
     body.insert("prompt".into(), params.prompt.clone().into());
-    body.insert("safe_mode".into(), settings.safe_mode.into());
+    body.insert("safe_mode".into(), settings.venice_safe_mode.into());
     body.into()
 }
 
 /// Venice has separate endpoints for single- and multi-image edits, which name
 /// the model field differently and answer with raw image bytes.
 fn edit_request(params: &ImageGenerationParams) -> (&'static str, Value) {
-    let settings = &params.venice;
-    let mut body = settings.options.clone();
+    let settings = &params.options;
+    let mut body = settings.values.clone();
     let format = body.remove("format").unwrap_or_else(|| "png".into());
     body.insert("output_format".into(), format);
     body.insert("prompt".into(), params.prompt.clone().into());
-    body.insert("safe_mode".into(), settings.safe_mode.into());
+    body.insert("safe_mode".into(), settings.venice_safe_mode.into());
     let model = params.model.clone().into();
     match params.input_images.as_slice() {
         // Only the other endpoint has this option. It accepts single images too.
@@ -325,9 +177,10 @@ pub(super) fn decode_response(payload: &str) -> Result<Vec<ImageAttachment>, Str
 
 #[cfg(test)]
 mod tests {
-    use super::super::ImageGenerationProtocol;
+    use super::super::{options::ImageOptions, ImageGenerationProtocol};
     use super::*;
     use crate::utils::test_utils::test_png_attachment;
+    use serde_json::json;
     use tokio_util::sync::CancellationToken;
 
     fn params(options: Value, input_images: Vec<ImageAttachment>) -> ImageGenerationParams {
@@ -340,8 +193,8 @@ mod tests {
             model: "m".into(),
             prompt: "a canal".into(),
             input_images,
-            venice: VeniceImageSettings {
-                options: options.as_object().unwrap().clone(),
+            options: ImageOptions {
+                values: options.as_object().unwrap().clone(),
                 ..Default::default()
             },
             cancel_token: CancellationToken::new(),
@@ -362,8 +215,8 @@ mod tests {
             "style_references": [{"image": "img_1", "strength": 0.4}],
         });
         let mut params = params(options, Vec::new());
-        params.venice.safe_mode = true;
-        params.venice.style_references = vec![image.clone()];
+        params.options.venice_safe_mode = true;
+        params.options.style_references = vec![image.clone()];
         let expected = json!({
             "model": "m", "prompt": "a canal", "format": "webp", "safe_mode": true,
             "aspect_ratio": "16:9", "variants": 2,
@@ -391,20 +244,6 @@ mod tests {
             "quality": "low", "safe_mode": false,
         });
         assert_eq!(edit_request(&with_quality), ("image/multi-edit", expected));
-    }
-
-    #[test]
-    fn options_without_effect_are_rejected() {
-        let options = options_schema();
-        let all = options["properties"].as_object().unwrap();
-        assert!(check_options(all, false).is_ok());
-        let err = check_options(all, true).unwrap_err();
-        assert!(err.contains("seed") && err.contains("style_references"));
-        let editable: Map<_, _> = EDIT_OPTIONS
-            .iter()
-            .map(|name| (name.to_string(), all[*name].clone()))
-            .collect();
-        assert!(check_options(&editable, true).is_ok());
     }
 
     #[test]

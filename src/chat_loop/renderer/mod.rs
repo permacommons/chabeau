@@ -25,6 +25,7 @@ use crate::app::{App, PickerMode};
 use crate::chat_loop::compose::shows_compose_panel;
 use crate::chat_loop::session_picker::render_session_picker_modal;
 use crate::chat_loop::tools_picker::render_tools_picker_modal;
+use crate::ui::dialog::fade_backdrop;
 use crate::ui::form::render_form;
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -86,6 +87,17 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     // An overlay could cover the exit prompt.
     if app.ui.exit_prompt.is_some() {
         return;
+    }
+
+    // The theme list shows the chat in the colors of the selected theme.
+    let is_dialog_open = app.forms.is_open()
+        || app.inspect_state().is_some()
+        || app
+            .current_picker_mode()
+            .is_some_and(|mode| mode != PickerMode::Theme);
+    if is_dialog_open {
+        // The input stays readable, since its frame shows messages about the dialog.
+        fade_backdrop(f.buffer_mut(), above_input, &app.ui.theme);
     }
 
     let modal_space = Rect::from((f.area().as_position(), chat_size));

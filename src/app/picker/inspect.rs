@@ -120,6 +120,30 @@ fn append_theme_sections(lines: &mut Vec<String>, spec: &ThemeSpec) {
         ],
     );
 
+    let backdrop = spec.dialog_backdrop.map(|percent| format!("{percent}%"));
+    append_theme_section(
+        lines,
+        "Dialogs",
+        &[
+            "Accent",
+            "Background",
+            "Border",
+            "Border end",
+            "Border style",
+            "Selection",
+            "Backdrop",
+        ],
+        &[
+            &spec.accent,
+            &spec.dialog_background,
+            &spec.dialog_border,
+            &spec.dialog_border_end,
+            &spec.dialog_border_style,
+            &spec.dialog_selection,
+            &backdrop,
+        ],
+    );
+
     append_theme_section(
         lines,
         "Markdown",

@@ -19,12 +19,15 @@ pub(super) fn compose_panel_area(app: &App, above_input: Rect) -> Option<Rect> {
 
 pub(super) fn render_compose_panel(f: &mut Frame, app: &App, area: Rect) {
     let theme = &app.ui.theme;
-    let background = Style::default().bg(theme.background_color);
+    let background = Style::default().bg(theme.dialog.background);
     let block = Block::default()
         .borders(Borders::TOP)
-        .border_style(theme.input_border_style)
+        .border_style(theme.dialog.accent_style())
         .style(background)
-        .title(Span::styled("Commands ", theme.title_style));
+        .title(Span::styled(
+            " Commands ",
+            theme.dialog.accent_style().add_modifier(Modifier::BOLD),
+        ));
     f.render_widget(Clear, area);
     f.render_widget(
         Paragraph::new(compose_lines(app, area.width)).block(block),
@@ -37,7 +40,7 @@ pub(super) fn render_compose_panel(f: &mut Frame, app: &App, area: Rect) {
 fn compose_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let theme = &app.ui.theme;
     let width = usize::from(width);
-    let text_style = theme.system_text_style;
+    let text_style = theme.dialog.muted;
     let most = COMPOSE_GROUPS
         .iter()
         .map(|group| group.commands.len())
@@ -70,7 +73,7 @@ fn compose_lines(app: &App, width: u16) -> Vec<Line<'static>> {
                 let dim = text_style.add_modifier(Modifier::DIM);
                 (dim, dim)
             } else {
-                let key_style = theme.title_style.add_modifier(Modifier::BOLD);
+                let key_style = theme.dialog.accent_style().add_modifier(Modifier::BOLD);
                 (key_style, text_style)
             };
             let padding = column.saturating_sub(item_width) + GAP;

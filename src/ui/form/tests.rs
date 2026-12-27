@@ -245,7 +245,7 @@ fn form_shows_values_help_and_problems() {
         "› Name *  Ada",
         "  Email   ada@",
         "[x] Red  [ ] Green  [ ] Blue",
-        "Enter=next • Ctrl+S=send • Ctrl+D=decline • Esc=cancel",
+        "Enter next   Ctrl+S send   Ctrl+D decline   Esc cancel",
     ] {
         assert!(text.contains(part), "{part} is missing:\n{text}");
     }
@@ -263,7 +263,7 @@ fn form_shows_values_help_and_problems() {
     press(&mut form, KeyCode::Tab);
     let (text, _) = screen(&mut form, 80, 24);
     assert!(text.contains("Enter an email address"), "{text}");
-    assert!(text.contains("Enter=send"), "{text}");
+    assert!(text.contains("Enter send"), "{text}");
 }
 
 #[test]

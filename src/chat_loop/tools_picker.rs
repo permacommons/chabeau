@@ -3,6 +3,7 @@
 use crate::app::App;
 use crate::core::message::AppMessageKind;
 use crate::ui::detail_modal::{render_detail_list, render_detail_modal_frame, LIST_MARKER_WIDTH};
+use crate::ui::dialog::key_hints;
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -61,8 +62,9 @@ fn build_tools_picker_rows(
                 section.to_string(),
                 app.ui
                     .theme
-                    .title_style
-                    .add_modifier(Modifier::BOLD | Modifier::DIM),
+                    .dialog
+                    .accent_style()
+                    .add_modifier(Modifier::BOLD),
             ))));
         }
         if index == picker.selected {
@@ -149,8 +151,8 @@ fn build_tools_detail_lines(app: &App, item: &crate::ui::picker::PickerItem) -> 
         .style(AppMessageKind::Warning)
         .text_style
         .add_modifier(Modifier::BOLD);
-    let meta_style = theme.system_text_style;
-    let title_style = theme.title_style.add_modifier(Modifier::BOLD);
+    let meta_style = theme.dialog.muted;
+    let title_style = theme.dialog.accent_style().add_modifier(Modifier::BOLD);
     let mut lines = Vec::new();
 
     match item.id.as_str() {
@@ -400,11 +402,11 @@ fn render_tools_detail(
         Some(item) => build_tools_detail_lines(app, item),
         None => vec![Line::from(Span::styled(
             "No matches.",
-            app.ui.theme.system_text_style,
+            app.ui.theme.dialog.muted,
         ))],
     };
     let paragraph = Paragraph::new(Text::from(lines))
-        .style(Style::default().bg(app.ui.theme.background_color))
+        .style(Style::default().bg(app.ui.theme.dialog.background))
         .wrap(Wrap { trim: false });
     f.render_widget(paragraph, area);
 }
@@ -416,13 +418,13 @@ fn render_tools_footer(f: &mut ratatui::Frame, app: &App, area: Rect) {
     let theme = &app.ui.theme;
     let width = area.width as usize;
     let full_controls = "↑↓=Move • Space=Toggle • Enter=Save • Esc=Cancel • Ctrl+O=Full schema";
-    let short_controls = "↑↓ Move · Space Toggle · Enter Save · Esc Cancel";
+    let short_controls = "↑↓=Move • Space=Toggle • Enter=Save • Esc=Cancel";
     let controls = if UnicodeWidthStr::width(full_controls) <= width {
         full_controls
     } else {
         short_controls
     };
-    let mut lines = vec![Line::from(Span::styled(controls, theme.system_text_style))];
+    let mut lines = vec![key_hints(controls, theme)];
     if area.height >= 2 {
         let warning_armed = app
             .tools_picker_state()
@@ -442,14 +444,14 @@ fn render_tools_footer(f: &mut ratatui::Frame, app: &App, area: Rect) {
         let left_style = if warning_armed {
             warning_style
         } else {
-            theme.system_text_style
+            theme.dialog.muted
         };
         let yolo_on = app.config.builtin_tools.yolo;
         let right = if yolo_on { "YOLO: ON" } else { "YOLO: off" };
         let right_style = if yolo_on {
             warning_style
         } else {
-            theme.system_text_style
+            theme.dialog.muted
         };
         let left_width = UnicodeWidthStr::width(left);
         let right_width = UnicodeWidthStr::width(right);

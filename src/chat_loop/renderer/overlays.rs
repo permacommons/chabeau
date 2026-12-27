@@ -2,12 +2,14 @@
 
 use crate::app::{App, InspectMode};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
+use crate::ui::detail_modal::render_detail_list;
+use crate::ui::dialog::{dialog_block, key_hints, render_dialog_block};
 use crate::ui::picker::PickerState;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
+    widgets::{ListItem, Padding, Paragraph, Wrap},
     Frame,
 };
 
@@ -19,23 +21,15 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
         .unwrap_or_else(|| "Inspect".to_string());
     let area = centered_rect(80, 80, modal_space);
 
-    f.render_widget(Clear, area);
-    let modal_bg = Block::default().style(Style::default().bg(theme.background_color));
-    f.render_widget(modal_bg, area);
-
-    let modal_block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(theme.input_border_style)
-        .title(Span::styled(inspect_title, theme.title_style));
-    let content_area = modal_block.inner(area);
-    f.render_widget(modal_block, area);
+    let block = dialog_block(&inspect_title, &theme).padding(Padding::horizontal(1));
+    let content_area = render_dialog_block(f, area, block, &theme);
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(2), Constraint::Length(2)])
         .split(content_area);
 
-    let body_area = inset_rect(chunks[0], 1, 1);
+    let body_area = inset_rect(chunks[0], 0, 1);
     let help_area = chunks[1];
 
     if let Some(inspect_state) = app.inspect_state_mut() {
@@ -54,7 +48,7 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
             .style(
                 theme
                     .assistant_text_style
-                    .patch(Style::default().bg(theme.background_color)),
+                    .patch(Style::default().bg(theme.dialog.background)),
             )
             .wrap(Wrap { trim: false })
             .scroll((inspect_state.scroll_offset, 0));
@@ -97,30 +91,16 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
             "Home/End=Jump".to_string(),
         ),
     };
-    let help_lines = vec![
-        Line::from(Span::styled(line1, theme.system_text_style)),
-        Line::from(Span::styled(line2, theme.system_text_style)),
-    ];
-    let help = Paragraph::new(help_lines).style(theme.system_text_style);
+    let help = Paragraph::new(vec![key_hints(&line1, &theme), key_hints(&line2, &theme)]);
     f.render_widget(help, help_area);
 }
 
 pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, modal_space: Rect) {
     let area = centered_rect(60, 60, modal_space);
 
-    // Clear any content under the modal
-    f.render_widget(Clear, area);
-    // Paint modal background consistent with theme
-    let modal_bg = Block::default().style(Style::default().bg(app.ui.theme.background_color));
-    f.render_widget(modal_bg, area);
-
-    // Outer bordered block with title
-    let modal_block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(app.ui.theme.input_border_style)
-        .title(Span::styled(&picker.title, app.ui.theme.title_style));
-    let content_area = modal_block.inner(area); // create padding space inside borders
-    f.render_widget(modal_block, area);
+    let theme = &app.ui.theme;
+    let block = dialog_block(&picker.title, theme).padding(Padding::horizontal(1));
+    let content_area = render_dialog_block(f, area, block, theme);
     // Split space to show list + metadata footer + help (2 lines)
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -131,7 +111,7 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
         ])
         .split(content_area);
     // Add an extra inset for whitespace inside list area
-    let list_area = inset_rect(chunks[0], 1, 1);
+    let list_area = inset_rect(chunks[0], 0, 1);
     let metadata_area = chunks[1];
     let help_area = chunks[2];
 
@@ -147,34 +127,22 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
         })
         .collect();
 
-    let list = List::new(items)
-        .style(Style::default().bg(app.ui.theme.background_color))
-        .highlight_style(
-            app.ui
-                .theme
-                .streaming_indicator_style
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED),
-        )
-        .highlight_symbol("▶ ");
-
-    f.render_stateful_widget(list, list_area, &mut make_list_state(picker.selected));
+    render_detail_list(f, list_area, items, picker.selected, theme);
 
     // Render metadata footer for selected item
     let metadata_text = picker
         .get_selected_metadata()
         .unwrap_or("No metadata available");
-    let metadata = Paragraph::new(Span::styled(
-        metadata_text,
-        app.ui
-            .theme
-            .system_text_style
-            .add_modifier(ratatui::style::Modifier::DIM),
-    ));
+    let metadata = Paragraph::new(Span::styled(metadata_text, app.ui.theme.dialog.muted));
     f.render_widget(metadata, metadata_area);
 
     // Generate help text for picker
     let help_text = generate_picker_help_text(app);
-    let help = Paragraph::new(help_text.as_str()).style(app.ui.theme.system_text_style);
+    let help_lines: Vec<_> = help_text
+        .lines()
+        .map(|line| key_hints(line, theme))
+        .collect();
+    let help = Paragraph::new(help_lines);
     f.render_widget(help, help_area);
 }
 
@@ -251,12 +219,6 @@ pub(super) fn generate_picker_help_text(app: &App) -> String {
     } else {
         format!("{}\nEnter=This session", first_line)
     }
-}
-
-fn make_list_state(selected: usize) -> ratatui::widgets::ListState {
-    let mut state = ratatui::widgets::ListState::default();
-    state.select(Some(selected));
-    state
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {

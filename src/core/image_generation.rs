@@ -176,7 +176,11 @@ async fn request_json_image_generation(
     String::from_utf8(payload).map_err(|err| format!("Invalid image response: {err}"))
 }
 
-fn openai_image_request_body(model: &str, prompt: &str) -> serde_json::Value {
+fn openai_image_request_body(
+    model: &str,
+    prompt: &str,
+    options: serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
     let mut body = json!({
         "model": model,
         "prompt": prompt,
@@ -186,13 +190,17 @@ fn openai_image_request_body(model: &str, prompt: &str) -> serde_json::Value {
     } else {
         body["output_format"] = json!("png");
     }
+    for (field, value) in options {
+        body[field] = value;
+    }
     body
 }
 
 async fn request_openai_image(
     params: &ImageGenerationParams,
 ) -> Result<Vec<ImageAttachment>, String> {
-    let mut body = openai_image_request_body(&params.model, &params.prompt);
+    let options = options::to_openai_fields(&params.options.values)?;
+    let mut body = openai_image_request_body(&params.model, &params.prompt, options);
     let endpoint = if params.input_images.is_empty() {
         "images/generations"
     } else {
@@ -379,15 +387,22 @@ mod tests {
 
     #[test]
     fn openai_image_request_body_requests_png_or_dall_e_base64() {
-        let gpt = openai_image_request_body("gpt-image-2.6-flare", "a quiet canal");
+        let gpt =
+            openai_image_request_body("gpt-image-2.6-flare", "a quiet canal", Default::default());
         assert_eq!(gpt["output_format"], "png");
         assert!(gpt.get("response_format").is_none());
         assert_eq!(gpt.as_object().unwrap().len(), 3);
 
-        let dall_e = openai_image_request_body("dall-e-3", "a quiet canal");
+        let dall_e = openai_image_request_body("dall-e-3", "a quiet canal", Default::default());
         assert_eq!(dall_e["response_format"], "b64_json");
         assert!(dall_e.get("output_format").is_none());
         assert_eq!(dall_e.as_object().unwrap().len(), 3);
+
+        let options = json!({"output_format": "webp", "size": "1536x1024"});
+        let options = options.as_object().unwrap().clone();
+        let webp = openai_image_request_body("gpt-image-2.6-flare", "a quiet canal", options);
+        assert_eq!(webp["output_format"], "webp");
+        assert_eq!(webp["size"], "1536x1024");
     }
 
     #[test]

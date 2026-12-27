@@ -1152,10 +1152,8 @@ async fn image_options_are_offered_and_sent_where_supported() {
         &config,
         Some(ImageGenerationProtocol::OpenRouterImages)
     ));
-    assert!(!offers(
-        &config,
-        Some(ImageGenerationProtocol::OpenAiImages)
-    ));
+    assert!(offers(&config, Some(ImageGenerationProtocol::OpenAiImages)));
+    assert!(!offers(&config, None));
     config.builtin_tools.cross_provider_access = true;
     assert!(offers(&config, None));
 
@@ -1192,7 +1190,7 @@ async fn image_options_are_offered_and_sent_where_supported() {
     context.active_provider.protocol.image_protocol = Some(ImageGenerationProtocol::OpenAiImages);
     let rejected = run_tool(&context, &request).await;
     assert!(
-        rejected.contains("doesn't support image_options"),
+        rejected.contains("can't be used with this provider"),
         "{rejected}"
     );
 }

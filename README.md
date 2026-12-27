@@ -521,7 +521,10 @@ With **Run prompt** enabled, you can ask your chat model to edit images already 
 
 ### Image options
 
-With **Run prompt** enabled, your chat model can also set image options on OpenRouter and Venice AI, for example when you ask for "three wide versions in 2K". This covers aspect ratio, resolution, quality, width and height, number of variants, seed, format, and transparent background.
+With **Run prompt** enabled, your chat model can also set image options, for example when you ask for "three wide versions in high quality":
+
+- **OpenAI, OpenRouter and Venice AI:** quality, width and height, number of variants, format, and transparent background
+- **OpenRouter and Venice AI:** aspect ratio, resolution, and seed
 
 Venice AI has more options:
 
@@ -529,7 +532,7 @@ Venice AI has more options:
 - **Generation:** steps, CFG scale, LoRA strength, and Venice's prompt enhancement
 - **File:** whether to leave out the watermark and to embed metadata
 
-Models support different options, and on Venice AI fewer of them for edits. The **Models** tool lists what each model accepts. Some options cost extra, such as higher resolution or quality, more variants, web search and prompt enhancement. The options are only offered if your chat model is on one of these providers too, or if cross-provider access is on.
+Models support different options, and on Venice AI fewer of them for edits. On OpenRouter and Venice AI, the **Models** tool lists what each model accepts. Some options cost extra, such as higher resolution or quality, more variants, web search and prompt enhancement. Your chat model is only offered the options of its own provider, or all of them if cross-provider access is on.
 
 Venice AI can blur adult content in images. Chabeau turns this off, in image mode as well. To turn it on, add `venice_safe_mode = true` at the top of `config.toml`, before the first section in brackets.
 
@@ -754,7 +757,7 @@ When markdown is enabled, image ALT text is rendered as an OSC hyperlink pointin
 
 Model responses and MCP tool results that include images are shown inline under the same rules. Inline previews support PNG, JPEG, and WebP images up to 16 MiB and 16384 pixels per side, with very tall images capped to a placeholder height; unsupported formats (such as GIF or SVG), excessive payloads, and terminals without inline graphics fall back to descriptive text. Multiple images can be shown in one transcript, and partially scrolled images are clipped to the visible transcript area so they stay aligned while scrolling. Previews are decoded and prepared off the UI thread, so the transcript appears immediately and images fill in progressively without blocking typing or navigation. Images returned by tools are shown inline without being resent as base64 text in later model requests. Chabeau picks Kitty graphics over Sixel when both are advertised, and `CHABEAU_IMAGE_PROTOCOL=kitty|sixel|off` can force or disable inline graphics. Use `chabeau say` for scripted output without terminal graphics.
 
-When an image model is active, the input title changes to “Describe an image to generate” and the main title marks the model with `Image`. The description is sent to the image endpoint along with any images you attached to it, for models that edit images; sizing, quality, variants, and other image options are only available to chat models, [on OpenRouter and Venice AI](#image-options). Ctrl+R retries the last image description with the current image model, replacing the previous image response. MCP tools, `/refine`, and character/persona/preset injection remain inactive in image mode. Generated images are stored in the transcript as normal image messages, so they scroll, save/load in sessions, and dump as `[Image]`. In Ctrl+X assistant-selection mode, pressing `s` saves the selected assistant turn's image(s), including images attached to tool results in that turn, to `chabeau-image-YYYY-MM-DD-HHMMSS.png` (using numbered suffixes for multiple images), with the normal filename/overwrite prompt on conflict. Saved sessions keep image bytes as files under the session's `images/` directory rather than embedding base64 in `session.json`.
+When an image model is active, the input title changes to “Describe an image to generate” and the main title marks the model with `Image`. The description is sent to the image endpoint along with any images you attached to it, for models that edit images; sizing, quality, variants, and other image options are only available to [chat models](#image-options). Ctrl+R retries the last image description with the current image model, replacing the previous image response. MCP tools, `/refine`, and character/persona/preset injection remain inactive in image mode. Generated images are stored in the transcript as normal image messages, so they scroll, save/load in sessions, and dump as `[Image]`. In Ctrl+X assistant-selection mode, pressing `s` saves the selected assistant turn's image(s), including images attached to tool results in that turn, to `chabeau-image-YYYY-MM-DD-HHMMSS.png` (using numbered suffixes for multiple images), with the normal filename/overwrite prompt on conflict. Saved sessions keep image bytes as files under the session's `images/` directory rather than embedding base64 in `session.json`.
 
 ### Color Support
 

@@ -2,22 +2,31 @@
 //!
 //! Options have the names of Venice's API. Requests to other providers translate them.
 
-use super::ImageGenerationProtocol::{self, OpenRouterImages, Venice};
+use super::ImageGenerationProtocol::{self, OpenAiImages, OpenRouterImages, Venice};
 use crate::core::image::ImageAttachment;
 use serde_json::{json, Map, Value};
 
 /// The option whose images are given as ids, which the caller has to look up.
 pub const STYLE_REFERENCES: &str = "style_references";
 
-/// Options that all providers with options have. The others are only for Venice.
-const SHARED_OPTIONS: [&str; 9] = [
-    "aspect_ratio",
-    "resolution",
+/// Options that all providers have.
+const OPENAI_OPTIONS: [&str; 6] = [
     "quality",
     "width",
     "height",
     "variants",
+    "format",
+    "transparent_background",
+];
+
+const OPENROUTER_OPTIONS: [&str; 9] = [
+    "aspect_ratio",
+    "resolution",
     "seed",
+    "quality",
+    "width",
+    "height",
+    "variants",
     "format",
     "transparent_background",
 ];
@@ -42,10 +51,6 @@ pub struct ImageOptions {
     pub values: Map<String, Value>,
     /// The images of the `style_references` option, in the same order.
     pub style_references: Vec<ImageAttachment>,
-}
-
-pub fn has_options(protocol: ImageGenerationProtocol) -> bool {
-    matches!(protocol, Venice | OpenRouterImages)
 }
 
 /// Describes the options to a chat model: those of one provider, or of all.
@@ -163,14 +168,24 @@ pub fn options_schema(protocol: Option<ImageGenerationProtocol>) -> Value {
             }
             venice_edits
         }
-        Some(_) => {
-            properties.retain(|name, _| SHARED_OPTIONS.contains(&name.as_str()));
+        Some(OpenRouterImages) => {
+            properties.retain(|name, _| OPENROUTER_OPTIONS.contains(&name.as_str()));
+            return schema;
+        }
+        Some(OpenAiImages) => {
+            properties.retain(|name, _| OPENAI_OPTIONS.contains(&name.as_str()));
+            properties["width"]["description"] =
+                "In pixels, together with height. All models support 1024x1024, 1536x1024 and 1024x1536. Newer ones also support other multiples of 16, up to 3840 per side and an aspect ratio of 3:1.".into();
+            properties["variants"]["description"] =
+                "Number of images to generate. Each one is charged.".into();
+            // The list of models doesn't have the accepted values.
+            schema["description"] = "Optional settings for image models.".into();
             return schema;
         }
         None => {
-            let shared = SHARED_OPTIONS.join(", ");
+            let openai = OPENAI_OPTIONS.join(", ");
             format!(
-                "The provider openrouter only supports {shared}. On venice, quality is low, medium or high, and variants is at most 4. {venice_edits} Other providers have no options."
+                "The provider openai only supports {openai}. The provider openrouter also supports aspect_ratio, resolution and seed. On venice, quality is low, medium or high, and variants is at most 4. {venice_edits}"
             )
         }
     };
@@ -188,9 +203,6 @@ pub(super) fn check_options(
     if options.is_empty() {
         return Ok(());
     }
-    if !has_options(protocol) {
-        return Err("This provider doesn't support image_options.".to_owned());
-    }
     let schema = options_schema(Some(protocol));
     let only_for_edits = is_edit && protocol == Venice;
     let is_usable = |name: &str| {
@@ -200,10 +212,10 @@ pub(super) fn check_options(
     let names = options.keys().map(String::as_str);
     let unusable: Vec<&str> = names.filter(|name| !is_usable(name)).collect();
     if !unusable.is_empty() {
-        let available: &[&str] = if only_for_edits {
-            &VENICE_EDIT_OPTIONS
-        } else {
-            &SHARED_OPTIONS
+        let available: &[&str] = match protocol {
+            Venice if is_edit => &VENICE_EDIT_OPTIONS,
+            OpenAiImages => &OPENAI_OPTIONS,
+            _ => &OPENROUTER_OPTIONS,
         };
         return Err(format!(
             "These image_options can't be used {}: {}. Available: {}.",
@@ -229,9 +241,54 @@ pub(super) fn check_options(
     }
 }
 
+/// Translates the shared options to the fields of OpenAI's API, which OpenRouter has too.
+pub(super) fn to_openai_fields(options: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    let mut body = options.clone();
+    for (option, field) in [("variants", "n"), ("format", "output_format")] {
+        if let Some(value) = body.remove(option) {
+            body.insert(field.into(), value);
+        }
+    }
+    // Models without this feature may reject the field, so it is only sent to turn it on.
+    if body.remove("transparent_background") == Some(true.into()) {
+        body.insert("background".into(), "transparent".into());
+    }
+    match (body.remove("width"), body.remove("height")) {
+        (Some(width), Some(height)) => {
+            body.insert("size".into(), format!("{width}x{height}").into());
+        }
+        (None, None) => {}
+        _ => return Err("width and height can only be used together.".to_owned()),
+    }
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_are_translated() {
+        let translate = |options: Value| to_openai_fields(options.as_object().unwrap());
+        let translated = translate(json!({
+            "aspect_ratio": "16:9", "resolution": "2K", "quality": "max", "seed": 3,
+            "variants": 2, "format": "webp", "transparent_background": true,
+        }));
+        let expected = json!({
+            "aspect_ratio": "16:9", "resolution": "2K", "quality": "max", "seed": 3,
+            "n": 2, "output_format": "webp", "background": "transparent",
+        });
+        assert_eq!(Value::from(translated.unwrap()), expected);
+
+        let translated = translate(json!({
+            "width": 1536, "height": 1024, "transparent_background": false,
+        }));
+        assert_eq!(
+            Value::from(translated.unwrap()),
+            json!({"size": "1536x1024"})
+        );
+        assert!(translate(json!({"width": 1536})).is_err());
+    }
 
     #[test]
     fn each_provider_offers_and_accepts_its_own_options() {
@@ -240,9 +297,16 @@ mod tests {
         assert_eq!(names(&options_schema(Some(Venice))), names(&all));
         assert_eq!(
             names(&options_schema(Some(OpenRouterImages))),
-            SHARED_OPTIONS.len()
+            OPENROUTER_OPTIONS.len()
         );
-        for name in SHARED_OPTIONS.iter().chain(&VENICE_EDIT_OPTIONS) {
+        assert_eq!(
+            names(&options_schema(Some(OpenAiImages))),
+            OPENAI_OPTIONS.len()
+        );
+        assert!(OPENAI_OPTIONS
+            .iter()
+            .all(|name| OPENROUTER_OPTIONS.contains(name)));
+        for name in OPENROUTER_OPTIONS.iter().chain(&VENICE_EDIT_OPTIONS) {
             assert!(all["properties"].get(name).is_some(), "{name}");
         }
 
@@ -254,10 +318,15 @@ mod tests {
         assert!(check(OpenRouterImages, shared.clone(), true).is_ok());
         let err = check(Venice, shared.clone(), true).unwrap_err();
         assert!(err.contains("edit images: seed, variants."), "{err}");
-        assert!(check(ImageGenerationProtocol::OpenAiImages, shared, false).is_err());
+        let err = check(OpenAiImages, shared, false).unwrap_err();
+        assert!(
+            err.contains("with this provider: seed. Available: quality, width"),
+            "{err}"
+        );
 
         let more = json!({"variants": 8, "quality": "max"});
         assert!(check(OpenRouterImages, more.clone(), false).is_ok());
+        assert!(check(OpenAiImages, more.clone(), true).is_ok());
         let err = check(Venice, more, false).unwrap_err();
         assert!(err.contains("variants") && err.contains("quality"), "{err}");
         let err = check(OpenRouterImages, json!({"steps": 3}), false).unwrap_err();

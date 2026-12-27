@@ -1,12 +1,13 @@
 //! Image requests to OpenRouter.
 
+use super::options::to_openai_fields;
 use super::{decode_openai_compatible_image_response, request_json_image_generation};
 use super::{provider_request, ImageGenerationParams};
 use crate::core::image::ImageAttachment;
 use crate::core::providers::ProviderSession;
 use crate::utils::url::construct_api_url;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ pub(super) async fn request_image(
 }
 
 fn request_body(params: &ImageGenerationParams) -> Result<Value, String> {
-    let mut body = translate_options(&params.options.values)?;
+    let mut body = to_openai_fields(&params.options.values)?;
     body.insert("model".into(), params.model.clone().into());
     body.insert("prompt".into(), params.prompt.clone().into());
     body.insert("response_format".into(), "b64_json".into());
@@ -35,27 +36,6 @@ fn request_body(params: &ImageGenerationParams) -> Result<Value, String> {
         body.insert("input_references".into(), images.collect());
     }
     Ok(body.into())
-}
-
-fn translate_options(options: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-    let mut body = options.clone();
-    for (option, field) in [("variants", "n"), ("format", "output_format")] {
-        if let Some(value) = body.remove(option) {
-            body.insert(field.into(), value);
-        }
-    }
-    // Models without this feature may reject the field, so it is only sent to turn it on.
-    if body.remove("transparent_background") == Some(true.into()) {
-        body.insert("background".into(), "transparent".into());
-    }
-    match (body.remove("width"), body.remove("height")) {
-        (Some(width), Some(height)) => {
-            body.insert("size".into(), format!("{width}x{height}").into());
-        }
-        (None, None) => {}
-        _ => return Err("width and height can only be used together.".to_owned()),
-    }
-    Ok(body)
 }
 
 /// Fetches what each image model accepts, by the names of the options. The general list of
@@ -132,29 +112,6 @@ fn describe_options(parameters: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn options_are_translated() {
-        let translate = |options: Value| translate_options(options.as_object().unwrap());
-        let translated = translate(json!({
-            "aspect_ratio": "16:9", "resolution": "2K", "quality": "max", "seed": 3,
-            "variants": 2, "format": "webp", "transparent_background": true,
-        }));
-        let expected = json!({
-            "aspect_ratio": "16:9", "resolution": "2K", "quality": "max", "seed": 3,
-            "n": 2, "output_format": "webp", "background": "transparent",
-        });
-        assert_eq!(Value::from(translated.unwrap()), expected);
-
-        let translated = translate(json!({
-            "width": 1536, "height": 1024, "transparent_background": false,
-        }));
-        assert_eq!(
-            Value::from(translated.unwrap()),
-            json!({"size": "1536x1024"})
-        );
-        assert!(translate(json!({"width": 1536})).is_err());
-    }
 
     #[test]
     fn model_options_are_described() {

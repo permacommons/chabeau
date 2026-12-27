@@ -533,7 +533,7 @@ pub fn definitions(config: &Config, image_protocol: Option<ImageGenerationProtoc
             // The options take up space in every request, so only those that can be used
             // are described.
             if spec.id == "run_prompt" && !config.builtin_tools.cross_provider_access {
-                match image_protocol.filter(|protocol| options::has_options(*protocol)) {
+                match image_protocol {
                     None => remove_schema_properties(&mut parameters, &["image_options"]),
                     protocol => {
                         parameters["properties"]["image_options"] =

@@ -811,7 +811,8 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
 - Unsent text is kept while you edit an earlier message or enter a filename. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
 - The input supports common editor keys: Ctrl+Left/Right moves by word, Ctrl+Z/Ctrl+Y undoes and redoes by word, and Shift with a movement key selects text.
-- Ctrl+G starts an input command: press `c` to copy the selection, `x` to cut it, `v` to paste the last copied or cut text, or `a` to select everything. Copied and cut text also goes to the system clipboard when a clipboard tool is available.
+- Ctrl+G starts a command: press `c` to copy the selection, `x` to cut it, `v` to paste, or `a` to select everything in the input. You can keep Ctrl pressed. If the system clipboard isn't available, copying and pasting still works within the input.
+- To copy the whole transcript or the text in the thinking panel, press Tab until it has the focus, then Ctrl+G `c`. The transcript has the same format as with `/dump`.
 - PgUp/PgDn scroll the focused area — the transcript, the thinking panel, or the multi-line input — by a page at a time.
 - Ctrl+N repeats your most recent `/refine` prompt on the latest assistant reply.
 - Ctrl+X selects assistant messages: press `c` to copy one with its Markdown formatting, or `s` to save its images. `/copy` copies the latest reply.

@@ -61,6 +61,14 @@ pub(super) fn handle_compose_action(
     }
 }
 
+/// Pastes what was last copied or cut in the input, as the system clipboard can't be read.
+fn paste_own_copy(app: &mut App, error: String) {
+    let has_other_target = app.forms.is_open() || app.active_picker().is_some();
+    if has_other_target || !app.ui.paste_input_clipboard() {
+        app.conversation().set_status(error);
+    }
+}
+
 const CANT_PASTE: &str = "Can't paste here";
 
 /// Reads the clipboard into the input, or into an open form or picker. With `image_only`, nothing happens unless
@@ -112,10 +120,29 @@ fn paste_clipboard_job(app: &App, image_only: bool) -> Option<BlockingJob> {
                 Pasted::Files(_) if app.forms.is_open() || app.active_picker().is_some() => {}
                 Pasted::Text(text) => app.insert_into_input(&text),
                 Pasted::Files(files) => attach_files(app, files),
-                Pasted::Nothing(Some(error)) => app.conversation().set_status(error),
+                Pasted::Nothing(Some(error)) => paste_own_copy(app, error),
                 Pasted::Nothing(None) => {}
             }
             None
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::test_utils::create_test_app;
+
+    #[test]
+    fn own_copy_is_pasted_if_the_clipboard_cannot_be_read() {
+        let mut app = create_test_app();
+        paste_own_copy(&mut app, "no clipboard".to_string());
+        assert_eq!(app.ui.status.as_deref(), Some("no clipboard"));
+
+        app.ui.set_input_text("text".to_string());
+        app.ui.select_all_input();
+        app.ui.take_input_selection(false);
+        paste_own_copy(&mut app, "no clipboard".to_string());
+        assert_eq!(app.ui.get_input_text(), "texttext");
+    }
 }

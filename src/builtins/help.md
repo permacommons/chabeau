@@ -38,7 +38,7 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Shift with any movement key: Select text; typing or deleting replaces the selection
 - Ctrl+V or Alt+V: Paste the system clipboard, including images and copied files
 - Attached files appear as placeholders such as `[Image #1]`, which can be deleted but not edited
-- Ctrl+G, then a key: `c` copies the selection, `x` cuts it, `v` pastes the last copied or cut text, `a` selects everything
+- Ctrl+G, then a key: `c` copies the selection, `x` cuts it, `v` pastes like Ctrl+V, `a` selects everything. If the transcript or the thinking panel has the focus (Tab), `c` copies all of it.
 
 Some terminals keep certain combinations for themselves, or send Ctrl+Backspace as a plain Backspace. Alt+Backspace and Ctrl+W work in most of them.
 

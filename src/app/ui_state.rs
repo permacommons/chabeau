@@ -243,7 +243,7 @@ pub struct UiState {
     input_cursor_at_line_end: bool,
     /// Text last copied or cut from the input.
     input_clipboard: String,
-    /// Ctrl+G was pressed and the next key selects an input command.
+    /// Ctrl+G was pressed and the next key selects a command for the focused pane.
     pub input_command_pending: bool,
     /// Files that placeholders in unsent text can refer to.
     pub(super) attachments: Vec<UserAttachment>,

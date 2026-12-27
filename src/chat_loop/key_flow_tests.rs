@@ -1273,18 +1273,13 @@ async fn command_key_copies_cuts_and_pastes() {
         for (code, modifiers) in command('v') {
             flow.press_with(code, modifiers).await;
         }
-        assert_eq!(input_with_cursor(&flow).await, "one two|two", "{mode}");
+        assert_eq!(input_with_cursor(&flow).await, "one clip|two", "{mode}");
 
         for (code, modifiers) in command('a').into_iter().chain(command('x')) {
             flow.press_with(code, modifiers).await;
         }
         assert_eq!(flow.input().await, "", "{mode}");
         assert_eq!(flow.status().await.as_deref(), Some("Cut selection"));
-
-        for (code, modifiers) in command('v') {
-            flow.press_with(code, modifiers).await;
-        }
-        assert_eq!(flow.input().await, "one twotwo", "{mode}");
     }
 }
 
@@ -1310,7 +1305,30 @@ async fn command_key_shows_its_options_and_cancels_cleanly() {
 
     flow.press_with(KeyCode::Char('g'), CTRL).await;
     flow.press_with(KeyCode::Char('c'), CTRL).await;
-    assert!(flow.exit_requested);
+    assert!(!flow.exit_requested);
+    assert_eq!(flow.status().await.as_deref(), Some("Nothing selected"));
+}
+
+#[tokio::test]
+async fn command_key_copies_the_focused_transcript() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.type_text("draft").await;
+    flow.update(|app| app.ui.focus_transcript()).await;
+
+    for (reply, expected) in [
+        (None, "Nothing to copy"),
+        (Some("a reply"), "Copied transcript"),
+    ] {
+        let reply = reply.map(|text| Message::new(TranscriptRole::Assistant, text));
+        flow.update(|app| app.ui.messages.extend(reply)).await;
+        flow.press_with(KeyCode::Char('g'), CTRL).await;
+        assert!(flow.render().await.contains("c=Copy all"));
+        flow.press_with(KeyCode::Char('c'), CTRL).await;
+        assert_eq!(flow.status().await.as_deref(), Some(expected));
+        assert!(!flow.exit_requested);
+    }
+    assert!(flow.read(|app| app.ui.is_transcript_focused()).await);
+    assert_eq!(flow.input().await, "draft");
 }
 
 /// Text drawn in reverse video in the input area, one entry per row.
@@ -1967,6 +1985,12 @@ async fn tab_and_shift_tab_reach_the_thinking_panel() {
     assert!(flow.render().await.contains("(scrolled up)"));
     flow.press(KeyCode::End).await;
     assert!(!flow.render().await.contains("(scrolled up)"));
+
+    for c in ['g', 'c'] {
+        flow.press_with(KeyCode::Char(c), KeyModifiers::CONTROL)
+            .await;
+    }
+    assert_eq!(flow.status().await.as_deref(), Some("Copied thinking"));
 }
 
 #[tokio::test]

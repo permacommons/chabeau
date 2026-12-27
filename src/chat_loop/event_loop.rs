@@ -26,6 +26,8 @@ const IDLE_SLEEP_MS: u64 = 50;
 const INPUT_BURST_POLL_INTERVAL_MS: u64 = 1;
 const INPUT_BURST_WINDOW_MS: u64 = 200;
 
+use crate::app::ui_state::UiFocus;
+use crate::app::App;
 use crate::app::{
     ActionQueue, AppActionContext, AppActionDispatcher, AppActionEnvelope, AppCommand,
     CommandAction, ComposeAction, InspectAction, InspectMode, StreamingAction,
@@ -33,6 +35,7 @@ use crate::app::{
 use crate::character::CharacterService;
 use crate::chat_loop::renderer::ui;
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
+use crate::core::export::conversation_text;
 use crate::core::model_info;
 use crate::core::tool_call::ToolCallOutput;
 use crate::core::user_attachments::LoadedFile;
@@ -221,9 +224,9 @@ async fn edit_input(app: &AppHandle, key: &event::KeyEvent, term_width: u16) -> 
     .await
 }
 
-/// Handles Ctrl+G and the key after it, which runs a command on the input.
-/// Returns whether the key was used up. Any key that is not a command cancels,
-/// except Ctrl+C, which does what it always does.
+/// Handles Ctrl+G and the key after it, which runs a command on the input, or on the
+/// transcript or thinking panel if they have the focus. Returns whether the key was used up. Any key that is
+/// not a command cancels.
 async fn handle_input_command_key(
     app: &AppHandle,
     dispatcher: &AppActionDispatcher,
@@ -241,7 +244,6 @@ async fn handle_input_command_key(
     if !was_pending {
         if is_ctrl('g') {
             app.update(|app| {
-                app.ui.focus_input();
                 app.ui.input_command_pending = true;
             })
             .await;
@@ -250,58 +252,83 @@ async fn handle_input_command_key(
         // Some terminals keep Ctrl+V for themselves, so Alt+V works too.
         let is_alt_v = key.code == event::KeyCode::Char('v') && key.modifiers == KeyModifiers::ALT;
         if is_ctrl('v') || is_alt_v {
-            dispatcher.dispatch_input_many(
-                [ComposeAction::PasteClipboard { image_only: false }],
-                AppActionContext::default(),
-            );
+            paste_clipboard(dispatcher);
             return true;
         }
-        return false;
-    }
-    if is_ctrl('c') {
         return false;
     }
 
     let Some(command) = InputCommand::for_key(key) else {
         return true;
     };
-    let (taken, action) = match command {
-        InputCommand::SelectAll => {
-            app.update(|app| app.ui.select_all_input()).await;
-            return true;
-        }
-        InputCommand::Paste => {
-            app.update(|app| {
-                if !app.ui.paste_input_clipboard() {
-                    app.conversation().set_status("Nothing to paste");
-                }
-            })
-            .await;
-            return true;
-        }
-        InputCommand::Copy => (
-            app.update(|app| app.ui.take_input_selection(false)).await,
-            "Copied",
-        ),
-        InputCommand::Cut => (
-            app.update(|app| app.ui.take_input_selection(true)).await,
-            "Cut",
-        ),
-    };
-    let Some(text) = taken else {
-        app.update(|app| app.conversation().set_status("Nothing selected"))
-            .await;
+    if command == InputCommand::Paste {
+        paste_clipboard(dispatcher);
         return true;
-    };
+    }
+    let copy = app
+        .update(|app| {
+            if app.ui.is_input_focused() {
+                run_input_command(app, command)
+            } else {
+                run_pane_command(app, command)
+            }
+        })
+        .await;
+    if let Some(copy) = copy {
+        dispatcher.dispatch_input_many([copy], AppActionContext::default());
+    }
+    true
+}
+
+fn paste_clipboard(dispatcher: &AppActionDispatcher) {
     dispatcher.dispatch_input_many(
-        [CommandAction::CopyText {
-            text,
-            copied: format!("{action} selection"),
-            failed: format!("{action} selection, but only for Ctrl+G v"),
-        }],
+        [ComposeAction::PasteClipboard { image_only: false }],
         AppActionContext::default(),
     );
-    true
+}
+
+/// Copies all of the transcript or the thinking panel, which is the only command they have.
+fn run_pane_command(app: &mut App, command: InputCommand) -> Option<CommandAction> {
+    if command != InputCommand::Copy {
+        return None;
+    }
+    let (text, copied) = if app.ui.focus == UiFocus::Thinking {
+        (Some(app.ui.thinking.text().to_string()), "Copied thinking")
+    } else {
+        let name = app.persona_manager.get_display_name();
+        let text = conversation_text(&app.ui.messages, &name);
+        (text, "Copied transcript")
+    };
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        app.conversation().set_status("Nothing to copy");
+        return None;
+    };
+    Some(CommandAction::CopyText {
+        text,
+        copied: copied.to_string(),
+        failed: "Can't copy".to_string(),
+    })
+}
+
+fn run_input_command(app: &mut App, command: InputCommand) -> Option<CommandAction> {
+    let (taken, action) = match command {
+        InputCommand::SelectAll => {
+            app.ui.select_all_input();
+            return None;
+        }
+        InputCommand::Copy => (app.ui.take_input_selection(false), "Copied"),
+        InputCommand::Cut => (app.ui.take_input_selection(true), "Cut"),
+        InputCommand::Paste => return None,
+    };
+    let Some(text) = taken else {
+        app.conversation().set_status("Nothing selected");
+        return None;
+    };
+    Some(CommandAction::CopyText {
+        text,
+        copied: format!("{action} selection"),
+        failed: format!("{action} selection, but only within Chabeau"),
+    })
 }
 
 /// Finds out who a key is for. The result is `NotHandled` if it did nothing.

@@ -782,7 +782,13 @@ server's state is gone. Servers without a handshake only report what was asked f
 listener sends `subscriptions/listen` for the lists that they can report. The answer is the
 stream; over stdio, reports arrive between other messages.
 
-Such servers also say how long a list is valid (`ttlMs`). `StaleLists` keeps this for lists
+Servers of the older protocol may close the stream of a response before they send it, so that
+long requests don't need an open connection. If the stream had an event ID, `read_answer`
+continues it the same way, after the pause that the server asked for. The time limit of the
+request still applies, and a server that can't be reached is tried five times. An ID only
+counts once its event is complete, as a message could be lost otherwise.
+
+Servers without a handshake also say how long a list is valid (`ttlMs`). `StaleLists` keeps this for lists
 whose changes aren't reported. `McpClientManager::reload_expired_lists` runs when the user
 sends a message and reloads those that are too old, at most once a minute. The message goes
 out with the old list, and nothing waits for the new one.
@@ -1355,7 +1361,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `transport/` – MCP transport implementations and shared interfaces
     - `mod.rs` – Shared transport enums and list-fetch helpers
     - `stdio.rs` – Stdio transport list adapters
-    - `streamable_http.rs` – Streamable HTTP list adapters plus shared SSE buffering/parsing utilities
+    - `streamable_http.rs` – Reads the events of SSE streams, with IDs and pauses for reconnecting
   - `mod.rs` – MCP module exports and tool name constants
   - `progress.rs` – Progress of tool calls, as servers report it
   - `message.rs` – Messages from servers

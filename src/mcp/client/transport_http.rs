@@ -15,7 +15,9 @@
 //!   not run. If that isn't possible, the error says how to sign in.
 //! - Other non-2xx status codes surface as `HTTP error: <status>`, unless the server
 //!   explains the error in a message.
-//! - Invalid/missing SSE terminal messages are treated as transport failures.
+//! - If a stream ends before the response, it is continued after the last event that has an
+//!   ID. Without one, or if the server declines, the request fails.
+//! - Invalid messages are treated as transport failures.
 //! - The listener reconnects by itself and never reports errors. Lists that may have
 //!   changed while it was disconnected are loaded again.
 
@@ -30,10 +32,7 @@ use super::{
 use crate::core::oauth::BearerChallenge;
 use crate::mcp::events::{McpEventSink, McpList};
 use crate::mcp::message::ServerMessage;
-use crate::mcp::transport::streamable_http::{
-    is_event_stream_content_type, next_sse_server_message, sse_data_payload, SseLineBuffer,
-};
-use futures_util::StreamExt;
+use crate::mcp::transport::streamable_http::{is_event_stream_content_type, read_events, SseEvent};
 use rust_mcp_schema::schema_utils::{
     ClientMessage, FromMessage, MessageFromClient, NotificationFromClient, RequestFromClient,
 };
@@ -54,6 +53,10 @@ const NO_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// How long a server may take to show that it works without a handshake.
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often to try to continue a response while the server can't be reached.
+const MAX_FAILED_RECONNECTS: u32 = 5;
+const MIN_RESPONSE_PAUSE: Duration = Duration::from_millis(100);
 
 const TIMED_OUT: &str = "Timed out waiting for MCP HTTP response.";
 
@@ -358,7 +361,18 @@ enum Connection {
 struct StreamPosition {
     last_event_id: Option<String>,
     /// How long the server wants clients to wait before they reconnect.
-    retry: Duration,
+    retry: Option<Duration>,
+}
+
+impl StreamPosition {
+    fn update(&mut self, event: &SseEvent) {
+        if let Some(id) = &event.id {
+            self.last_event_id = (!id.is_empty()).then(|| id.clone());
+        }
+        if let Some(retry) = event.retry {
+            self.retry = Some(retry.min(LISTENER_MAX_PAUSE));
+        }
+    }
 }
 
 async fn listen(
@@ -370,7 +384,7 @@ async fn listen(
     let mut pause = LISTENER_MIN_PAUSE;
     let mut is_first_attempt = true;
     loop {
-        match connect_listener(endpoint, subscription, position.last_event_id.as_deref()).await {
+        match open_stream(endpoint, subscription, position.last_event_id.as_deref()).await {
             Connection::Open(response) => {
                 if !is_first_attempt && position.last_event_id.is_none() {
                     // Changes may have been missed.
@@ -378,8 +392,18 @@ async fn listen(
                     events.report_changes(lists);
                 }
                 let opened = Instant::now();
-                let end = read_events(response, endpoint, events, &mut position).await;
-                if matches!(end, Some(ServerMessage::Error(_))) {
+                let end = read_events(response, |event| {
+                    if !endpoint.is_modern() {
+                        position.update(&event);
+                    }
+                    let message = serde_json::from_str(&event.data).ok()?;
+                    if endpoint.is_modern() && is_answer(&message) {
+                        return Some(message);
+                    }
+                    endpoint.handle_message(&message, events);
+                    None
+                });
+                if matches!(end.await, Ok(Some(ServerMessage::Error(_)))) {
                     return;
                 }
                 if opened.elapsed() >= LISTENER_MAX_PAUSE {
@@ -392,12 +416,12 @@ async fn listen(
             Connection::Declined => return,
         }
         is_first_attempt = false;
-        tokio::time::sleep(pause.max(position.retry)).await;
+        tokio::time::sleep(pause.max(position.retry.unwrap_or_default())).await;
         pause = (pause * 2).min(LISTENER_MAX_PAUSE);
     }
 }
 
-async fn connect_listener(
+async fn open_stream(
     endpoint: &HttpEndpoint,
     subscription: Option<&Subscription>,
     last_event_id: Option<&str>,
@@ -459,45 +483,66 @@ async fn connect_listener(
     }
 }
 
-/// Reads until the connection ends, or the server ends a subscription with an answer.
-async fn read_events(
-    response: reqwest::Response,
+fn is_answer(message: &ServerMessage) -> bool {
+    matches!(
+        message,
+        ServerMessage::Response(_) | ServerMessage::Error(_)
+    )
+}
+
+/// Reads the stream that has the answer to a request, and continues it if it ends early.
+/// Servers may close it on purpose, so that long requests don't need an open connection.
+async fn read_answer(
+    mut response: reqwest::Response,
     endpoint: &HttpEndpoint,
     events: &McpEventSink,
-    position: &mut StreamPosition,
-) -> Option<ServerMessage> {
-    let mut handle = |line: &str| {
-        if let Some(id) = line.strip_prefix("id:").map(str::trim) {
-            if !endpoint.is_modern() {
-                position.last_event_id = (!id.is_empty()).then(|| id.to_owned());
+) -> Result<ServerMessage, Failure> {
+    let mut position = StreamPosition::default();
+    loop {
+        let answer = read_events(response, |event| {
+            position.update(&event);
+            if event.data.is_empty() {
+                return None;
             }
-        } else if let Some(retry) = line.strip_prefix("retry:") {
-            if let Ok(retry) = retry.trim().parse() {
-                position.retry = Duration::from_millis(retry).min(LISTENER_MAX_PAUSE);
-            }
-        } else if let Some(payload) = sse_data_payload(line) {
-            match serde_json::from_str(payload) {
-                Ok(end @ (ServerMessage::Response(_) | ServerMessage::Error(_)))
-                    if endpoint.is_modern() =>
-                {
-                    return Some(end);
+            match serde_json::from_str(&event.data) {
+                Ok(message) if is_answer(&message) => Some(Ok(message)),
+                Ok(message) => {
+                    endpoint.handle_message(&message, events);
+                    None
                 }
-                Ok(message) => endpoint.handle_message(&message, events),
-                Err(_) => {}
+                Err(err) => Some(Err(Failure::NotUnderstood(err.to_string()))),
             }
+        });
+        let problem = match answer.await {
+            Ok(Some(answer)) => return answer,
+            Ok(None) => "Empty event-stream response.".to_string(),
+            Err(err) => err.to_string(),
+        };
+        if endpoint.is_modern() || position.last_event_id.is_none() {
+            return Err(Failure::NotUnderstood(problem));
         }
-        None
-    };
-    let mut stream = response.bytes_stream();
-    let mut buffer = SseLineBuffer::default();
-    while let Some(Ok(chunk)) = stream.next().await {
-        for line in buffer.push(&chunk) {
-            if let Some(end) = handle(&line) {
-                return Some(end);
-            }
+        debug!(server_id = %events.server_id, %problem, "Continuing an MCP response");
+        response = continue_stream(endpoint, &position).await?;
+    }
+}
+
+async fn continue_stream(
+    endpoint: &HttpEndpoint,
+    position: &StreamPosition,
+) -> Result<reqwest::Response, Failure> {
+    let retry = position.retry.unwrap_or(LISTENER_MIN_PAUSE);
+    let mut pause = retry.max(MIN_RESPONSE_PAUSE);
+    for _ in 0..MAX_FAILED_RECONNECTS {
+        tokio::time::sleep(pause).await;
+        match open_stream(endpoint, None, position.last_event_id.as_deref()).await {
+            Connection::Open(response) => return Ok(response),
+            Connection::Failed => pause = (pause * 2).min(LISTENER_MAX_PAUSE),
+            Connection::Declined => break,
         }
     }
-    buffer.finish().iter().find_map(|line| handle(line))
+    Err(Failure::Other(
+        "The connection ended before the response, and couldn't be continued.".to_string(),
+    ))
 }
 
 async fn send_notification(
@@ -657,11 +702,11 @@ async fn exchange_message(
         .to_string();
 
     let server_message = if is_event_stream_content_type(&content_type) {
-        next_sse_server_message(response, |message| {
-            endpoint.handle_message(message, &connection.events);
-        })
-        .await
-        .map_err(Failure::NotUnderstood)?
+        let endpoint = HttpEndpoint {
+            session_id: session_id.clone().or_else(|| endpoint.session_id.clone()),
+            ..endpoint.clone()
+        };
+        read_answer(response, &endpoint, &connection.events).await?
     } else {
         let body = response.bytes().await?;
         let message = serde_json::from_slice::<ServerMessage>(&body);

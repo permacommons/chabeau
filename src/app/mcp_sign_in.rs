@@ -207,17 +207,14 @@ impl App {
     }
 
     /// Connects in the background, unless the server is off.
-    pub(super) fn connect_mcp_server(&mut self, server_id: &str) -> Option<AppCommand> {
+    pub(crate) fn connect_mcp_server(&mut self, server_id: &str) -> Option<AppCommand> {
         let server = self.mcp.server(server_id)?;
         if self.session.mcp_disabled || !server.config.is_enabled() {
             return None;
         }
         let server_id = server.config.id.clone();
         self.ui.begin_activity(ActivityKind::McpRefresh);
-        Some(AppCommand::RefreshMcp {
-            server_id,
-            has_report: false,
-        })
+        Some(AppCommand::RefreshMcp { server_id })
     }
 
     /// Replaces the dialog of the sign-in.
@@ -477,7 +474,6 @@ mod tests {
             server.auth = Some(auth);
             let action = crate::app::StreamingAction::McpRefreshCompleted {
                 server: Some(Box::new(server)),
-                report: None,
             };
             let context = AppActionContext::default();
             let action = action.into();

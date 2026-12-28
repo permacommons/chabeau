@@ -2801,7 +2801,6 @@ async fn mcp_servers_are_added_changed_and_deleted_in_their_list() {
         server.last_error = error.map(str::to_owned);
         let action = crate::app::StreamingAction::McpRefreshCompleted {
             server: Some(Box::new(server)),
-            report: None,
         };
         let ctx = AppActionContext::default();
         crate::app::apply_actions(
@@ -2817,7 +2816,7 @@ async fn mcp_servers_are_added_changed_and_deleted_in_their_list() {
     assert!(screen.contains("error") && screen.contains("no such host"));
     flow.press_with(KeyCode::Char('o'), CTRL).await;
     let screen = flow.render().await;
-    assert!(screen.contains("Status: error") && screen.contains("no such host"));
+    assert!(screen.contains("reload") && screen.contains("no such host"));
     flow.press(KeyCode::Esc).await;
     flow.update(|app| finish(app, None)).await;
     assert_eq!(flow.status().await.unwrap(), "Connected to Form Test");
@@ -2837,13 +2836,31 @@ async fn mcp_servers_are_added_changed_and_deleted_in_their_list() {
     flow.press_with(KeyCode::Char('s'), CTRL).await;
     assert_eq!(flow.commands.pop(), Some("RefreshMcp"));
 
-    // The details are the ones that the command shows.
+    // The details follow along, and lead back to the list.
+    flow.update(|app| finish(app, None)).await;
     flow.press(KeyCode::Enter).await;
+    assert!(flow.render().await.contains("has no tools"));
+    flow.press(KeyCode::Char('r')).await;
     assert_eq!(flow.commands.pop(), Some("RefreshMcp"));
-    assert!(flow.selected_label().await.is_none());
+    flow.update(|app| finish(app, Some("went away"))).await;
+    assert!(flow.render().await.contains("went away"));
+    flow.press(KeyCode::Esc).await;
+    assert_eq!(flow.selected_label().await.unwrap(), "Form Test!");
 
-    flow.type_text("/mcp").await;
+    // Space works in both.
+    flow.press(KeyCode::Char(' ')).await;
+    assert_eq!(flow.status().await.unwrap(), "Turned off Form Test!");
+    assert_eq!(saved()[0].enabled, Some(false));
+    let screen = flow.render().await;
+    assert!(screen.contains("turn on") && !screen.contains("went away"));
     flow.press(KeyCode::Enter).await;
+    assert!(!flow.render().await.contains("reload"));
+    flow.press(KeyCode::Char(' ')).await;
+    assert_eq!(flow.commands.pop(), Some("RefreshMcp"));
+    assert_eq!(saved()[0].enabled, Some(true));
+    assert!(flow.render().await.contains("connecting"));
+    assert!(flow.read(|app| app.ui.messages.is_empty()).await);
+    flow.press(KeyCode::Esc).await;
     flow.press(KeyCode::F(2)).await;
     flow.press_with(KeyCode::Char('d'), CTRL).await;
     flow.press_with(KeyCode::Char('d'), CTRL).await;

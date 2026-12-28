@@ -68,6 +68,10 @@ pub enum InspectAction {
     },
     Copy,
     ToggleDecode,
+    /// Connects to the MCP server in the window again, and loads its lists.
+    ReloadServer,
+    /// Turns the MCP server in the window on or off.
+    ToggleServer,
     /// Exports the images and files that came with the inspected result.
     SaveAttachments,
 }

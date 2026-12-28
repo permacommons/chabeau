@@ -51,39 +51,27 @@ pub(super) fn handle_mcp_lists_reloaded(
 pub(super) fn handle_mcp_refresh_completed(
     app: &mut App,
     server: Option<Box<McpServerState>>,
-    report: Option<String>,
-    ctx: AppActionContext,
 ) -> Option<AppCommand> {
-    let server_id = server.as_ref().map(|server| server.config.id.clone());
     app.ui.end_activity(ActivityKind::McpRefresh);
-    if server.is_some_and(|server| !app.mcp.adopt(*server)) {
+    let server = server?;
+    let server_id = server.config.id.clone();
+    if !app.mcp.adopt(*server) {
         // Changed in the meantime, which set a status of its own.
         return None;
     }
-    let Some(report) = report else {
-        let server_id = server_id?;
-        if let Some(command) = app.sign_in_if_needed(&server_id) {
-            return Some(command);
-        }
-        app.report_mcp_connection(&server_id);
-        let warning = app
-            .mcp
-            .server(&server_id)
-            .and_then(|server| server.too_many_tools_warning());
-        if let Some(warning) = warning {
-            app.conversation()
-                .add_app_message(AppMessageKind::Warning, warning);
-        }
-        return handle_mcp_lists_changed(app, server_id);
-    };
-    app.clear_status();
-    app.conversation()
-        .add_command_output(AppMessageKind::Info, report);
-    app.ui.focus_transcript();
-    if ctx.term_width > 0 && ctx.term_height > 0 {
-        app.scroll_to_latest(ctx.term_width, ctx.term_height);
+    if let Some(command) = app.sign_in_if_needed(&server_id) {
+        return Some(command);
     }
-    handle_mcp_lists_changed(app, server_id?)
+    app.report_mcp_connection(&server_id);
+    let warning = app
+        .mcp
+        .server(&server_id)
+        .and_then(|server| server.too_many_tools_warning());
+    if let Some(warning) = warning {
+        app.conversation()
+            .add_app_message(AppMessageKind::Warning, warning);
+    }
+    handle_mcp_lists_changed(app, server_id)
 }
 
 pub(super) fn handle_mcp_send_without_tools(
@@ -177,11 +165,11 @@ mod tests {
         let mut app = app_with_servers(&["alpha", "beta"]);
         for id in ["alpha", "beta"] {
             let server = Some(Box::new(connected(id)));
-            handle_mcp_refresh_completed(&mut app, server, Some(format!("{id} ok")), default_ctx());
+            handle_mcp_refresh_completed(&mut app, server);
         }
 
         assert!(app.mcp.servers().all(|server| server.connected));
-        assert_eq!(app.ui.messages.len(), 2);
+        assert!(app.ui.messages.is_empty());
     }
 
     #[test]
@@ -189,15 +177,15 @@ mod tests {
         let mut app = app_with_servers(&["alpha"]);
         app.ui.begin_activity(ActivityKind::McpRefresh);
         app.mcp.server_mut("alpha").unwrap().config.enabled = Some(false);
-        app.conversation().set_status("MCP disabled for alpha");
+        app.conversation().set_status("Turned off alpha");
 
         let server = Some(Box::new(connected("alpha")));
-        handle_mcp_refresh_completed(&mut app, server, Some("enabled".into()), default_ctx());
+        handle_mcp_refresh_completed(&mut app, server);
 
         assert!(!app.mcp.server("alpha").unwrap().connected);
         assert!(app.ui.messages.is_empty());
         assert!(app.ui.activity_kind().is_none());
-        assert_eq!(app.ui.status.as_deref(), Some("MCP disabled for alpha"));
+        assert_eq!(app.ui.status.as_deref(), Some("Turned off alpha"));
     }
 
     #[test]

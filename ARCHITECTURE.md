@@ -901,10 +901,13 @@ opens again with what was entered. The session takes over changes to the provide
 `src/app/mcp_forms.rs` has the list of MCP servers and their form. The list only holds names;
 the renderer adds the state of each server, since it can change while the list is open. After
 saving, `McpClientManager::put_server` drops the connection if a setting that matters for it
-changed (`McpServerConfig::connects_like`), and `AppCommand::RefreshMcp` connects again without
-a report in the transcript. A connection that was started with older settings is not adopted.
+changed (`McpServerConfig::connects_like`), and `AppCommand::RefreshMcp` connects again. A connection that was started with older settings is not adopted.
 Tokens from a browser sign-in are deleted, and revoked in the background, if the address
 changes to another host.
+
+`src/app/mcp_details.rs` has the window about one server (`InspectMode::McpServer`). Unlike the
+other inspect windows, it holds no text but the ID of the server, and is put together from its
+state for each frame. That way it follows along while the server connects.
 
 `src/app/roleplay_forms.rs` has the forms for personas and presets, which open from their
 lists. They change the config file with `put_item` and `remove_item`
@@ -1311,6 +1314,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `persona_tests.rs` – Persona command, picker, and persistence tests
   - `form_values.rs` – What forms for the config file have in common: values, choices and new IDs
   - `mcp_sign_in.rs` – Dialogs for signing in to MCP servers with the browser
+  - `mcp_details.rs` – Window with the state, tools, resources and prompts of an MCP server
   - `mcp_forms.rs` – List of MCP servers, and the form for adding, changing and deleting them
   - `picker/` – Picker state and controller behind all TUI selection dialogs
     - `commands.rs` – Command palette: ranked search over a list in a fixed order

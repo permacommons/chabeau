@@ -412,13 +412,13 @@ impl KeyHandler for ArrowKeyHandler {
                     InspectMode::ToolCalls { .. } => {
                         Some(InputAction::Inspect(InspectAction::Step { delta: -1 }).into())
                     }
-                    InspectMode::Static => None,
+                    InspectMode::Static | InspectMode::McpServer => None,
                 },
                 KeyCode::Right => match mode {
                     InspectMode::ToolCalls { .. } => {
                         Some(InputAction::Inspect(InspectAction::Step { delta: 1 }).into())
                     }
-                    InspectMode::Static => None,
+                    InspectMode::Static | InspectMode::McpServer => None,
                 },
                 _ => None,
             };

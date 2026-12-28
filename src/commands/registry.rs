@@ -266,7 +266,7 @@ const COMMANDS: &[Command] = &[
             },
             CommandUsage {
                 syntax: "/mcp <server-id>",
-                description: "List MCP tools, resources, templates, and prompts.",
+                description: "Show the tools, resources, prompts and instructions of an MCP server.",
             },
             CommandUsage {
                 syntax: "/mcp <server-id> on",

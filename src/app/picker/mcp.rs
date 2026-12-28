@@ -1,10 +1,7 @@
 //! The list of MCP servers.
 
 use super::roleplay::new_entry;
-use super::{
-    sanitize_picker_metadata, sanitize_picker_metadata_for_inspect, ActivePicker, PickerController,
-    PickerData, PickerMode,
-};
+use super::{sanitize_picker_metadata, ActivePicker, PickerController, PickerData, PickerMode};
 use crate::app::mcp_forms::place_of;
 use crate::core::config::data::McpServerConfig;
 use crate::ui::picker::{PickerItem, PickerState};
@@ -37,14 +34,12 @@ impl PickerController {
 }
 
 fn item(server: &McpServerConfig) -> PickerItem {
-    let (id, name) = (&server.id, &server.display_name);
-    let place = place_of(server);
-    let details = format!("Name: {name}\nID: {id}\nConnection: {place}");
+    let name = &server.display_name;
     PickerItem {
-        id: id.clone(),
+        id: server.id.clone(),
         label: sanitize_picker_metadata(name),
-        metadata: Some(sanitize_picker_metadata(&place)),
-        inspect_metadata: Some(sanitize_picker_metadata_for_inspect(&details)),
+        metadata: Some(sanitize_picker_metadata(&place_of(server))),
+        inspect_metadata: None,
         sort_key: Some(name.clone()),
     }
 }

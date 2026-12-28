@@ -61,7 +61,7 @@ Some terminals keep certain combinations for themselves, or send Ctrl+Backspace 
 
 Windows show their most important keys at the bottom. These work as well where they apply:
 
-- Space: Toggle selected built-in tool in the `/tools` picker
+- Space: Toggle the selected built-in tool in `/tools`, or MCP server in `/mcp`
 - Enter: Apply selection (session only; saves `/tools` choices)
 - Alt+Enter or Ctrl+J: Apply selection and save to config
 - Del: Remove the default from the selected entry, or delete the selected session

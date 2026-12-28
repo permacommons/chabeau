@@ -70,10 +70,7 @@ pub(super) fn handle_picker_action(
             handle_picker_cycle_sort_mode(app);
             None
         }
-        PickerAction::PickerToggleSelection => {
-            handle_picker_toggle_selection(app);
-            None
-        }
+        PickerAction::PickerToggleSelection => handle_picker_toggle_selection(app),
         PickerAction::PickerApplySelection { persistent } => {
             handle_picker_apply_selection(app, persistent, ctx)
         }
@@ -112,6 +109,10 @@ pub(super) fn handle_picker_action(
             None
         }
         PickerAction::PickerInspectSelection => {
+            if app.current_picker_mode() == Some(PickerMode::Mcp) {
+                let id = selected_picker_id(app)?;
+                return app.open_mcp_details(&id);
+            }
             handle_picker_inspect(app, ctx);
             None
         }
@@ -284,16 +285,22 @@ fn clear_tools_discard_warning(app: &mut App) {
     }
 }
 
-fn handle_picker_toggle_selection(app: &mut App) {
+fn handle_picker_toggle_selection(app: &mut App) -> Option<AppCommand> {
     if app.inspect_state().is_some() {
-        return;
+        return None;
     }
-    if app.current_picker_mode() == Some(PickerMode::Tools) {
-        clear_tools_discard_warning(app);
-        app.toggle_selected_tool();
-    } else {
-        extend_picker_filter(app, " ");
+    match app.current_picker_mode() {
+        Some(PickerMode::Tools) => {
+            clear_tools_discard_warning(app);
+            app.toggle_selected_tool();
+        }
+        Some(PickerMode::Mcp) => {
+            let id = selected_picker_id(app)?;
+            return crate::commands::toggle_mcp_server(app, &id).map(Into::into);
+        }
+        _ => extend_picker_filter(app, " "),
     }
+    None
 }
 
 fn handle_picker_cycle_sort_mode(app: &mut App) {
@@ -504,10 +511,6 @@ fn handle_picker_inspect(app: &mut App, ctx: AppActionContext) {
         )
     };
 
-    let metadata = match app.current_picker_mode() {
-        Some(PickerMode::Mcp) => metadata.map(|text| app.inspect_mcp_server(&text)),
-        _ => metadata,
-    };
     match metadata {
         Some(text) if text.trim().is_empty() => {
             input::set_status_message(app, "Nothing to inspect for this item".to_string(), ctx);
@@ -698,10 +701,7 @@ fn handle_picker_apply_selection(
             if id == NEW_ENTRY_ID {
                 return app.create_mcp_server();
             }
-            app.close_picker();
-            let input = format!("/mcp {id}");
-            let action = crate::app::CommandAction::ProcessCommand { input };
-            input::handle_input_action(app, action.into(), ctx)
+            app.open_mcp_details(&id)
         }
         PickerMode::Character => app.apply_selected_character(persistent),
         PickerMode::Persona => app.apply_selected_persona(persistent),

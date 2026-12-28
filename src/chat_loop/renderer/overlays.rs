@@ -4,6 +4,7 @@ use super::{position_label, recent_message};
 use crate::app::picker::{is_special_entry, NEW_ENTRY_ID};
 use crate::app::{App, InspectMode, PickerMode, ToolInspectKind, ToolInspectView};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
+use crate::mcp::client::McpServerState;
 use crate::ui::detail_modal::{render_detail_list, LIST_MARKER_WIDTH};
 use crate::ui::dialog::{dialog_block, render_dialog_block};
 use crate::ui::key_bar::{Key, KeyBar};
@@ -13,12 +14,13 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{ListItem, Padding, Paragraph, Wrap},
+    widgets::{ListItem, Padding, Paragraph},
     Frame,
 };
 use unicode_width::UnicodeWidthStr;
 
 const LIST_WIDTH: u16 = 72;
+const DETAILS_WIDTH: u16 = 110;
 
 pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
     let theme = app.ui.theme.clone();
@@ -26,7 +28,11 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
         .inspect_state()
         .map(|state| state.title.clone())
         .unwrap_or_else(|| "Inspect".to_string());
-    let area = centered_rect(80, 80, modal_space);
+    let mut area = centered_rect(80, 80, modal_space);
+    if app.inspected_mcp_server().is_some() {
+        // Leaves space for descriptions next to the names.
+        area = widened(area, DETAILS_WIDTH, modal_space);
+    }
 
     let block = dialog_block(&inspect_title, &theme).padding(Padding::horizontal(1));
     let bar = KeyBar::new(inspect_keys(app)).message(recent_message(app));
@@ -35,27 +41,35 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
 
     let body_area = inset_rect(content_area, 0, 1);
 
+    let width = usize::from(body_area.width);
+    let details = app.inspected_mcp_server().map(|it| app.mcp_details(it));
+    let details = details.map(|details| details.lines(width, &theme));
     if let Some(inspect_state) = app.inspect_state_mut() {
-        let wrap_width = body_area.width as usize;
-        let wrap_config = WrapConfig::new(wrap_width);
-        let wrapped_text = TextWrapper::wrap_text(&inspect_state.content, &wrap_config);
-        let total_lines = TextWrapper::count_wrapped_lines(&inspect_state.content, &wrap_config);
-        let visible_height = body_area.height.max(1) as usize;
-        let max_scroll = total_lines.saturating_sub(visible_height);
-        let max_scroll_u16 = max_scroll.min(u16::MAX as usize) as u16;
-        if inspect_state.scroll_offset > max_scroll_u16 {
-            inspect_state.scroll_offset = max_scroll_u16;
-        }
+        let lines = details.unwrap_or_else(|| {
+            let content = &inspect_state.content;
+            let wrapped = TextWrapper::wrap_text(content, &WrapConfig::new(width));
+            wrapped.split('\n').map(|it| it.to_owned().into()).collect()
+        });
+        let max_scroll = lines.len().saturating_sub(body_area.height.max(1).into());
+        let max_scroll = max_scroll.min(u16::MAX.into()) as u16;
+        inspect_state.scroll_offset = inspect_state.scroll_offset.min(max_scroll);
 
-        let paragraph = Paragraph::new(wrapped_text)
+        let paragraph = Paragraph::new(lines)
             .style(
                 theme
                     .assistant_text_style
                     .patch(Style::default().bg(theme.dialog.background)),
             )
-            .wrap(Wrap { trim: false })
             .scroll((inspect_state.scroll_offset, 0));
         f.render_widget(paragraph, body_area);
+    }
+}
+
+/// What Space does to a server.
+fn toggle_label(server: &McpServerState) -> &'static str {
+    match server.config.is_enabled() {
+        true => "turn off",
+        false => "turn on",
     }
 }
 
@@ -69,7 +83,17 @@ fn inspect_keys(app: &App) -> Vec<Key> {
         } else {
             "close"
         };
-        return vec![Key::new("↑/↓", "scroll"), Key::main("Esc", close)];
+        let mut keys = Vec::new();
+        if let Some(server) = app.inspected_mcp_server() {
+            keys.push(Key::new("Space", toggle_label(server)));
+            if server.config.is_enabled() && !app.session.mcp_disabled {
+                keys.push(Key::new("R", "reload"));
+            }
+            keys.push(Key::new("C", "copy"));
+        }
+        keys.push(Key::new("↑/↓", "scroll"));
+        keys.push(Key::main("Esc", close));
+        return keys;
     };
     let mut keys = vec![Key::new("←/→", "other calls")];
     if kind == ToolInspectKind::Result {
@@ -155,11 +179,12 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
 
 /// Wide enough for the keys at the bottom, if possible.
 fn list_area(space: Rect) -> Rect {
-    let area = centered_rect(60, 60, space);
-    let width = area
-        .width
-        .max(LIST_WIDTH)
-        .min(space.width.saturating_sub(4));
+    widened(centered_rect(60, 60, space), LIST_WIDTH, space)
+}
+
+/// Makes a centered area at least this wide, as far as there is space.
+fn widened(area: Rect, min_width: u16, space: Rect) -> Rect {
+    let width = area.width.max(min_width).min(space.width.saturating_sub(4));
     Rect {
         x: space.x + (space.width - width) / 2,
         width,
@@ -191,8 +216,11 @@ pub(super) fn picker_keys(app: &App) -> Vec<Key> {
     }
 
     let is_mcp = mode == Some(PickerMode::Mcp);
-    let mut keys = vec![Key::main("Enter", if is_mcp { "show" } else { "use" })];
+    let mut keys = vec![Key::main("Enter", if is_mcp { "details" } else { "use" })];
     let is_special = is_special_entry(id);
+    if let Some(server) = is_mcp.then(|| app.mcp.server(id)).flatten() {
+        keys.push(Key::new("Space", toggle_label(server)));
+    }
     if matches!(
         mode,
         Some(PickerMode::Persona | PickerMode::Preset | PickerMode::Provider | PickerMode::Mcp)
@@ -210,7 +238,9 @@ pub(super) fn picker_keys(app: &App) -> Vec<Key> {
     if picker.search_filter().is_empty() {
         keys.push(Key::new("Type", "to search"));
     }
-    keys.push(Key::new("Ctrl+O", "read"));
+    if !is_mcp {
+        keys.push(Key::new("Ctrl+O", "read"));
+    }
     keys.push(close);
     keys
 }

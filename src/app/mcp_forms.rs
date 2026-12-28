@@ -163,28 +163,17 @@ impl App {
         parts.join(" • ")
     }
 
-    /// Adds the state of the selected server to what is known about it.
-    pub(crate) fn inspect_mcp_server(&self, text: &str) -> String {
-        let id = self.picker_state().and_then(|picker| picker.selected_id());
-        let Some(server) = id.and_then(|id| self.mcp.server(id)) else {
-            return text.to_owned();
-        };
-        let mut text = format!("{text}\nStatus: {}", self.mcp_server_status(server));
-        if let Some(error) = &server.last_error {
-            text.push_str(&format!("\n\n{error}"));
-        }
-        crate::app::picker::sanitize_picker_metadata_for_inspect(&text)
-    }
-
     /// Says how connecting to a server went.
     pub(crate) fn report_mcp_connection(&mut self, id: &str) {
         let Some(server) = self.mcp.server(id) else {
             return;
         };
         let name = &server.config.display_name;
+        // The list and the window for a server show the error itself.
+        let is_visible = self.current_picker_mode() == Some(PickerMode::Mcp)
+            || self.inspected_mcp_server().is_some();
         let status = match (&server.last_error, tool_count(server)) {
-            // The list shows the error itself.
-            (Some(_), _) if self.current_picker_mode() == Some(PickerMode::Mcp) => {
+            (Some(_), _) if is_visible => {
                 format!("Connection to {name} failed")
             }
             (Some(error), _) => format!("Connection to {name} failed: {error}"),

@@ -105,7 +105,6 @@ pub enum StreamingAction {
     /// and a report for the transcript if there should be one.
     McpRefreshCompleted {
         server: Option<Box<McpServerState>>,
-        report: Option<String>,
     },
     /// Something happened while signing in to a server.
     McpSignInUpdated {
@@ -432,9 +431,6 @@ pub enum AppCommand {
     /// Connects to a server if necessary, and loads its lists again.
     RefreshMcp {
         server_id: String,
-        /// Whether to describe the server in the transcript. Otherwise, there is only a
-        /// status.
-        has_report: bool,
     },
 }
 

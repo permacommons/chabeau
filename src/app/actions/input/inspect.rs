@@ -43,7 +43,24 @@ pub(super) fn handle_inspect_action(
             step_tool_call_inspect(app, delta, ctx);
             None
         }
-        InspectAction::Copy => copy_tool_call_inspect_data(app, ctx),
+        InspectAction::Copy => match app.inspected_mcp_server() {
+            Some(server) => Some(super::copy_text(
+                app.mcp_details(server).text(),
+                "Copied details".to_string(),
+                "Can't copy".to_string(),
+            )),
+            None => copy_tool_call_inspect_data(app, ctx),
+        },
+        InspectAction::ReloadServer => {
+            let id = app.inspected_mcp_server()?.config.id.clone();
+            let command = app.connect_mcp_server(&id)?;
+            set_status_message(app, "Reloading…".to_string(), ctx);
+            Some(command)
+        }
+        InspectAction::ToggleServer => {
+            let id = app.inspected_mcp_server()?.config.id.clone();
+            crate::commands::toggle_mcp_server(app, &id).map(Into::into)
+        }
         InspectAction::SaveAttachments => save_inspected_attachments(app, ctx),
         InspectAction::ToggleDecode => {
             toggle_tool_call_inspect_decode(app, ctx);

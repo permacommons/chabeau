@@ -231,24 +231,12 @@ impl LoggingState {
         }
     }
 
-    pub fn get_status_string(&self) -> String {
-        match (&self.file_path, self.is_active) {
-            (None, _) => "disabled".to_string(),
-            (Some(path), true) => format!(
-                "active ({})",
-                Path::new(path)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            ),
-            (Some(path), false) => format!(
-                "paused ({})",
-                Path::new(path)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            ),
-        }
+    /// Whether messages are being logged, and to which file. `None` without a log file.
+    pub fn get_status_string(&self) -> Option<String> {
+        let path = Path::new(self.file_path.as_ref()?);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let state = if self.is_active { "active" } else { "paused" };
+        Some(format!("{state} ({name})"))
     }
 
     /// Queues a rewrite of the whole log from the transcript.

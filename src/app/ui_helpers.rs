@@ -219,7 +219,7 @@ impl App {
         self.ui.configure_textarea();
     }
 
-    pub fn get_logging_status(&self) -> String {
+    pub fn get_logging_status(&self) -> Option<String> {
         self.session.logging.get_status_string()
     }
 

@@ -578,6 +578,9 @@ fn title_abbreviates_and_hides_fields_based_on_width() {
         },
     };
     app.session.active_character = Some(card);
+    let folder = tempfile::tempdir().expect("temporary folder");
+    let log = folder.path().join("chat.log").display().to_string();
+    app.session.logging.set_log_file(log).expect("log file");
 
     let wide_title = build_main_title(&app, 1000);
     assert!(matches!(

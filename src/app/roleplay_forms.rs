@@ -257,7 +257,7 @@ impl Editable for Persona {
                 .description("Shown at your messages. The model only sees it where {{user}} is used, such as in the text below."),
         )
         .field(
-            Field::text("bio", "About you", self.bio.as_deref().unwrap_or_default())
+            Field::text("bio", "About you", shown(self.bio.as_deref().unwrap_or_default()))
                 .description(
                     "What the model should know about you. {{user}} stands for the name above, and {{char}} for the name of the character.",
                 ),
@@ -354,12 +354,12 @@ impl Editable for Preset {
                 .description("The name in the list, and for /preset and --preset."),
         )
         .field(
-            Field::text("pre", "Start instructions", &self.pre).description(&format!(
+            Field::text("pre", "Start instructions", shown(&self.pre)).description(&format!(
                 "What the model reads before everything else. {names}"
             )),
         )
         .field(
-            Field::text("post", "End instructions", &self.post)
+            Field::text("post", "End instructions", shown(&self.post))
                 .description(&format!("What the model reads last. {names}")),
         )
     }
@@ -401,6 +401,11 @@ impl Editable for Preset {
     fn open_list(app: &mut App) {
         app.open_preset_picker();
     }
+}
+
+/// A text without the line break at the end that it often has in the file.
+fn shown(text: &str) -> &str {
+    text.trim_end()
 }
 
 /// The values of text fields. Those without a value are empty.

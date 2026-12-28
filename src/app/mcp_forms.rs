@@ -181,6 +181,10 @@ impl App {
         };
         let name = &server.config.display_name;
         let status = match (&server.last_error, tool_count(server)) {
+            // The list shows the error itself.
+            (Some(_), _) if self.current_picker_mode() == Some(PickerMode::Mcp) => {
+                format!("Connection to {name} failed")
+            }
             (Some(error), _) => format!("Connection to {name} failed: {error}"),
             (None, Some(tools)) => format!("Connected to {name}: {tools}"),
             (None, None) => format!("Connected to {name}"),

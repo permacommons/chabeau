@@ -160,9 +160,8 @@ pub async fn register_oauth_client(
         .send()
         .await?;
     if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!("registration failed ({status}): {body}").into());
+        let problem = super::describe_error(response).await;
+        return Err(format!("Automatic registration failed: {problem}").into());
     }
     let registration = response.json::<Registration>().await?;
     let secret = registration.client_secret.filter(|s| !s.is_empty());

@@ -74,6 +74,11 @@ pub fn set_render_state(state: OscRenderState) {
     OSC_RENDER_STATE.set(state);
 }
 
+/// Adds links to what the frame being drawn contains already.
+pub fn add_links(links: impl IntoIterator<Item = OscSpan>) {
+    OSC_RENDER_STATE.with_borrow_mut(|state| state.spans.extend(links));
+}
+
 pub fn take_render_state() -> OscRenderState {
     OSC_RENDER_STATE.with_borrow(Clone::clone)
 }

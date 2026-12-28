@@ -449,7 +449,7 @@ async fn choose_oauth_client(
                 println!("Registered OAuth client automatically.");
                 return Ok(client);
             }
-            Err(err) => eprintln!("⚠️ OAuth client registration failed: {err}"),
+            Err(err) => eprintln!("⚠️ {err}"),
         }
     } else {
         println!("The authorization server doesn't offer automatic client registration.");

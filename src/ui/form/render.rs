@@ -3,9 +3,11 @@
 use super::field::FieldKind;
 use super::{Field, Form, NoteKind, Pending};
 use crate::core::message::AppMessageKind;
-use crate::core::text_wrapping::{TextWrapper, WrapConfig};
+use crate::core::text_wrapping::TextWrapper;
 use crate::ui::dialog::{dialog_block, render_dialog_block};
 use crate::ui::key_bar::{Key, KeyBar, Message};
+use crate::ui::osc_state::{add_links, OscSpan};
+use crate::ui::span::LinkMeta;
 use crate::ui::text_editor::{EditorStyles, TextEditor};
 use crate::ui::theme::Theme;
 use crate::utils::text::truncate_to_width;
@@ -17,6 +19,7 @@ use ratatui::{
     Frame,
 };
 use std::ops::Range;
+use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
 
 const MAX_WIDTH: u16 = 100;
@@ -35,6 +38,7 @@ struct Styles {
     text: Style,
     dim: Style,
     strong: Style,
+    link: Style,
     warning: Style,
     error: Style,
     value: Style,
@@ -51,6 +55,7 @@ impl Styles {
             text,
             dim: background.patch(theme.dialog.muted),
             strong: text.add_modifier(Modifier::BOLD),
+            link: background.patch(theme.md_link_style()),
             warning: message(AppMessageKind::Warning),
             error: message(AppMessageKind::Error),
             value: background.patch(theme.input_text_style),
@@ -75,6 +80,8 @@ struct Body {
     cursor: Option<(usize, usize)>,
     /// The columns for text in fields.
     text_width: usize,
+    /// Lines that can be clicked, and where they lead.
+    links: Vec<(usize, String)>,
 }
 
 /// Draws the form in the middle of `space`, as large as it needs to be.
@@ -171,6 +178,17 @@ pub fn render_form(
             });
         }
     }
+    let links = body.links.into_iter().filter_map(|(line, target)| {
+        let row = line.checked_sub(scroll).filter(|row| *row < body_height)?;
+        let width = body.lines[line].width().min(usize::from(body_area.width));
+        let last = body_area.x + width.checked_sub(1)? as u16;
+        Some(OscSpan {
+            href: Arc::new(LinkMeta::new(target)),
+            y: body_area.y + row as u16,
+            x_range: body_area.x..=last,
+        })
+    });
+    add_links(links);
     let lines = body.lines.into_iter().skip(scroll).take(body_height);
     frame.render_widget(Paragraph::new(lines.collect::<Vec<_>>()), body_area);
     let (help, style) = match question {
@@ -189,32 +207,13 @@ fn question(form: &Form) -> Option<&str> {
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let wrapped = TextWrapper::wrap_text(text, &WrapConfig::new(width));
-    wrapped.split('\n').map(str::to_owned).collect()
+    TextWrapper::wrap_lines(text, width, usize::MAX)
 }
 
 fn help_lines(field: &Field, width: usize, limit: usize) -> Vec<String> {
-    let hint = shortened(wrap(&field.hint(), width), MAX_HINT_HEIGHT);
-    let mut lines = shortened(wrap(&field.description, width), limit - hint.len());
+    let hint = TextWrapper::wrap_lines(&field.hint(), width, MAX_HINT_HEIGHT);
+    let mut lines = TextWrapper::wrap_lines(&field.description, width, limit - hint.len());
     lines.extend(hint);
-    lines
-}
-
-/// Marks where lines are missing.
-fn shortened(mut lines: Vec<String>, limit: usize) -> Vec<String> {
-    if lines.len() > limit {
-        lines.truncate(limit);
-        if let Some(last) = lines.last_mut() {
-            // The line can be full.
-            if let Some((start, _)) = last.trim_end().rsplit_once(' ') {
-                *last = start.to_owned();
-            }
-            last.push_str(" …");
-        }
-    }
     lines
 }
 
@@ -254,7 +253,7 @@ fn keys(form: &Form, scrolls: bool) -> Vec<Key> {
     if scrolls {
         keys.push(Key::new("PgUp/PgDn", "scroll"));
     }
-    keys.push(Key::main("Esc", "cancel"));
+    keys.push(Key::main("Esc", form.cancel.clone()));
     keys
 }
 
@@ -265,9 +264,15 @@ fn build_body(form: &mut Form, width: usize, text_height: usize, styles: &Styles
             NoteKind::Text => styles.text,
             NoteKind::Hint => styles.dim,
             NoteKind::Strong => styles.strong,
+            NoteKind::Link => styles.link,
             NoteKind::Warning => styles.warning,
         };
         let lines = wrap(&note.text, width);
+        if let Some(target) = &note.target {
+            let start = body.lines.len();
+            let rows = start..start + lines.len();
+            body.links.extend(rows.map(|row| (row, target.clone())));
+        }
         body.lines
             .extend(lines.into_iter().map(|line| Line::styled(line, style)));
         body.lines.push(Line::default());

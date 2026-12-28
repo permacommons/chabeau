@@ -10,6 +10,7 @@ use crate::core::config::data::McpServerConfig;
 use crate::core::oauth::SignIn;
 use crate::ui::form::{Field, Form, FormOutcome};
 use crate::utils::browser::open_in_browser;
+use crate::utils::text::truncate_chars;
 use reqwest::Url;
 use tokio_util::sync::CancellationToken;
 
@@ -147,8 +148,7 @@ impl App {
                     server.last_error = Some(format!("Sign-in failed: {err}"));
                 }
             }
-            let status = format!("Sign-in to {name} failed: {err}");
-            self.conversation().set_status(status);
+            self.show_failed_sign_in(server_id, &name, &err);
             return None;
         }
         let config = self.mcp.server(&server_id)?.config.clone();
@@ -160,6 +160,20 @@ impl App {
         };
         self.conversation().set_status(status);
         command
+    }
+
+    /// Shows the whole error, which can be long.
+    fn show_failed_sign_in(&mut self, server_id: String, name: &str, err: &str) {
+        self.conversation().clear_status();
+        let form = Form::new(format!("Sign-in to {name} failed"))
+            .warning(err)
+            .shortcut('r', "try again")
+            .submit_label(None)
+            .cancel_label("close");
+        self.forms.open(form, move |app, outcome, _| match outcome {
+            FormOutcome::Shortcut(_) => app.start_mcp_sign_in(&server_id),
+            _ => None,
+        });
     }
 
     /// Connects in the background, unless the server is off.
@@ -220,47 +234,66 @@ impl App {
     }
 
     fn show_sign_in_page(&mut self, url: Url, problem: Option<&str>) {
+        self.show_sign_in_link(url, problem, false);
+    }
+
+    /// The link is only shown in full if the user wants that, as it can be very long.
+    fn show_sign_in_link(&mut self, url: Url, problem: Option<&str>, is_full: bool) {
         let mut form = self.sign_in_form().submit_label(None);
         if let Some(problem) = problem {
             form = form.warning(problem);
         }
-        form = form.strong(&format!("Site: {}", url.host_str().unwrap_or_default()));
         for warning in page_warnings(&url) {
             form = form.warning(warning);
         }
+        let label = if is_full {
+            url.to_string()
+        } else {
+            short_link(&url)
+        };
         let form = form
             .text("Sign in with your browser. This closes by itself when you're done.")
-            .hint(url.as_str())
+            .link(&label, url.as_str())
             .shortcut('o', "open again")
-            .shortcut('c', "copy link");
-        self.show_sign_in(form, move |app, outcome| {
-            if outcome == FormOutcome::Shortcut('c') {
+            .shortcut('c', "copy link")
+            .shortcut('s', if is_full { "shorten link" } else { "show link" });
+        self.show_sign_in(form, move |app, outcome| match outcome {
+            FormOutcome::Shortcut('c') => {
                 let link = url.to_string();
-                app.show_sign_in_page(url, None);
-                return Some(super::actions::copy_text(
+                app.show_sign_in_link(url, None, is_full);
+                Some(super::actions::copy_text(
                     link,
                     "Copied link".into(),
                     "Can't copy the link".into(),
-                ));
+                ))
             }
-            app.show_sign_in_page(url.clone(), None);
-            let id = app.mcp_sign_ins.last_id;
-            let page = url.clone();
-            let job = BlockingJob::new(
-                "Opening browser",
-                move || open_in_browser(&page).map_err(|err| err.to_string()),
-                move |app, result, _| {
-                    let active = app.mcp_sign_ins.active.as_ref();
-                    let is_active = active.is_some_and(|active| active.id == id);
-                    if let (Err(err), true) = (result, is_active) {
-                        let problem = format!("⚠ The browser didn't open: {err}");
-                        app.show_sign_in_page(url, Some(&problem));
-                    }
-                    None
-                },
-            );
-            Some(job.into())
+            FormOutcome::Shortcut('s') => {
+                app.show_sign_in_link(url, None, !is_full);
+                None
+            }
+            _ => {
+                app.show_sign_in_link(url.clone(), None, is_full);
+                Some(app.open_sign_in_page(url).into())
+            }
         });
+    }
+
+    fn open_sign_in_page(&self, url: Url) -> BlockingJob {
+        let id = self.mcp_sign_ins.last_id;
+        let page = url.clone();
+        BlockingJob::new(
+            "Opening browser",
+            move || open_in_browser(&page).map_err(|err| err.to_string()),
+            move |app, result, _| {
+                let active = app.mcp_sign_ins.active.as_ref();
+                let is_active = active.is_some_and(|active| active.id == id);
+                if let (Err(err), true) = (result, is_active) {
+                    let problem = format!("⚠ The browser didn't open: {err}.");
+                    app.show_sign_in_page(url, Some(&problem));
+                }
+                None
+            },
+        )
     }
 
     fn ask_for_client(
@@ -306,6 +339,25 @@ impl App {
             })
         });
     }
+}
+
+/// The site and the page, without parameters.
+fn short_link(url: &Url) -> String {
+    const MAX_PATH: usize = 40;
+    let mut origin = url.clone();
+    let _ = origin.set_username("");
+    let _ = origin.set_password(None);
+    origin.set_path("");
+    origin.set_query(None);
+    origin.set_fragment(None);
+    let origin = origin.as_str().trim_end_matches('/');
+    let path = match url.path() {
+        "/" => "",
+        path => path,
+    };
+    let short = truncate_chars(path, MAX_PATH);
+    let has_more = short == path && (url.query().is_some() || url.fragment().is_some());
+    format!("{origin}{short}{}", if has_more { "…" } else { "" })
 }
 
 #[cfg(test)]
@@ -375,7 +427,11 @@ mod tests {
             .as_ref()
             .unwrap()
             .contains("access denied"));
-        assert!(!app.forms.is_open());
+        let title = app.forms.current().unwrap().title();
+        assert_eq!(title, "Sign-in to Alpha failed");
+        let again = press(&mut app, KeyCode::Char('r'));
+        assert!(matches!(again, Some(AppCommand::SignInMcp { .. })));
+        assert_eq!(app.forms.current().unwrap().title(), "Sign in to Alpha");
     }
 
     #[test]
@@ -385,5 +441,21 @@ mod tests {
         assert!(app.start_mcp_sign_in("a").is_none());
         assert!(app.start_mcp_sign_in("b").is_none());
         assert!(!app.forms.is_open());
+    }
+    #[test]
+    fn links_are_shortened_but_always_show_the_site() {
+        for (url, short) in [
+            (
+                "https://a.example/authorize?x=1",
+                "https://a.example/authorize…",
+            ),
+            ("https://a.example:81/", "https://a.example:81"),
+            ("https://bank.example@a.example/#x", "https://a.example…"),
+        ] {
+            assert_eq!(short_link(&Url::parse(url).unwrap()), short);
+        }
+        let long = format!("https://{}.example/{}", "a".repeat(60), "b".repeat(90));
+        let short = short_link(&Url::parse(&long).unwrap());
+        assert!(short.starts_with(&long[..80]) && short.chars().count() < 120);
     }
 }

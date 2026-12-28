@@ -112,6 +112,26 @@ impl TextWrapper {
         wrapped
     }
 
+    /// The lines of a wrapped text. If there are more than `limit`, the last one says so.
+    pub fn wrap_lines(text: &str, width: usize, limit: usize) -> Vec<String> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let wrapped = Self::wrap_text(text, &WrapConfig::new(width));
+        let mut lines: Vec<_> = wrapped.split('\n').map(str::to_owned).collect();
+        if lines.len() > limit {
+            lines.truncate(limit);
+            if let Some(last) = lines.last_mut() {
+                // The line can be full.
+                if let Some((start, _)) = last.trim_end().rsplit_once(' ') {
+                    *last = start.to_owned();
+                }
+                last.push_str(" …");
+            }
+        }
+        lines
+    }
+
     /// Count the number of lines that text would wrap to
     pub fn count_wrapped_lines(text: &str, config: &WrapConfig) -> usize {
         Self::cursor_layout(text, config).line_count()

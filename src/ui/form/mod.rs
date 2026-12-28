@@ -34,6 +34,7 @@ enum NoteKind {
     Text,
     Hint,
     Strong,
+    Link,
     Warning,
 }
 
@@ -41,6 +42,8 @@ enum NoteKind {
 struct Note {
     kind: NoteKind,
     text: String,
+    /// Where a link leads.
+    target: Option<String>,
 }
 
 /// A way to end the form that waits for the same key again.
@@ -62,6 +65,7 @@ pub struct Form {
     /// The field that takes keys, if there are any fields.
     focus: usize,
     submit: Option<String>,
+    cancel: String,
     decline: Option<String>,
     /// Asked before declining, if at all.
     decline_question: Option<String>,
@@ -86,6 +90,7 @@ impl Form {
             starts_changed: false,
             focus: 0,
             submit: Some("send".into()),
+            cancel: "cancel".into(),
             decline: None,
             decline_question: None,
             pending: None,
@@ -99,7 +104,11 @@ impl Form {
     fn note(mut self, kind: NoteKind, text: &str) -> Self {
         let text = plain_text(text).trim_end().to_owned();
         if !text.is_empty() {
-            self.notes.push(Note { kind, text });
+            self.notes.push(Note {
+                kind,
+                text,
+                target: None,
+            });
         }
         self
     }
@@ -117,6 +126,15 @@ impl Form {
     /// Adds a paragraph that stands out.
     pub fn strong(self, text: &str) -> Self {
         self.note(NoteKind::Strong, text)
+    }
+
+    /// Adds a link to click, if the terminal supports it.
+    pub fn link(self, text: &str, target: &str) -> Self {
+        let mut form = self.note(NoteKind::Link, text);
+        if let Some(note) = form.notes.last_mut().filter(|it| it.kind == NoteKind::Link) {
+            note.target = Some(target.to_owned());
+        }
+        form
     }
 
     pub fn warning(self, text: &str) -> Self {
@@ -144,6 +162,12 @@ impl Form {
     /// Names what Enter does at the end, such as "save". `None` turns it off.
     pub fn submit_label(mut self, label: Option<&str>) -> Self {
         self.submit = label.map(one_line);
+        self
+    }
+
+    /// Names what Esc does, such as "close".
+    pub fn cancel_label(mut self, label: &str) -> Self {
+        self.cancel = one_line(label);
         self
     }
 

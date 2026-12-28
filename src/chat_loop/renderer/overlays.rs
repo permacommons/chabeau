@@ -95,11 +95,31 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
     let bar = KeyBar::new(picker_keys(app)).message(recent_message(app));
     let block = bar.add_to(block, area.width, theme);
     let content_area = render_dialog_block(f, area, block, theme);
+
+    let is_mcp = app.current_picker_mode() == Some(PickerMode::Mcp);
+    let server = picker.selected_id().filter(|_| is_mcp);
+    let server = server.and_then(|id| app.mcp.server(id));
+    let details = server.map(|server| collapse_whitespace(&app.mcp_server_details(server)));
+    let details = details
+        .as_deref()
+        .or(picker.get_selected_metadata())
+        .unwrap_or("No metadata available");
+    let (details, details_style) = match server.and_then(|server| server.last_error.as_ref()) {
+        // Errors say what to do, so they have to be readable.
+        Some(_) => {
+            let limit = usize::from(content_area.height / 2).max(1);
+            let width = usize::from(content_area.width).max(1);
+            let lines = TextWrapper::wrap_lines(details, width, limit);
+            (lines.join("\n"), theme.error_text_style)
+        }
+        None => (details.to_owned(), theme.dialog.muted),
+    };
+    let details_height = details.lines().count().max(1) as u16;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(1),    // List area
-            Constraint::Length(1), // Metadata footer
+            Constraint::Min(1), // List area
+            Constraint::Length(details_height),
         ])
         .split(content_area);
     // Add an extra inset for whitespace inside list area
@@ -107,7 +127,6 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
     let metadata_area = chunks[1];
 
     // Items styled to match theme; we render inside inner content area to create whitespace
-    let is_mcp = app.current_picker_mode() == Some(PickerMode::Mcp);
     let width = usize::from(list_area.width.saturating_sub(LIST_MARKER_WIDTH));
     let items: Vec<ListItem> = picker
         .items
@@ -131,16 +150,7 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
 
     render_detail_list(f, list_area, items, picker.selected, theme);
 
-    // Render metadata footer for selected item
-    let server = picker.selected_id().filter(|_| is_mcp);
-    let server = server.and_then(|id| app.mcp.server(id));
-    let server_details = server.map(|server| collapse_whitespace(&app.mcp_server_details(server)));
-    let metadata_text = server_details
-        .as_deref()
-        .or(picker.get_selected_metadata())
-        .unwrap_or("No metadata available");
-    let metadata = Paragraph::new(Span::styled(metadata_text, app.ui.theme.dialog.muted));
-    f.render_widget(metadata, metadata_area);
+    f.render_widget(Paragraph::new(details).style(details_style), metadata_area);
 }
 
 /// Wide enough for the keys at the bottom, if possible.

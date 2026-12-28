@@ -7,7 +7,8 @@
 mod field;
 mod render;
 
-pub use field::{Choice, Field, FieldValue, TextFormat};
+use field::FieldKind;
+pub use field::{Choice, Field, FieldValue, Secret, TextFormat};
 pub use render::render_form;
 
 use crate::ui::input_edit::{input_edit_for_key, CursorMotion, InputEdit};
@@ -128,6 +129,12 @@ impl Form {
         self
     }
 
+    /// Puts the fields after this into a part that can be hidden, such as "More settings".
+    /// They keep their values while they are hidden.
+    pub fn section(self, label: &str, is_open: bool) -> Self {
+        self.field(Field::section(label, is_open))
+    }
+
     /// Treats the values that the form starts with as changes that would get lost.
     pub fn starts_changed(mut self, starts_changed: bool) -> Self {
         self.starts_changed = starts_changed;
@@ -163,6 +170,50 @@ impl Form {
         &self.title
     }
 
+    /// Which fields are needed with the choices made so far.
+    fn needed(&self) -> Vec<bool> {
+        let has_choice = |(id, values): &(String, Vec<String>)| {
+            let mut choices = self.fields.iter().filter(|field| field.id == *id);
+            let selected = choices.find_map(Field::selected);
+            selected.is_some_and(|selected| values.iter().any(|value| value == selected))
+        };
+        let conditions = self.fields.iter().map(|field| field.condition.as_ref());
+        let mut needed: Vec<bool> = conditions.map(|it| it.is_none_or(has_choice)).collect();
+        // A section without fields is pointless.
+        let mut has_fields = false;
+        for (field, needed) in self.fields.iter().zip(&mut needed).rev() {
+            if matches!(field.kind, FieldKind::Section { .. }) {
+                *needed = has_fields;
+                has_fields = false;
+            } else {
+                has_fields |= *needed;
+            }
+        }
+        needed
+    }
+
+    /// Which fields can be seen and have the focus.
+    fn shown(&self) -> Vec<bool> {
+        let mut is_open = true;
+        let mut shown = self.needed();
+        for (field, shown) in self.fields.iter().zip(&mut shown) {
+            match field.kind {
+                FieldKind::Section { is_open: open } => is_open = open,
+                _ => *shown &= is_open,
+            }
+        }
+        shown
+    }
+
+    fn next_field(&self) -> Option<usize> {
+        let mut fields = self.shown().into_iter().enumerate().skip(self.focus + 1);
+        fields.find_map(|(index, is_shown)| is_shown.then_some(index))
+    }
+
+    fn previous_field(&self) -> Option<usize> {
+        self.shown()[..self.focus].iter().rposition(|shown| *shown)
+    }
+
     fn is_changed(&self) -> bool {
         let content = self.fields.iter().map(Field::content);
         self.starts_changed || !content.eq(self.original.iter().cloned())
@@ -194,14 +245,16 @@ impl Form {
             {
                 self.edit(InputEdit::Insert('\n'));
             }
-            KeyCode::Enter if self.focus + 1 < self.fields.len() => self.focus_next(),
+            KeyCode::Enter if self.next_field().is_some() => self.focus_next(),
             KeyCode::Enter => return self.submit(),
-            KeyCode::Tab if self.focus + 1 < self.fields.len() => self.focus_next(),
-            KeyCode::Tab => self.set_focus(0),
-            KeyCode::BackTab if self.focus == 0 => {
-                self.set_focus(self.fields.len().saturating_sub(1));
+            KeyCode::Tab => {
+                let first = self.shown().iter().position(|shown| *shown);
+                self.set_focus(self.next_field().or(first).unwrap_or(0));
             }
-            KeyCode::BackTab => self.set_focus(self.focus - 1),
+            KeyCode::BackTab => {
+                let last = self.shown().iter().rposition(|shown| *shown);
+                self.set_focus(self.previous_field().or(last).unwrap_or(0));
+            }
             KeyCode::PageUp => self.scroll_by(-5),
             KeyCode::PageDown => self.scroll_by(5),
             KeyCode::Up if self.fields.is_empty() => self.scroll_by(-1),
@@ -212,7 +265,7 @@ impl Form {
                 let leaves = key.modifiers.is_empty() || self.edited_text().is_none();
                 match key.code {
                     _ if has_moved || !leaves => {}
-                    KeyCode::Up => self.set_focus(self.focus.saturating_sub(1)),
+                    KeyCode::Up => self.set_focus(self.previous_field().unwrap_or(self.focus)),
                     _ => self.focus_next(),
                 }
             }
@@ -293,6 +346,12 @@ impl Form {
         self.fields.get(self.focus)?.text_editor()
     }
 
+    /// Whether the field with the focus has a text that must not be shown elsewhere.
+    pub fn hides_text(&self) -> bool {
+        let field = self.fields.get(self.focus);
+        field.is_some_and(|field| matches!(field.kind, FieldKind::Secret { .. }))
+    }
+
     pub fn select_all(&mut self) {
         self.pending = None;
         self.follows_focus = true;
@@ -303,9 +362,13 @@ impl Form {
     }
 
     /// Returns the selected text and drops the selection. Cutting also deletes the text.
+    /// Hidden text stays as it is.
     pub fn take_selection(&mut self, cut: bool) -> Option<String> {
         self.pending = None;
         self.follows_focus = true;
+        if self.hides_text() {
+            return None;
+        }
         let field = self.fields.get_mut(self.focus)?;
         let text = field.text_editor_mut()?.take_selection(cut)?;
         if cut {
@@ -319,12 +382,23 @@ impl Form {
     pub fn submit(&mut self) -> Option<FormOutcome> {
         self.submit.as_ref()?;
         let mut values = Vec::new();
-        for field in &mut self.fields {
-            if let Some(value) = field.check() {
+        let needed = self.needed();
+        for (field, is_needed) in self.fields.iter_mut().zip(needed) {
+            if !is_needed {
+                field.problem = None;
+            } else if let Some(value) = field.check() {
                 values.push((field.id.clone(), value));
             }
         }
         if let Some(problem) = self.fields.iter().position(|f| f.problem.is_some()) {
+            let mut before = self.fields[..problem].iter_mut().rev();
+            let section = before.find_map(|field| match &mut field.kind {
+                FieldKind::Section { is_open } => Some(is_open),
+                _ => None,
+            });
+            if let Some(is_open) = section {
+                *is_open = true;
+            }
             self.focus = problem;
             self.follows_focus = true;
             return None;
@@ -333,7 +407,7 @@ impl Form {
     }
 
     fn focus_next(&mut self) {
-        self.set_focus((self.focus + 1).min(self.fields.len().saturating_sub(1)));
+        self.set_focus(self.next_field().unwrap_or(self.focus));
     }
 
     fn set_focus(&mut self, focus: usize) {

@@ -1,0 +1,691 @@
+//! Forms for adding, changing and deleting providers.
+//!
+//! Settings go to the config file and API keys to the system keyring. Built-in providers
+//! only have a key to change.
+
+use super::picker::{is_special_entry, PickerMode};
+use super::settings::ResolvedProvider;
+use super::{App, AppCommand, BlockingJob};
+use crate::api::adapters::AdapterKind;
+use crate::api::neutral::RoutingField;
+use crate::auth::AuthManager;
+use crate::core::builtin_providers::{
+    find_builtin_provider, load_builtin_providers, BuiltinProvider,
+};
+use crate::core::config::data::{Config, CustomProvider};
+use crate::core::image_generation::ImageGenerationProtocol;
+use crate::ui::form::{Choice, Field, FieldValue, Form, FormOutcome, Secret, TextFormat};
+use crate::utils::url::normalize_base_url;
+use serde_json::Number;
+use std::collections::HashMap;
+
+/// Stands for a provider that isn't built in.
+const CUSTOM: &str = "custom";
+
+const APIS: [(AdapterKind, &str, &str); 3] = [
+    (
+        AdapterKind::OpenaiChatCompletions,
+        "chat",
+        "OpenAI Chat Completions",
+    ),
+    (
+        AdapterKind::OpenaiResponses,
+        "responses",
+        "OpenAI Responses",
+    ),
+    (
+        AdapterKind::AnthropicMessages,
+        "messages",
+        "Anthropic Messages",
+    ),
+];
+const IMAGE_APIS: [(ImageGenerationProtocol, &str, &str); 3] = [
+    (ImageGenerationProtocol::OpenAiImages, "openai", "OpenAI"),
+    (
+        ImageGenerationProtocol::OpenRouterImages,
+        "openrouter",
+        "OpenRouter",
+    ),
+    (ImageGenerationProtocol::Venice, "venice", "Venice"),
+];
+const KEY_HEADERS: [(&str, &str); 2] = [
+    ("openai", "Authorization header"),
+    ("anthropic", "x-api-key header"),
+];
+const CACHE_IDS: [RoutingField; 2] = [RoutingField::PromptCacheKey, RoutingField::SessionId];
+
+/// The values of the fields by ID.
+type Values = HashMap<String, FieldValue>;
+
+#[derive(Clone)]
+enum Subject {
+    New {
+        /// The built-in providers that have no key yet.
+        built_in: Vec<BuiltinProvider>,
+        /// The IDs that can't be used.
+        taken: Vec<String>,
+    },
+    BuiltIn(BuiltinProvider),
+    Custom(CustomProvider),
+}
+
+impl Subject {
+    /// Reads the config file and the keyring.
+    fn load(id: Option<String>) -> Result<Self, String> {
+        let config = Config::load().map_err(|error| error.to_string())?;
+        let Some(id) = id else {
+            let mut taken: Vec<_> = load_builtin_providers().into_iter().map(|p| p.id).collect();
+            let custom = config.custom_providers.iter();
+            taken.extend(custom.map(|provider| provider.id.to_lowercase()));
+            let auth = AuthManager::from_config(config, true);
+            let mut built_in = load_builtin_providers();
+            built_in.retain(|provider| !matches!(auth.get_token(&provider.id), Ok(Some(_))));
+            return Ok(Self::New { built_in, taken });
+        };
+        if let Some(provider) = find_builtin_provider(&id) {
+            return Ok(Self::BuiltIn(provider));
+        }
+        let provider = config.get_custom_provider(&id).cloned();
+        provider
+            .map(Self::Custom)
+            .ok_or_else(|| format!("There is no provider '{id}'"))
+    }
+
+    fn id(&self) -> Option<&str> {
+        match self {
+            Self::New { .. } => None,
+            Self::BuiltIn(provider) => Some(&provider.id),
+            Self::Custom(provider) => Some(&provider.id),
+        }
+    }
+
+    fn values(&self) -> Values {
+        match self {
+            Self::Custom(provider) => values_of(provider),
+            _ => Values::new(),
+        }
+    }
+}
+
+impl App {
+    /// Opens the form for a new provider.
+    pub(crate) fn create_provider(&mut self) -> Option<AppCommand> {
+        Some(open_job(None).into())
+    }
+
+    /// Opens the form for the provider that is selected in the list.
+    pub(crate) fn edit_selected_provider(&mut self) -> Option<AppCommand> {
+        if self.current_picker_mode() != Some(PickerMode::Provider) {
+            return None;
+        }
+        let id = self.picker_state()?.selected_id()?.to_owned();
+        let id = (!is_special_entry(&id)).then_some(id);
+        Some(open_job(id).into())
+    }
+}
+
+fn open_job(id: Option<String>) -> BlockingJob {
+    BlockingJob::new(
+        "Loading provider",
+        move || Subject::load(id),
+        |app, subject, _| {
+            match subject {
+                Ok(subject) => {
+                    let values = subject.values();
+                    open_form(app, subject, values, None);
+                }
+                Err(error) => app.conversation().set_status(error),
+            }
+            None
+        },
+    )
+}
+
+/// `problem` says why the values couldn't be saved.
+fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<String>) {
+    let title = match &subject {
+        Subject::New { .. } => "New provider".to_owned(),
+        Subject::BuiltIn(provider) => format!("Edit {}", provider.display_name),
+        Subject::Custom(provider) => format!("Edit {}", provider.display_name),
+    };
+    let mut form = Form::new(title)
+        .submit_label(Some("save"))
+        .starts_changed(problem.is_some());
+    if let Some(problem) = &problem {
+        form = form.warning(problem);
+    }
+
+    let is_in_use = |id: &str| app.session.provider_name.eq_ignore_ascii_case(id);
+    let (action, question, object) = match &subject {
+        Subject::BuiltIn(_) => ("remove key", "Remove the stored API key?", "remove its key"),
+        _ => (
+            "delete",
+            "Delete this provider and its API key?",
+            "delete it",
+        ),
+    };
+    match &subject {
+        Subject::New { .. } => {}
+        subject if subject.id().is_some_and(is_in_use) => {
+            form = form.hint(&format!(
+                "You are using this provider. To {object}, switch to another one first."
+            ));
+        }
+        _ => form = form.decline_label(action).decline_question(question),
+    }
+
+    let key_help = "Kept in the keyring of your system, not in the config file.";
+    let key_help = match &subject {
+        Subject::BuiltIn(_) => key_help.to_owned(),
+        _ => format!("{key_help} If the provider needs none, such as a server on your computer, enter anything."),
+    };
+    let key = Field::secret("key", "API key", secret(&values), subject.id().is_some())
+        .required(true)
+        .description(&key_help);
+    form = match &subject {
+        Subject::BuiltIn(_) => form.field(key),
+        Subject::Custom(_) => add_custom_fields(form, &values, key, None),
+        Subject::New { built_in, taken } => {
+            let mut choices: Vec<_> = built_in
+                .iter()
+                .map(|provider| Choice::new(&provider.id, &provider.display_name))
+                .collect();
+            choices.push(Choice::new(CUSTOM, "Other"));
+            let selected = choice(&values, "provider");
+            form = form.field(
+                Field::choice("provider", "Provider", choices, selected)
+                    .required(true)
+                    .description(
+                        "Select \"Other\" to enter the address of any provider with a compatible API.",
+                    ),
+            );
+            add_custom_fields(form, &values, key, Some(taken))
+        }
+    };
+
+    app.forms.open(form, move |_, outcome, _| match outcome {
+        FormOutcome::Submitted(values) => Some(save(subject, values.into_iter().collect()).into()),
+        FormOutcome::Declined => delete(&subject, action),
+        FormOutcome::Cancelled | FormOutcome::Shortcut(_) => None,
+    });
+}
+
+/// Adds the fields of a custom provider. A new one comes with the IDs that are `taken`,
+/// and with a choice that these fields depend on.
+fn add_custom_fields(
+    mut form: Form,
+    values: &Values,
+    key: Field,
+    taken: Option<&Vec<String>>,
+) -> Form {
+    let is_new = taken.is_some();
+    let custom = |field: Field| {
+        if is_new {
+            field.only_with("provider", &[CUSTOM])
+        } else {
+            field
+        }
+    };
+    let apis = APIS.map(|(_, id, label)| (id, label));
+    let api = choice(values, "api").unwrap_or(apis[0].0);
+    form = form
+        .field(custom(
+            Field::text("name", "Name", text(values, "name"))
+                .required(true)
+                .one_line()
+                .description("Shown in the list and in the title bar."),
+        ))
+        .field(custom(
+            Field::text("address", "Address", text(values, "address"))
+                .required(true)
+                .format(Some(TextFormat::WebAddress))
+                .description(
+                    "Where the API starts, often with /v1 at the end, such as https://api.example.com/v1.",
+                ),
+        ))
+        .field(custom(
+            Field::choice("api", "API", choices(&apis), Some(api))
+                .required(true)
+                .description("Most providers offer Chat Completions."),
+        ))
+        .field(key);
+
+    let more = [
+        "id",
+        "header",
+        "images",
+        "max_output",
+        "max_context",
+        "cache_markers",
+        "cache_id",
+    ];
+    form = form.section(
+        "More settings",
+        more.iter().any(|id| values.contains_key(*id)),
+    );
+    if let Some(taken) = taken {
+        form = form.field(custom(
+            Field::text("id", "ID", text(values, "id"))
+                .format(Some(TextFormat::PlainId))
+                .unique(taken.clone())
+                .description("For --provider and in the config file. If empty, it's made from the name. It can't be changed later."),
+        ));
+    }
+    let cache_ids = CACHE_IDS.map(|field| (field.as_str(), field.as_str()));
+    let images = IMAGE_APIS.map(|(_, id, label)| (id, label));
+    form.field(custom(
+        Field::choice(
+            "header",
+            "Send key as",
+            choices(&KEY_HEADERS),
+            choice(values, "header"),
+        )
+        .empty_label("automatic")
+        .description("Automatic is right for almost all providers. Change this only if yours asks for the API key in a certain header."),
+    ))
+    .field(custom(
+        Field::choice(
+            "images",
+            "Image API",
+            choices(&images),
+            choice(values, "images"),
+        )
+        .empty_label("none")
+        .description("Whose API for creating images the provider offers, if any."),
+    ))
+    .field(custom(
+        Field::number("max_output", "Output limit", number(values, "max_output"))
+            .range(true, Some(1.0), Some(f64::from(u32::MAX)))
+            .description("The most tokens in a reply. Usually not needed."),
+    ))
+    .field(custom(
+        Field::number("max_context", "Context size", number(values, "max_context"))
+            .range(true, Some(1.0), Some(f64::from(u32::MAX)))
+            .description(
+                "How many tokens fit into a conversation, for /usage. Only needed if the provider doesn't say.",
+            ),
+    ))
+    .field(custom(
+        Field::choice(
+            "cache_markers",
+            "Cache markers",
+            choices(&[("on", "Send"), ("off", "Don't send")]),
+            choice(values, "cache_markers"),
+        )
+        .empty_label("automatic")
+        .description(
+            "Whether to mark which part of a prompt to cache. Automatic depends on the API and the address.",
+        ),
+    ))
+    .field(custom(
+        Field::choice(
+            "cache_id",
+            "Cache ID field",
+            choices(&cache_ids),
+            choice(values, "cache_id"),
+        )
+        .empty_label("none")
+        .description(
+            "Sends a random ID with each conversation, so that its requests reach the server that has the prompt cached.",
+        ),
+    ))
+}
+
+fn choices(labels: &[(&str, &str)]) -> Vec<Choice> {
+    let choices = labels.iter();
+    choices.map(|(id, label)| Choice::new(*id, label)).collect()
+}
+
+fn values_of(provider: &CustomProvider) -> Values {
+    let mut values = Values::new();
+    let mut put = |id: &str, value| values.insert(id.to_owned(), value);
+    let choice = |id: &str| FieldValue::Choice(id.to_owned());
+    put("name", FieldValue::Text(provider.display_name.clone()));
+    put("address", FieldValue::Text(provider.base_url.clone()));
+    if let Some((_, id, _)) = APIS.iter().find(|(api, ..)| *api == provider.adapter) {
+        put("api", choice(id));
+    }
+    let header = provider.mode.as_deref().unwrap_or("openai");
+    let header = header.to_ascii_lowercase();
+    if header != usual_header(provider.adapter) {
+        put("header", choice(&header));
+    }
+    let images = IMAGE_APIS.iter();
+    if let Some((_, id, _)) = images
+        .clone()
+        .find(|(api, ..)| Some(*api) == provider.image_protocol)
+    {
+        put("images", choice(id));
+    }
+    for (id, limit) in [
+        ("max_output", provider.max_output_tokens),
+        ("max_context", provider.max_context_tokens),
+    ] {
+        if let Some(limit) = limit {
+            put(id, FieldValue::Number(limit.into()));
+        }
+    }
+    if let Some(markers) = provider.prompt_cache_markers {
+        put("cache_markers", choice(if markers { "on" } else { "off" }));
+    }
+    if let Some(field) = provider.prompt_cache_id_field {
+        put("cache_id", choice(field.as_str()));
+    }
+    values
+}
+
+/// The way to send the key that providers with this API usually expect.
+fn usual_header(api: AdapterKind) -> &'static str {
+    match api {
+        AdapterKind::AnthropicMessages => "anthropic",
+        _ => "openai",
+    }
+}
+
+fn provider_from(id: String, values: &Values) -> CustomProvider {
+    let api = choice(values, "api");
+    let api = APIS.iter().find(|(_, id, _)| Some(*id) == api);
+    let adapter = api.map_or_else(AdapterKind::default, |(api, ..)| *api);
+    let header = choice(values, "header").unwrap_or(usual_header(adapter));
+    let images = choice(values, "images");
+    let images = IMAGE_APIS.iter().find(|(_, id, _)| Some(*id) == images);
+    let limit = |id| number(values, id)?.as_u64()?.try_into().ok();
+    let cache_id = choice(values, "cache_id");
+    CustomProvider {
+        id,
+        display_name: text(values, "name").to_owned(),
+        base_url: normalize_base_url(text(values, "address")),
+        mode: (header != "openai").then(|| header.to_owned()),
+        adapter,
+        image_protocol: images.map(|(api, ..)| *api),
+        max_output_tokens: limit("max_output"),
+        max_context_tokens: limit("max_context"),
+        prompt_cache_markers: choice(values, "cache_markers").map(|markers| markers == "on"),
+        prompt_cache_id_field: CACHE_IDS
+            .into_iter()
+            .find(|field| Some(field.as_str()) == cache_id),
+    }
+}
+
+fn text<'a>(values: &'a Values, id: &str) -> &'a str {
+    match values.get(id) {
+        Some(FieldValue::Text(text)) => text,
+        _ => "",
+    }
+}
+
+fn secret(values: &Values) -> &str {
+    match values.get("key") {
+        Some(FieldValue::Secret(Secret(key))) => key,
+        _ => "",
+    }
+}
+
+fn choice<'a>(values: &'a Values, id: &str) -> Option<&'a str> {
+    match values.get(id) {
+        Some(FieldValue::Choice(choice)) => Some(choice),
+        _ => None,
+    }
+}
+
+fn number(values: &Values, id: &str) -> Option<Number> {
+    match values.get(id) {
+        Some(FieldValue::Number(number)) => Some(number.clone()),
+        _ => None,
+    }
+}
+
+/// Makes an ID such as `my-server` or `my-server-2`.
+fn id_for_name(name: &str, taken: &[String]) -> String {
+    let name = name.to_ascii_lowercase();
+    let words = name.split(|c: char| !c.is_ascii_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    let id = words.join("-");
+    let id = if id.is_empty() { "provider" } else { &id };
+    let numbered = (2..).map(|number| format!("{id}-{number}"));
+    std::iter::once(id.to_owned())
+        .chain(numbered)
+        .find(|id| !taken.contains(id))
+        .unwrap_or_default()
+}
+
+/// What to save.
+struct Changes {
+    id: String,
+    name: String,
+    /// The settings, unless it's a built-in provider.
+    custom: Option<CustomProvider>,
+    key: Option<String>,
+}
+
+impl Changes {
+    fn new(subject: &Subject, values: &Values) -> Self {
+        let built_in =
+            |provider: &BuiltinProvider| (provider.id.clone(), provider.display_name.clone(), None);
+        let custom = |id| {
+            let provider = provider_from(id, values);
+            let (id, name) = (provider.id.clone(), provider.display_name.clone());
+            (id, name, Some(provider))
+        };
+        let selected = choice(values, "provider");
+        let (id, name, custom) = match subject {
+            Subject::BuiltIn(provider) => built_in(provider),
+            Subject::Custom(provider) => custom(provider.id.clone()),
+            Subject::New {
+                built_in: offered,
+                taken,
+            } => match offered.iter().find(|p| Some(p.id.as_str()) == selected) {
+                Some(provider) => built_in(provider),
+                None => custom(match text(values, "id") {
+                    "" => id_for_name(text(values, "name"), taken),
+                    id => id.to_owned(),
+                }),
+            },
+        };
+        let key = Some(secret(values).to_owned()).filter(|key| !key.is_empty());
+        Self {
+            id,
+            name,
+            custom,
+            key,
+        }
+    }
+
+    /// Stores the key and then the settings. If the settings can't be saved, the key is
+    /// the old one again.
+    fn save(self, is_new: bool) -> Result<Saved, String> {
+        let auth = AuthManager::from_config(Config::default(), true);
+        let id = &self.id;
+        let old_key = auth.get_token(id).ok().flatten();
+        if let Some(key) = &self.key {
+            auth.store_token(id, key)
+                .map_err(|error| format!("can't store the API key: {error}"))?;
+        }
+        if let Some(provider) = self.custom {
+            let result = super::blocking::save_config(|config| {
+                let mut existing = config.custom_providers.iter_mut();
+                match existing.find(|other| other.id.eq_ignore_ascii_case(id)) {
+                    Some(_) if is_new => return Err(format!("'{id}' is in use already")),
+                    Some(existing) => *existing = provider,
+                    None => config.add_custom_provider(provider),
+                }
+                Ok(())
+            });
+            if let (Err(error), Some(_)) = (&result, &self.key) {
+                let restored = match old_key {
+                    Some(old) => auth.store_token(id, &old),
+                    None => auth.remove_token(id),
+                };
+                if let Err(key_error) = restored {
+                    return Err(format!("{error}. The API key was changed: {key_error}"));
+                }
+            }
+            result?;
+        }
+        Saved::load(Some(id))
+    }
+}
+
+/// What the app needs to know after a change.
+struct Saved {
+    config: Config,
+    /// The provider that was changed, if it can be used.
+    provider: Option<ResolvedProvider>,
+}
+
+impl Saved {
+    fn load(id: Option<&str>) -> Result<Self, String> {
+        let config = Config::load().map_err(|error| error.to_string())?;
+        let provider = id.and_then(|id| ResolvedProvider::load(id).ok());
+        Ok(Self { config, provider })
+    }
+
+    /// Requests use the new settings from now on.
+    fn apply(self, app: &mut App) {
+        app.config.custom_providers = self.config.custom_providers;
+        app.config.default_provider = self.config.default_provider;
+        if let Some(provider) = self.provider {
+            app.provider_controller().refresh_provider(provider);
+        }
+    }
+}
+
+fn save(subject: Subject, values: Values) -> BlockingJob {
+    let changes = Changes::new(&subject, &values);
+    let (id, name) = (changes.id.clone(), changes.name.clone());
+    let is_new = matches!(subject, Subject::New { .. });
+    BlockingJob::new(
+        "Saving provider",
+        move || changes.save(is_new),
+        move |app, saved, _| match saved {
+            Ok(saved) => {
+                saved.apply(app);
+                show_in_list(app, Some(id), format!("Saved provider: {name}"))
+            }
+            Err(error) => {
+                open_form(
+                    app,
+                    subject,
+                    values,
+                    Some(format!("Couldn't save: {error}")),
+                );
+                None
+            }
+        },
+    )
+}
+
+/// Deletes a custom provider with its key, or only the key of a built-in one.
+fn delete(subject: &Subject, action: &'static str) -> Option<AppCommand> {
+    let (deleted, name) = match subject {
+        Subject::New { .. } => return None,
+        Subject::BuiltIn(provider) => (provider.id.clone(), provider.display_name.clone()),
+        Subject::Custom(provider) => (provider.id.clone(), provider.display_name.clone()),
+    };
+    let job = BlockingJob::new(
+        "Deleting provider",
+        move || {
+            super::blocking::save_config(|config| {
+                if action == "delete" {
+                    config.remove_custom_provider(&deleted);
+                }
+                // Chabeau couldn't start with it.
+                let is_deleted = |default: &String| default.eq_ignore_ascii_case(&deleted);
+                if config.default_provider.as_ref().is_some_and(is_deleted) {
+                    config.default_provider = None;
+                }
+                Ok(())
+            })?;
+            let auth = AuthManager::from_config(Config::default(), true);
+            let removed = auth.remove_token(&deleted);
+            removed.map_err(|error| format!("the API key is still stored: {error}"))?;
+            Saved::load(None)
+        },
+        move |app, saved, _| {
+            let status = match saved {
+                Ok(saved) => {
+                    saved.apply(app);
+                    match action {
+                        "delete" => format!("Deleted provider: {name}"),
+                        _ => format!("Removed API key: {name}"),
+                    }
+                }
+                Err(error) => format!("Couldn't {action}: {error}"),
+            };
+            show_in_list(app, None, status)
+        },
+    );
+    Some(job.into())
+}
+
+fn show_in_list(app: &App, id: Option<String>, status: String) -> Option<AppCommand> {
+    let job = app.provider_picker_job().then(move |app, command, _| {
+        if let Some(id) = id {
+            app.picker.select(&id);
+        }
+        app.conversation().set_status(status);
+        command
+    });
+    Some(job.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_made_from_names() {
+        let taken = ["openai".to_owned(), "my-server".to_owned()];
+        for (name, id) in [
+            ("My Server", "my-server-2"),
+            (" LM Studio (local) ", "lm-studio-local"),
+            ("OpenAI", "openai-2"),
+            ("☃", "provider"),
+        ] {
+            assert_eq!(id_for_name(name, &taken), id);
+        }
+    }
+
+    #[test]
+    fn settings_survive_the_form() {
+        let mut provider = CustomProvider::new(
+            "gateway".into(),
+            "Gateway".into(),
+            "https://example.com/v1".into(),
+            None,
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                provider_from("gateway".into(), &values_of(&provider))
+            ),
+            format!("{provider:?}")
+        );
+        assert!(!values_of(&provider).contains_key("header"));
+        provider.mode = Some("anthropic".into());
+        provider.adapter = AdapterKind::OpenaiResponses;
+        assert!(values_of(&provider).contains_key("header"));
+        provider.image_protocol = Some(ImageGenerationProtocol::Venice);
+        provider.max_output_tokens = Some(u32::MAX);
+        provider.max_context_tokens = Some(200_000);
+        provider.prompt_cache_markers = Some(false);
+        provider.prompt_cache_id_field = Some(RoutingField::SessionId);
+        assert_eq!(
+            format!(
+                "{:?}",
+                provider_from("gateway".into(), &values_of(&provider))
+            ),
+            format!("{provider:?}")
+        );
+    }
+
+    #[test]
+    fn the_key_header_follows_the_api_unless_selected() {
+        let choice = |id: &str| FieldValue::Choice(id.to_owned());
+        let mut values = Values::from([("api".to_owned(), choice("messages"))]);
+        let mode = |values: &Values| provider_from("x".into(), values).mode;
+        assert_eq!(mode(&values).as_deref(), Some("anthropic"));
+        values.insert("header".into(), choice("openai"));
+        assert_eq!(mode(&values), None);
+    }
+}

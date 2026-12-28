@@ -283,7 +283,7 @@ fn lists_offer_the_keys_that_apply_to_the_selected_entry() {
     set_provider_picker(&mut app, "", vec![picker_item("poe", "Poe*")], 0);
     assert_eq!(
         key_text(&picker_keys(&app)),
-        "Enter use, Del remove default, Type to search, Ctrl+O read, Esc close"
+        "Enter use, F2 edit, Del remove default, Type to search, Ctrl+O read, Esc close"
     );
 
     app.open_preset_picker();

@@ -21,7 +21,7 @@
 
 use super::{input, App, AppActionContext, AppCommand, BlockingJob, PickerAction};
 use crate::api::ModelKind;
-use crate::app::picker::PickerMode;
+use crate::app::picker::{PickerMode, NEW_ENTRY_ID};
 use crate::character::{CharacterCard, CharacterService};
 use crate::core::config::data::Config;
 use crate::core::config::ConfigChange;
@@ -79,10 +79,16 @@ pub(super) fn handle_picker_action(
         }
         PickerAction::PickerDelete => handle_picker_delete(app, ctx),
         PickerAction::PickerEdit => {
+            if app.current_picker_mode() == Some(PickerMode::Provider) {
+                return app.edit_selected_provider();
+            }
             app.edit_selected_entry();
             None
         }
         PickerAction::PickerCreate(mode) => {
+            if mode == PickerMode::Provider {
+                return app.create_provider();
+            }
             app.create_entry(mode);
             None
         }
@@ -639,6 +645,9 @@ fn handle_picker_apply_selection(
                 app.close_picker();
                 return None;
             };
+            if id == NEW_ENTRY_ID {
+                return app.create_provider();
+            }
             app.cancel_image_generation_if_active(ctx);
             let job = app
                 .provider_job(id.clone(), persistent)

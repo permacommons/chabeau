@@ -85,13 +85,13 @@ impl<'a> ThemeController<'a> {
 }
 
 /// A provider ready to use, as resolved from the config file and the keyring.
-struct ResolvedProvider {
+pub(super) struct ResolvedProvider {
     session: ProviderSession,
     default_model: Option<(String, ModelKind)>,
 }
 
 impl ResolvedProvider {
-    fn load(provider_id: &str) -> Result<Self, String> {
+    pub(super) fn load(provider_id: &str) -> Result<Self, String> {
         let config = Config::load().map_err(|err| err.to_string())?;
         let auth_manager = AuthManager::from_config(config.clone(), true);
         let session = auth_manager
@@ -201,6 +201,13 @@ impl<'a> ProviderController<'a> {
     fn is_current(&self, provider_id: &str) -> bool {
         provider_id.eq_ignore_ascii_case(self.session.provider_name.as_str())
             && !self.picker.in_provider_model_transition
+    }
+
+    /// Takes over changed settings of the provider in use. The model stays.
+    pub(super) fn refresh_provider(&mut self, resolved: ResolvedProvider) {
+        if self.is_current(&resolved.session.provider_id) {
+            self.session.set_active_provider(resolved.session);
+        }
     }
 
     /// Applies a provider, or confirms the current one if `resolved` is `None`.

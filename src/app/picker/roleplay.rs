@@ -306,7 +306,7 @@ impl PickerController {
     }
 }
 
-fn new_entry(label: &str, description: &str) -> PickerItem {
+pub(super) fn new_entry(label: &str, description: &str) -> PickerItem {
     PickerItem {
         id: NEW_ENTRY_ID.to_string(),
         label: label.to_string(),

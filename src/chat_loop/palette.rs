@@ -233,6 +233,8 @@ fn add_model_and_character(all: &mut Entries) {
     all.slash("Switch model", "/model").keywords("llm pick");
     all.slash("Switch provider", "/provider")
         .keywords("api pick");
+    all.add("New provider", "", Run::Create(PickerMode::Provider))
+        .keywords("add create api key token");
     all.slash("Set reasoning effort", "/effort")
         .needs(has_effort, no_effort)
         .keywords("thinking level");

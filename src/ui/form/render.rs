@@ -8,6 +8,7 @@ use crate::ui::dialog::{dialog_block, render_dialog_block};
 use crate::ui::key_bar::{Key, KeyBar, Message};
 use crate::ui::text_editor::{EditorStyles, TextEditor};
 use crate::ui::theme::Theme;
+use crate::utils::text::truncate_to_width;
 use ratatui::{
     layout::{Alignment, Constraint, Layout, Margin, Position, Rect},
     style::{Modifier, Style},
@@ -101,6 +102,8 @@ pub fn render_form(
     let help_heights = form
         .fields
         .iter()
+        .zip(form.needed())
+        .filter_map(|(field, is_needed)| is_needed.then_some(field))
         .map(|field| help_lines(field, inner_width, help_limit).len());
     let question = question(form).map(|question| wrap(question, inner_width));
     let question_height = question.as_ref().map_or(0, Vec::len);
@@ -235,7 +238,7 @@ fn keys(form: &Form, scrolls: bool) -> Vec<Key> {
         ));
     }
     if let Some(submit) = form.submit.clone() {
-        if form.focus + 1 >= form.fields.len() {
+        if form.next_field().is_none() {
             keys.push(Key::main("Enter", submit));
         } else {
             keys.push(Key::new("Enter", "next"));
@@ -274,7 +277,12 @@ fn build_body(form: &mut Form, width: usize, text_height: usize, styles: &Styles
     }
 
     let labels: Vec<String> = form.fields.iter().map(label).collect();
-    let label_width = labels.iter().map(|label| label.width()).max().unwrap_or(0);
+    let (needed, shown) = (form.needed(), form.shown());
+    // Those that are hidden count as well, so that opening a section moves nothing.
+    let widths = labels.iter().zip(&needed);
+    let widths = widths.filter_map(|(label, is_needed)| is_needed.then_some(label.width()));
+    let label_width = widths.max().unwrap_or(0);
+    let hidden_labels = hidden_labels(form, &needed);
     let label_width = label_width.min(width * 2 / 5);
     let value_width = width.saturating_sub(MARKER_WIDTH + label_width + 2);
     let is_stacked = value_width < MIN_VALUE_WIDTH;
@@ -289,6 +297,9 @@ fn build_body(form: &mut Form, width: usize, text_height: usize, styles: &Styles
     body.text_width = value_width.saturating_sub(1).max(1);
 
     for (index, (field, label)) in form.fields.iter_mut().zip(&labels).enumerate() {
+        if !shown[index] {
+            continue;
+        }
         let has_focus = index == form.focus;
         let start = body.lines.len();
         let label_style = if has_focus {
@@ -313,6 +324,10 @@ fn build_body(form: &mut Form, width: usize, text_height: usize, styles: &Styles
             text_height,
             styles,
         );
+        if let FieldKind::Section { is_open: false } = field.kind {
+            let text = truncate_to_width(&hidden_labels[index], value_width);
+            value_lines.push(Line::styled(text, styles.dim));
+        }
         if has_focus {
             body.active = body.lines.len() + active;
             body.cursor = cursor.map(|(line, column)| (body.lines.len() + line, indent + column));
@@ -343,8 +358,28 @@ fn build_body(form: &mut Form, width: usize, text_height: usize, styles: &Styles
     body
 }
 
+/// The names of the fields that belong to each section.
+fn hidden_labels(form: &Form, needed: &[bool]) -> Vec<String> {
+    let mut labels = vec![String::new(); form.fields.len()];
+    let mut section = None;
+    for (index, field) in form.fields.iter().enumerate() {
+        if matches!(field.kind, FieldKind::Section { .. }) {
+            section = Some(index);
+        } else if let Some(section) = section.filter(|_| needed[index]) {
+            let text: &mut String = &mut labels[section];
+            text.push_str(if text.is_empty() { "" } else { ", " });
+            text.push_str(&field.label);
+        }
+    }
+    labels
+}
+
 fn label(field: &Field) -> String {
-    let mark = if field.required { " *" } else { "" };
+    if let FieldKind::Section { is_open } = field.kind {
+        let mark = if is_open { '▾' } else { '▸' };
+        return format!("{mark} {}", field.label);
+    }
+    let mark = if field.needs_value() { " *" } else { "" };
     format!("{}{mark}", field.label)
 }
 
@@ -383,12 +418,29 @@ fn value_lines(
             let (lines, cursor) = text_lines(input, has_focus, text_width, rows, styles);
             (lines, cursor, cursor.map_or(0, |(line, _)| line))
         }
+        FieldKind::Secret { input, is_stored } => {
+            if input.text().is_empty() && *is_stored {
+                let text = if has_focus {
+                    "stored, type to replace"
+                } else {
+                    "stored"
+                };
+                let lines = vec![Line::styled(text, styles.dim)];
+                return (lines, has_focus.then_some((0, 0)), 0);
+            }
+            let dots = dots_for(input);
+            field.scroll = dots.scroll_to_cursor(0, text_width, text_height);
+            let rows = field.scroll..field.scroll + text_height;
+            let (lines, cursor) = text_lines(&dots, has_focus, text_width, rows, styles);
+            (lines, cursor, cursor.map_or(0, |(line, _)| line))
+        }
+        FieldKind::Section { .. } => (Vec::new(), None, 0),
         FieldKind::Toggle(true) => (line("[x] yes".into(), active), None, 0),
         FieldKind::Toggle(false) => (line("[ ] no".into(), active), None, 0),
         FieldKind::Choice { choices, selected } => {
             let text = match selected {
                 Some(selected) => format!("‹ {} ›", choices[*selected].label),
-                None => "‹ nothing selected ›".to_owned(),
+                None => format!("‹ {} ›", field.empty_label),
             };
             (line(text, active), None, 0)
         }
@@ -425,6 +477,21 @@ fn value_lines(
             (lines, None, active_line)
         }
     }
+}
+
+/// A stand-in for a hidden text, with the same cursor and selection.
+fn dots_for(input: &TextEditor) -> TextEditor {
+    const DOT: &str = "•";
+    let text = input.text();
+    let position = |index: usize| text[..index].chars().count() * DOT.len();
+    let mut dots = TextEditor::new(DOT.repeat(text.chars().count()));
+    if let Some(range) = input.selection() {
+        let is_at_start = input.cursor() == range.start;
+        dots.set_cursor(position(if is_at_start { range.end } else { range.start }));
+        dots.start_selection();
+    }
+    dots.set_cursor(position(input.cursor()));
+    dots
 }
 
 /// Some of the lines of a text, and the cursor as seen from the first one.

@@ -786,6 +786,12 @@ async fn run_external_editor(
     dispatcher: &AppActionDispatcher,
 ) -> Result<(), Box<dyn Error>> {
     let app = handoff.app;
+    if app.read(|app| app.hides_text()).await {
+        let status = "Hidden text can't be opened in the editor";
+        app.update(|app| app.conversation().set_status(status))
+            .await;
+        return Ok(());
+    }
     let field_text = app
         .read(|app| {
             let form = app.forms.current()?;

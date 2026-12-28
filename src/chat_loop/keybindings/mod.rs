@@ -275,6 +275,11 @@ pub fn build_mode_aware_registry(
             KeyPattern::ctrl(KeyCode::Char('c')),
             Box::new(CtrlCHandler),
         )
+        .register_for_context(
+            KeyContext::Form,
+            KeyPattern::ctrl(KeyCode::Char('t')),
+            Box::new(CtrlTHandler),
+        )
         // Mode-specific catch-all handlers (register last)
         .register_for_context(KeyContext::Form, KeyPattern::any(), Box::new(FormHandler))
         .register_for_context(

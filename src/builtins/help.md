@@ -22,7 +22,7 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Tab: Switch focus between transcript, thinking panel (if it is open) and input (`›` marks the active area, `·` the inactive) unless the current input starts with `/`, in which case it autocompletes slash commands and `/attach` file names. Tab stays on the transcript while you're in message-select (Alt+Up, or Ctrl+X, then `p` or `r`) or block-select (Ctrl+B) mode until you exit or finish selecting.
 - Shift+Tab: Switch focus in the opposite direction
 - Ctrl+T: Open in external editor (requires `$EDITOR` to be set)
-- In forms, such as questions from MCP servers: Tab/↑/↓=Move, ←/→=Choose, Space=Toggle, Ctrl+S=Send, Ctrl+D=Decline, Esc=Cancel. Text fields have the same editing keys as the input, and ↑/↓ move within a longer text first. Enter goes on to the next field, also in compose mode
+- In forms, such as questions from MCP servers: Tab/↑/↓=Move, ←/→=Choose, Space=Toggle, Ctrl+S=Send, Ctrl+D=Decline, Ctrl+T=Open text in external editor, Esc=Cancel (asks if there are changes). Text fields have the same editing keys as the input, and ↑/↓ move within a longer text first. Enter goes on to the next field, also in compose mode
 - Esc: Interrupt streaming / cancel modes (commands that write to the chat, such as `/help`, also interrupt)
 - Arrow keys: Move within the focused area; Up/Down scroll when the transcript or thinking panel is focused
 - PageUp/PageDown: Move one page in the focused area
@@ -62,6 +62,7 @@ Some terminals keep certain combinations for themselves, or send Ctrl+Backspace 
 - Space: Toggle selected built-in tool in the `/tools` picker
 - Enter: Apply selection (session only; saves `/tools` choices)
 - Alt+Enter or Ctrl+J: Apply selection and save to config
+- F2: Edit the selected persona or preset. In the form, Ctrl+D deletes it
 - Ctrl+O: Inspect full details (Esc=Back to picker)
 - Esc: Cancel picker
 - ↑/↓: Navigate options

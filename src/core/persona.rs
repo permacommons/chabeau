@@ -28,6 +28,11 @@ impl PersonaManager {
         Ok(PersonaManager { shared })
     }
 
+    /// Takes over a newer config, in which the persona `edited` is now called `id`.
+    pub(crate) fn reload(&mut self, newer: Self, edited: Option<&str>, id: &str) {
+        self.shared.reload(newer.shared, edited, id);
+    }
+
     /// Get the list of available personas
     pub fn list_personas(&self) -> &Vec<Persona> {
         self.shared.items()

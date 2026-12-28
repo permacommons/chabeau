@@ -828,7 +828,11 @@ with the values, or how else the user closed it.
 
 Text fields can have several lines, unless they have a format such as a date. They grow up to
 a third of the window, and then scroll. Up and Down first go to the field, and move the focus
-only if the cursor couldn't move.
+only if the cursor couldn't move. Ctrl+T edits the text in the external editor
+(`run_external_editor` in `src/chat_loop/event_loop.rs`).
+
+Esc takes a second Esc if values have changed, and `decline_question` does the same for
+declining. Any other key then only goes back to the form.
 
 `FormController` (`App.forms`, `src/app/forms.rs`) keeps the open forms and what to do with
 their outcome. `open` shows a form that the user asked for. `open_unexpected` is for forms
@@ -837,6 +841,12 @@ paused typing, so that text meant for the chat doesn't answer them. While a form
 `route_keyboard_event` sends it all keys except Ctrl+C and Ctrl+X, and pasted text goes to it
 as well. Ctrl+X commands for text find it with `App::edited_text`, which is the focused field
 or the input.
+
+`src/app/roleplay_forms.rs` has the forms for personas and presets, which open from their
+lists. They change the config file with `put_item` and `remove_item`
+(`src/core/shared_selection.rs`), which keep the defaults in step, and `reload` then gives the
+managers the new contents without losing what is active. Saving a built-in preset adds an own
+one with the same ID to the file.
 
 ## MCP slash commands and prompt invocation
 Slash command routing is defined in `src/commands/mod.rs` with MCP handlers
@@ -1249,6 +1259,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `tools.rs` – Checkbox picker for built-in tools and permission scopes
   - `placeholders.rs` – Attachment placeholders in the input, and what is sent
   - `pickers.rs` – `App` methods that open pickers and apply their selections
+  - `roleplay_forms.rs` – Forms for creating, changing and deleting personas and presets
   - `session.rs` – Session bootstrap, provider/model state, and tool pipeline state
   - `settings.rs` – Theme and provider controllers, and the jobs that load and save their settings
   - `streaming.rs` – Stream request construction, tool-flow orchestration, and MCP integration helpers

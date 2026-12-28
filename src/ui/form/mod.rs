@@ -43,15 +43,29 @@ struct Note {
     text: String,
 }
 
+/// A way to end the form that waits for the same key again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Cancel,
+    Decline,
+}
+
 #[derive(Debug, Clone)]
 pub struct Form {
     title: String,
     notes: Vec<Note>,
     fields: Vec<Field>,
+    /// The values that the fields had at first.
+    original: Vec<String>,
+    /// Whether the first values are unsaved changes themselves.
+    starts_changed: bool,
     /// The field that takes keys, if there are any fields.
     focus: usize,
     submit: Option<String>,
     decline: Option<String>,
+    /// Asked before declining, if at all.
+    decline_question: Option<String>,
+    pending: Option<Pending>,
     shortcuts: Vec<(char, String)>,
     /// The first line shown. Kept in range when the form is drawn.
     scroll: usize,
@@ -68,9 +82,13 @@ impl Form {
             title: one_line(title),
             notes: Vec::new(),
             fields: Vec::new(),
+            original: Vec::new(),
+            starts_changed: false,
             focus: 0,
             submit: Some("send".into()),
             decline: None,
+            decline_question: None,
+            pending: None,
             shortcuts: Vec::new(),
             scroll: 0,
             follows_focus: false,
@@ -106,7 +124,14 @@ impl Form {
     }
 
     pub fn field(mut self, field: Field) -> Self {
+        self.original.push(field.content());
         self.fields.push(field);
+        self
+    }
+
+    /// Treats the values that the form starts with as changes that would get lost.
+    pub fn starts_changed(mut self, starts_changed: bool) -> Self {
+        self.starts_changed = starts_changed;
         self
     }
 
@@ -122,6 +147,12 @@ impl Form {
         self
     }
 
+    /// Asks this when the user refuses, which then takes the same key again.
+    pub fn decline_question(mut self, question: &str) -> Self {
+        self.decline_question = Some(one_line(question));
+        self
+    }
+
     /// Adds a letter that ends the form. Only for forms without fields, as letters are
     /// input otherwise.
     pub fn shortcut(mut self, key: char, label: &str) -> Self {
@@ -133,15 +164,31 @@ impl Form {
         &self.title
     }
 
+    fn is_changed(&self) -> bool {
+        let content = self.fields.iter().map(Field::content);
+        self.starts_changed || !content.eq(self.original.iter().cloned())
+    }
+
     /// Handles a key, and returns how the form ends if it does.
     pub fn handle_key(&mut self, key: &KeyEvent) -> Option<FormOutcome> {
         let modifiers = key.modifiers - KeyModifiers::SHIFT;
         let is_ctrl = modifiers == KeyModifiers::CONTROL;
+        let declines = key.code == KeyCode::Char('d') && is_ctrl && self.decline.is_some();
+        if let Some(pending) = self.pending.take() {
+            // Other keys only answer the question.
+            return match pending {
+                Pending::Cancel if key.code == KeyCode::Esc => Some(FormOutcome::Cancelled),
+                Pending::Decline if declines => Some(FormOutcome::Declined),
+                _ => None,
+            };
+        }
         match key.code {
+            KeyCode::Esc if self.is_changed() => self.pending = Some(Pending::Cancel),
             KeyCode::Esc => return Some(FormOutcome::Cancelled),
-            KeyCode::Char('d') if is_ctrl && self.decline.is_some() => {
-                return Some(FormOutcome::Declined);
+            _ if declines && self.decline_question.is_some() => {
+                self.pending = Some(Pending::Decline);
             }
+            _ if declines => return Some(FormOutcome::Declined),
             KeyCode::Char('s') if is_ctrl => return self.submit(),
             KeyCode::Enter | KeyCode::Char('j')
                 if Self::starts_line(key) && !self.fields.is_empty() =>
@@ -214,9 +261,31 @@ impl Form {
 
     /// Adds text to the field with the focus, if it takes text.
     pub fn paste(&mut self, text: &str) {
+        self.pending = None;
         if let Some(field) = self.fields.get_mut(self.focus) {
             self.follows_focus = true;
             field.paste(text);
+        }
+    }
+
+    /// Replaces the text of the field with the focus. Undo brings it back.
+    pub fn replace_text(&mut self, text: &str) {
+        let Some(old) = self.edited_text().map(|editor| editor.text().to_owned()) else {
+            return;
+        };
+        let mut text = sanitize_pasted_text(text);
+        // Editors end the last line.
+        if text.ends_with('\n') && !old.ends_with('\n') {
+            text.pop();
+        }
+        if text == old {
+            return;
+        }
+        self.select_all();
+        if text.is_empty() {
+            self.take_selection(true);
+        } else {
+            self.paste(&text);
         }
     }
 
@@ -226,6 +295,7 @@ impl Form {
     }
 
     pub fn select_all(&mut self) {
+        self.pending = None;
         self.follows_focus = true;
         let field = self.fields.get_mut(self.focus);
         if let Some(editor) = field.and_then(Field::text_editor_mut) {
@@ -235,6 +305,7 @@ impl Form {
 
     /// Returns the selected text and drops the selection. Cutting also deletes the text.
     pub fn take_selection(&mut self, cut: bool) -> Option<String> {
+        self.pending = None;
         self.follows_focus = true;
         let field = self.fields.get_mut(self.focus)?;
         let text = field.text_editor_mut()?.take_selection(cut)?;

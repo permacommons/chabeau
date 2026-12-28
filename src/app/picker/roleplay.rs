@@ -5,7 +5,8 @@ use super::inspect::character_inspect;
 use super::{
     sanitize_picker_metadata, sanitize_picker_metadata_for_inspect, ActivePicker,
     CharacterPickerState, PersonaPickerState, PickerController, PickerData, PickerMode,
-    PresetPickerState, TURN_OFF_CHARACTER_ID, TURN_OFF_PERSONA_ID, TURN_OFF_PRESET_ID,
+    PresetPickerState, NEW_ENTRY_ID, TURN_OFF_CHARACTER_ID, TURN_OFF_PERSONA_ID,
+    TURN_OFF_PRESET_ID,
 };
 use crate::app::session::SessionContext;
 use crate::character::CharacterCard;
@@ -109,10 +110,6 @@ impl PickerController {
             .get_active_persona()
             .map(|persona| persona.id.clone());
 
-        if personas.is_empty() {
-            return Err("No personas found. Add personas to your config.toml file.".to_string());
-        }
-
         // Get the default persona for the current provider/model
         let default_persona = persona_manager
             .get_default_for_provider_model(&session_context.provider_name, &session_context.model);
@@ -181,6 +178,8 @@ impl PickerController {
             );
         }
 
+        items.push(new_entry("[New persona]", "Create a persona"));
+
         let selected = active_persona_id
             .as_deref()
             .and_then(|active_id| items.iter().position(|item| item.id == active_id))
@@ -212,10 +211,6 @@ impl PickerController {
         let active_preset_id = preset_manager
             .get_active_preset()
             .map(|preset| preset.id.clone());
-
-        if presets.is_empty() {
-            return Err("No presets found. Add presets to your config.toml file.".to_string());
-        }
 
         let default_preset = preset_manager
             .get_default_for_provider_model(&session_context.provider_name, &session_context.model);
@@ -286,6 +281,8 @@ impl PickerController {
             );
         }
 
+        items.push(new_entry("[New preset]", "Create a preset"));
+
         let selected = active_preset_id
             .as_deref()
             .and_then(|active_id| items.iter().position(|item| item.id == active_id))
@@ -306,5 +303,15 @@ impl PickerController {
 
     pub fn filter_presets(&mut self) {
         self.filter_session_items(PickerMode::Preset, &[TURN_OFF_PRESET_ID]);
+    }
+}
+
+fn new_entry(label: &str, description: &str) -> PickerItem {
+    PickerItem {
+        id: NEW_ENTRY_ID.to_string(),
+        label: label.to_string(),
+        metadata: Some(description.to_string()),
+        inspect_metadata: Some(description.to_string()),
+        sort_key: None,
     }
 }

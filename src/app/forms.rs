@@ -103,6 +103,10 @@ impl FormController {
         self.open.front().map(|open| &open.form)
     }
 
+    pub fn current_id(&self) -> Option<FormId> {
+        self.open.front().map(|open| open.id)
+    }
+
     pub fn current_mut(&mut self) -> Option<&mut Form> {
         self.open.front_mut().map(|open| &mut open.form)
     }

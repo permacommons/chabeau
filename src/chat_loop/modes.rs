@@ -324,6 +324,7 @@ pub async fn handle_picker_key_event(
             event::KeyCode::Home => actions.push(PickerAction::PickerMoveToStart),
             event::KeyCode::End => actions.push(PickerAction::PickerMoveToEnd),
             event::KeyCode::F(6) => actions.push(PickerAction::PickerCycleSortMode),
+            event::KeyCode::F(2) => actions.push(PickerAction::PickerEdit),
             event::KeyCode::Enter => {
                 let persistent = key.modifiers.contains(event::KeyModifiers::ALT);
                 actions.push(PickerAction::PickerApplySelection { persistent });

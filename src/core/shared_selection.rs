@@ -6,6 +6,54 @@ pub(crate) trait ManagedItem: Clone {
     fn id(&self) -> &str;
 }
 
+/// IDs of items by provider and model, as in the config file.
+type Defaults = HashMap<String, HashMap<String, String>>;
+
+/// Puts an item into the config, in place of the one that had `old_id`. Defaults that
+/// refer to that one follow if the ID changes.
+pub(crate) fn put_item<T: ManagedItem>(
+    items: &mut Vec<T>,
+    defaults: &mut Defaults,
+    old_id: Option<&str>,
+    item: T,
+) -> Result<(), String> {
+    let id = item.id().to_string();
+    let is_taken = |other: &T| other.id() == id && Some(other.id()) != old_id;
+    if items.iter().any(is_taken) {
+        return Err(format!("'{id}' is in use already"));
+    }
+    match items.iter_mut().find(|other| Some(other.id()) == old_id) {
+        Some(old) => {
+            for default in defaults.values_mut().flat_map(HashMap::values_mut) {
+                if default == old.id() {
+                    default.clone_from(&id);
+                }
+            }
+            *old = item;
+        }
+        None => items.push(item),
+    }
+    Ok(())
+}
+
+/// Removes an item from the config. Defaults that refer to it only stay if there is still
+/// an item with this ID.
+pub(crate) fn remove_item<T: ManagedItem>(
+    items: &mut Vec<T>,
+    defaults: &mut Defaults,
+    id: &str,
+    keeps_defaults: bool,
+) {
+    items.retain(|item| item.id() != id);
+    if !keeps_defaults {
+        defaults.retain(|_, models| {
+            let count = models.len();
+            models.retain(|_, default| default != id);
+            models.len() == count || !models.is_empty()
+        });
+    }
+}
+
 pub(crate) struct SelectionState<T: ManagedItem> {
     items: Vec<T>,
     active: Option<T>,
@@ -40,6 +88,18 @@ impl<T: ManagedItem> SelectionState<T> {
             unset_default_fn,
             item_label,
         })
+    }
+
+    /// Takes over items and defaults from a newer config. If the item with the ID `edited`
+    /// is active, the one that is now called `id` is next, if there is one.
+    pub(crate) fn reload(&mut self, newer: Self, edited: Option<&str>, id: &str) {
+        let is_edited = |item: &T| Some(item.id()) == edited;
+        let active = if self.active.as_ref().is_some_and(is_edited) {
+            newer.find_by_id(id).cloned()
+        } else {
+            self.active.take()
+        };
+        *self = Self { active, ..newer };
     }
 
     pub(crate) fn items(&self) -> &Vec<T> {
@@ -115,5 +175,65 @@ impl<T: ManagedItem> SelectionState<T> {
             unsetter(config, &provider, &model);
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::data::Preset;
+
+    fn preset(id: &str, pre: &str) -> Preset {
+        Preset {
+            id: id.into(),
+            pre: pre.into(),
+            post: String::new(),
+        }
+    }
+
+    fn sample() -> Config {
+        let mut config = Config {
+            presets: vec![preset("one", "1"), preset("two", "2")],
+            ..Config::default()
+        };
+        for (provider, model, id) in [("a", "x", "one"), ("a", "y", "two"), ("b", "x", "one")] {
+            config.set_default_preset(provider.into(), model.into(), id.into());
+        }
+        config
+    }
+
+    #[test]
+    fn defaults_follow_an_item_with_a_new_id() {
+        let Config {
+            mut presets,
+            default_presets: mut defaults,
+            ..
+        } = sample();
+        let taken = put_item(&mut presets, &mut defaults, Some("one"), preset("two", ""));
+        assert_eq!(taken.unwrap_err(), "'two' is in use already");
+        put_item(&mut presets, &mut defaults, Some("one"), preset("new", "3")).unwrap();
+        assert_eq!(presets, [preset("new", "3"), preset("two", "2")]);
+        assert_eq!(defaults["a"]["x"], "new");
+        assert_eq!(defaults["a"]["y"], "two");
+        assert_eq!(defaults["b"]["x"], "new");
+
+        // One that isn't in the config is added, such as a changed built-in one.
+        put_item(&mut presets, &mut defaults, Some("short"), preset("b", "")).unwrap();
+        assert_eq!(presets.len(), 3);
+    }
+
+    #[test]
+    fn defaults_go_with_a_removed_item() {
+        let Config {
+            mut presets,
+            default_presets: mut defaults,
+            ..
+        } = sample();
+        remove_item(&mut presets, &mut defaults, "two", true);
+        assert_eq!(defaults["a"]["y"], "two");
+        remove_item(&mut presets, &mut defaults, "one", false);
+        assert!(presets.is_empty());
+        assert_eq!(defaults.len(), 1, "providers without defaults go too");
+        assert_eq!(defaults["a"].len(), 1);
     }
 }

@@ -615,22 +615,24 @@ Personas allow you to define different user identities for conversations, each w
 
 ### Configure Personas
 
-Add personas to your `config.toml`:
+Run `/persona` and select "[New persona]" to create one, or press F2 to change the selected one. In the form, Ctrl+D deletes it. Changes to the active persona apply from your next message.
+
+You can also add personas to your `config.toml`:
 
 ```toml
 [[personas]]
 id = "developer"
-name = "Alex"
+display_name = "Alex"
 bio = "You are talking to Alex, a senior software developer with expertise in Rust and distributed systems."
 
 [[personas]]
 id = "student"
-name = "Sam"
+display_name = "Sam"
 bio = "Sam is a computer science student learning about AI and machine learning."
 
 [[personas]]
 id = "casual"
-name = "Jordan"
+display_name = "Jordan"
 # bio is optional - persona will just change the display name
 ```
 
@@ -641,7 +643,7 @@ chabeau set default-persona openai gpt-4o developer
 ```
 
 ```toml
-[default-personas.openai]
+[default_personas.openai]
 "gpt-4o" = "developer"
 ```
 
@@ -676,11 +678,13 @@ Personas and character cards work together seamlessly:
 
 Presets let you inject reusable system instructions into the first and last system messages that Chabeau sends to the model. They are ideal for lightweight tone or formatting tweaks that you want to toggle quickly.
 
-Chabeau ships with three built-in presets (`short`, `roleplay`, and `casual`) so you can experiment without editing your config. Set `builtin_presets = false` in `config.toml` to hide them from `/preset`, `/preset <id>`, and the `--preset` flag. If you define a preset with the same ID, your version overrides the built-in automatically.
+Chabeau ships with three built-in presets (`short`, `roleplay`, and `casual`) so you can experiment without editing your config. If you change one, your version is used instead, and Ctrl+D in the form restores the original. Set `builtin_presets = false` in `config.toml` to hide them from `/preset`, `/preset <id>`, and the `--preset` flag. If you define a preset with the same ID, your version overrides the built-in automatically.
 
 ### Configure Presets
 
-Add presets to your `config.toml`:
+Run `/preset` and select "[New preset]" to create one, or press F2 to change the selected one. In the form, Ctrl+D deletes it.
+
+You can also add presets to your `config.toml`:
 
 ```toml
 [[presets]]
@@ -713,7 +717,7 @@ chabeau set default-preset openai gpt-4o focus
 ```
 
 ```toml
-[default-presets.openai]
+[default_presets.openai]
 "gpt-4o" = "focus"
 ```
 
@@ -830,7 +834,7 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 
 - Alt+Enter (or Ctrl+J) to start a new line; Enter sends. Arrow keys always act on the focused area.
 - Ctrl+P opens the command palette, which lists all commands and settings, such as turning Markdown on or off. Type to search, and press Enter to run the selected one. Its shortcut or slash command is shown next to it. A dimmed command can't be used right now, and the reason is shown instead. Commands that need more text, such as `/attach`, are placed in the input for you to complete; your unsent text returns afterwards.
-- In forms, Enter goes on to the next field, and Alt+Enter (or Ctrl+J) starts a new line in a text. ↑/↓ move within a longer text before they leave the field.
+- In forms, Enter goes on to the next field, and Alt+Enter (or Ctrl+J) starts a new line in a text. ↑/↓ move within a longer text before they leave the field. Ctrl+T opens the text in your external editor. Esc asks before it discards changes.
 - Compose mode (F4) flips the newline/send defaults of the input; focus behavior stays the same.
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
 - Unsent text is kept while you edit an earlier message or enter a filename. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
@@ -859,6 +863,8 @@ export EDITOR="code --wait" # VS Code with wait
 ```
 
 Once set, press Ctrl+T in the TUI to launch the external editor. Chabeau parses `EDITOR` as a command plus arguments—quoted paths and arguments are supported—and runs it without invoking a shell. Chabeau suspends its input reader and terminal UI while the editor is open, then restores, refreshes, and redraws the interface when the editor exits. If the editor cannot start or exits with an error, the interface is still restored and the error appears in the status line.
+
+In a form, Ctrl+T opens the text of the current field instead, and puts it back when you save and quit.
 
 ## Architecture Overview
 

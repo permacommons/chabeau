@@ -78,6 +78,14 @@ pub(super) fn handle_picker_action(
             handle_picker_apply_selection(app, persistent, ctx)
         }
         PickerAction::PickerDelete => handle_picker_delete(app, ctx),
+        PickerAction::PickerEdit => {
+            app.edit_selected_entry();
+            None
+        }
+        PickerAction::PickerCreate(mode) => {
+            app.create_entry(mode);
+            None
+        }
         PickerAction::PickerBackspace => {
             handle_picker_backspace(app);
             None

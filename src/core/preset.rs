@@ -15,21 +15,23 @@ impl ManagedItem for Preset {
 /// Manages preset state and operations
 pub struct PresetManager {
     shared: SelectionState<Preset>,
+    /// The IDs of those in the config file.
+    own: HashSet<String>,
+    /// The IDs of those that come with Chabeau, even if there is an own one instead.
+    built_in: HashSet<String>,
 }
 
 impl PresetManager {
     /// Create a new PresetManager and load presets from configuration
     pub fn load_presets(config: &Config) -> Result<Self, Box<dyn std::error::Error>> {
         let mut working_config = config.clone();
+        let own: HashSet<String> = config.presets.iter().map(|p| p.id.clone()).collect();
+        let mut built_in = HashSet::new();
 
         if working_config.builtin_presets.unwrap_or(true) {
-            let mut seen: HashSet<String> = working_config
-                .presets
-                .iter()
-                .map(|preset| preset.id.clone())
-                .collect();
             for preset in builtin_presets::load_builtin_presets() {
-                if seen.insert(preset.id.clone()) {
+                built_in.insert(preset.id.clone());
+                if !own.contains(&preset.id) {
                     working_config.presets.push(preset);
                 }
             }
@@ -44,7 +46,28 @@ impl PresetManager {
             "Preset",
         )?;
 
-        Ok(Self { shared })
+        Ok(Self {
+            shared,
+            own,
+            built_in,
+        })
+    }
+
+    /// Takes over a newer config, in which the preset `edited` is now called `id`.
+    pub(crate) fn reload(&mut self, newer: Self, edited: Option<&str>, id: &str) {
+        self.shared.reload(newer.shared, edited, id);
+        self.own = newer.own;
+        self.built_in = newer.built_in;
+    }
+
+    /// Whether the preset is in the config file.
+    pub(crate) fn is_own(&self, id: &str) -> bool {
+        self.own.contains(id)
+    }
+
+    /// Whether Chabeau comes with a preset with this ID.
+    pub(crate) fn is_built_in(&self, id: &str) -> bool {
+        self.built_in.contains(id)
     }
 
     /// Get the list of available presets

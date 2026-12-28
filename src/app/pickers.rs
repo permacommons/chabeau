@@ -407,6 +407,10 @@ impl App {
             .map(|s| s.to_string());
 
         if let Some(persona_id) = persona_id {
+            if persona_id == picker::NEW_ENTRY_ID {
+                self.create_entry(PickerMode::Persona);
+                return None;
+            }
             if persona_id == picker::TURN_OFF_PERSONA_ID {
                 self.turn_off_persona();
                 self.close_picker();
@@ -499,6 +503,10 @@ impl App {
             .map(|s| s.to_string());
 
         if let Some(preset_id) = preset_id {
+            if preset_id == picker::NEW_ENTRY_ID {
+                self.create_entry(PickerMode::Preset);
+                return None;
+            }
             if preset_id == picker::TURN_OFF_PRESET_ID {
                 self.preset_manager.clear_active_preset();
                 self.conversation()

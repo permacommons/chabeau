@@ -417,7 +417,7 @@ fn validate_persona(persona_id: &str, config: &Config) -> Result<(), Box<dyn Err
                 "❌ Persona '{}' not found. No personas are configured.",
                 persona_id
             );
-            eprintln!("   Add personas to your config.toml file in the [[personas]] section.");
+            eprintln!("   Create one with /persona in the chat, or in the [[personas]] section of config.toml.");
         } else {
             eprintln!("❌ Persona '{}' not found. Available personas:", persona_id);
             for persona in available_personas {
@@ -488,7 +488,7 @@ fn validate_preset(preset_id: &str, config: &Config) -> Result<(), Box<dyn Error
                 "❌ Preset '{}' not found. No presets are configured.",
                 preset_id
             );
-            eprintln!("   Add presets to your config.toml file in the [[presets]] section.");
+            eprintln!("   Create one with /preset in the chat, or in the [[presets]] section of config.toml.");
         } else {
             eprintln!("❌ Preset '{}' not found. Available presets:", preset_id);
             for preset in available_presets {

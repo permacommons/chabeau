@@ -1,7 +1,7 @@
 //! Drawing of forms.
 
 use super::field::FieldKind;
-use super::{Field, Form, NoteKind};
+use super::{Field, Form, NoteKind, Pending};
 use crate::core::message::AppMessageKind;
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
 use crate::ui::dialog::{dialog_block, key_hints, render_dialog_block};
@@ -161,7 +161,15 @@ pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Them
     frame.render_widget(Paragraph::new(lines.collect::<Vec<_>>()), body_area);
     let dimmed = |lines: Vec<String>| Paragraph::new(lines.join("\n")).style(styles.dim);
     frame.render_widget(dimmed(help), help_area);
-    let footer: Vec<_> = footer.iter().map(|line| key_hints(line, theme)).collect();
+    let footer = footer.into_iter().enumerate().map(|(line, text)| {
+        let is_question = form.pending.is_some() && line == 0;
+        if is_question {
+            Line::styled(text, styles.warning)
+        } else {
+            key_hints(&text, theme)
+        }
+    });
+    let footer: Vec<_> = footer.collect();
     frame.render_widget(Paragraph::new(footer), footer_area);
 }
 
@@ -197,6 +205,20 @@ fn shortened(mut lines: Vec<String>, limit: usize) -> Vec<String> {
 
 fn footer_lines(form: &Form, scrolls: bool, width: usize) -> Vec<String> {
     let has_fields = !form.fields.is_empty();
+    let decline_key = if has_fields { "Ctrl+D" } else { "D" };
+    if let Some(pending) = form.pending {
+        let (question, key, label) = match pending {
+            Pending::Cancel => ("Discard your changes?", "Esc", "discard"),
+            Pending::Decline => (
+                form.decline_question.as_deref().unwrap_or_default(),
+                decline_key,
+                form.decline.as_deref().unwrap_or_default(),
+            ),
+        };
+        let question = shortened(wrap(question, width), 1);
+        let keys = format!("{key}={label} • Any other key=go back");
+        return question.into_iter().chain([keys]).collect();
+    }
     let is_last = form.focus + 1 >= form.fields.len();
     let mut items = Vec::new();
     for (key, label) in &form.shortcuts {
@@ -211,8 +233,7 @@ fn footer_lines(form: &Form, scrolls: bool, width: usize) -> Vec<String> {
         }
     }
     if let Some(decline) = &form.decline {
-        let key = if has_fields { "Ctrl+D" } else { "D" };
-        items.push(format!("{key}={decline}"));
+        items.push(format!("{decline_key}={decline}"));
     }
     items.push("Esc=cancel".to_owned());
     if scrolls {

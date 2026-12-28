@@ -49,6 +49,22 @@ pub(super) const TURN_OFF_CHARACTER_ID: &str = "__turn_off_character__";
 pub(super) const TURN_OFF_PERSONA_ID: &str = "[turn_off_persona]";
 /// Special ID for the "turn off preset" picker entry
 pub(super) const TURN_OFF_PRESET_ID: &str = "[turn_off_preset]";
+/// The entry for creating a persona or preset
+pub(crate) const NEW_ENTRY_ID: &str = "[new]";
+
+/// Whether an entry is something to do rather than something to choose.
+pub(crate) fn is_special_entry(id: &str) -> bool {
+    id == NEW_ENTRY_ID || is_turn_off_entry(id)
+}
+
+fn is_turn_off_entry(id: &str) -> bool {
+    [
+        TURN_OFF_CHARACTER_ID,
+        TURN_OFF_PERSONA_ID,
+        TURN_OFF_PRESET_ID,
+    ]
+    .contains(&id)
+}
 
 /// Sanitize metadata text for display in picker
 ///
@@ -527,6 +543,14 @@ impl PickerController {
         }
     }
 
+    /// Selects the entry with this ID, if it's in the list.
+    pub(crate) fn select(&mut self, id: &str) {
+        if let Some(session) = self.active_mut() {
+            let position = session.state.items.iter().position(|item| item.id == id);
+            session.state.selected = position.unwrap_or(session.state.selected);
+        }
+    }
+
     fn filter_session_items(&mut self, expected_mode: PickerMode, special_ids: &[&str]) {
         let Some(session) = self.active_mut() else {
             return;
@@ -538,12 +562,15 @@ impl PickerController {
 
         let search_term = session.search_filter().to_lowercase();
         let all_items = session.all_items();
-        session.state.items = if search_term.is_empty() {
+        let mut items = if search_term.is_empty() {
             all_items.clone()
         } else {
             all_items
                 .iter()
                 .filter(|item| {
+                    if item.id == NEW_ENTRY_ID {
+                        return false;
+                    }
                     let matches_text = item.id.to_lowercase().contains(&search_term)
                         || item.label.to_lowercase().contains(&search_term)
                         || item
@@ -557,6 +584,13 @@ impl PickerController {
                 .cloned()
                 .collect()
         };
+        // It would be in the way of what the user looks for.
+        let has_match = |item: &PickerItem| !is_special_entry(&item.id);
+        if !search_term.is_empty() && !items.iter().any(has_match) {
+            let new_entry = all_items.iter().filter(|item| item.id == NEW_ENTRY_ID);
+            items.extend(new_entry.cloned());
+        }
+        session.state.items = items;
 
         if session.state.selected >= session.state.items.len() {
             session.state.selected = 0;
@@ -585,13 +619,13 @@ impl PickerController {
             // Extract special entries (like "turn off character mode") that should stay at top
             let mut special_entries = Vec::new();
             let mut regular_items = Vec::new();
+            let mut last_entries = Vec::new();
 
             for item in picker.items.drain(..) {
-                if item.id == TURN_OFF_CHARACTER_ID
-                    || item.id == TURN_OFF_PERSONA_ID
-                    || item.id == TURN_OFF_PRESET_ID
-                {
+                if is_turn_off_entry(&item.id) {
                     special_entries.push(item);
+                } else if item.id == NEW_ENTRY_ID {
+                    last_entries.push(item);
                 } else {
                     regular_items.push(item);
                 }
@@ -626,6 +660,7 @@ impl PickerController {
             // Rebuild items with special entries first
             picker.items = special_entries;
             picker.items.extend(regular_items);
+            picker.items.extend(last_entries);
 
             if picker.selected >= picker.items.len() {
                 picker.selected = 0;

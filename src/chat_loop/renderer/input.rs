@@ -391,10 +391,10 @@ pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
                 Cow::Borrowed("Select a character (Esc=cancel • Ctrl+C=quit)")
             }
             Some(crate::app::PickerMode::Persona) => {
-                Cow::Borrowed("Select a persona (Esc=cancel • Ctrl+C=quit)")
+                Cow::Borrowed("Select a persona (F2=edit • Esc=cancel • Ctrl+C=quit)")
             }
             Some(crate::app::PickerMode::Preset) => {
-                Cow::Borrowed("Select a preset (Esc=cancel • Ctrl+C=quit)")
+                Cow::Borrowed("Select a preset (F2=edit • Esc=cancel • Ctrl+C=quit)")
             }
             Some(crate::app::PickerMode::Effort) => {
                 Cow::Borrowed("Select an effort level (Esc=cancel • Ctrl+C=quit)")

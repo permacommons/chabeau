@@ -7,6 +7,7 @@ use crate::app::actions::{AppActionEnvelope, AppCommand};
 use crate::app::picker::PickerMode;
 use crate::app::ui_state::EditSelectTarget;
 use crate::app::{App, BlockingAction, ExitPrompt};
+use crate::core::config::data::{Config, Persona};
 use crate::core::message::{Message, TranscriptRole};
 use crate::core::session_store::{save_session, SessionSaveData, SessionSummary};
 use crate::ui::builtin_themes::find_builtin_theme;
@@ -2247,6 +2248,24 @@ async fn open_forms_take_all_input_and_leave_the_draft_alone() {
 }
 
 #[tokio::test]
+async fn external_editor_opens_for_texts_in_forms() {
+    use crate::ui::form::{Field, Form};
+    let mut flow = flow_with_draft("draft").await;
+    flow.update(|app| {
+        let form = Form::new("Alpha asks")
+            .field(Field::text("name", "Name", "Ada L."))
+            .field(Field::toggle("sure", "Sure", true));
+        app.forms.open(form, |_, _, _| None);
+    })
+    .await;
+    let opened = flow.press_with(KeyCode::Char('t'), CTRL).await;
+    assert_eq!(opened, KeyResult::LaunchExternalEditor);
+    flow.press(KeyCode::Tab).await;
+    let opened = flow.press_with(KeyCode::Char('t'), CTRL).await;
+    assert_eq!(opened, KeyResult::Handled, "there is no text here");
+}
+
+#[tokio::test]
 async fn compose_commands_work_in_forms() {
     use crate::ui::form::{Field, Form};
     let mut flow = flow_with_draft("draft").await;
@@ -2572,4 +2591,184 @@ async fn chat_fades_behind_dialogs_but_not_behind_the_theme_list() {
         flow.press(KeyCode::Enter).await;
         assert_eq!(title_color(&flow).await != before, fades, "{command}");
     }
+}
+
+#[tokio::test]
+async fn personas_are_created_changed_and_deleted_in_their_list() {
+    let _config = crate::utils::test_utils::TestConfigEnv::new();
+    let mut flow = KeyFlow::with_default_app();
+    let saved = || Config::load().expect("config").personas;
+    let editor = |app: &App| app.edited_text().map(|text| text.text().to_string());
+
+    // Without personas, the list only offers to create one.
+    flow.type_text("/persona").await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(flow.selected_label().await.unwrap(), "[New persona]");
+    assert!(flow.render().await.contains("Enter Create"));
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("Ada L.").await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("Writes").await;
+    flow.press_with(KeyCode::Enter, KeyModifiers::ALT).await;
+    flow.type_text("programs").await;
+    flow.press(KeyCode::Enter).await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(flow.status().await.unwrap(), "Saved persona: Ada L.");
+    let ada = Persona {
+        id: "ada-l".into(),
+        display_name: "Ada L.".into(),
+        bio: Some("Writes\nprograms".into()),
+    };
+    assert_eq!(saved(), [ada]);
+
+    assert!(flow.render().await.contains("F2 Edit"));
+
+    // It is selected, so that Enter turns it on. Alt+Enter makes it the default.
+    assert_eq!(flow.selected_label().await.unwrap(), "Ada L. (ada-l)");
+    flow.press_with(KeyCode::Enter, KeyModifiers::ALT).await;
+    assert_eq!(
+        flow.read(|app| app.ui.user_display_name.clone()).await,
+        "Ada L."
+    );
+
+    // Changes apply to the active one and to defaults.
+    flow.type_text("/persona").await;
+    flow.press(KeyCode::Enter).await;
+    flow.press(KeyCode::F(2)).await;
+    flow.type_text("!").await;
+    flow.press(KeyCode::Up).await;
+    flow.press(KeyCode::BackTab).await;
+    assert_eq!(flow.read(editor).await.unwrap(), "ada-l");
+    flow.type_text(" x").await;
+    flow.press(KeyCode::Enter).await;
+    assert!(flow.render().await.contains("Enter an ID without spaces"));
+    for _ in 0..7 {
+        flow.press(KeyCode::Backspace).await;
+    }
+    flow.type_text("off").await;
+    flow.press(KeyCode::Enter).await;
+    assert!(flow.render().await.contains("'off' is in use already"));
+    flow.type_text("ice").await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(flow.status().await.unwrap(), "Saved persona: Ada L.!");
+    assert_eq!(saved()[0].id, "office");
+    flow.read(|app| {
+        let active = app.persona_manager.get_active_persona().unwrap();
+        assert_eq!(
+            (active.id.as_str(), active.display_name.as_str()),
+            ("office", "Ada L.!")
+        );
+        assert_eq!(app.ui.user_display_name, "Ada L.!");
+        let (provider, model) = (&app.session.provider_name, &app.session.model);
+        let default = app
+            .persona_manager
+            .get_default_for_provider_model(provider, model);
+        assert_eq!(default, Some("office"));
+    })
+    .await;
+
+    // Esc goes back to the list, and deleting takes a second Ctrl+D.
+    flow.press(KeyCode::F(2)).await;
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    assert!(flow.render().await.contains("Delete this persona?"));
+    flow.press(KeyCode::Esc).await;
+    flow.press(KeyCode::Esc).await;
+    assert_eq!(flow.selected_label().await.unwrap(), "Ada L.! (office)*");
+    flow.press(KeyCode::F(2)).await;
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    assert_eq!(flow.status().await.unwrap(), "Deleted persona: office");
+    assert_eq!(flow.selected_label().await.unwrap(), "[New persona]");
+    assert_eq!(
+        flow.read(|app| app.ui.user_display_name.clone()).await,
+        "You"
+    );
+    let config = Config::load().expect("config");
+    assert!(config.personas.is_empty() && config.default_personas.is_empty());
+}
+
+#[tokio::test]
+async fn built_in_presets_can_be_changed_and_restored() {
+    let _config = crate::utils::test_utils::TestConfigEnv::new();
+    let mut flow = KeyFlow::with_default_app();
+    let ids = || -> Vec<String> {
+        let config = Config::load().expect("config");
+        config.presets.into_iter().map(|preset| preset.id).collect()
+    };
+    let active = |app: &App| app.preset_manager.get_active_preset().cloned();
+
+    flow.type_text("/preset short").await;
+    flow.press(KeyCode::Enter).await;
+    let original = flow.read(active).await.expect("built-in presets");
+
+    // The entry for a new one isn't in the way of a search.
+    flow.type_text("/preset").await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("casual").await;
+    let labels = |app: &App| -> Vec<String> {
+        let items = app.picker_state().unwrap().items.iter();
+        items.map(|item| item.label.clone()).collect()
+    };
+    assert_eq!(flow.read(labels).await, ["[Turn off preset]", "casual"]);
+    flow.type_text("???").await;
+    assert_eq!(
+        flow.read(labels).await,
+        ["[Turn off preset]", "[New preset]"]
+    );
+    flow.press(KeyCode::Esc).await;
+
+    // Another ID makes a copy.
+    flow.type_text("/preset").await;
+    flow.press(KeyCode::Enter).await;
+    flow.press(KeyCode::F(2)).await;
+    assert!(flow.render().await.contains("comes with Chabeau"));
+    flow.type_text("er").await;
+    flow.press_with(KeyCode::Char('s'), CTRL).await;
+    assert_eq!(flow.status().await.unwrap(), "Saved preset: shorter");
+    assert_eq!(flow.read(active).await, Some(original.clone()));
+
+    flow.press(KeyCode::Up).await;
+    assert_eq!(flow.selected_label().await.unwrap(), "short");
+    flow.press(KeyCode::F(2)).await;
+    flow.press(KeyCode::Tab).await;
+    flow.press_with(KeyCode::Char('x'), CTRL).await;
+    flow.press(KeyCode::Char('a')).await;
+    flow.type_text("Be brief.").await;
+    flow.press_with(KeyCode::Char('s'), CTRL).await;
+    assert_eq!(ids(), ["shorter", "short"]);
+    assert_eq!(flow.read(active).await.unwrap().pre, "Be brief.");
+
+    flow.press(KeyCode::F(2)).await;
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    assert!(flow.render().await.contains("restore the original?"));
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    assert_eq!(flow.status().await.unwrap(), "Restored preset: short");
+    assert_eq!(ids(), ["shorter"]);
+    assert_eq!(flow.read(active).await, Some(original));
+}
+
+#[tokio::test]
+async fn the_form_stays_if_a_persona_cannot_be_saved() {
+    let config = crate::utils::test_utils::TestConfigEnv::new();
+    let mut flow = KeyFlow::with_default_app();
+    flow.press_with(KeyCode::Char('p'), CTRL).await;
+    flow.type_text("new persona").await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("Ada").await;
+    let path = config.config_root().join("chabeau/config.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "broken = [").unwrap();
+    flow.press_with(KeyCode::Char('s'), CTRL).await;
+    let screen = flow.render().await;
+    assert!(
+        screen.contains("Couldn't save") && screen.contains("Ada"),
+        "{screen}"
+    );
+    flow.press(KeyCode::Esc).await;
+    assert!(flow.render().await.contains("Discard your changes?"));
+
+    std::fs::write(&path, "").unwrap();
+    flow.press(KeyCode::Enter).await;
+    flow.press_with(KeyCode::Char('s'), CTRL).await;
+    assert_eq!(Config::load().unwrap().personas[0].id, "ada");
 }

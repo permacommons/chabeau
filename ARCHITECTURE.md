@@ -233,7 +233,7 @@ Key modules and responsibilities:
   text. All positions are byte offsets, and the cursor never stops inside a grapheme or
   placeholder. Every change replaces one range of the text, which is what undo stores.
   `src/core/text_wrapping.rs` decides line breaks for both cursor movement and drawing.
-  Form fields still use `ratatui_textarea`.
+  The main input and form fields use it.
 - `src/app/conversation.rs` — owns transcript/session mutation logic through
   `ConversationController` (message append/finalize, retry/refine lifecycle,
   status updates, stream token setup).
@@ -1428,7 +1428,6 @@ Paths are relative to `src/`. Every source file is listed.
     - `mod.rs` – Form state, notes, focus and outcomes
     - `render.rs` – Form window
     - `tests.rs` – Form tests
-    - `text.rs` – Single-line text editing with undo
   - `help.rs` – Help text rendering
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
   - `image_graphics.rs` – Inline image placement state and Kitty/Sixel output

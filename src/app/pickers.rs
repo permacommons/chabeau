@@ -2,8 +2,8 @@ use super::actions::set_status_message;
 use super::blocking::save_config;
 use super::picker::{
     self, ActivePicker, CharacterPickerState, CommandPickerState, EffortPickerState,
-    ModelPickerState, PersonaPickerState, PickerController, PickerMode, PresetPickerState,
-    ProviderPickerState, ThemePickerState, ToolsPickerState,
+    McpPickerState, ModelPickerState, PersonaPickerState, PickerController, PickerMode,
+    PresetPickerState, ProviderPickerState, ThemePickerState, ToolsPickerState,
 };
 use super::ui_state::ActivityKind;
 use super::{App, AppCommand, BlockingJob};
@@ -114,6 +114,12 @@ impl App {
         self.picker
             .active_mut()
             .and_then(ActivePicker::provider_state_mut)
+    }
+
+    pub fn mcp_picker_state_mut(&mut self) -> Option<&mut McpPickerState> {
+        self.picker
+            .active_mut()
+            .and_then(ActivePicker::mcp_state_mut)
     }
 
     pub fn command_picker_state(&self) -> Option<&CommandPickerState> {

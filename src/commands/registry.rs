@@ -262,11 +262,11 @@ const COMMANDS: &[Command] = &[
         usages: &[
             CommandUsage {
                 syntax: "/mcp",
-                description: "List configured MCP servers.",
+                description: "Pick an MCP server to see its tools, or add, change or delete one.",
             },
             CommandUsage {
                 syntax: "/mcp <server-id>",
-                description: "List MCP tools, resources, templates, and prompts.",
+                description: "Show the tools, resources, prompts and instructions of an MCP server.",
             },
             CommandUsage {
                 syntax: "/mcp <server-id> on",
@@ -275,6 +275,10 @@ const COMMANDS: &[Command] = &[
             CommandUsage {
                 syntax: "/mcp <server-id> off",
                 description: "Disable an MCP server and persist to config.toml.",
+            },
+            CommandUsage {
+                syntax: "/mcp <server-id> sign-in",
+                description: "Sign in to an MCP server with your browser.",
             },
             CommandUsage {
                 syntax: "/mcp <server-id> forget",

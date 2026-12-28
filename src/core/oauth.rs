@@ -1,8 +1,10 @@
 mod client;
 mod discovery;
+mod sign_in;
 
 pub use client::{register_oauth_client, ClientAuthMethod, OAuthClient};
 pub use discovery::{discover_oauth, BearerChallenge, OAuthDiscovery};
+pub use sign_in::{revoke_grant, store_grant, SignIn};
 
 use std::error::Error;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -161,9 +163,8 @@ async fn refresh_oauth_access_token(
     let response = request.send().await?;
 
     if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        return Err(format!("OAuth refresh failed ({status}): {text}").into());
+        let problem = describe_error(response).await;
+        return Err(format!("OAuth refresh failed: {problem}").into());
     }
 
     Ok(response.json::<OAuthTokenResponse>().await?)
@@ -494,6 +495,27 @@ async fn write_oauth_callback_response(
     Ok(())
 }
 
+/// Says what is wrong according to an authorization server.
+async fn describe_error(response: reqwest::Response) -> String {
+    #[derive(serde::Deserialize)]
+    struct OAuthError {
+        error: String,
+        error_description: Option<String>,
+    }
+
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    match serde_json::from_str(&text) {
+        Ok(OAuthError {
+            error,
+            error_description: Some(description),
+        }) => format!("{description} ({error}, HTTP {status})"),
+        Ok(OAuthError { error, .. }) => format!("{error} (HTTP {status})"),
+        Err(_) if text.trim().is_empty() => format!("HTTP {status}"),
+        Err(_) => format!("HTTP {status}: {text}"),
+    }
+}
+
 async fn exchange_oauth_code(
     token_endpoint: &str,
     client: &OAuthClient,
@@ -513,9 +535,8 @@ async fn exchange_oauth_code(
     let request = client.send_form(request, &form_fields);
     let response = request.send().await?;
     if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        return Err(format!("OAuth token exchange failed ({status}): {text}").into());
+        let problem = describe_error(response).await;
+        return Err(format!("OAuth token exchange failed: {problem}").into());
     }
     let token = response.json::<OAuthTokenResponse>().await?;
     Ok(token)
@@ -966,6 +987,26 @@ pub(crate) mod tests {
         assert_eq!(mock.last_form()["grant_type"], "refresh_token");
         assert_eq!(mock.last_form()["client_secret"], "secret");
         assert_eq!(mock.last_form()["resource"], resource);
+    }
+
+    #[tokio::test]
+    async fn problems_are_shown_in_the_words_of_the_server() {
+        let mock = MockServer::start().await;
+        for (answer, expected) in [
+            (
+                serde_json::json!({"error": "invalid_client", "error_description": "Ask us."}),
+                "failed: Ask us. (invalid_client, HTTP 400",
+            ),
+            (
+                serde_json::json!({"error": "invalid_grant"}),
+                "failed: invalid_grant (HTTP 400",
+            ),
+            (serde_json::json!(["?"]), "[\"?\"]"),
+        ] {
+            mock.set("/token", 400, answer);
+            let err = sign_in(&mock, "code=c".to_owned()).await.unwrap_err();
+            assert!(err.contains(expected), "{err}");
+        }
     }
 
     #[tokio::test]

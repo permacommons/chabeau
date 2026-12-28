@@ -51,6 +51,10 @@ pub fn spawn_mcp_initializer(
             .collect();
 
         for server_id in &server_ids {
+            // Without a connection, other errors would replace the one that matters.
+            if !mcp.server(server_id).is_some_and(|server| server.connected) {
+                continue;
+            }
             mcp.refresh_server_metadata_concurrently(server_id).await;
         }
 

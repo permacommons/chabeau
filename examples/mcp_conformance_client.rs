@@ -6,7 +6,7 @@
 use chabeau::app::elicitation::{answer, question_form};
 use chabeau::core::config::data::{Config, McpServerConfig};
 use chabeau::core::mcp_auth::McpTokenStore;
-use chabeau::core::oauth::{authorize, discover_oauth, register_oauth_client, OAuthClient};
+use chabeau::core::oauth::{discover_oauth, store_grant, SignIn};
 use chabeau::core::tool_call::ToolCallRequest;
 use chabeau::mcp::client::{execute_tool_call, send_answer, McpClientManager};
 use chabeau::mcp::events::McpServerEvent;
@@ -143,41 +143,31 @@ impl Client {
     /// Follows the command in an error message, as the user would.
     async fn sign_in_if_asked(&mut self, err: &str) -> Result<(), Box<dyn Error>> {
         println!("{err}");
-        if !err.contains("chabeau mcp oauth add") || self.sign_ins == MAX_SIGN_INS {
+        if !err.contains(" sign-in`") || self.sign_ins == MAX_SIGN_INS {
             return Err(err.into());
         }
         self.sign_ins += 1;
-        let scope = err
-            .split_once("--scope \"")
-            .and_then(|(_, rest)| rest.split_once('"'))
-            .map_or("", |(scope, _)| scope);
+        let auth = self.manager.server(SERVER_ID);
+        let auth = auth.and_then(|server| server.auth.as_ref());
+        let scope = auth.and_then(|auth| auth.missing_scope());
 
         let discovery = discover_oauth(&self.server).await?;
         let discovery = discovery.ok_or("The server doesn't say how to sign in.")?;
         let previous = self.store.get_oauth_grant(SERVER_ID)?;
-        let scope = discovery.scope(previous.as_ref(), scope);
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        let redirect_uri = format!("http://127.0.0.1:{port}/oauth/callback");
-        let metadata = &discovery.metadata;
+        let scope = scope.unwrap_or_default();
+        let sign_in = SignIn::new(discovery, previous.as_ref(), &scope, None, true).await?;
         let client = match self.context["client_id"].as_str() {
             Some(id) => {
                 let secret = self.context["client_secret"].as_str();
-                OAuthClient::new(id, secret.unwrap_or_default(), metadata)?
+                sign_in.client(id, secret.unwrap_or_default())?
             }
-            None => {
-                let endpoint = metadata.registration_endpoint.as_deref();
-                let endpoint = endpoint.ok_or("Automatic registration isn't available.")?;
-                register_oauth_client(endpoint, metadata, &redirect_uri).await?
-            }
+            None => sign_in.register().await?,
         };
         let open = |url: &reqwest::Url| {
             tokio::spawn(reqwest::get(url.clone()));
         };
-        let grant = authorize(&discovery, &client, scope, listener, &redirect_uri, open).await?;
-        self.store.set_oauth_grant(SERVER_ID, &grant)?;
-        self.store.set_token(SERVER_ID, &grant.access_token)?;
+        let grant = sign_in.finish(&client, open).await?;
+        store_grant(&self.store, SERVER_ID, &grant)?;
         println!("Signed in");
         Ok(())
     }

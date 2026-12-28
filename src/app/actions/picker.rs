@@ -70,26 +70,25 @@ pub(super) fn handle_picker_action(
             handle_picker_cycle_sort_mode(app);
             None
         }
-        PickerAction::PickerToggleSelection => {
-            handle_picker_toggle_selection(app);
-            None
-        }
+        PickerAction::PickerToggleSelection => handle_picker_toggle_selection(app),
         PickerAction::PickerApplySelection { persistent } => {
             handle_picker_apply_selection(app, persistent, ctx)
         }
         PickerAction::PickerDelete => handle_picker_delete(app, ctx),
         PickerAction::PickerEdit => {
-            if app.current_picker_mode() == Some(PickerMode::Provider) {
-                return app.edit_selected_provider();
+            match app.current_picker_mode()? {
+                PickerMode::Provider => return app.edit_selected_provider(),
+                PickerMode::Mcp => return app.edit_selected_mcp_server(),
+                _ => app.edit_selected_entry(),
             }
-            app.edit_selected_entry();
             None
         }
         PickerAction::PickerCreate(mode) => {
-            if mode == PickerMode::Provider {
-                return app.create_provider();
+            match mode {
+                PickerMode::Provider => return app.create_provider(),
+                PickerMode::Mcp => return app.create_mcp_server(),
+                _ => app.create_entry(mode),
             }
-            app.create_entry(mode);
             None
         }
         PickerAction::PickerBackspace => {
@@ -110,6 +109,10 @@ pub(super) fn handle_picker_action(
             None
         }
         PickerAction::PickerInspectSelection => {
+            if app.current_picker_mode() == Some(PickerMode::Mcp) {
+                let id = selected_picker_id(app)?;
+                return app.open_mcp_details(&id);
+            }
             handle_picker_inspect(app, ctx);
             None
         }
@@ -282,16 +285,22 @@ fn clear_tools_discard_warning(app: &mut App) {
     }
 }
 
-fn handle_picker_toggle_selection(app: &mut App) {
+fn handle_picker_toggle_selection(app: &mut App) -> Option<AppCommand> {
     if app.inspect_state().is_some() {
-        return;
+        return None;
     }
-    if app.current_picker_mode() == Some(PickerMode::Tools) {
-        clear_tools_discard_warning(app);
-        app.toggle_selected_tool();
-    } else {
-        extend_picker_filter(app, " ");
+    match app.current_picker_mode() {
+        Some(PickerMode::Tools) => {
+            clear_tools_discard_warning(app);
+            app.toggle_selected_tool();
+        }
+        Some(PickerMode::Mcp) => {
+            let id = selected_picker_id(app)?;
+            return crate::commands::toggle_mcp_server(app, &id).map(Into::into);
+        }
+        _ => extend_picker_filter(app, " "),
     }
+    None
 }
 
 fn handle_picker_cycle_sort_mode(app: &mut App) {
@@ -334,6 +343,12 @@ fn handle_picker_backspace(app: &mut App) {
                     state.search_filter.pop();
                     app.filter_providers();
                 }
+            }
+        }
+        Some(PickerMode::Mcp) => {
+            if let Some(state) = app.mcp_picker_state_mut() {
+                state.search_filter.pop();
+                app.picker.filter_mcp_servers();
             }
         }
         Some(PickerMode::Character) => {
@@ -415,6 +430,12 @@ fn extend_picker_filter(app: &mut App, text: &str) {
             if let Some(state) = app.provider_picker_state_mut() {
                 state.search_filter.push_str(text);
                 app.filter_providers();
+            }
+        }
+        Some(PickerMode::Mcp) => {
+            if let Some(state) = app.mcp_picker_state_mut() {
+                state.search_filter.push_str(text);
+                app.picker.filter_mcp_servers();
             }
         }
         Some(PickerMode::Character) => {
@@ -557,7 +578,7 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) -> Option<AppComma
         Some(PickerMode::Persona) => {
             app.close_picker();
         }
-        Some(PickerMode::Preset | PickerMode::Effort | PickerMode::Commands) => {
+        Some(PickerMode::Preset | PickerMode::Mcp | PickerMode::Effort | PickerMode::Commands) => {
             app.close_picker();
         }
         Some(PickerMode::SavedSession) => return close_session_picker(app),
@@ -675,6 +696,13 @@ fn handle_picker_apply_selection(
                 });
             Some(job.into())
         }
+        PickerMode::Mcp => {
+            let id = selected_picker_id(app)?;
+            if id == NEW_ENTRY_ID {
+                return app.create_mcp_server();
+            }
+            app.open_mcp_details(&id)
+        }
         PickerMode::Character => app.apply_selected_character(persistent),
         PickerMode::Persona => app.apply_selected_persona(persistent),
         PickerMode::Preset => app.apply_selected_preset(persistent),
@@ -788,7 +816,7 @@ fn open_model_picker(app: &mut App) -> Option<AppCommand> {
 
 fn handle_picker_delete(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
     let mode = app.current_picker_mode()?;
-    if mode == PickerMode::Commands {
+    if matches!(mode, PickerMode::Commands | PickerMode::Mcp) {
         return None;
     }
     if mode == PickerMode::SavedSession {
@@ -868,7 +896,9 @@ fn handle_picker_delete(app: &mut App, ctx: AppActionContext) -> Option<AppComma
                 None
             },
         ),
-        PickerMode::SavedSession | PickerMode::Tools | PickerMode::Commands => return None,
+        PickerMode::SavedSession | PickerMode::Tools | PickerMode::Commands | PickerMode::Mcp => {
+            return None
+        }
     };
 
     let job = BlockingJob::save_config(change, move |app, saved, ctx| match saved {

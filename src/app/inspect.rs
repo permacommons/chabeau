@@ -7,6 +7,8 @@ pub struct InspectState {
     pub scroll_offset: u16,
     pub mode: InspectMode,
     pub decoded: bool,
+    /// The server to show in [`InspectMode::McpServer`].
+    pub mcp_server: Option<String>,
 }
 
 impl InspectState {
@@ -17,6 +19,7 @@ impl InspectState {
             scroll_offset: 0,
             mode: InspectMode::Static,
             decoded: false,
+            mcp_server: None,
         }
     }
 
@@ -27,6 +30,7 @@ impl InspectState {
             scroll_offset: 0,
             mode,
             decoded,
+            mcp_server: None,
         }
     }
 }
@@ -34,6 +38,8 @@ impl InspectState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectMode {
     Static,
+    /// Shows the current state of a server instead of a fixed text.
+    McpServer,
     ToolCalls {
         index: usize,
         view: ToolInspectView,
@@ -82,6 +88,14 @@ impl InspectController {
 
     pub fn open(&mut self, title: String, content: String) {
         self.state = Some(InspectState::new(title, content));
+    }
+
+    pub fn open_mcp_server(&mut self, title: String, id: String) {
+        self.state = Some(InspectState {
+            mode: InspectMode::McpServer,
+            mcp_server: Some(id),
+            ..InspectState::new(title, String::new())
+        });
     }
 
     pub fn open_tool_calls(

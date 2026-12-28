@@ -11,8 +11,7 @@ use crate::utils::test_utils::{
 };
 use rust_mcp_schema::{
     Implementation, InitializeResult, ListPromptsResult, ListResourceTemplatesResult,
-    ListResourcesResult, ListToolsResult, PromptArgument, ServerCapabilities, Tool,
-    ToolInputSchema,
+    ListResourcesResult, ListToolsResult, PromptArgument, ServerCapabilities,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -680,84 +679,6 @@ fn persona_command_with_valid_id_updates_user_display_name() {
 }
 
 #[test]
-fn mcp_command_lists_empty_config() {
-    let mut app = create_test_app();
-    let res = process_input(&mut app, "/mcp");
-    assert!(matches!(res, CommandResult::ContinueWithTranscriptFocus));
-    let last = app.ui.messages.back().expect("app message");
-    assert!(last.content.contains("MCP servers"));
-    assert!(last.content.contains("No MCP servers configured"));
-}
-
-#[test]
-fn mcp_command_highlights_disabled_state() {
-    let mut app = create_test_app();
-    app.session.mcp_disabled = true;
-    let res = process_input(&mut app, "/mcp");
-    assert!(matches!(res, CommandResult::ContinueWithTranscriptFocus));
-    let last = app.ui.messages.back().expect("app message");
-    assert!(last.content.contains("MCP: **disabled for this session**"));
-}
-
-#[test]
-fn mcp_command_highlights_yolo_servers() {
-    let mut app = create_test_app();
-    app.config.mcp_servers.push(McpServerConfig {
-        id: "alpha".to_string(),
-        display_name: "Alpha".to_string(),
-        base_url: Some("https://mcp.example.com".to_string()),
-        command: None,
-        args: None,
-        env: None,
-        headers: None,
-        transport: Some("streamable-http".to_string()),
-        allowed_tools: None,
-        protocol_version: None,
-        enabled: Some(true),
-        tool_payloads: None,
-        tool_payload_window: None,
-        tool_timeout: None,
-        instructions: None,
-        yolo: Some(true),
-    });
-    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
-
-    let res = process_input(&mut app, "/mcp");
-    assert!(matches!(res, CommandResult::ContinueWithTranscriptFocus));
-    let last = app.ui.messages.back().expect("app message");
-    assert!(last.content.contains("**YOLO**"));
-}
-
-#[test]
-fn mcp_command_highlights_disabled_servers() {
-    let mut app = create_test_app();
-    app.config.mcp_servers.push(McpServerConfig {
-        id: "alpha".to_string(),
-        display_name: "Alpha".to_string(),
-        base_url: Some("https://mcp.example.com".to_string()),
-        command: None,
-        args: None,
-        env: None,
-        headers: None,
-        transport: Some("streamable-http".to_string()),
-        allowed_tools: None,
-        protocol_version: None,
-        enabled: Some(false),
-        tool_payloads: None,
-        tool_payload_window: None,
-        tool_timeout: None,
-        instructions: None,
-        yolo: None,
-    });
-    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
-
-    let res = process_input(&mut app, "/mcp");
-    assert!(matches!(res, CommandResult::ContinueWithTranscriptFocus));
-    let last = app.ui.messages.back().expect("app message");
-    assert!(last.content.contains("**disabled**"));
-}
-
-#[test]
 fn mcp_command_skips_refresh_for_disabled_server() {
     let mut app = create_test_app();
     app.config
@@ -783,13 +704,13 @@ fn mcp_command_skips_refresh_for_disabled_server() {
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
 
     let res = process_input(&mut app, "/mcp alpha");
-    assert!(matches!(res, CommandResult::ContinueWithTranscriptFocus));
-    let last = app.ui.messages.back().expect("app message");
-    assert!(last.content.contains("MCP: **disabled**"));
+    assert!(matches!(res, CommandResult::Continue));
+    let server = app.inspected_mcp_server().expect("window");
+    assert!(app.mcp_details(server).text().starts_with("off"));
 }
 
 #[test]
-fn mcp_command_includes_allowed_tools() {
+fn mcp_command_connects_to_a_server_that_is_not_connected() {
     let mut app = create_test_app();
     app.config
         .mcp_servers
@@ -820,74 +741,11 @@ fn mcp_command_includes_allowed_tools() {
             server_id: ref id
         } if id == "alpha"
     ));
-    assert_eq!(app.ui.status.as_deref(), Some("Refreshing MCP data..."));
+    assert_eq!(app.inspect_state().unwrap().title, "Alpha");
     assert_eq!(
         app.ui.activity_indicator,
         Some(crate::app::ActivityKind::McpRefresh)
     );
-}
-
-#[test]
-fn mcp_command_reports_disabled_client_side_tool_validation() {
-    let mut app = create_test_app();
-    app.config.mcp_servers.push(McpServerConfig {
-        id: "alpha".to_string(),
-        display_name: "Alpha".to_string(),
-        base_url: Some("https://mcp.example.com".to_string()),
-        command: None,
-        args: None,
-        env: None,
-        headers: None,
-        transport: Some("streamable-http".to_string()),
-        allowed_tools: None,
-        protocol_version: None,
-        enabled: Some(true),
-        tool_payloads: None,
-        tool_payload_window: None,
-        tool_timeout: None,
-        instructions: None,
-        yolo: None,
-    });
-    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
-
-    let input_schema = ToolInputSchema::new(Vec::new(), None, None);
-    let tool = Tool {
-        annotations: None,
-        description: Some("Search".to_string()),
-        execution: None,
-        icons: Vec::new(),
-        input_schema,
-        meta: None,
-        name: "search".to_string(),
-        output_schema: None,
-        title: None,
-    };
-
-    if let Some(server) = app.mcp.server_mut("alpha") {
-        server.set_cached_tools(ListToolsResult {
-            meta: None,
-            next_cursor: None,
-            tools: vec![tool],
-        });
-        server.cached_tool_validators.insert(
-            "search".to_string(),
-            crate::mcp::client::CachedToolSchemaValidator {
-                validator: None,
-                compile_error: Some("unsupported root schema".to_string()),
-            },
-        );
-    } else {
-        panic!("missing MCP server state");
-    }
-
-    let token_store = crate::core::mcp_auth::McpTokenStore::new_with_keyring(false);
-    let output = crate::commands::build_mcp_server_output(
-        app.mcp.server("alpha").expect("missing MCP server"),
-        false,
-        &token_store,
-    );
-    assert!(output.contains("**Client-side tool validation:** partially disabled."));
-    assert!(output.contains("search: schema compilation failed (unsupported root schema)"));
 }
 
 #[test]
@@ -973,8 +831,7 @@ fn mcp_command_toggle_enabled_persists() {
         let result = process_input(&mut app, "/mcp alpha off");
         assert!(matches!(result, CommandResult::Continue));
         let status = app.ui.status.as_deref().unwrap_or_default();
-        assert!(status.contains("MCP disabled"));
-        assert!(status.contains("saved to config.toml"));
+        assert_eq!(status, "Turned off Alpha");
 
         let config = read_config(&config_path);
         let enabled = config
@@ -1028,7 +885,7 @@ fn mcp_command_toggle_on_triggers_refresh() {
             .status
             .as_deref()
             .unwrap_or_default()
-            .contains("Refreshing MCP data for alpha"));
+            .contains("Connecting to Alpha…"));
         assert_eq!(
             app.ui.activity_indicator,
             Some(crate::app::ActivityKind::McpRefresh)
@@ -2484,7 +2341,7 @@ mod interrupting_a_response {
 
     #[test]
     fn commands_that_write_to_the_chat_interrupt() {
-        for command in ["/help", "/mcp", "/yolo tools"] {
+        for command in ["/help", "/yolo tools"] {
             let (mut app, token, stream_id) = app_with_partial_response();
             process_input(&mut app, command);
             chunk(&mut app, stream_id, " late");
@@ -2516,20 +2373,6 @@ mod interrupting_a_response {
 
         assert!(token.is_cancelled());
         assert!(app.ui.messages.is_empty());
-    }
-
-    #[test]
-    fn a_late_server_report_interrupts_when_it_is_written() {
-        let (mut app, token, _) = app_with_partial_response();
-        let report = "report".to_string();
-        let server = None;
-        apply(
-            &mut app,
-            StreamingAction::McpRefreshCompleted { server, report },
-        );
-
-        assert!(token.is_cancelled());
-        assert_eq!(contents(&app), ["question", "partial", "report"]);
     }
 
     #[test]
@@ -2619,39 +2462,6 @@ fn a_direct_answer_to_an_mcp_prompt_is_shown() {
     let last = app.ui.messages.back().unwrap();
     assert!(last.is_assistant());
     assert_eq!(last.content, "the answer");
-}
-
-#[test]
-fn mcp_command_shows_instructions_and_hints() {
-    use crate::utils::test_utils::test_mcp_server;
-    let mut manager = crate::mcp::client::McpClientManager::from_config(&Config {
-        mcp_servers: vec![test_mcp_server("alpha")],
-        ..Config::default()
-    });
-    let server = manager.server_mut("alpha").unwrap();
-    let details = serde_json::json!({
-        "protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
-        "instructions": "Be nice.\n# Now", "serverInfo": {"name": "a", "version": "1"},
-    });
-    server.server_details = Some(serde_json::from_value(details).unwrap());
-    let tools = serde_json::json!({"tools": [
-        {"name": "read", "inputSchema": {}, "annotations": {"readOnlyHint": true}},
-        {"name": "other", "inputSchema": {}},
-    ]});
-    server.set_cached_tools(crate::mcp::tools::McpToolList::parse(&tools).unwrap());
-    let store = crate::core::mcp_auth::McpTokenStore::new_with_keyring(false);
-    let output = |server: &crate::mcp::client::McpServerState| {
-        super::handlers::mcp::build_mcp_server_output(server, false, &store)
-    };
-    let text = output(server);
-    assert!(
-        text.contains("- read (marked read-only)\n- other\n"),
-        "{text}"
-    );
-    assert!(text.contains("14 characters, sent to the model with every request"));
-    assert!(text.contains("> Be nice.\n> # Now\n"));
-    server.config.instructions = Some(false);
-    assert!(output(server).contains("not sent to the model"));
 }
 
 #[test]

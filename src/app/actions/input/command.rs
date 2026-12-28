@@ -154,11 +154,8 @@ fn apply_command_result(
             streaming::handle_streaming_action(app, action, ctx)
         }
         CommandResult::RunMcpPrompt(request) => Some(AppCommand::RunMcpPrompt(request)),
-        CommandResult::RefreshMcp { server_id } => {
-            app.ui.focus_transcript();
-            update_scroll_after_command(app, ctx);
-            Some(AppCommand::RefreshMcp { server_id })
-        }
+        CommandResult::SignInMcp { server_id } => app.start_mcp_sign_in(&server_id),
+        CommandResult::RefreshMcp { server_id } => Some(AppCommand::RefreshMcp { server_id }),
     }
 }
 
@@ -227,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_command_focuses_transcript() {
+    fn mcp_command_opens_a_window() {
         let mut app = create_test_app();
         let ctx = default_ctx();
         app.ui.focus_input();
@@ -262,6 +259,6 @@ mod tests {
         );
 
         assert!(matches!(cmd, Some(AppCommand::RefreshMcp { .. })));
-        assert!(app.ui.is_transcript_focused());
+        assert_eq!(app.inspect_state().unwrap().title, "Alpha MCP");
     }
 }

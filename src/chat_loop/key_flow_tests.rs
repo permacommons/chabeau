@@ -196,6 +196,7 @@ fn command_name(cmd: &AppCommand) -> &'static str {
         AppCommand::AnswerMcpServer { .. } => "AnswerMcpServer",
         AppCommand::ReloadMcpLists { .. } => "ReloadMcpLists",
         AppCommand::RefreshMcp { .. } => "RefreshMcp",
+        AppCommand::SignInMcp { .. } => "SignInMcp",
     }
 }
 
@@ -2760,6 +2761,115 @@ async fn providers_are_added_changed_and_deleted_in_their_list() {
     assert_eq!(flow.status().await.unwrap(), "Deleted provider: Form Test!");
     assert!(saved().is_empty());
     assert_eq!(key("form-test"), None);
+}
+
+#[tokio::test]
+async fn mcp_servers_are_added_changed_and_deleted_in_their_list() {
+    let _config = crate::utils::test_utils::TestConfigEnv::new();
+    let mut flow = KeyFlow::with_default_app();
+    let saved = || Config::load().expect("config").mcp_servers;
+
+    flow.type_text("/mcp").await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(flow.selected_label().await.unwrap(), "[New MCP server]");
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("Form Test").await;
+    flow.press(KeyCode::Enter).await;
+    let screen = flow.render().await;
+    assert!(screen.contains("Address") && !screen.contains("Command"));
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("https://form.example/mcp").await;
+    flow.press(KeyCode::Enter).await;
+    flow.press(KeyCode::Right).await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("first-token").await;
+    assert!(!flow.render().await.contains("first-token"));
+    flow.press_with(KeyCode::Char('s'), CTRL).await;
+
+    // It connects right away, and the list says how that is going.
+    assert_eq!(flow.commands.pop(), Some("RefreshMcp"));
+    assert!(flow.render().await.contains("connecting"));
+    let server = saved().remove(0);
+    assert_eq!(server.id, "form-test");
+    assert_eq!(server.base_url.as_deref(), Some("https://form.example/mcp"));
+    assert_eq!(server.enabled, Some(true));
+    let config = toml::to_string(&Config::load().unwrap()).unwrap();
+    assert!(!config.contains("first-token"));
+    let finish = |app: &mut App, error: Option<&str>| {
+        let mut server = app.mcp.server("form-test").expect("server").clone();
+        server.connected = error.is_none();
+        server.last_error = error.map(str::to_owned);
+        let action = crate::app::StreamingAction::McpRefreshCompleted {
+            server: Some(Box::new(server)),
+        };
+        let ctx = AppActionContext::default();
+        crate::app::apply_actions(
+            app,
+            [crate::app::actions::AppActionEnvelope {
+                action: action.into(),
+                context: ctx,
+            }],
+        );
+    };
+    flow.update(|app| finish(app, Some("no such host"))).await;
+    let screen = flow.render().await;
+    assert!(screen.contains("error") && screen.contains("no such host"));
+    flow.press_with(KeyCode::Char('o'), CTRL).await;
+    let screen = flow.render().await;
+    assert!(screen.contains("reload") && screen.contains("no such host"));
+    flow.press(KeyCode::Esc).await;
+    flow.update(|app| finish(app, None)).await;
+    assert_eq!(flow.status().await.unwrap(), "Connected to Form Test");
+    assert!(flow.read(|app| app.ui.messages.is_empty()).await);
+
+    // A name has nothing to do with the connection, unlike the address.
+    flow.press(KeyCode::F(2)).await;
+    flow.type_text("!").await;
+    flow.press_with(KeyCode::Char('s'), CTRL).await;
+    assert_eq!(flow.commands.pop(), None);
+    assert_eq!(flow.status().await.unwrap(), "Saved MCP server: Form Test!");
+    assert!(flow.render().await.contains("connected"));
+    flow.press(KeyCode::F(2)).await;
+    flow.press(KeyCode::Down).await;
+    flow.press(KeyCode::Down).await;
+    flow.type_text("2").await;
+    flow.press_with(KeyCode::Char('s'), CTRL).await;
+    assert_eq!(flow.commands.pop(), Some("RefreshMcp"));
+
+    // The details follow along, and lead back to the list.
+    flow.update(|app| finish(app, None)).await;
+    flow.press(KeyCode::Enter).await;
+    assert!(flow.render().await.contains("has no tools"));
+    flow.press(KeyCode::Char('r')).await;
+    assert_eq!(flow.commands.pop(), Some("RefreshMcp"));
+    flow.update(|app| finish(app, Some("went away"))).await;
+    assert!(flow.render().await.contains("went away"));
+    flow.press(KeyCode::Esc).await;
+    assert_eq!(flow.selected_label().await.unwrap(), "Form Test!");
+
+    // Space works in both.
+    flow.press(KeyCode::Char(' ')).await;
+    assert_eq!(flow.status().await.unwrap(), "Turned off Form Test!");
+    assert_eq!(saved()[0].enabled, Some(false));
+    let screen = flow.render().await;
+    assert!(screen.contains("turn on") && !screen.contains("went away"));
+    flow.press(KeyCode::Enter).await;
+    assert!(!flow.render().await.contains("reload"));
+    flow.press(KeyCode::Char(' ')).await;
+    assert_eq!(flow.commands.pop(), Some("RefreshMcp"));
+    assert_eq!(saved()[0].enabled, Some(true));
+    assert!(flow.render().await.contains("connecting"));
+    assert!(flow.read(|app| app.ui.messages.is_empty()).await);
+    flow.press(KeyCode::Esc).await;
+    flow.press(KeyCode::F(2)).await;
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    assert_eq!(
+        flow.status().await.unwrap(),
+        "Deleted MCP server: Form Test!"
+    );
+    assert!(saved().is_empty());
+    assert!(flow.read(|app| app.mcp.servers().next().is_none()).await);
 }
 
 #[tokio::test]

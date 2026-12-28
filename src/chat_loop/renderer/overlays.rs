@@ -4,20 +4,23 @@ use super::{position_label, recent_message};
 use crate::app::picker::{is_special_entry, NEW_ENTRY_ID};
 use crate::app::{App, InspectMode, PickerMode, ToolInspectKind, ToolInspectView};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
+use crate::mcp::client::McpServerState;
 use crate::ui::detail_modal::{render_detail_list, LIST_MARKER_WIDTH};
 use crate::ui::dialog::{dialog_block, render_dialog_block};
 use crate::ui::key_bar::{Key, KeyBar};
 use crate::ui::picker::PickerState;
+use crate::utils::text::collapse_whitespace;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{ListItem, Padding, Paragraph, Wrap},
+    widgets::{ListItem, Padding, Paragraph},
     Frame,
 };
 use unicode_width::UnicodeWidthStr;
 
 const LIST_WIDTH: u16 = 72;
+const DETAILS_WIDTH: u16 = 110;
 
 pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
     let theme = app.ui.theme.clone();
@@ -25,7 +28,11 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
         .inspect_state()
         .map(|state| state.title.clone())
         .unwrap_or_else(|| "Inspect".to_string());
-    let area = centered_rect(80, 80, modal_space);
+    let mut area = centered_rect(80, 80, modal_space);
+    if app.inspected_mcp_server().is_some() {
+        // Leaves space for descriptions next to the names.
+        area = widened(area, DETAILS_WIDTH, modal_space);
+    }
 
     let block = dialog_block(&inspect_title, &theme).padding(Padding::horizontal(1));
     let bar = KeyBar::new(inspect_keys(app)).message(recent_message(app));
@@ -34,27 +41,35 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
 
     let body_area = inset_rect(content_area, 0, 1);
 
+    let width = usize::from(body_area.width);
+    let details = app.inspected_mcp_server().map(|it| app.mcp_details(it));
+    let details = details.map(|details| details.lines(width, &theme));
     if let Some(inspect_state) = app.inspect_state_mut() {
-        let wrap_width = body_area.width as usize;
-        let wrap_config = WrapConfig::new(wrap_width);
-        let wrapped_text = TextWrapper::wrap_text(&inspect_state.content, &wrap_config);
-        let total_lines = TextWrapper::count_wrapped_lines(&inspect_state.content, &wrap_config);
-        let visible_height = body_area.height.max(1) as usize;
-        let max_scroll = total_lines.saturating_sub(visible_height);
-        let max_scroll_u16 = max_scroll.min(u16::MAX as usize) as u16;
-        if inspect_state.scroll_offset > max_scroll_u16 {
-            inspect_state.scroll_offset = max_scroll_u16;
-        }
+        let lines = details.unwrap_or_else(|| {
+            let content = &inspect_state.content;
+            let wrapped = TextWrapper::wrap_text(content, &WrapConfig::new(width));
+            wrapped.split('\n').map(|it| it.to_owned().into()).collect()
+        });
+        let max_scroll = lines.len().saturating_sub(body_area.height.max(1).into());
+        let max_scroll = max_scroll.min(u16::MAX.into()) as u16;
+        inspect_state.scroll_offset = inspect_state.scroll_offset.min(max_scroll);
 
-        let paragraph = Paragraph::new(wrapped_text)
+        let paragraph = Paragraph::new(lines)
             .style(
                 theme
                     .assistant_text_style
                     .patch(Style::default().bg(theme.dialog.background)),
             )
-            .wrap(Wrap { trim: false })
             .scroll((inspect_state.scroll_offset, 0));
         f.render_widget(paragraph, body_area);
+    }
+}
+
+/// What Space does to a server.
+fn toggle_label(server: &McpServerState) -> &'static str {
+    match server.config.is_enabled() {
+        true => "turn off",
+        false => "turn on",
     }
 }
 
@@ -68,7 +83,17 @@ fn inspect_keys(app: &App) -> Vec<Key> {
         } else {
             "close"
         };
-        return vec![Key::new("↑/↓", "scroll"), Key::main("Esc", close)];
+        let mut keys = Vec::new();
+        if let Some(server) = app.inspected_mcp_server() {
+            keys.push(Key::new("Space", toggle_label(server)));
+            if server.config.is_enabled() && !app.session.mcp_disabled {
+                keys.push(Key::new("R", "reload"));
+            }
+            keys.push(Key::new("C", "copy"));
+        }
+        keys.push(Key::new("↑/↓", "scroll"));
+        keys.push(Key::main("Esc", close));
+        return keys;
     };
     let mut keys = vec![Key::new("←/→", "other calls")];
     if kind == ToolInspectKind::Result {
@@ -94,11 +119,31 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
     let bar = KeyBar::new(picker_keys(app)).message(recent_message(app));
     let block = bar.add_to(block, area.width, theme);
     let content_area = render_dialog_block(f, area, block, theme);
+
+    let is_mcp = app.current_picker_mode() == Some(PickerMode::Mcp);
+    let server = picker.selected_id().filter(|_| is_mcp);
+    let server = server.and_then(|id| app.mcp.server(id));
+    let details = server.map(|server| collapse_whitespace(&app.mcp_server_details(server)));
+    let details = details
+        .as_deref()
+        .or(picker.get_selected_metadata())
+        .unwrap_or("No metadata available");
+    let (details, details_style) = match server.and_then(|server| server.last_error.as_ref()) {
+        // Errors say what to do, so they have to be readable.
+        Some(_) => {
+            let limit = usize::from(content_area.height / 2).max(1);
+            let width = usize::from(content_area.width).max(1);
+            let lines = TextWrapper::wrap_lines(details, width, limit);
+            (lines.join("\n"), theme.error_text_style)
+        }
+        None => (details.to_owned(), theme.dialog.muted),
+    };
+    let details_height = details.lines().count().max(1) as u16;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(1),    // List area
-            Constraint::Length(1), // Metadata footer
+            Constraint::Min(1), // List area
+            Constraint::Length(details_height),
         ])
         .split(content_area);
     // Add an extra inset for whitespace inside list area
@@ -106,42 +151,40 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
     let metadata_area = chunks[1];
 
     // Items styled to match theme; we render inside inner content area to create whitespace
-    const DEFAULT: &str = "default";
     let width = usize::from(list_area.width.saturating_sub(LIST_MARKER_WIDTH));
     let items: Vec<ListItem> = picker
         .items
         .iter()
         .map(|it| {
             let text = theme.assistant_text_style;
-            let Some(label) = it.label.strip_suffix('*') else {
-                return ListItem::new(Line::styled(it.label.clone(), text));
+            let server = is_mcp.then(|| app.mcp.server(&it.id)).flatten();
+            let (label, note) = match (it.label.strip_suffix('*'), server) {
+                (_, Some(server)) => (it.label.as_str(), app.mcp_server_status(server)),
+                (Some(label), None) => (label, "default"),
+                (None, None) => return ListItem::new(Line::styled(it.label.clone(), text)),
             };
-            let gap = width.saturating_sub(label.width() + DEFAULT.len());
+            let gap = width.saturating_sub(label.width() + note.len());
             ListItem::new(Line::from(vec![
                 Span::styled(label.to_owned(), text),
                 Span::raw(" ".repeat(gap.max(1))),
-                Span::styled(DEFAULT, theme.dialog.muted),
+                Span::styled(note, theme.dialog.muted),
             ]))
         })
         .collect();
 
     render_detail_list(f, list_area, items, picker.selected, theme);
 
-    // Render metadata footer for selected item
-    let metadata_text = picker
-        .get_selected_metadata()
-        .unwrap_or("No metadata available");
-    let metadata = Paragraph::new(Span::styled(metadata_text, app.ui.theme.dialog.muted));
-    f.render_widget(metadata, metadata_area);
+    f.render_widget(Paragraph::new(details).style(details_style), metadata_area);
 }
 
 /// Wide enough for the keys at the bottom, if possible.
 fn list_area(space: Rect) -> Rect {
-    let area = centered_rect(60, 60, space);
-    let width = area
-        .width
-        .max(LIST_WIDTH)
-        .min(space.width.saturating_sub(4));
+    widened(centered_rect(60, 60, space), LIST_WIDTH, space)
+}
+
+/// Makes a centered area at least this wide, as far as there is space.
+fn widened(area: Rect, min_width: u16, space: Rect) -> Rect {
+    let width = area.width.max(min_width).min(space.width.saturating_sub(4));
     Rect {
         x: space.x + (space.width - width) / 2,
         width,
@@ -172,18 +215,22 @@ pub(super) fn picker_keys(app: &App) -> Vec<Key> {
         return vec![Key::main("Enter", "create"), close];
     }
 
-    let mut keys = vec![Key::main("Enter", "use")];
+    let is_mcp = mode == Some(PickerMode::Mcp);
+    let mut keys = vec![Key::main("Enter", if is_mcp { "details" } else { "use" })];
     let is_special = is_special_entry(id);
+    if let Some(server) = is_mcp.then(|| app.mcp.server(id)).flatten() {
+        keys.push(Key::new("Space", toggle_label(server)));
+    }
     if matches!(
         mode,
-        Some(PickerMode::Persona | PickerMode::Preset | PickerMode::Provider)
+        Some(PickerMode::Persona | PickerMode::Preset | PickerMode::Provider | PickerMode::Mcp)
     ) && !is_special
     {
         keys.push(Key::new("F2", "edit"));
     }
     // Settings from the environment have no place in the config file.
-    let can_save = !(app.session.startup_env_only && mode == Some(PickerMode::Model));
-    if selected.is_some_and(|item| item.label.ends_with('*')) {
+    let can_save = !is_mcp && !(app.session.startup_env_only && mode == Some(PickerMode::Model));
+    if !is_mcp && selected.is_some_and(|item| item.label.ends_with('*')) {
         keys.push(Key::new("Del", "remove default"));
     } else if can_save && !is_special {
         keys.push(Key::new("Alt+Enter", "make default"));
@@ -191,7 +238,9 @@ pub(super) fn picker_keys(app: &App) -> Vec<Key> {
     if picker.search_filter().is_empty() {
         keys.push(Key::new("Type", "to search"));
     }
-    keys.push(Key::new("Ctrl+O", "read"));
+    if !is_mcp {
+        keys.push(Key::new("Ctrl+O", "read"));
+    }
     keys.push(close);
     keys
 }

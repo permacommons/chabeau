@@ -90,7 +90,7 @@ impl Page {
             form = form.warning(problem);
         }
         form = form.strong(&format!("Site: {host}{}", port.unwrap_or_default()));
-        for warning in self.warnings() {
+        for warning in page_warnings(&self.url) {
             form = form.warning(warning);
         }
         form = form
@@ -104,29 +104,28 @@ impl Page {
             .submit_label(can_continue.then_some("continue"))
             .decline_label("decline")
     }
+}
 
-    fn warnings(&self) -> Vec<&'static str> {
-        let url = &self.url;
-        let host = url.host_str().unwrap_or_default();
-        let is_local = host == "localhost"
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        let mut warnings = Vec::new();
-        if url.scheme() == "http" && !is_local {
-            warnings.push("⚠ The connection to this site isn't encrypted.");
-        }
-        if host.split('.').any(|label| label.starts_with("xn--")) {
-            warnings.push(
-                "⚠ The name of this site has special characters. It may imitate another site.",
-            );
-        }
-        if !url.username().is_empty() || url.password().is_some() {
-            warnings.push("⚠ The text before the @ isn't the site, but may look like one.");
-        }
-        warnings
+/// What looks suspicious about an address.
+pub(super) fn page_warnings(url: &Url) -> Vec<&'static str> {
+    let host = url.host_str().unwrap_or_default();
+    let is_local = host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    let mut warnings = Vec::new();
+    if url.scheme() == "http" && !is_local {
+        warnings.push("⚠ The connection to this site isn't encrypted.");
     }
+    if host.split('.').any(|label| label.starts_with("xn--")) {
+        warnings
+            .push("⚠ The name of this site has special characters. It may imitate another site.");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        warnings.push("⚠ The text before the @ isn't the site, but may look like one.");
+    }
+    warnings
 }
 
 /// The result that the server gets about a page. It doesn't say what the user did there.
@@ -338,7 +337,7 @@ mod tests {
             ("https://example.com@evil.test/", 1),
             ("http://a:b@ä.test", 3),
         ] {
-            assert_eq!(page(url).unwrap().warnings().len(), count, "{url}");
+            assert_eq!(page_warnings(&page(url).unwrap().url).len(), count, "{url}");
         }
     }
 

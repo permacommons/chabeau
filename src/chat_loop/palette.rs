@@ -359,6 +359,10 @@ fn add_files(all: &mut Entries) {
 fn add_mcp_servers(all: &mut Entries) {
     let app = all.app;
     all.section = "MCP servers";
+    all.slash("Show MCP servers", "/mcp")
+        .keywords("list edit change delete settings");
+    all.add("New MCP server", "", Run::Create(PickerMode::Mcp))
+        .keywords("add create tools");
     for server in app.mcp.servers() {
         let config = &server.config;
         let (id, name) = (&config.id, &config.display_name);
@@ -373,6 +377,10 @@ fn add_mcp_servers(all: &mut Entries) {
             format!("/mcp {id}"),
         )
         .keywords("resources templates");
+        if config.base_url.is_some() {
+            all.slash(format!("Sign in to {name}"), format!("/mcp {id} sign-in"))
+                .keywords("login oauth browser permissions");
+        }
         all.on_off(
             [
                 format!("Run tools of {name} without asking"),

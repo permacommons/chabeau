@@ -603,34 +603,31 @@ async fn post(
     }
 
     let status = response.status();
+    if let Some(auth) = &endpoint.auth {
+        auth.set_needs_sign_in(status == reqwest::StatusCode::UNAUTHORIZED);
+    }
     if status == reqwest::StatusCode::FORBIDDEN
         && challenge.error.as_deref() == Some("insufficient_scope")
     {
-        let message = insufficient_scope_message(server_id, challenge.scope);
-        return Err(Failure::Other(message));
+        let scope = challenge.scope.filter(|scope| !scope.trim().is_empty());
+        let names = scope.as_ref().map(|scope| format!(" ({scope})"));
+        if let Some(auth) = &endpoint.auth {
+            auth.set_missing_scope(scope);
+        }
+        return Err(Failure::Other(format!(
+            "The server requires more permissions for this{}. Sign in again with `/mcp {server_id} sign-in`.",
+            names.unwrap_or_default()
+        )));
     }
     if status == reqwest::StatusCode::UNAUTHORIZED {
         let id = server_id;
         let problem = problem.map(|err| format!(" The access token couldn't be renewed: {err}"));
         return Err(Failure::Other(format!(
-            "Sign in with `chabeau mcp oauth add {id}`, or store a new token with `chabeau mcp token add {id}`. HTTP error: {status}.{}",
+            "Sign in with `/mcp {id} sign-in`, or enter an access token in its settings (F2 in `/mcp`). HTTP error: {status}.{}",
             problem.unwrap_or_default()
         )));
     }
     Ok(response)
-}
-
-/// Says how to get the missing permissions. The scope is part of a command that people may
-/// copy, so it is left out if it has unusual characters.
-fn insufficient_scope_message(server_id: &str, scope: Option<String>) -> String {
-    let is_safe = |c: char| c.is_ascii_alphanumeric() || " .:/_-".contains(c);
-    let option = scope
-        .filter(|scope| !scope.trim().is_empty() && scope.chars().all(is_safe))
-        .map(|scope| format!(" --scope \"{scope}\""))
-        .unwrap_or_default();
-    format!(
-        "The server requires more permissions for this. Sign in again with `chabeau mcp oauth add {server_id}{option}`."
-    )
 }
 
 pub(crate) async fn send_message(

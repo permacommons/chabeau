@@ -45,8 +45,11 @@ pub(super) fn handle_streaming_action(
         StreamingAction::McpInitCompleted { servers } => {
             mcp_gate::handle_mcp_init_completed(app, servers, ctx)
         }
-        StreamingAction::McpRefreshCompleted { server, report } => {
-            mcp_gate::handle_mcp_refresh_completed(app, server, report, ctx)
+        StreamingAction::McpRefreshCompleted { server } => {
+            mcp_gate::handle_mcp_refresh_completed(app, server)
+        }
+        StreamingAction::McpSignInUpdated { request, update } => {
+            app.update_mcp_sign_in(*request, update)
         }
         StreamingAction::McpSendPendingWithoutTools => {
             mcp_gate::handle_mcp_send_without_tools(app, ctx)

@@ -368,23 +368,16 @@ pub fn spawn_mcp_list_reload(context: ExecutorContext, server_id: String, delay:
 
 pub fn spawn_mcp_refresh(context: ExecutorContext, server_id: String) {
     tokio::spawn(async move {
-        let ctx = context.action_context();
-        let mcp_disabled = context.app.read(|app| app.session.mcp_disabled).await;
-        let (server, report) = if mcp_disabled {
-            let report = "MCP: **disabled for this session**\nMCP refresh skipped.".to_string();
-            (None, report)
-        } else {
-            refresh_server(&context.app, &server_id).await
-        };
+        let server = refresh_server(&context.app, &server_id).await;
         context.dispatcher.dispatch_many(
-            [StreamingAction::McpRefreshCompleted { server, report }],
-            ctx,
+            [StreamingAction::McpRefreshCompleted { server }],
+            context.action_context(),
         );
     });
 }
 
-/// Reconnects a server on a copy of the MCP state and describes the result.
-async fn refresh_server(app: &AppHandle, server_id: &str) -> (Option<Box<McpServerState>>, String) {
+/// Reconnects a server on a copy of the MCP state.
+async fn refresh_server(app: &AppHandle, server_id: &str) -> Option<Box<McpServerState>> {
     let (mut mcp, env_only) = app
         .read(|app| (app.mcp.clone(), app.session.startup_env_only))
         .await;
@@ -392,19 +385,14 @@ async fn refresh_server(app: &AppHandle, server_id: &str) -> (Option<Box<McpServ
     let token_store = McpTokenStore::new_with_keyring(keyring_enabled);
 
     mcp.connect_server(server_id, &token_store).await;
-    mcp.refresh_tools(server_id).await;
-    mcp.refresh_resources(server_id).await;
-    mcp.refresh_resource_templates(server_id).await;
-    mcp.refresh_prompts(server_id).await;
-
-    match mcp.server(server_id) {
-        Some(server) => {
-            let report =
-                crate::commands::build_mcp_server_output(server, keyring_enabled, &token_store);
-            (Some(Box::new(server.clone())), report)
-        }
-        None => (None, format!("Unknown MCP server: {server_id}")),
+    // Without a connection, their errors would replace the one that matters.
+    if mcp.server(server_id).is_some_and(|server| server.connected) {
+        mcp.refresh_tools(server_id).await;
+        mcp.refresh_resources(server_id).await;
+        mcp.refresh_resource_templates(server_id).await;
+        mcp.refresh_prompts(server_id).await;
     }
+    mcp.server(server_id).cloned().map(Box::new)
 }
 
 fn serialize_mcp_result<T: Serialize>(result: &T) -> String {

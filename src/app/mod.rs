@@ -22,9 +22,13 @@ pub mod blocking;
 pub mod conversation;
 mod effort;
 pub mod elicitation;
+mod form_values;
 pub mod forms;
 mod input_edit;
 pub mod inspect;
+mod mcp_details;
+mod mcp_forms;
+pub mod mcp_sign_in;
 pub mod picker;
 mod placeholders;
 mod provider_forms;
@@ -121,6 +125,7 @@ fn build_app(
         inspect: InspectController::new(),
         forms: Default::default(),
         elicitations: Default::default(),
+        mcp_sign_ins: Default::default(),
         character_service,
         persona_manager,
         preset_manager,
@@ -422,6 +427,7 @@ pub struct App {
 
     /// Questions from MCP servers that are shown as forms.
     pub elicitations: elicitation::Elicitations,
+    pub mcp_sign_ins: mcp_sign_in::McpSignIns,
 
     /// Character card service for loading and caching character cards.
     pub character_service: CharacterService,

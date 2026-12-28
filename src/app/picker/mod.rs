@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 mod commands;
 mod effort;
 mod inspect;
+mod mcp;
 mod model_provider;
 mod roleplay;
 mod saved_session;
@@ -41,6 +42,7 @@ mod theme;
 mod tools;
 pub use commands::{CommandDetails, CommandPickerState};
 pub(crate) use inspect::build_inspect_text;
+pub use mcp::McpPickerState;
 pub(crate) use tools::web_search_behavior_summary;
 
 /// Special ID for the "turn off character mode" picker entry
@@ -108,6 +110,7 @@ pub enum PickerMode {
     Theme,
     Model,
     Provider,
+    Mcp,
     Character,
     Persona,
     Preset,
@@ -231,6 +234,7 @@ pub enum PickerData {
     Theme(Box<ThemePickerState>),
     Model(Box<ModelPickerState>),
     Provider(Box<ProviderPickerState>),
+    Mcp(McpPickerState),
     Character(CharacterPickerState),
     Persona(PersonaPickerState),
     Preset(PresetPickerState),
@@ -246,6 +250,7 @@ impl PickerData {
             PickerData::Theme(_) => PickerMode::Theme,
             PickerData::Model(_) => PickerMode::Model,
             PickerData::Provider(_) => PickerMode::Provider,
+            PickerData::Mcp(_) => PickerMode::Mcp,
             PickerData::Character(_) => PickerMode::Character,
             PickerData::Persona(_) => PickerMode::Persona,
             PickerData::Preset(_) => PickerMode::Preset,
@@ -262,6 +267,7 @@ impl PickerData {
             PickerData::SavedSession(_) => false,
             PickerData::Theme(_)
             | PickerData::Provider(_)
+            | PickerData::Mcp(_)
             | PickerData::Character(_)
             | PickerData::Persona(_)
             | PickerData::Preset(_)
@@ -275,6 +281,7 @@ impl PickerData {
         match self.mode() {
             PickerMode::Model => "Models",
             PickerMode::Provider => "Providers",
+            PickerMode::Mcp => "MCP servers",
             PickerMode::Theme => "Themes",
             PickerMode::Character => "Characters",
             PickerMode::Persona => "Personas",
@@ -291,6 +298,7 @@ impl PickerData {
             PickerData::Theme(state) => &state.search_filter,
             PickerData::Model(state) => &state.search_filter,
             PickerData::Provider(state) => &state.search_filter,
+            PickerData::Mcp(state) => &state.search_filter,
             PickerData::Character(state) => &state.search_filter,
             PickerData::Persona(state) => &state.search_filter,
             PickerData::Preset(state) => &state.search_filter,
@@ -306,6 +314,7 @@ impl PickerData {
             PickerData::Theme(state) => &state.all_items,
             PickerData::Model(state) => &state.all_items,
             PickerData::Provider(state) => &state.all_items,
+            PickerData::Mcp(state) => &state.all_items,
             PickerData::Character(state) => &state.all_items,
             PickerData::Persona(state) => &state.all_items,
             PickerData::Preset(state) => &state.all_items,
@@ -393,6 +402,7 @@ picker_state_accessors! {
     (Theme, theme_state, theme_state_mut, ThemePickerState),
     (Model, model_state, model_state_mut, ModelPickerState),
     (Provider, provider_state, provider_state_mut, ProviderPickerState),
+    (Mcp, mcp_state, mcp_state_mut, McpPickerState),
     (Character, character_state, character_state_mut, CharacterPickerState),
     (Persona, persona_state, persona_state_mut, PersonaPickerState),
     (Preset, preset_state, preset_state_mut, PresetPickerState),

@@ -682,3 +682,28 @@ fn the_cursor_in_a_secret_is_where_it_is_in_the_text() {
     let (_, position) = screen(&mut form, 60, 10);
     assert_eq!(position.x + 2, end.x);
 }
+
+#[test]
+fn links_are_clickable_and_scroll_along() {
+    use crate::ui::osc_state::{set_render_state, take_render_state};
+    let text = vec!["word"; 60].join("\n");
+    let target = "https://a.example/x?long=1";
+    let mut form = Form::new("Test").link("a.example/x…", target).text(&text);
+    set_render_state(Default::default());
+    let (drawn, _) = screen(&mut form, 60, 20);
+    let links = take_render_state().spans;
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].href.href(), target);
+    let line = drawn.lines().nth(usize::from(links[0].y)).unwrap();
+    let (start, end) = links[0].x_range.clone().into_inner();
+    let shown = line
+        .chars()
+        .skip(start.into())
+        .take((end - start + 1).into());
+    assert_eq!(shown.collect::<String>(), "a.example/x…");
+
+    form.handle_key(&KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    set_render_state(Default::default());
+    screen(&mut form, 60, 20);
+    assert!(take_render_state().spans.is_empty());
+}

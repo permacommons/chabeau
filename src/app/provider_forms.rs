@@ -3,6 +3,7 @@
 //! Settings go to the config file and API keys to the system keyring. Built-in providers
 //! only have a key to change.
 
+use super::form_values::{choices, id_for_name, Values};
 use super::picker::{is_special_entry, PickerMode};
 use super::settings::ResolvedProvider;
 use super::{App, AppCommand, BlockingJob};
@@ -14,10 +15,8 @@ use crate::core::builtin_providers::{
 };
 use crate::core::config::data::{Config, CustomProvider};
 use crate::core::image_generation::ImageGenerationProtocol;
-use crate::ui::form::{Choice, Field, FieldValue, Form, FormOutcome, Secret, TextFormat};
+use crate::ui::form::{Choice, Field, FieldValue, Form, FormOutcome, TextFormat};
 use crate::utils::url::normalize_base_url;
-use serde_json::Number;
-use std::collections::HashMap;
 
 /// Stands for a provider that isn't built in.
 const CUSTOM: &str = "custom";
@@ -53,9 +52,6 @@ const KEY_HEADERS: [(&str, &str); 2] = [
     ("anthropic", "x-api-key header"),
 ];
 const CACHE_IDS: [RoutingField; 2] = [RoutingField::PromptCacheKey, RoutingField::SessionId];
-
-/// The values of the fields by ID.
-type Values = HashMap<String, FieldValue>;
 
 #[derive(Clone)]
 enum Subject {
@@ -102,7 +98,7 @@ impl Subject {
     fn values(&self) -> Values {
         match self {
             Self::Custom(provider) => values_of(provider),
-            _ => Values::new(),
+            _ => Values::default(),
         }
     }
 }
@@ -179,9 +175,14 @@ fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<St
         Subject::BuiltIn(_) => key_help.to_owned(),
         _ => format!("{key_help} If the provider needs none, such as a server on your computer, enter anything."),
     };
-    let key = Field::secret("key", "API key", secret(&values), subject.id().is_some())
-        .required(true)
-        .description(&key_help);
+    let key = Field::secret(
+        "key",
+        "API key",
+        values.secret("key"),
+        subject.id().is_some(),
+    )
+    .required(true)
+    .description(&key_help);
     form = match &subject {
         Subject::BuiltIn(_) => form.field(key),
         Subject::Custom(_) => add_custom_fields(form, &values, key, None),
@@ -191,7 +192,7 @@ fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<St
                 .map(|provider| Choice::new(&provider.id, &provider.display_name))
                 .collect();
             choices.push(Choice::new(CUSTOM, "Other"));
-            let selected = choice(&values, "provider");
+            let selected = values.choice("provider");
             form = form.field(
                 Field::choice("provider", "Provider", choices, selected)
                     .required(true)
@@ -204,7 +205,7 @@ fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<St
     };
 
     app.forms.open(form, move |_, outcome, _| match outcome {
-        FormOutcome::Submitted(values) => Some(save(subject, values.into_iter().collect()).into()),
+        FormOutcome::Submitted(values) => Some(save(subject, values.into()).into()),
         FormOutcome::Declined => delete(&subject, action),
         FormOutcome::Cancelled | FormOutcome::Shortcut(_) => None,
     });
@@ -227,16 +228,16 @@ fn add_custom_fields(
         }
     };
     let apis = APIS.map(|(_, id, label)| (id, label));
-    let api = choice(values, "api").unwrap_or(apis[0].0);
+    let api = values.choice("api").unwrap_or(apis[0].0);
     form = form
         .field(custom(
-            Field::text("name", "Name", text(values, "name"))
+            Field::text("name", "Name", values.text("name"))
                 .required(true)
                 .one_line()
                 .description("Shown in the list and in the title bar."),
         ))
         .field(custom(
-            Field::text("address", "Address", text(values, "address"))
+            Field::text("address", "Address", values.text("address"))
                 .required(true)
                 .format(Some(TextFormat::WebAddress))
                 .description(
@@ -259,13 +260,10 @@ fn add_custom_fields(
         "cache_markers",
         "cache_id",
     ];
-    form = form.section(
-        "More settings",
-        more.iter().any(|id| values.contains_key(*id)),
-    );
+    form = form.section("More settings", more.iter().any(|id| values.contains(id)));
     if let Some(taken) = taken {
         form = form.field(custom(
-            Field::text("id", "ID", text(values, "id"))
+            Field::text("id", "ID", values.text("id"))
                 .format(Some(TextFormat::PlainId))
                 .unique(taken.clone())
                 .description("For --provider and in the config file. If empty, it's made from the name. It can't be changed later."),
@@ -278,7 +276,7 @@ fn add_custom_fields(
             "header",
             "Send key as",
             choices(&KEY_HEADERS),
-            choice(values, "header"),
+            values.choice("header"),
         )
         .empty_label("automatic")
         .description("Automatic is right for almost all providers. Change this only if yours asks for the API key in a certain header."),
@@ -288,18 +286,18 @@ fn add_custom_fields(
             "images",
             "Image API",
             choices(&images),
-            choice(values, "images"),
+            values.choice("images"),
         )
         .empty_label("none")
         .description("Whose API for creating images the provider offers, if any."),
     ))
     .field(custom(
-        Field::number("max_output", "Output limit", number(values, "max_output"))
+        Field::number("max_output", "Output limit", values.number("max_output"))
             .range(true, Some(1.0), Some(f64::from(u32::MAX)))
             .description("The most tokens in a reply. Usually not needed."),
     ))
     .field(custom(
-        Field::number("max_context", "Context size", number(values, "max_context"))
+        Field::number("max_context", "Context size", values.number("max_context"))
             .range(true, Some(1.0), Some(f64::from(u32::MAX)))
             .description(
                 "How many tokens fit into a conversation, for /usage. Only needed if the provider doesn't say.",
@@ -310,7 +308,7 @@ fn add_custom_fields(
             "cache_markers",
             "Cache markers",
             choices(&[("on", "Send"), ("off", "Don't send")]),
-            choice(values, "cache_markers"),
+            values.choice("cache_markers"),
         )
         .empty_label("automatic")
         .description(
@@ -322,7 +320,7 @@ fn add_custom_fields(
             "cache_id",
             "Cache ID field",
             choices(&cache_ids),
-            choice(values, "cache_id"),
+            values.choice("cache_id"),
         )
         .empty_label("none")
         .description(
@@ -331,45 +329,38 @@ fn add_custom_fields(
     ))
 }
 
-fn choices(labels: &[(&str, &str)]) -> Vec<Choice> {
-    let choices = labels.iter();
-    choices.map(|(id, label)| Choice::new(*id, label)).collect()
-}
-
 fn values_of(provider: &CustomProvider) -> Values {
-    let mut values = Values::new();
-    let mut put = |id: &str, value| values.insert(id.to_owned(), value);
-    let choice = |id: &str| FieldValue::Choice(id.to_owned());
-    put("name", FieldValue::Text(provider.display_name.clone()));
-    put("address", FieldValue::Text(provider.base_url.clone()));
+    let mut values = Values::default();
+    values.put_text("name", provider.display_name.clone());
+    values.put_text("address", provider.base_url.clone());
     if let Some((_, id, _)) = APIS.iter().find(|(api, ..)| *api == provider.adapter) {
-        put("api", choice(id));
+        values.put_choice("api", *id);
     }
     let header = provider.mode.as_deref().unwrap_or("openai");
     let header = header.to_ascii_lowercase();
     if header != usual_header(provider.adapter) {
-        put("header", choice(&header));
+        values.put_choice("header", header);
     }
     let images = IMAGE_APIS.iter();
     if let Some((_, id, _)) = images
         .clone()
         .find(|(api, ..)| Some(*api) == provider.image_protocol)
     {
-        put("images", choice(id));
+        values.put_choice("images", *id);
     }
     for (id, limit) in [
         ("max_output", provider.max_output_tokens),
         ("max_context", provider.max_context_tokens),
     ] {
         if let Some(limit) = limit {
-            put(id, FieldValue::Number(limit.into()));
+            values.put(id, FieldValue::Number(limit.into()));
         }
     }
     if let Some(markers) = provider.prompt_cache_markers {
-        put("cache_markers", choice(if markers { "on" } else { "off" }));
+        values.put_choice("cache_markers", if markers { "on" } else { "off" });
     }
     if let Some(field) = provider.prompt_cache_id_field {
-        put("cache_id", choice(field.as_str()));
+        values.put_choice("cache_id", field.as_str());
     }
     values
 }
@@ -383,70 +374,30 @@ fn usual_header(api: AdapterKind) -> &'static str {
 }
 
 fn provider_from(id: String, values: &Values) -> CustomProvider {
-    let api = choice(values, "api");
+    let api = values.choice("api");
     let api = APIS.iter().find(|(_, id, _)| Some(*id) == api);
     let adapter = api.map_or_else(AdapterKind::default, |(api, ..)| *api);
-    let header = choice(values, "header").unwrap_or(usual_header(adapter));
-    let images = choice(values, "images");
+    let header = values.choice("header").unwrap_or(usual_header(adapter));
+    let images = values.choice("images");
     let images = IMAGE_APIS.iter().find(|(_, id, _)| Some(*id) == images);
-    let limit = |id| number(values, id)?.as_u64()?.try_into().ok();
-    let cache_id = choice(values, "cache_id");
+    let limit = |id| values.number(id)?.as_u64()?.try_into().ok();
+    let cache_id = values.choice("cache_id");
     CustomProvider {
         id,
-        display_name: text(values, "name").to_owned(),
-        base_url: normalize_base_url(text(values, "address")),
+        display_name: values.text("name").to_owned(),
+        base_url: normalize_base_url(values.text("address")),
         mode: (header != "openai").then(|| header.to_owned()),
         adapter,
         image_protocol: images.map(|(api, ..)| *api),
         max_output_tokens: limit("max_output"),
         max_context_tokens: limit("max_context"),
-        prompt_cache_markers: choice(values, "cache_markers").map(|markers| markers == "on"),
+        prompt_cache_markers: values
+            .choice("cache_markers")
+            .map(|markers| markers == "on"),
         prompt_cache_id_field: CACHE_IDS
             .into_iter()
             .find(|field| Some(field.as_str()) == cache_id),
     }
-}
-
-fn text<'a>(values: &'a Values, id: &str) -> &'a str {
-    match values.get(id) {
-        Some(FieldValue::Text(text)) => text,
-        _ => "",
-    }
-}
-
-fn secret(values: &Values) -> &str {
-    match values.get("key") {
-        Some(FieldValue::Secret(Secret(key))) => key,
-        _ => "",
-    }
-}
-
-fn choice<'a>(values: &'a Values, id: &str) -> Option<&'a str> {
-    match values.get(id) {
-        Some(FieldValue::Choice(choice)) => Some(choice),
-        _ => None,
-    }
-}
-
-fn number(values: &Values, id: &str) -> Option<Number> {
-    match values.get(id) {
-        Some(FieldValue::Number(number)) => Some(number.clone()),
-        _ => None,
-    }
-}
-
-/// Makes an ID such as `my-server` or `my-server-2`.
-fn id_for_name(name: &str, taken: &[String]) -> String {
-    let name = name.to_ascii_lowercase();
-    let words = name.split(|c: char| !c.is_ascii_alphanumeric());
-    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-    let id = words.join("-");
-    let id = if id.is_empty() { "provider" } else { &id };
-    let numbered = (2..).map(|number| format!("{id}-{number}"));
-    std::iter::once(id.to_owned())
-        .chain(numbered)
-        .find(|id| !taken.contains(id))
-        .unwrap_or_default()
 }
 
 /// What to save.
@@ -467,7 +418,7 @@ impl Changes {
             let (id, name) = (provider.id.clone(), provider.display_name.clone());
             (id, name, Some(provider))
         };
-        let selected = choice(values, "provider");
+        let selected = values.choice("provider");
         let (id, name, custom) = match subject {
             Subject::BuiltIn(provider) => built_in(provider),
             Subject::Custom(provider) => custom(provider.id.clone()),
@@ -476,13 +427,13 @@ impl Changes {
                 taken,
             } => match offered.iter().find(|p| Some(p.id.as_str()) == selected) {
                 Some(provider) => built_in(provider),
-                None => custom(match text(values, "id") {
-                    "" => id_for_name(text(values, "name"), taken),
+                None => custom(match values.text("id") {
+                    "" => id_for_name(values.text("name"), "provider", taken),
                     id => id.to_owned(),
                 }),
             },
         };
-        let key = Some(secret(values).to_owned()).filter(|key| !key.is_empty());
+        let key = Some(values.secret("key").to_owned()).filter(|key| !key.is_empty());
         Self {
             id,
             name,
@@ -634,19 +585,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_are_made_from_names() {
-        let taken = ["openai".to_owned(), "my-server".to_owned()];
-        for (name, id) in [
-            ("My Server", "my-server-2"),
-            (" LM Studio (local) ", "lm-studio-local"),
-            ("OpenAI", "openai-2"),
-            ("☃", "provider"),
-        ] {
-            assert_eq!(id_for_name(name, &taken), id);
-        }
-    }
-
-    #[test]
     fn settings_survive_the_form() {
         let mut provider = CustomProvider::new(
             "gateway".into(),
@@ -661,10 +599,10 @@ mod tests {
             ),
             format!("{provider:?}")
         );
-        assert!(!values_of(&provider).contains_key("header"));
+        assert!(!values_of(&provider).contains("header"));
         provider.mode = Some("anthropic".into());
         provider.adapter = AdapterKind::OpenaiResponses;
-        assert!(values_of(&provider).contains_key("header"));
+        assert!(values_of(&provider).contains("header"));
         provider.image_protocol = Some(ImageGenerationProtocol::Venice);
         provider.max_output_tokens = Some(u32::MAX);
         provider.max_context_tokens = Some(200_000);
@@ -681,11 +619,11 @@ mod tests {
 
     #[test]
     fn the_key_header_follows_the_api_unless_selected() {
-        let choice = |id: &str| FieldValue::Choice(id.to_owned());
-        let mut values = Values::from([("api".to_owned(), choice("messages"))]);
+        let mut values = Values::default();
+        values.put_choice("api", "messages");
         let mode = |values: &Values| provider_from("x".into(), values).mode;
         assert_eq!(mode(&values).as_deref(), Some("anthropic"));
-        values.insert("header".into(), choice("openai"));
+        values.put_choice("header", "openai");
         assert_eq!(mode(&values), None);
     }
 }

@@ -530,15 +530,39 @@ impl McpClientManager {
         self.servers.get_mut(&id.to_ascii_lowercase())
     }
 
+    /// Adds a server, or replaces its settings. If it has to connect in another way, or if
+    /// `has_new_access` is set, it is disconnected. Returns whether it's still connected.
+    pub fn put_server(&mut self, config: McpServerConfig, has_new_access: bool) -> bool {
+        let id = config.id.to_ascii_lowercase();
+        match self.servers.get_mut(&id) {
+            Some(server)
+                if server.config.connects_like(&config)
+                    && config.is_enabled()
+                    && !has_new_access =>
+            {
+                server.config = config;
+                server.connected
+            }
+            _ => {
+                self.servers.insert(id, McpServerState::new(config));
+                false
+            }
+        }
+    }
+
+    pub fn remove_server(&mut self, id: &str) {
+        self.servers.remove(&id.to_ascii_lowercase());
+    }
+
     /// Takes over a server that was connected or refreshed on a copy of this
-    /// manager. Settings changed since the copy was made are kept, and a server
-    /// that has been turned off stays disconnected. Returns whether it was used.
+    /// manager. Settings changed since the copy was made are kept. A server that has
+    /// been turned off stays disconnected, and a connection with old settings is dropped. Returns whether it was used.
     pub fn adopt(&mut self, refreshed: McpServerState) -> bool {
         let id = refreshed.config.id.to_ascii_lowercase();
         let Some(current) = self.servers.get_mut(&id) else {
             return false;
         };
-        if !current.config.is_enabled() {
+        if !current.config.is_enabled() || !current.config.connects_like(&refreshed.config) {
             return false;
         }
         let mut refreshed = McpServerState {
@@ -744,7 +768,7 @@ impl McpClientManager {
 
             let oauth_refresh_warning = refresh_error.map(|err| {
                 format!(
-                    "OAuth refresh failed for {}: {}. Re-authenticate with `chabeau mcp oauth add {}`.",
+                    "OAuth refresh failed for {}: {}. Sign in again with `/mcp {} sign-in`.",
                     server.config.display_name, err, server.config.id
                 )
             });

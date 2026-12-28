@@ -187,14 +187,24 @@ async fn process_ui_events(
     outcome
 }
 
-/// Map a key to its action in the tool-call inspector, if it has one there.
+/// Map a key to its action in the inspect window, if it has one there.
 fn inspect_shortcut(key: &event::KeyEvent, mode: InspectMode) -> Option<InspectAction> {
-    let InspectMode::ToolCalls { kind, .. } = mode else {
-        return None;
-    };
     let command_modifier = key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let kind = match mode {
+        InspectMode::Static => return None,
+        InspectMode::McpServer if command_modifier => return None,
+        InspectMode::McpServer => {
+            return match key.code {
+                event::KeyCode::Char('c' | 'C') => Some(InspectAction::Copy),
+                event::KeyCode::Char('r' | 'R') => Some(InspectAction::ReloadServer),
+                event::KeyCode::Char(' ') => Some(InspectAction::ToggleServer),
+                _ => None,
+            };
+        }
+        InspectMode::ToolCalls { kind, .. } => kind,
+    };
     match key.code {
         event::KeyCode::Tab
             if key.modifiers.is_empty() && kind == crate::app::ToolInspectKind::Result =>
@@ -665,6 +675,10 @@ async fn drain_action_queue(
             AppCommand::ReloadMcpLists { server_id, delay } => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
                 spawn_mcp_list_reload(context, server_id, delay);
+            }
+            AppCommand::SignInMcp { request, client } => {
+                let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
+                super::executors::mcp_sign_in::spawn_mcp_sign_in(context, *request, client);
             }
             AppCommand::RefreshMcp { server_id } => {
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;

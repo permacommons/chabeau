@@ -695,6 +695,16 @@ client's ID and secret to requests the way the server supports. The secret is pa
 stored grant, as refreshing and revoking tokens need it too. It is only used for the
 authorization server that it was entered for.
 
+`src/core/oauth/sign_in.rs` has the steps of a sign-in (`SignIn`): prepare, register or enter a
+client, and wait for the browser. `chabeau mcp oauth add` reports them in the shell. In the
+app, `src/chat_loop/executors/mcp_sign_in.rs` runs them in the background and sends
+`SignInUpdate`s to `src/app/mcp_sign_in.rs`, which keeps a dialog open until the end. Closing
+the dialog cancels the work. Stored tokens are only replaced once the new sign-in has worked.
+After a server has been saved in its form, a 401 (`McpHttpAuth::needs_sign_in`) starts the
+sign-in, if the list of servers is still open.
+If a server refuses a call for lack of permissions, `McpHttpAuth` remembers which ones it
+named, and the next sign-in asks for them.
+
 `src/core/oauth/discovery.rs` follows the authorization rules of the MCP specification. A
 request without a token shows where the server describes its authorization servers and
 which scopes it wants. Metadata is only used if it is about the MCP server or the issuer
@@ -880,10 +890,24 @@ paused typing, so that text meant for the chat doesn't answer them. While a form
 as well. Ctrl+X commands for text find it with `App::edited_text`, which is the focused field
 or the input.
 
+`src/app/form_values.rs` has what forms for the config file share. Such a form is filled from
+`Values`, which come from the config file or, after an error, from what was entered.
+
 `src/app/provider_forms.rs` has the form for providers. Settings go to the config file and the
 key to the keyring. If the settings can't be saved, the old key is restored and the form
 opens again with what was entered. The session takes over changes to the provider in use
 (`ProviderController::refresh_provider`).
+
+`src/app/mcp_forms.rs` has the list of MCP servers and their form. The list only holds names;
+the renderer adds the state of each server, since it can change while the list is open. After
+saving, `McpClientManager::put_server` drops the connection if a setting that matters for it
+changed (`McpServerConfig::connects_like`), and `AppCommand::RefreshMcp` connects again. A connection that was started with older settings is not adopted.
+Tokens from a browser sign-in are deleted, and revoked in the background, if the address
+changes to another host.
+
+`src/app/mcp_details.rs` has the window about one server (`InspectMode::McpServer`). Unlike the
+other inspect windows, it holds no text but the ID of the server, and is put together from its
+state for each frame. That way it follows along while the server connects.
 
 `src/app/roleplay_forms.rs` has the forms for personas and presets, which open from their
 lists. They change the config file with `put_item` and `remove_item`
@@ -1288,10 +1312,15 @@ Paths are relative to `src/`. Every source file is listed.
   - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
   - `mod.rs` – `App` struct, initialization, and module exports
   - `persona_tests.rs` – Persona command, picker, and persistence tests
+  - `form_values.rs` – What forms for the config file have in common: values, choices and new IDs
+  - `mcp_sign_in.rs` – Dialogs for signing in to MCP servers with the browser
+  - `mcp_details.rs` – Window with the state, tools, resources and prompts of an MCP server
+  - `mcp_forms.rs` – List of MCP servers, and the form for adding, changing and deleting them
   - `picker/` – Picker state and controller behind all TUI selection dialogs
     - `commands.rs` – Command palette: ranked search over a list in a fixed order
     - `effort.rs` – Reasoning effort picker, in level order
     - `inspect.rs` – Metadata and detail text for picker items
+    - `mcp.rs` – MCP server list
     - `mod.rs` – Picker state types and shared open/filter/sort/title helpers
     - `model_provider.rs` – Model and provider pickers with preview revert
     - `roleplay.rs` – Character, persona, and preset pickers
@@ -1344,6 +1373,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `builtin_tools.rs` – Async in-process built-in tool executor with cancellation
     - `image_generation.rs` – Async cancellable image-generation request executor
     - `mcp_init.rs` – Async MCP server initialization spawner
+    - `mcp_sign_in.rs` – Background part of signing in to MCP servers
     - `mcp_tools.rs` – Async MCP tool call executor with sampling support and timeout handling
     - `mod.rs` – Context shared by the executors
     - `model_loader.rs` – Async model list fetcher that dispatches picker loaded/failed actions
@@ -1442,6 +1472,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `mod.rs` – Core module declarations and shared constants
   - `oauth.rs` – MCP OAuth browser flow, callback handling, and token refresh helpers
   - `oauth/client.rs` – OAuth clients with and without a secret, and automatic registration
+  - `oauth/sign_in.rs` – Steps of a sign-in, shared by the shell command and the app
   - `oauth/discovery.rs` – Finds out where and with which scopes to sign in to an MCP server
   - `persona.rs` – Persona management and variable substitution
   - `preset.rs` – System instruction preset management

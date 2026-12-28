@@ -830,7 +830,8 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 
 - Alt+Enter (or Ctrl+J) to start a new line; Enter sends. Arrow keys always act on the focused area.
 - Ctrl+P opens the command palette, which lists all commands and settings, such as turning Markdown on or off. Type to search, and press Enter to run the selected one. Its shortcut or slash command is shown next to it. A dimmed command can't be used right now, and the reason is shown instead. Commands that need more text, such as `/attach`, are placed in the input for you to complete; your unsent text returns afterwards.
-- Compose mode (F4) flips the newline/send defaults; focus behavior stays the same.
+- In forms, Enter goes on to the next field, and Alt+Enter (or Ctrl+J) starts a new line in a text. ↑/↓ move within a longer text before they leave the field.
+- Compose mode (F4) flips the newline/send defaults of the input; focus behavior stays the same.
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
 - Unsent text is kept while you edit an earlier message or enter a filename. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
 - The input supports common editor keys: Ctrl+Left/Right moves by word, Ctrl+Z/Ctrl+Y undoes and redoes by word, and Shift with a movement key selects text.

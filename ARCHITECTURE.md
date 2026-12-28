@@ -826,6 +826,10 @@ management in `src/cli/service.rs` and `chabeau service list/add/remove`.
 and a few keys that end it. It knows nothing about who asks. Its owner gets a `FormOutcome`
 with the values, or how else the user closed it.
 
+Text fields can have several lines, unless they have a format such as a date. They grow up to
+a third of the window, and then scroll. Up and Down first go to the field, and move the focus
+only if the cursor couldn't move.
+
 `FormController` (`App.forms`, `src/app/forms.rs`) keeps the open forms and what to do with
 their outcome. `open` shows a form that the user asked for. `open_unexpected` is for forms
 that appear on their own: they wait behind other forms, and ignore keys until the user has

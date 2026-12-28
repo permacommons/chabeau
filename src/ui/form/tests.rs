@@ -417,3 +417,97 @@ fn home_and_end_stay_in_the_line_on_screen() {
     assert!(before.y > 0 && home.x < before.x && end.x > before.x);
     assert_eq!((home.y, end.y), (before.y, before.y));
 }
+
+fn press_alt_enter(form: &mut Form) {
+    form.handle_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+}
+
+#[test]
+fn texts_can_have_several_lines() {
+    let mut form = Form::new("Test")
+        .field(Field::text("story", "Story", ""))
+        .field(Field::text("mail", "Email", "").format(Some(TextFormat::Email)));
+    screen(&mut form, 60, 24);
+    type_text(&mut form, "one");
+    press_alt_enter(&mut form);
+    type_text(&mut form, "two");
+    press_ctrl(&mut form, 'j');
+    let (text, _) = screen(&mut form, 60, 24);
+    assert!(text.contains("Alt+Enter=new line"), "{text}");
+
+    // Down only leaves the field at the last line, and Up only at the first one.
+    press(&mut form, KeyCode::Up);
+    press(&mut form, KeyCode::Up);
+    type_text(&mut form, "1");
+    press(&mut form, KeyCode::Up);
+    assert_eq!(form.focus, 0);
+    for expected in [0, 0, 1] {
+        press(&mut form, KeyCode::Down);
+        assert_eq!(form.focus, expected);
+    }
+
+    // A format leaves no room for line breaks.
+    form.paste("a@b\n");
+    press_alt_enter(&mut form);
+    let (text, _) = screen(&mut form, 60, 24);
+    assert!(!text.contains("Alt+Enter=new line"), "{text}");
+    assert_eq!(form.focus, 1);
+    let values = submitted(&mut form);
+    assert_eq!(values[0].1, FieldValue::Text("1one\ntwo\n".into()));
+    assert_eq!(values[1].1, FieldValue::Text("a@b".into()));
+}
+
+#[test]
+fn moving_with_modifiers_stays_in_a_text() {
+    let mut form = Form::new("Test")
+        .field(Field::text("a", "A", "one"))
+        .field(Field::text("b", "B", "two\nthree"));
+    screen(&mut form, 60, 24);
+    press(&mut form, KeyCode::Down);
+    for (code, modifiers) in [
+        (KeyCode::Up, KeyModifiers::SHIFT),
+        (KeyCode::Up, KeyModifiers::SHIFT),
+        (KeyCode::Down, KeyModifiers::CONTROL),
+        (KeyCode::Down, KeyModifiers::CONTROL),
+    ] {
+        form.handle_key(&KeyEvent::new(code, modifiers));
+        assert_eq!(form.focus, 1);
+    }
+
+    // A selection doesn't hold back the focus.
+    press_ctrl(&mut form, 'a');
+    form.select_all();
+    press(&mut form, KeyCode::Down);
+    press(&mut form, KeyCode::Up);
+    press(&mut form, KeyCode::Up);
+    assert_eq!(form.focus, 0);
+}
+
+#[test]
+fn long_texts_scroll_in_their_field() {
+    let story: Vec<_> = (1..=30).map(|i| format!("line {i:02}")).collect();
+    let mut form = Form::new("Test")
+        .field(Field::text("story", "Story", &story.join("\n")))
+        .field(Field::toggle("sure", "Sure", true));
+    let (text, cursor) = screen(&mut form, 60, 24);
+    assert!(text.contains("lines 23–30 of 30"), "{text}");
+    assert!(
+        !text.contains("line 22") && text.contains("[x] yes"),
+        "{text}"
+    );
+    let row =
+        |text: &str, cursor: Position| text.lines().nth(usize::from(cursor.y)).unwrap().to_owned();
+    assert!(row(&text, cursor).contains("line 30"), "{text}");
+
+    for _ in 0..10 {
+        press(&mut form, KeyCode::Up);
+    }
+    let (text, cursor) = screen(&mut form, 60, 24);
+    assert!(row(&text, cursor).contains("line 20"), "{text}");
+    assert!(text.contains("lines 20–27 of 30"), "{text}");
+
+    // Without the focus, it shows how the text starts.
+    press(&mut form, KeyCode::Tab);
+    let (text, _) = screen(&mut form, 60, 24);
+    assert!(text.contains("lines 1–8 of 30"), "{text}");
+}

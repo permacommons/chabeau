@@ -224,10 +224,16 @@ Key modules and responsibilities:
   input cursor/layout coherence.
 - `src/app/input_edit.rs` — applies editing commands to the text input. Each mode
   that accepts text maps keys through the shared table in `src/ui/input_edit.rs`
-  after the mode-specific registry declines them. `ratatui_textarea` stores the text, selection, and undo history;
-  `UndoSteps` groups its single-character edits so that undo moves by word.
-  `src/core/text_wrapping.rs` decides line breaks and grapheme positions for both
-  cursor movement and rendering.
+  after the mode-specific registry declines them.
+- `src/ui/text_editor/` — the shared text editor. `TextEditor` holds one string with
+  its cursor, selection and undo steps, and knows nothing about the app. An input area
+  maps keys with `input_edit_for_key`, passes them to `TextEditor::apply` with the
+  width that the text wraps at, and draws `TextEditor::lines`. `apply` returns whether
+  the command made a difference, so that a key can do something else at the edge of the
+  text. All positions are byte offsets, and the cursor never stops inside a grapheme or
+  placeholder. Every change replaces one range of the text, which is what undo stores.
+  `src/core/text_wrapping.rs` decides line breaks for both cursor movement and drawing.
+  Form fields still use `ratatui_textarea`.
 - `src/app/conversation.rs` — owns transcript/session mutation logic through
   `ConversationController` (message append/finalize, retry/refine lifecycle,
   status updates, stream token setup).
@@ -529,7 +535,7 @@ can refer to, and the text alone decides which of them are sent:
 way undo, drafts, queued messages and the external editor need no special handling.
 Files given with `--attach` are put into the input the same way. If a session is loaded
 afterwards, `UiState::renumber_attachments` resolves labels that it already uses.
-`app/placeholders.rs` keeps the cursor out of the labels, so they can only be deleted
+the text editor keeps the cursor out of the labels, so they can only be deleted
 whole.
 
 Terminals don't pass on pasted images, so Ctrl+V reads the clipboard itself, in a
@@ -1235,7 +1241,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `tests.rs` – Picker tests
     - `theme.rs` – Theme picker
     - `tools.rs` – Checkbox picker for built-in tools and permission scopes
-  - `placeholders.rs` – Attachment placeholders in the input: cursor movement, deletion, and what is sent
+  - `placeholders.rs` – Attachment placeholders in the input, and what is sent
   - `pickers.rs` – `App` methods that open pickers and apply their selections
   - `session.rs` – Session bootstrap, provider/model state, and tool pipeline state
   - `settings.rs` – Theme and provider controllers, and the jobs that load and save their settings
@@ -1430,6 +1436,12 @@ Paths are relative to `src/`. Every source file is listed.
   - `scroll.rs` – Text wrapping and scroll calculations
   - `sixel.rs` – Cropping, quantization, and Sixel encoding for inline terminal previews
   - `input_edit.rs` – Editing commands for text, and their keys
+  - `text_editor/` – Text editor shared by input areas
+    - `mod.rs` – Text, cursor, selection and editing commands
+    - `movement.rs` – Characters, words, lines and paragraphs around a position
+    - `history.rs` – Undo and redo by word
+    - `view.rs` – Wrapping, cursor place, scrolling and drawing
+    - `tests.rs` – Tests
   - `layout.rs` – Shared width-aware layout engine for Markdown, plain text, and inline image placeholders
   - `markdown/` – Modular markdown pipeline (parser, renderer, lists, code, metadata, table) plus wrapping helpers
     - `code.rs` – Fenced code block parsing and syntax-highlighted rendering

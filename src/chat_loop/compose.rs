@@ -94,7 +94,7 @@ impl ComposeCommand {
             Self::Copy | Self::Cut | Self::Paste | Self::SelectAll if !ui.accepts_text() => {
                 (false, "Finish or cancel the selection first")
             }
-            Self::Copy | Self::Cut => (ui.input_selection().is_some(), "Nothing selected"),
+            Self::Copy | Self::Cut => (ui.input().selection().is_some(), "Nothing selected"),
             Self::Paste => (true, ""),
             Self::SelectAll => (!ui.get_input_text().is_empty(), "Input is empty"),
             Self::CopyReply => (ui.latest_reply().is_some(), "No reply to copy"),

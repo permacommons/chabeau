@@ -43,16 +43,15 @@ impl App {
         let leading = self.ui.leading_placeholders(&input);
         if leading > 0 {
             let (placeholders, command) = input.split_at(leading);
-            let width = placeholders.chars().count();
-            let cursor = self.ui.get_input_cursor_position();
-            if cursor < width {
+            let cursor = self.ui.input().cursor();
+            if cursor < leading {
                 return false;
             }
             self.ui
-                .set_input_text_with_cursor(command.to_string(), cursor - width);
+                .set_input_text_with_cursor(command.to_string(), cursor - leading);
             let handled = self.complete_slash_command();
             let completed = format!("{placeholders}{}", self.ui.get_input_text());
-            let cursor = width + self.ui.get_input_cursor_position();
+            let cursor = leading + self.ui.input().cursor();
             self.ui.set_input_text_with_cursor(completed, cursor);
             return handled;
         }
@@ -63,7 +62,7 @@ impl App {
         }
 
         let chars: Vec<char> = input.chars().collect();
-        let cursor = self.ui.get_input_cursor_position().min(chars.len());
+        let cursor = input[..self.ui.input().cursor()].chars().count();
 
         if cursor == 0 {
             return false;
@@ -215,10 +214,6 @@ impl App {
         self.ui.invalidate_prewrap_cache();
     }
 
-    pub(crate) fn configure_textarea_appearance(&mut self) {
-        self.ui.configure_textarea();
-    }
-
     pub fn get_logging_status(&self) -> Option<String> {
         self.session.logging.get_status_string()
     }
@@ -331,7 +326,7 @@ fn apply_command_completion(
     new_input.push('/');
     new_input.push_str(completion);
 
-    let mut cursor_chars = 1 + completion.chars().count();
+    let mut cursor = new_input.len();
 
     match remainder.chars().next() {
         Some(ch) if ch.is_whitespace() => {
@@ -340,19 +335,19 @@ fn apply_command_completion(
         Some(_) => {
             if add_space {
                 new_input.push(' ');
-                cursor_chars += 1;
+                cursor += 1;
             }
             new_input.push_str(remainder);
         }
         None => {
             if add_space {
                 new_input.push(' ');
-                cursor_chars += 1;
+                cursor += 1;
             }
         }
     }
 
-    ui.set_input_text_with_cursor(new_input, cursor_chars);
+    ui.set_input_text_with_cursor(new_input, cursor);
 }
 
 fn apply_argument_completion(
@@ -366,7 +361,7 @@ fn apply_argument_completion(
     new_input.push_str(prefix);
     new_input.push_str(completion);
 
-    let mut cursor_chars = prefix.chars().count() + completion.chars().count();
+    let mut cursor = new_input.len();
 
     match remainder.chars().next() {
         Some(ch) if ch.is_whitespace() => {
@@ -375,19 +370,19 @@ fn apply_argument_completion(
         Some(_) => {
             if add_space {
                 new_input.push(' ');
-                cursor_chars += 1;
+                cursor += 1;
             }
             new_input.push_str(remainder);
         }
         None => {
             if add_space {
                 new_input.push(' ');
-                cursor_chars += 1;
+                cursor += 1;
             }
         }
     }
 
-    ui.set_input_text_with_cursor(new_input, cursor_chars);
+    ui.set_input_text_with_cursor(new_input, cursor);
 }
 
 fn format_command_suggestions(names: &[&str]) -> String {

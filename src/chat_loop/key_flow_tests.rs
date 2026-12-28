@@ -1127,9 +1127,9 @@ async fn text_mode_flows(text: &str, cursor: usize) -> Vec<(&'static str, KeyFlo
 
 async fn input_with_cursor(flow: &KeyFlow) -> String {
     flow.read(|app| {
-        let mut chars: Vec<char> = app.ui.get_input_text().chars().collect();
-        chars.insert(app.ui.get_input_cursor_position(), '|');
-        chars.into_iter().collect()
+        let mut text = app.ui.get_input_text().to_string();
+        text.insert(app.ui.input().cursor(), '|');
+        text
     })
     .await
 }
@@ -1237,7 +1237,7 @@ async fn shift_movement_selects_and_typing_replaces() {
             flow.press_with(KeyCode::Left, SHIFT).await;
         }
         assert_eq!(
-            flow.read(|app| app.ui.input_selection()).await,
+            flow.read(|app| app.ui.input().selection()).await,
             Some(8..12),
             "{mode}"
         );
@@ -1263,7 +1263,7 @@ async fn plain_movement_drops_the_selection() {
         }
         flow.press(code).await;
         assert_eq!(input_with_cursor(&flow).await, expected);
-        assert_eq!(flow.read(|app| app.ui.input_selection()).await, None);
+        assert_eq!(flow.read(|app| app.ui.input().selection()).await, None);
     }
 }
 
@@ -1546,8 +1546,10 @@ async fn selection_is_highlighted_across_wrapped_and_blank_lines() {
     flow.update(|app| {
         app.ui.focus_input();
         app.ui.set_input_text_with_cursor(text, 38);
-        app.ui.start_input_selection();
-        app.ui.set_cursor_position(47);
+        app.ui.edit_input(|input| {
+            input.start_selection();
+            input.set_cursor(53);
+        });
     })
     .await;
 
@@ -1576,7 +1578,7 @@ async fn cursor_and_deletion_treat_graphemes_as_units() {
         let column = |flow: &KeyFlow| {
             let app = flow.app.clone();
             async move {
-                app.update(|app| app.ui.input_cursor_coordinates(TERM_WIDTH).1)
+                app.update(|app| app.ui.input().cursor_place(usize::from(TERM_WIDTH) - 5).1)
                     .await
             }
         };
@@ -1602,7 +1604,7 @@ async fn cursor_and_deletion_treat_graphemes_as_units() {
 #[tokio::test]
 async fn end_reaches_past_the_last_character_of_a_split_line() {
     // 75 columns fit at the test width.
-    for (text, per_row) in [("a".repeat(200), 75), ("漢".repeat(100), 37)] {
+    for (text, per_row) in [("a".repeat(200), 75), ("漢".repeat(100), 37 * "漢".len())] {
         let mut flow = KeyFlow::with_default_app();
         flow.update(|app| {
             app.ui.focus_input();
@@ -1614,26 +1616,17 @@ async fn end_reaches_past_the_last_character_of_a_split_line() {
         flow.press(KeyCode::End).await;
         let end = flow.cursor_at_size(TERM_WIDTH, TERM_HEIGHT).await.unwrap();
         assert_eq!(end.1, start.1, "cursor stays on its row");
-        assert_eq!(
-            flow.read(|app| app.ui.get_input_cursor_position()).await,
-            per_row
-        );
+        assert_eq!(flow.read(|app| app.ui.input().cursor()).await, per_row);
 
         // Down keeps to the line ends, and Home returns to this row's start.
         flow.press(KeyCode::Down).await;
-        assert_eq!(
-            flow.read(|app| app.ui.get_input_cursor_position()).await,
-            per_row * 2
-        );
+        assert_eq!(flow.read(|app| app.ui.input().cursor()).await, per_row * 2);
         flow.press(KeyCode::Home).await;
-        assert_eq!(
-            flow.read(|app| app.ui.get_input_cursor_position()).await,
-            per_row
-        );
+        assert_eq!(flow.read(|app| app.ui.input().cursor()).await, per_row);
 
         flow.press(KeyCode::End).await;
         flow.press(KeyCode::Char('X')).await;
-        let typed_at = flow.input().await.chars().position(|c| c == 'X');
+        let typed_at = flow.input().await.find('X');
         assert_eq!(typed_at, Some(per_row * 2));
     }
 }

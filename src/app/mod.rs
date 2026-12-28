@@ -129,7 +129,6 @@ fn build_app(
     };
 
     app.ui.set_input_text(String::new());
-    app.configure_textarea_appearance();
 
     let display_name = app.persona_manager.get_display_name();
     app.ui.update_user_display_name(display_name);

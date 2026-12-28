@@ -396,7 +396,7 @@ fn text_lines(
     let selection = selection.map(|range| byte_of(range.start)..byte_of(range.end));
 
     let lines = layout.lines().iter().map(|line| {
-        let Range { start, end } = line.bytes;
+        let Range { start, end } = line.range;
         let (from, to) = match &selection {
             Some(range) => (range.start.clamp(start, end), range.end.clamp(start, end)),
             None => (end, end),
@@ -412,6 +412,6 @@ fn text_lines(
     if text.is_empty() && !has_focus {
         lines = vec![Line::styled("–", styles.dim)];
     }
-    let cursor = has_focus.then(|| layout.coordinates_for_index(input.cursor()));
+    let cursor = has_focus.then(|| layout.coordinates_for_position(byte_of(input.cursor())));
     (lines, cursor)
 }

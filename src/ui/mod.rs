@@ -32,4 +32,5 @@ pub mod scroll;
 pub mod sixel;
 pub mod span;
 pub mod syntax;
+pub mod text_editor;
 pub mod theme;

@@ -20,7 +20,6 @@ impl<'a> ThemeController<'a> {
 
     fn apply_theme(&mut self, theme: Theme) {
         self.ui.theme = crate::ui::theme::quantize_theme_for_current_terminal(theme);
-        self.ui.configure_textarea();
     }
 
     fn resolve_theme(id: &str, custom_themes: &[CustomTheme]) -> Result<Theme, String> {
@@ -81,7 +80,6 @@ impl<'a> ThemeController<'a> {
 
         if let Some(theme) = previous_theme {
             self.ui.theme = theme;
-            self.ui.configure_textarea();
         }
     }
 }

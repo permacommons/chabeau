@@ -117,8 +117,7 @@ fn expand_home(path: &str) -> PathBuf {
 /// end.
 pub(crate) fn path_argument(app: &App) -> Option<&str> {
     let input = app.ui.get_input_text();
-    if !app.ui.accepts_attachments() || app.ui.get_input_cursor_position() != input.chars().count()
-    {
+    if !app.ui.accepts_attachments() || app.ui.input().cursor() != input.len() {
         return None;
     }
     let command = &input[app.ui.leading_placeholders(input)..];

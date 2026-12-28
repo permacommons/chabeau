@@ -263,13 +263,7 @@ fn open_tool_call_inspect_at(
     };
 
     app.open_tool_call_inspect(title, content, index, view, kind, decoded);
-    let status = match kind {
-        ToolInspectKind::Pending => {
-            "Inspecting tool call (permission pending • Esc=Close)".to_string()
-        }
-        ToolInspectKind::Result => "Inspecting tool result (Esc=Close)".to_string(),
-    };
-    set_status_message(app, status, ctx);
+    app.conversation().clear_status();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

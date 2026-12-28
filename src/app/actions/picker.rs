@@ -490,11 +490,7 @@ fn handle_picker_inspect(app: &mut App, ctx: AppActionContext) {
         }
         Some(text) => {
             app.open_inspect(title, text);
-            input::set_status_message(
-                app,
-                "Inspecting selection (Esc=Back to picker)".to_string(),
-                ctx,
-            );
+            app.conversation().clear_status();
         }
         None => {
             input::set_status_message(app, "Nothing to inspect for this item".to_string(), ctx);
@@ -506,11 +502,7 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) -> Option<AppComma
     if app.inspect_state().is_some() {
         app.close_inspect();
         if app.active_picker().is_some() {
-            input::set_status_message(
-                app,
-                "Returned to picker (Ctrl+O=Inspect again)".to_string(),
-                ctx,
-            );
+            app.conversation().clear_status();
         } else {
             input::set_status_message(app, "Closed inspection".to_string(), ctx);
         }
@@ -577,11 +569,6 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) -> Option<AppComma
                 input::set_status_message(app, "Discarded built-in tool changes".to_string(), ctx);
             } else if let Some(state) = app.tools_picker_state_mut() {
                 state.esc_discard_armed = true;
-                input::set_status_message(
-                    app,
-                    "Unsaved changes — Esc again to discard, Enter to save".to_string(),
-                    ctx,
-                );
             }
         }
         None => {}
@@ -808,7 +795,7 @@ fn handle_picker_delete(app: &mut App, ctx: AppActionContext) -> Option<AppComma
     if !selected_label.ends_with('*') {
         input::set_status_message(
             app,
-            "Del key only works on default items (marked with *)".to_string(),
+            "Not the default, so nothing to remove".to_string(),
             ctx,
         );
         return None;
@@ -1161,7 +1148,7 @@ mod tests {
             sort_key: None,
         }];
 
-        let picker_state = PickerState::new("Pick Model", items.clone(), 0);
+        let picker_state = PickerState::new("Models", items.clone(), 0);
 
         app.picker.active_picker = Some(ActivePicker {
             state: picker_state,
@@ -1201,7 +1188,7 @@ mod tests {
             sort_key: Some("Alice".to_string()),
         }];
 
-        let picker_state = PickerState::new("Pick Character", items.clone(), 0);
+        let picker_state = PickerState::new("Characters", items.clone(), 0);
         app.picker.active_picker = Some(ActivePicker {
             state: picker_state,
             data: PickerData::Character(CharacterPickerState {
@@ -1240,7 +1227,7 @@ mod tests {
             },
         ];
 
-        let picker_state = PickerState::new("Pick Character", items.clone(), 0);
+        let picker_state = PickerState::new("Characters", items.clone(), 0);
         app.picker.active_picker = Some(ActivePicker {
             state: picker_state,
             data: PickerData::Character(CharacterPickerState {
@@ -1509,7 +1496,7 @@ mod tests {
             },
         ];
         app.picker.active_picker = Some(ActivePicker {
-            state: PickerState::new("Pick Model", items.clone(), 0),
+            state: PickerState::new("Models", items.clone(), 0),
             data: PickerData::Model(Box::new(ModelPickerState {
                 search_filter: String::new(),
                 all_items: items.clone(),
@@ -1537,7 +1524,7 @@ mod tests {
             .is_some_and(|status| status.contains("image mode")));
 
         app.picker.active_picker = Some(ActivePicker {
-            state: PickerState::new("Pick Model", items.clone(), 1),
+            state: PickerState::new("Models", items.clone(), 1),
             data: PickerData::Model(Box::new(ModelPickerState {
                 search_filter: String::new(),
                 all_items: items,
@@ -1579,7 +1566,7 @@ mod tests {
                 sort_key: None,
             }];
             app.picker.active_picker = Some(ActivePicker {
-                state: PickerState::new("Pick Model", items.clone(), 0),
+                state: PickerState::new("Models", items.clone(), 0),
                 data: PickerData::Model(Box::new(ModelPickerState {
                     search_filter: String::new(),
                     all_items: items,
@@ -1629,7 +1616,7 @@ mod tests {
             sort_key: None,
         }];
         app.picker.active_picker = Some(ActivePicker {
-            state: PickerState::new("Pick Model", items.clone(), 0),
+            state: PickerState::new("Models", items.clone(), 0),
             data: PickerData::Model(Box::new(ModelPickerState {
                 search_filter: String::new(),
                 all_items: items,

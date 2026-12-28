@@ -5,7 +5,8 @@
 //!   wrapped lines.
 //! - [`theme`], [`appearance`], and [`builtin_themes`]: color/style policy.
 //! - [`image`], [`sixel`], and [`osc_backend`]: inline images and hyperlinks.
-//! - [`dialog`]: the look that all dialogs share.
+//! - [`dialog`]: the look that all dialogs share. [`key_bar`]: the keys and messages at
+//!   the bottom of every frame.
 //! - [`form`]: windows that ask for values. [`input_edit`]: keys for editing text.
 //! - [`picker`] and [`help`]: selection and discoverability UI affordances.
 //!
@@ -22,6 +23,7 @@ pub mod image;
 pub mod image_graphics;
 pub(crate) mod image_prepare;
 pub mod input_edit;
+pub mod key_bar;
 pub mod layout;
 pub mod markdown;
 pub mod osc;

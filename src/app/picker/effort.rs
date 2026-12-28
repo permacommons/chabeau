@@ -58,7 +58,7 @@ impl PickerController {
             )
         }));
         let picker = ActivePicker {
-            state: PickerState::new("Pick Effort", items.clone(), 0),
+            state: PickerState::new("Effort", items.clone(), 0),
             data: PickerData::Effort(EffortPickerState {
                 search_filter: String::new(),
                 all_items: items,

@@ -1,9 +1,10 @@
 //! Built-in tools picker rendering (tools and permission scopes).
 
+use super::renderer::recent_message;
 use crate::app::App;
 use crate::core::message::AppMessageKind;
 use crate::ui::detail_modal::{render_detail_list, render_detail_modal_frame, LIST_MARKER_WIDTH};
-use crate::ui::dialog::key_hints;
+use crate::ui::key_bar::{Key, KeyBar};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -417,15 +418,8 @@ fn render_tools_footer(f: &mut ratatui::Frame, app: &App, area: Rect) {
     }
     let theme = &app.ui.theme;
     let width = area.width as usize;
-    let full_controls = "↑↓=Move • Space=Toggle • Enter=Save • Esc=Cancel • Ctrl+O=Full schema";
-    let short_controls = "↑↓=Move • Space=Toggle • Enter=Save • Esc=Cancel";
-    let controls = if UnicodeWidthStr::width(full_controls) <= width {
-        full_controls
-    } else {
-        short_controls
-    };
-    let mut lines = vec![key_hints(controls, theme)];
-    if area.height >= 2 {
+    let mut lines = Vec::new();
+    {
         let warning_armed = app
             .tools_picker_state()
             .is_some_and(|state| state.esc_discard_armed);
@@ -435,7 +429,7 @@ fn render_tools_footer(f: &mut ratatui::Frame, app: &App, area: Rect) {
             .text_style
             .add_modifier(Modifier::BOLD);
         let left = if warning_armed {
-            "Unsaved changes — Esc again discards; Enter saves"
+            "Discard your changes?"
         } else if app.session.tools_disabled {
             "Disabled for this session (--disable-tools)"
         } else {
@@ -479,7 +473,21 @@ pub(crate) fn render_tools_picker_modal(
     space: Rect,
 ) {
     let theme = &app.ui.theme;
-    let layout = render_detail_modal_frame(f, space, &picker.title, theme);
+    let asks_to_discard = app
+        .tools_picker_state()
+        .is_some_and(|state| state.esc_discard_armed);
+    let bar = if asks_to_discard {
+        KeyBar::new([Key::main("Enter", "save"), Key::main("Esc", "discard")])
+    } else {
+        KeyBar::new([
+            Key::main("Space", "toggle"),
+            Key::main("Enter", "save"),
+            Key::new("Ctrl+O", "full schema"),
+            Key::main("Esc", "cancel"),
+        ])
+        .message(recent_message(app))
+    };
+    let layout = render_detail_modal_frame(f, space, picker, &bar, 1, theme);
     let row_width = layout.list.width.saturating_sub(LIST_MARKER_WIDTH);
     let (rows, selected_row) = build_tools_picker_rows(app, picker, row_width as usize);
     render_detail_list(f, layout.list, rows, selected_row, theme);

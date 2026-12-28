@@ -23,7 +23,7 @@ fn test_filter_models_resets_selection_and_matches_case_insensitively() {
         picker_item("claude-3", "Claude 3", None),
     ];
 
-    let mut picker_state = PickerState::new("Pick Model", items.clone(), 2);
+    let mut picker_state = PickerState::new("Models", items.clone(), 2);
     picker_state.sort_mode = SortMode::Name;
 
     let mut session = ActivePicker {
@@ -68,7 +68,7 @@ fn test_filter_characters_preserves_special_entry_and_selection_bounds() {
         picker_item("gamma", "Gamma", Some("Galactic explorer")),
     ];
 
-    let mut picker_state = PickerState::new("Pick Character", items.clone(), 2);
+    let mut picker_state = PickerState::new("Characters", items.clone(), 2);
     picker_state.sort_mode = SortMode::Name;
 
     let mut session = ActivePicker {
@@ -103,7 +103,7 @@ fn test_filter_personas_preserves_special_entry_and_selection_bounds() {
         picker_item("artist", "Artist", Some("Creative mind")),
     ];
 
-    let mut picker_state = PickerState::new("Pick Persona", items.clone(), 2);
+    let mut picker_state = PickerState::new("Personas", items.clone(), 2);
     picker_state.sort_mode = SortMode::Name;
 
     let mut session = ActivePicker {
@@ -138,7 +138,7 @@ fn test_filter_presets_preserves_special_entry_and_selection_bounds() {
         picker_item("chatty", "Chatty", Some("Casual conversation")),
     ];
 
-    let mut picker_state = PickerState::new("Pick Preset", items.clone(), 2);
+    let mut picker_state = PickerState::new("Presets", items.clone(), 2);
     picker_state.sort_mode = SortMode::Name;
 
     let mut session = ActivePicker {
@@ -225,7 +225,7 @@ fn saved_sessions_are_ordered_by_last_modified_by_default() {
     ]);
     assert_eq!(labels(&controller), ["Beta", "Gamma", "Alpha"]);
     let title = &controller.state().expect("picker").title;
-    assert_eq!(title, "Load Session (Sort by: last modified)");
+    assert_eq!(title, "Sessions · last modified");
 
     controller.state_mut().expect("picker").cycle_sort_mode();
     controller.sort_items();

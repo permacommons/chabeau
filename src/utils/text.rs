@@ -13,6 +13,29 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Shortens text that takes more columns than this, and marks where it ends.
+pub(crate) fn truncate_to_width(text: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if unicode_width::UnicodeWidthStr::width(text) <= max_width {
+        return text.to_string();
+    }
+
+    let graphemes: Vec<&str> =
+        unicode_segmentation::UnicodeSegmentation::graphemes(text, true).collect();
+    let mut truncated = String::new();
+    for grapheme in graphemes {
+        let next = format!("{}{}", truncated, grapheme);
+        if unicode_width::UnicodeWidthStr::width(next.as_str()) > max_width.saturating_sub(1) {
+            truncated.push('…');
+            return truncated;
+        }
+        truncated.push_str(grapheme);
+    }
+    truncated
+}
+
 pub fn longest_common_prefix(names: &[&str]) -> String {
     if names.is_empty() {
         return String::new();

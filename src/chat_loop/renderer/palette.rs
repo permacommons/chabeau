@@ -3,14 +3,13 @@
 use super::*;
 use crate::app::picker::CommandPickerState;
 use crate::ui::detail_modal::{render_detail_list, LIST_MARKER_WIDTH};
-use crate::ui::dialog::{dialog_block, key_hints, render_dialog_block};
-use crate::ui::picker::PickerState;
+use crate::ui::dialog::{dialog_block, render_dialog_block};
+use crate::ui::key_bar::{Key, KeyBar};
 use ratatui::widgets::ListItem;
 use unicode_width::UnicodeWidthStr;
 
 const MAX_WIDTH: u16 = 72;
 const MAX_HEIGHT: u16 = 24;
-const HELP: &str = "↑/↓=Navigate • Enter=Run • Esc=Cancel";
 
 fn palette_area(space: Rect) -> Rect {
     let width = space.width.saturating_sub(4).min(MAX_WIDTH);
@@ -33,14 +32,14 @@ pub(super) fn render_palette(
     let theme = &app.ui.theme;
     let area = palette_area(space);
     let block = dialog_block(&picker.title, theme).padding(Padding::horizontal(1));
-    let content = render_dialog_block(f, area, block, theme);
-    let [list, _, help] = Layout::vertical([
-        Constraint::Min(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(content);
-    f.render_widget(key_hints(HELP, theme), help);
+    let mut keys = vec![Key::main("Enter", "run")];
+    if commands.search_filter.is_empty() {
+        keys.push(Key::new("Type", "to search"));
+    }
+    keys.push(Key::main("Esc", "close"));
+    let bar = KeyBar::new(keys).message(recent_message(app));
+    let block = bar.add_to(block, area.width, theme);
+    let list = render_dialog_block(f, area, block, theme);
 
     if picker.items.is_empty() {
         let text = Paragraph::new("No matching commands").style(theme.dialog.muted);

@@ -12,6 +12,8 @@ use ratatui::{
 };
 
 use crate::ui::dialog::{dialog_block, render_dialog_block, SELECTION_MARKER};
+use crate::ui::key_bar::KeyBar;
+use crate::ui::picker::PickerState;
 use crate::ui::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +28,8 @@ pub(crate) struct DetailModalLayout {
     pub wide: bool,
 }
 
-pub(crate) fn detail_modal_layout(screen: Rect) -> DetailModalLayout {
+/// `footer_height` is for the lines below both panes.
+pub(crate) fn detail_modal_layout(screen: Rect, footer_height: u16) -> DetailModalLayout {
     let wide = screen.width >= 90;
     let width = if wide {
         ((screen.width as u32 * 82) / 100)
@@ -56,7 +59,7 @@ pub(crate) fn detail_modal_layout(screen: Rect) -> DetailModalLayout {
         width: area.width.saturating_sub(2),
         height: area.height.saturating_sub(2),
     };
-    let footer_height = content.height.min(2);
+    let footer_height = content.height.min(footer_height);
     let body_height = content.height.saturating_sub(footer_height);
     let body = Rect {
         x: content.x,
@@ -149,11 +152,15 @@ pub(crate) fn detail_modal_layout(screen: Rect) -> DetailModalLayout {
 pub(crate) fn render_detail_modal_frame(
     frame: &mut Frame,
     space: Rect,
-    title: &str,
+    picker: &PickerState,
+    bar: &KeyBar,
+    footer_height: u16,
     theme: &Theme,
 ) -> DetailModalLayout {
-    let layout = detail_modal_layout(space);
-    render_dialog_block(frame, layout.area, dialog_block(title, theme), theme);
+    let layout = detail_modal_layout(space, footer_height);
+    let block = dialog_block(&picker.title, theme);
+    let block = bar.add_to(block, layout.area.width, theme);
+    render_dialog_block(frame, layout.area, block, theme);
     if let Some(separator) = layout.separator {
         let borders = if layout.vertical_separator {
             Borders::LEFT
@@ -199,7 +206,7 @@ mod tests {
 
     #[test]
     fn wide_layout_splits_list_and_detail() {
-        let layout = detail_modal_layout(rect(0, 0, 120, 40));
+        let layout = detail_modal_layout(rect(0, 0, 120, 40), 1);
         assert!(layout.wide);
         assert!(layout.vertical_separator);
         assert!(layout.separator.is_some());
@@ -207,12 +214,12 @@ mod tests {
         assert!(layout.detail.width > 0);
         assert!(layout.list.x + layout.list.width <= layout.detail.x);
         assert_eq!(layout.list.height, layout.detail.height);
-        assert_eq!(layout.footer.height, 2);
+        assert_eq!(layout.footer.height, 1);
     }
 
     #[test]
     fn narrow_layout_places_detail_below_list() {
-        let layout = detail_modal_layout(rect(0, 0, 80, 24));
+        let layout = detail_modal_layout(rect(0, 0, 80, 24), 1);
         assert!(!layout.wide);
         assert_eq!(layout.separator.map(|s| s.height), Some(1));
         assert!(layout.detail.height <= 3);
@@ -223,7 +230,7 @@ mod tests {
     #[test]
     fn tiny_layout_stays_within_screen() {
         let screen = rect(0, 0, 30, 8);
-        let layout = detail_modal_layout(screen);
+        let layout = detail_modal_layout(screen, 1);
         for region in [
             layout.area,
             layout.list,

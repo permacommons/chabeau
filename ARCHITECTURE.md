@@ -821,6 +821,21 @@ Built-in external services live in `src/core/services.rs` (Brave/Exa
 definitions, env-over-keyring API key resolution, and keyring storage) with CLI
 management in `src/cli/service.rs` and `chabeau service list/add/remove`.
 
+## Titles and keys of frames
+
+Every frame always has its name at the top. Only the one that takes the keys shows them, at
+its bottom edge (`KeyBar` in `src/ui/key_bar.rs`), so keys are never described in a frame
+that they don't apply to. While a dialog is open, the input only keeps its name and
+the draft. The transcript and the thinking panel belong to the chat, so the input shows
+their keys when they have the focus.
+
+- Keys are left out as a whole if there isn't enough space. Main keys, such as the one that
+  closes the frame, stay longest. Beyond them, at most three are shown, except for questions
+  and select modes, where the keys can't be guessed. `/help` lists all of them.
+- Dialogs show status messages for a few seconds, and only those that came while they were
+  open. The event loop redraws the screen when the time is over
+  (`shows_message_in_dialog`).
+
 ## Forms
 `src/ui/form/` is a general form: notes, fields of several types with defaults and checks,
 and a few keys that end it. It knows nothing about who asks. Its owner gets a `FormOutcome`
@@ -927,8 +942,7 @@ default persistence restore image mode without another network request. Model
 picker cancel/provider-transition revert restores both the previous model ID and
 kind.
 
-In image mode, the input title changes to “Describe an image to generate” (and
-“Generating image” while busy), the main title marks the model with `Image`, and
+In image mode, the input title changes to “Image description”, the main title marks the model with `Image`, and
 ordinary non-command input is routed to `image_generation::submit_description`
 instead of chat streaming. The description is sent as-is through the provider's
 image protocol; no chat history, character, persona, preset, or MCP context is
@@ -1317,7 +1331,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `session_picker.rs` – Saved-session picker rendering: rows with age, excerpt pane, and footer
   - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
   - `renderer/` – Terminal interface rendering
-    - `input.rs` – Input area with its title, activity and status
+    - `input.rs` – Input area with its title, keys, activity and status
     - `mod.rs` – Layout of the screen, thinking panel, and which window is on top
     - `overlays.rs` – Inspect window and plain picker
     - `palette.rs` – Command palette window
@@ -1439,13 +1453,14 @@ Paths are relative to `src/`. Every source file is listed.
   - `appearance.rs` – Light/dark preference detection from the operating system
   - `builtin_themes.rs` – Built-in theme spec definitions and deserialization
   - `detail_modal.rs` – Reusable responsive modal frame with wide list/detail split and narrow stacked fallback
-  - `dialog.rs` – Shared look of all dialogs: styles derived from the theme, frame, backdrop and key hints
+  - `dialog.rs` – Shared look of all dialogs: styles derived from the theme, frame and backdrop
   - `form/` – Forms with typed fields, independent of what they are for
     - `field.rs` – Field types, their keys and checks
     - `mod.rs` – Form state, notes, focus and outcomes
     - `render.rs` – Form window
     - `tests.rs` – Form tests
   - `help.rs` – Help text rendering
+  - `key_bar.rs` – Bottom edge of frames: the keys that fit, and messages
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
   - `image_graphics.rs` – Inline image placement state and Kitty/Sixel output
   - `image_prepare.rs` – Background preparation and caching of Kitty and Sixel image payloads

@@ -68,7 +68,7 @@ impl PickerController {
             }
         }
 
-        let picker_state = PickerState::new("Pick Theme", items.clone(), selected);
+        let picker_state = PickerState::new("Themes", items.clone(), selected);
         let session = ActivePicker {
             state: picker_state,
             data: PickerData::Theme(Box::new(ThemePickerState {

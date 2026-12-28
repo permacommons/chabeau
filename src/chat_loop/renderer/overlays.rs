@@ -1,10 +1,12 @@
 //! The inspect window and the plain picker.
 
+use super::{position_label, recent_message};
 use crate::app::picker::{is_special_entry, NEW_ENTRY_ID};
-use crate::app::{App, InspectMode};
+use crate::app::{App, InspectMode, PickerMode, ToolInspectKind, ToolInspectView};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
-use crate::ui::detail_modal::render_detail_list;
-use crate::ui::dialog::{dialog_block, key_hints, render_dialog_block};
+use crate::ui::detail_modal::{render_detail_list, LIST_MARKER_WIDTH};
+use crate::ui::dialog::{dialog_block, render_dialog_block};
+use crate::ui::key_bar::{Key, KeyBar};
 use crate::ui::picker::PickerState;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -13,6 +15,9 @@ use ratatui::{
     widgets::{ListItem, Padding, Paragraph, Wrap},
     Frame,
 };
+use unicode_width::UnicodeWidthStr;
+
+const LIST_WIDTH: u16 = 72;
 
 pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
     let theme = app.ui.theme.clone();
@@ -23,15 +28,11 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
     let area = centered_rect(80, 80, modal_space);
 
     let block = dialog_block(&inspect_title, &theme).padding(Padding::horizontal(1));
+    let bar = KeyBar::new(inspect_keys(app)).message(recent_message(app));
+    let block = bar.add_to(block, area.width, &theme);
     let content_area = render_dialog_block(f, area, block, &theme);
 
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(2), Constraint::Length(2)])
-        .split(content_area);
-
-    let body_area = inset_rect(chunks[0], 0, 1);
-    let help_area = chunks[1];
+    let body_area = inset_rect(content_area, 0, 1);
 
     if let Some(inspect_state) = app.inspect_state_mut() {
         let wrap_width = body_area.width as usize;
@@ -55,76 +56,72 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
             .scroll((inspect_state.scroll_offset, 0));
         f.render_widget(paragraph, body_area);
     }
+}
 
-    let inspect_state = app.inspect_state();
-    let inspect_mode = inspect_state.map(|state| state.mode);
-    let decoded = inspect_state.map(|state| state.decoded).unwrap_or(false);
-    let in_picker = app.active_picker().is_some();
-    let (line1, line2): (String, String) = match inspect_mode {
-        Some(InspectMode::ToolCalls { view, kind, .. }) => {
-            let toggle_label = match (kind, view) {
-                (crate::app::ToolInspectKind::Result, crate::app::ToolInspectView::Result) => {
-                    Some("Tab=Show request")
-                }
-                (crate::app::ToolInspectKind::Result, crate::app::ToolInspectView::Request) => {
-                    Some("Tab=Show result")
-                }
-                _ => None,
-            };
-            let toggle = toggle_label
-                .map(|label| format!(" • {}", label))
-                .unwrap_or_default();
-            (
-                format!(
-                    "Esc=Close • D={} • C=Copy{} • ←/→=Prev/Next",
-                    if decoded { "Raw" } else { "Decode" },
-                    toggle
-                ),
-                "↑/↓=Scroll • PgUp/PgDn=Page • Home/End=Jump".to_string(),
-            )
-        }
-        _ if in_picker => (
-            "Esc=Back to picker • ↑/↓=Scroll • PgUp/PgDn=Page".to_string(),
-            "Home/End=Jump".to_string(),
-        ),
-        _ => (
-            "Esc=Close • ↑/↓=Scroll • PgUp/PgDn=Page".to_string(),
-            "Home/End=Jump".to_string(),
-        ),
+fn inspect_keys(app: &App) -> Vec<Key> {
+    let Some(state) = app.inspect_state() else {
+        return Vec::new();
     };
-    let help = Paragraph::new(vec![key_hints(&line1, &theme), key_hints(&line2, &theme)]);
-    f.render_widget(help, help_area);
+    let InspectMode::ToolCalls { view, kind, .. } = state.mode else {
+        let close = if app.active_picker().is_some() {
+            "back"
+        } else {
+            "close"
+        };
+        return vec![Key::new("↑/↓", "scroll"), Key::main("Esc", close)];
+    };
+    let mut keys = vec![Key::new("←/→", "other calls")];
+    if kind == ToolInspectKind::Result {
+        let other = match view {
+            ToolInspectView::Result => "show request",
+            ToolInspectView::Request => "show result",
+        };
+        keys.push(Key::new("Tab", other));
+    }
+    keys.push(Key::new("C", "copy"));
+    keys.push(Key::new("D", if state.decoded { "raw" } else { "decode" }));
+    keys.push(Key::main("Esc", "close"));
+    keys
 }
 
 pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, modal_space: Rect) {
-    let area = centered_rect(60, 60, modal_space);
+    let area = list_area(modal_space);
 
     let theme = &app.ui.theme;
-    let block = dialog_block(&picker.title, theme).padding(Padding::horizontal(1));
+    let block = dialog_block(&picker.title, theme)
+        .padding(Padding::horizontal(1))
+        .title_top(Line::styled(position_label(picker), theme.dialog.muted).right_aligned());
+    let bar = KeyBar::new(picker_keys(app)).message(recent_message(app));
+    let block = bar.add_to(block, area.width, theme);
     let content_area = render_dialog_block(f, area, block, theme);
-    // Split space to show list + metadata footer + help (2 lines)
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(1),    // List area
             Constraint::Length(1), // Metadata footer
-            Constraint::Length(2), // Help area (2 lines)
         ])
         .split(content_area);
     // Add an extra inset for whitespace inside list area
     let list_area = inset_rect(chunks[0], 0, 1);
     let metadata_area = chunks[1];
-    let help_area = chunks[2];
 
     // Items styled to match theme; we render inside inner content area to create whitespace
+    const DEFAULT: &str = "default";
+    let width = usize::from(list_area.width.saturating_sub(LIST_MARKER_WIDTH));
     let items: Vec<ListItem> = picker
         .items
         .iter()
         .map(|it| {
-            ListItem::new(Line::from(Span::styled(
-                it.label.clone(),
-                app.ui.theme.assistant_text_style,
-            )))
+            let text = theme.assistant_text_style;
+            let Some(label) = it.label.strip_suffix('*') else {
+                return ListItem::new(Line::styled(it.label.clone(), text));
+            };
+            let gap = width.saturating_sub(label.width() + DEFAULT.len());
+            ListItem::new(Line::from(vec![
+                Span::styled(label.to_owned(), text),
+                Span::raw(" ".repeat(gap.max(1))),
+                Span::styled(DEFAULT, theme.dialog.muted),
+            ]))
         })
         .collect();
 
@@ -136,103 +133,63 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
         .unwrap_or("No metadata available");
     let metadata = Paragraph::new(Span::styled(metadata_text, app.ui.theme.dialog.muted));
     f.render_widget(metadata, metadata_area);
-
-    // Generate help text for picker
-    let help_text = generate_picker_help_text(app);
-    let help_lines: Vec<_> = help_text
-        .lines()
-        .map(|line| key_hints(line, theme))
-        .collect();
-    let help = Paragraph::new(help_lines);
-    f.render_widget(help, help_area);
 }
 
-/// Generate help text for picker dialogs with appropriate shortcuts
-pub(super) fn generate_picker_help_text(app: &App) -> String {
-    // Check if current selection is a default (has asterisk)
-    let selected_is_default = app
-        .picker_state()
-        .and_then(|picker| picker.get_selected_item())
-        .map(|item| item.label.ends_with('*'))
-        .unwrap_or(false);
-
-    let del_help = if selected_is_default {
-        " • Del=Remove default"
-    } else {
-        ""
-    };
-
-    // Get the search filter for the current picker mode
-    let search_filter = match app.current_picker_mode() {
-        Some(crate::app::PickerMode::Model) => app
-            .model_picker_state()
-            .map(|state| state.search_filter.as_str())
-            .unwrap_or(""),
-        Some(crate::app::PickerMode::Theme) => app
-            .theme_picker_state()
-            .map(|state| state.search_filter.as_str())
-            .unwrap_or(""),
-        Some(crate::app::PickerMode::Provider) => app
-            .provider_picker_state()
-            .map(|state| state.search_filter.as_str())
-            .unwrap_or(""),
-        Some(crate::app::PickerMode::Character) => app
-            .character_picker_state()
-            .map(|state| state.search_filter.as_str())
-            .unwrap_or(""),
-        Some(crate::app::PickerMode::Persona) => app
-            .persona_picker_state()
-            .map(|state| state.search_filter.as_str())
-            .unwrap_or(""),
-        Some(crate::app::PickerMode::Preset) => app
-            .preset_picker_state()
-            .map(|state| state.search_filter.as_str())
-            .unwrap_or(""),
-        Some(crate::app::PickerMode::Effort) => app
-            .effort_picker_state()
-            .map(|state| state.search_filter.as_str())
-            .unwrap_or(""),
-        _ => "",
-    };
-
-    let inspect_help = " • Ctrl+O=Inspect";
-    let sort_help = match app.current_picker_mode() {
-        Some(crate::app::PickerMode::Effort) => "",
-        _ => " • F6=Sort",
-    };
-    let selected = app.picker_state().and_then(|picker| picker.selected_id());
-    let has_form = matches!(
-        app.current_picker_mode(),
-        Some(crate::app::PickerMode::Persona | crate::app::PickerMode::Preset)
-    );
-    // It comes first, as the end of the line is cut off in narrow windows.
-    let edit_help = if has_form && selected.is_some_and(|id| !is_special_entry(id)) {
-        "F2=Edit • "
-    } else {
-        ""
-    };
-    let first_line = if search_filter.is_empty() {
-        format!(
-            "{}↑/↓=Navigate • PgUp/PgDn=Page{} • Type=Filter{}{}",
-            edit_help, sort_help, inspect_help, del_help
-        )
-    } else {
-        format!(
-            "{}↑/↓=Navigate • PgUp/PgDn=Page • Backspace=Clear{}{}{}",
-            edit_help, sort_help, inspect_help, del_help
-        )
-    };
-
-    // Suppress persistent save option during env-only startup model selection
-    let show_persist = !(app.session.startup_env_only
-        && app.current_picker_mode() == Some(crate::app::PickerMode::Model));
-    if selected == Some(NEW_ENTRY_ID) {
-        format!("{first_line}\nEnter=Create")
-    } else if show_persist {
-        format!("{first_line}\nEnter=This session • Alt+Enter=As default")
-    } else {
-        format!("{}\nEnter=This session", first_line)
+/// Wide enough for the keys at the bottom, if possible.
+fn list_area(space: Rect) -> Rect {
+    let area = centered_rect(60, 60, space);
+    let width = area
+        .width
+        .max(LIST_WIDTH)
+        .min(space.width.saturating_sub(4));
+    Rect {
+        x: space.x + (space.width - width) / 2,
+        width,
+        ..area
     }
+}
+
+pub(super) fn picker_keys(app: &App) -> Vec<Key> {
+    let Some(picker) = app.active_picker() else {
+        return Vec::new();
+    };
+    let mode = app.current_picker_mode();
+    let close = match mode {
+        Some(PickerMode::Provider) if app.picker.startup_requires_provider => "quit",
+        Some(PickerMode::Model) if app.picker.startup_requires_model => {
+            if app.picker.startup_multiple_providers_available {
+                "back"
+            } else {
+                "quit"
+            }
+        }
+        _ => "close",
+    };
+    let close = Key::main("Esc", close);
+    let selected = picker.state.get_selected_item();
+    let id = selected.map_or("", |item| item.id.as_str());
+    if id == NEW_ENTRY_ID {
+        return vec![Key::main("Enter", "create"), close];
+    }
+
+    let mut keys = vec![Key::main("Enter", "use")];
+    let is_special = is_special_entry(id);
+    if matches!(mode, Some(PickerMode::Persona | PickerMode::Preset)) && !is_special {
+        keys.push(Key::new("F2", "edit"));
+    }
+    // Settings from the environment have no place in the config file.
+    let can_save = !(app.session.startup_env_only && mode == Some(PickerMode::Model));
+    if selected.is_some_and(|item| item.label.ends_with('*')) {
+        keys.push(Key::new("Del", "remove default"));
+    } else if can_save && !is_special {
+        keys.push(Key::new("Alt+Enter", "make default"));
+    }
+    if picker.search_filter().is_empty() {
+        keys.push(Key::new("Type", "to search"));
+    }
+    keys.push(Key::new("Ctrl+O", "read"));
+    keys.push(close);
+    keys
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {

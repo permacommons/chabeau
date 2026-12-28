@@ -231,6 +231,8 @@ pub struct UiState {
     pub(super) terminal_size: Size,
     pub thinking: super::thinking::ThinkingPanel,
     pub focus: UiFocus,
+    /// Since when dialogs have been open without a pause.
+    pub dialog_open_since: Option<Instant>,
     editing_assistant_message: bool,
     stashed_drafts: Vec<StashedDraft>,
     /// The input holds a command from the palette that needs more text.
@@ -641,6 +643,7 @@ impl UiState {
             terminal_size: Size::default(),
             thinking: Default::default(),
             focus: UiFocus::Transcript,
+            dialog_open_since: None,
             editing_assistant_message: false,
             stashed_drafts: Vec::new(),
             completing_command: false,

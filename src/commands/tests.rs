@@ -548,7 +548,7 @@ fn theme_picker_supports_filtering() {
             .unwrap_or(0);
         assert!(picker.items.len() <= total);
         // Title should show filter status
-        assert!(picker.title.contains("filter: 'dark'"));
+        assert_eq!(picker.title, "Themes: dark · A-Z");
     }
 }
 
@@ -591,12 +591,7 @@ fn theme_picker_shows_a_z_sort_indicators() {
     if let Some(picker) = app.picker_state() {
         // Should default to Name mode (A-Z)
         assert_eq!(picker.sort_mode, crate::ui::picker::SortMode::Name);
-        // Title should show "Sort by: A-Z"
-        assert!(
-            picker.title.contains("Sort by: A-Z"),
-            "Theme picker should show 'Sort by: A-Z', got: {}",
-            picker.title
-        );
+        assert_eq!(picker.title, "Themes · A-Z");
     }
 
     // Cycle to Z-A mode
@@ -609,12 +604,7 @@ fn theme_picker_shows_a_z_sort_indicators() {
     if let Some(picker) = app.picker_state() {
         // Should now be in Date mode (Z-A for themes)
         assert_eq!(picker.sort_mode, crate::ui::picker::SortMode::Date);
-        // Title should show "Sort by: Z-A"
-        assert!(
-            picker.title.contains("Sort by: Z-A"),
-            "Theme picker should show 'Sort by: Z-A', got: {}",
-            picker.title
-        );
+        assert_eq!(picker.title, "Themes · Z-A");
     }
 }
 

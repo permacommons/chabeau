@@ -350,7 +350,8 @@ mod tests {
         let mut form = page.form("Test", false, None);
         let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
         let theme = Theme::dark_default();
-        let frame = terminal.draw(|frame| render_form(frame, frame.area(), &mut form, &theme));
+        let frame =
+            terminal.draw(|frame| render_form(frame, frame.area(), &mut form, None, &theme));
         let cells = &frame.unwrap().buffer.content;
         let text: String = cells.iter().map(|cell| cell.symbol()).collect();
         for part in [

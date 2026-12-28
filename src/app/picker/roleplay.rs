@@ -82,7 +82,7 @@ impl PickerController {
             .as_deref()
             .and_then(|active_id| items.iter().position(|item| item.id == active_id))
             .unwrap_or(0);
-        let picker_state = PickerState::new("Pick Character", items.clone(), selected);
+        let picker_state = PickerState::new("Characters", items.clone(), selected);
         let session = ActivePicker {
             state: picker_state,
             data: PickerData::Character(CharacterPickerState {
@@ -184,7 +184,7 @@ impl PickerController {
             .as_deref()
             .and_then(|active_id| items.iter().position(|item| item.id == active_id))
             .unwrap_or(0);
-        let picker_state = PickerState::new("Pick Persona", items.clone(), selected);
+        let picker_state = PickerState::new("Personas", items.clone(), selected);
         let session = ActivePicker {
             state: picker_state,
             data: PickerData::Persona(PersonaPickerState {
@@ -287,7 +287,7 @@ impl PickerController {
             .as_deref()
             .and_then(|active_id| items.iter().position(|item| item.id == active_id))
             .unwrap_or(0);
-        let picker_state = PickerState::new("Pick Preset", items.clone(), selected);
+        let picker_state = PickerState::new("Presets", items.clone(), selected);
         let session = ActivePicker {
             state: picker_state,
             data: PickerData::Preset(PresetPickerState {

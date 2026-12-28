@@ -2,6 +2,7 @@
 
 use super::{one_line, visible_text, CursorMotion, InputEdit};
 use crate::core::text_wrapping::display_text;
+use crate::ui::key_bar::Key;
 use crate::ui::text_editor::{TextEditor, Viewport};
 use crate::utils::text::sanitize_pasted_text;
 use serde_json::Number;
@@ -268,7 +269,25 @@ impl Field {
         }
     }
 
-    /// The keys and limits of the field.
+    /// The keys that are special to the field.
+    pub(super) fn keys(&self) -> Vec<Key> {
+        match &self.kind {
+            FieldKind::Text { .. } | FieldKind::Number { .. } if !self.accepts_lines() => {
+                Vec::new()
+            }
+            FieldKind::Text { .. } | FieldKind::Number { .. } => vec![
+                Key::new("Alt+Enter", "new line"),
+                Key::new("Ctrl+T", "editor"),
+            ],
+            FieldKind::Toggle(_) => vec![Key::new("Space", "change")],
+            FieldKind::Choice { .. } => vec![Key::new("←/→", "choose")],
+            FieldKind::Choices { .. } => {
+                vec![Key::new("Space", "select"), Key::new("←/→", "move")]
+            }
+        }
+    }
+
+    /// The limits of the value.
     pub(super) fn hint(&self) -> String {
         match &self.kind {
             FieldKind::Text {
@@ -280,10 +299,7 @@ impl Field {
                 let format = format.map(|format| format.hint().to_owned());
                 let length = limits(*min_length, *max_length);
                 let length = length.map(|limits| format!("{limits} characters"));
-                let keys = self
-                    .accepts_lines()
-                    .then(|| "Alt+Enter=new line, Ctrl+T=external editor".to_owned());
-                let parts: Vec<_> = [keys, format, length].into_iter().flatten().collect();
+                let parts: Vec<_> = [format, length].into_iter().flatten().collect();
                 parts.join(". ")
             }
             FieldKind::Number {
@@ -302,18 +318,14 @@ impl Field {
                     None => kind.to_owned(),
                 }
             }
-            FieldKind::Toggle(_) => "Space=change".to_owned(),
+            FieldKind::Toggle(_) => String::new(),
             FieldKind::Choice { choices, .. } => {
                 let labels: Vec<_> = choices.iter().map(|c| c.label.as_str()).collect();
-                format!("←/→ or type to choose: {}", labels.join(", "))
+                format!("One of: {}", labels.join(", "))
             }
-            FieldKind::Choices { min, max, .. } => {
-                let keys = "←/→ or type to move, Space=select";
-                match limits(*min, *max) {
-                    Some(limits) => format!("{keys}. {limits} can be selected"),
-                    None => keys.to_owned(),
-                }
-            }
+            FieldKind::Choices { min, max, .. } => limits(*min, *max)
+                .map(|limits| format!("{limits} can be selected"))
+                .unwrap_or_default(),
         }
     }
 

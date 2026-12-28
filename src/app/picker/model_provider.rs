@@ -173,7 +173,7 @@ impl PickerController {
             selected = idx;
         }
 
-        let picker_state = PickerState::new("Pick Model", items.clone(), selected);
+        let picker_state = PickerState::new("Models", items.clone(), selected);
         let session = ActivePicker {
             state: picker_state,
             data: PickerData::Model(Box::new(ModelPickerState {
@@ -360,7 +360,7 @@ impl PickerController {
             selected = idx;
         }
 
-        let picker_state = PickerState::new("Pick Provider", items.clone(), selected);
+        let picker_state = PickerState::new("Providers", items.clone(), selected);
         let session = ActivePicker {
             state: picker_state,
             data: PickerData::Provider(Box::new(ProviderPickerState {

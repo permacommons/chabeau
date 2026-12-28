@@ -1,5 +1,5 @@
 use super::input::*;
-use super::overlays::generate_picker_help_text;
+use super::overlays::picker_keys;
 use super::*;
 use crate::app::picker::{
     ActivePicker, CharacterPickerState, ModelPickerState, PickerData, ProviderPickerState,
@@ -8,6 +8,7 @@ use crate::app::picker::{
 use crate::app::StreamingAction;
 use crate::app::{apply_actions, AppAction, AppActionContext, AppActionEnvelope};
 use crate::chat_loop::title::build_main_title;
+use crate::ui::key_bar::Key;
 use crate::ui::picker::PickerState;
 use crate::ui::theme::Theme;
 
@@ -207,243 +208,160 @@ fn empty_thinking_panel_says_how_to_hide_it() {
 
 #[test]
 fn activity_label_is_left_out_if_it_does_not_fit() {
-    assert_eq!(fitting_label(" [thinking]", "Title", 20), " [thinking]");
-    assert_eq!(fitting_label(" [thinking]", "Title", 19), "");
+    assert_eq!(fitting_label(" [thinking]", "Title", 22), " [thinking]");
+    assert_eq!(fitting_label(" [thinking]", "Title", 21), "");
+}
+
+/// The title of the input and its keys, as in `Message | Enter send, Esc cancel`.
+fn input_text(app: &App) -> String {
+    let mode = input_mode(app, 80);
+    format!("{} | {}", mode.title, key_text(&mode.keys))
+}
+
+fn key_text(keys: &[Key]) -> String {
+    let keys: Vec<_> = keys.iter().map(ToString::to_string).collect();
+    keys.join(", ")
 }
 
 #[test]
-fn input_title_resets_after_stream_completion() {
+fn input_shows_what_can_be_done_during_and_after_a_stream() {
     let mut app = create_test_app();
     let ctx = AppActionContext {
         term_width: 80,
         term_height: 24,
     };
+    app.ui.focus_input();
+    let idle = "Message | Enter send, Alt+Enter new line, Ctrl+P commands, Ctrl+C quit";
+    assert_eq!(input_text(&app), idle);
 
-    let idle_title = input_title_base(&app, 80).to_string();
-    assert_eq!(
-        idle_title,
-        "Type a new message (Ctrl+P=commands • Alt+Enter=new line • Ctrl+C=quit)"
-    );
-
-    let commands = apply_actions(
-        &mut app,
-        [AppActionEnvelope {
-            action: AppAction::Streaming(StreamingAction::SubmitMessage {
-                message: "hello".to_string(),
-            }),
-            context: ctx,
-        }],
-    );
-    assert_eq!(commands.len(), 1);
-    assert_eq!(
-        input_title_base(&app, 80).to_string(),
-        "Type a new message (Esc=interrupt • Ctrl+R=retry)"
-    );
-
+    let apply = |app: &mut App, action| {
+        let action = AppAction::Streaming(action);
+        apply_actions(
+            app,
+            [AppActionEnvelope {
+                action,
+                context: ctx,
+            }],
+        );
+    };
+    let message = "hello".to_string();
+    apply(&mut app, StreamingAction::SubmitMessage { message });
+    let busy = "Message | Esc stop, Ctrl+R retry, Ctrl+P commands, Ctrl+C quit";
+    assert_eq!(input_text(&app), busy);
     let stream_id = app.session.current_stream_id;
-    let completion_commands = apply_actions(
-        &mut app,
-        [AppActionEnvelope {
-            action: AppAction::Streaming(StreamingAction::StreamCompleted { stream_id }),
-            context: ctx,
-        }],
-    );
-    assert!(completion_commands.is_empty());
+    apply(&mut app, StreamingAction::StreamCompleted { stream_id });
+    let reading = "Message | ↑/↓ scroll, Ctrl+P commands, Ctrl+C quit";
+    assert_eq!(input_text(&app), reading);
+    app.ui.focus_input();
+    assert_eq!(input_text(&app), idle);
+}
+
+fn picker_item(id: &str, label: &str) -> crate::ui::picker::PickerItem {
+    crate::ui::picker::PickerItem {
+        id: id.to_string(),
+        label: label.to_string(),
+        metadata: None,
+        inspect_metadata: None,
+        sort_key: None,
+    }
+}
+
+#[test]
+fn lists_offer_the_keys_that_apply_to_the_selected_entry() {
+    use crate::app::picker::NEW_ENTRY_ID;
+    let mut app = create_test_app();
+    assert!(picker_keys(&app).is_empty());
+
+    let common = "Enter use, Alt+Enter make default, Type to search, Ctrl+O read, Esc close";
+    set_theme_picker(&mut app, "", vec![picker_item("dark", "Dark")], 0);
+    assert_eq!(key_text(&picker_keys(&app)), common);
+    set_character_picker(&mut app, "al", vec![picker_item("alice", "Alice")], 0);
     assert_eq!(
-        input_title_base(&app, 80).to_string(),
-        "Type a new message (Ctrl+P=commands • Alt+Enter=new line • Ctrl+C=quit)"
+        key_text(&picker_keys(&app)),
+        "Enter use, Alt+Enter make default, Ctrl+O read, Esc close"
     );
+    set_provider_picker(&mut app, "", vec![picker_item("poe", "Poe*")], 0);
+    assert_eq!(
+        key_text(&picker_keys(&app)),
+        "Enter use, Del remove default, Type to search, Ctrl+O read, Esc close"
+    );
+
+    app.open_preset_picker();
+    let keys = "Enter use, F2 edit, Alt+Enter make default, Type to search, Ctrl+O read, Esc close";
+    assert_eq!(key_text(&picker_keys(&app)), keys);
+    app.picker.select(NEW_ENTRY_ID);
+    assert_eq!(key_text(&picker_keys(&app)), "Enter create, Esc close");
+
+    // Without a config file, there is nothing to save to.
+    app.session.startup_env_only = true;
+    app.picker.startup_requires_model = true;
+    set_model_picker(&mut app, "", vec![picker_item("m", "M")], 0, false);
+    let keys = "Enter use, Type to search, Ctrl+O read, Esc quit";
+    assert_eq!(key_text(&picker_keys(&app)), keys);
 }
 
 #[test]
-fn test_generate_picker_help_text_model_no_filter_no_default() {
+fn only_the_frame_that_takes_keys_shows_them() {
     let mut app = create_test_app();
-    // Create picker with non-default item
-    let items = vec![crate::ui::picker::PickerItem {
-        id: "test-model".to_string(),
-        label: "Test Model".to_string(),
-        metadata: None,
-        inspect_metadata: None,
-        sort_key: None,
-    }];
-    set_model_picker(&mut app, "", items, 0, false);
+    app.ui
+        .set_terminal_size(ratatui::layout::Size::new(120, 24));
+    app.ui.focus_input();
+    app.ui.thinking.enabled = true;
+    app.ui.thinking.push("Hmm");
+    let input_line = |screen: &str| screen.lines().last().unwrap().to_owned();
+    let text = screen(&mut app, 120, 24);
+    assert!(input_line(&text).contains("Enter send"), "{text}");
 
-    let help_text = generate_picker_help_text(&app);
+    app.ui.focus = UiFocus::Thinking;
+    let text = screen(&mut app, 120, 24);
+    assert!(text.contains("› Thinking"), "{text}");
+    assert!(input_line(&text).contains("↑/↓ scroll"), "{text}");
+    assert_eq!(text.matches("scroll").count(), 1, "{text}");
 
-    assert!(help_text
-        .contains("↑/↓=Navigate • PgUp/PgDn=Page • F6=Sort • Type=Filter • Ctrl+O=Inspect"));
-    assert!(help_text.contains("Enter=This session • Alt+Enter=As default"));
-    assert!(!help_text.contains("Del=Remove default"));
+    app.conversation().set_status("Copied reply");
+    app.open_preset_picker();
+    let text = screen(&mut app, 120, 24);
+    assert!(text.contains("┌ Message ─"), "{text}");
+    assert!(text.contains("Presets · A-Z") && text.contains("1 of 3"));
+    assert!(!text.contains("↑/↓ scroll"), "{text}");
+    assert!(!input_line(&text).contains(' '), "{text}");
+    assert_eq!(text.matches("Copied reply").count(), 1);
+
+    // Messages from before the dialog opened are not about it.
+    app.ui.dialog_open_since = Some(std::time::Instant::now() + MESSAGE_TIME);
+    assert!(!screen(&mut app, 120, 24).contains("Copied reply"));
+
+    // The keys come back after a while, and the input has the message later.
+    app.ui.status_set_at = std::time::Instant::now().checked_sub(MESSAGE_TIME);
+    let text = screen(&mut app, 120, 24);
+    assert!(text.contains("Enter use") && !text.contains("Copied reply"));
+    app.close_picker();
+    let text = screen(&mut app, 120, 24);
+    assert!(input_line(&text).contains("Copied reply"), "{text}");
 }
 
 #[test]
-fn test_generate_picker_help_text_model_with_filter() {
+fn tool_questions_fit_in_narrow_terminals() {
+    use crate::app::ui_state::ToolPromptRequest;
     let mut app = create_test_app();
-    let items = vec![crate::ui::picker::PickerItem {
-        id: "test-model".to_string(),
-        label: "Test Model".to_string(),
-        metadata: None,
-        inspect_metadata: None,
-        sort_key: None,
-    }];
-    set_model_picker(&mut app, "gpt", items, 0, false);
-
-    let help_text = generate_picker_help_text(&app);
-
-    assert!(help_text
-        .contains("↑/↓=Navigate • PgUp/PgDn=Page • Backspace=Clear • F6=Sort • Ctrl+O=Inspect"));
-    assert!(help_text.contains("Enter=This session • Alt+Enter=As default"));
-    assert!(!help_text.contains("Type=Filter"));
-}
-
-#[test]
-fn test_generate_picker_help_text_with_default_selected() {
-    let mut app = create_test_app();
-    // Create picker with default item (has asterisk)
-    let items = vec![crate::ui::picker::PickerItem {
-        id: "default-provider".to_string(),
-        label: "Default Provider*".to_string(), // Note: asterisk goes in label, not id
-        metadata: None,
-        inspect_metadata: None,
-        sort_key: None,
-    }];
-    set_provider_picker(&mut app, "", items, 0);
-
-    let help_text = generate_picker_help_text(&app);
-
-    assert!(help_text.contains("Del=Remove default"));
-    assert!(help_text.contains(
-        "↑/↓=Navigate • PgUp/PgDn=Page • F6=Sort • Type=Filter • Ctrl+O=Inspect • Del=Remove default"
-    ));
-    assert!(help_text.contains("Enter=This session • Alt+Enter=As default"));
-}
-
-#[test]
-fn test_generate_picker_help_text_model_with_default_selected() {
-    let mut app = create_test_app();
-    // Create picker with default item (has asterisk)
-    let items = vec![crate::ui::picker::PickerItem {
-        id: "default-model".to_string(),
-        label: "Default Model*".to_string(),
-        metadata: None,
-        inspect_metadata: None,
-        sort_key: None,
-    }];
-    set_model_picker(&mut app, "", items, 0, false);
-
-    let help_text = generate_picker_help_text(&app);
-
-    assert!(help_text.contains("Del=Remove default"));
-    assert!(help_text.contains(
-        "↑/↓=Navigate • PgUp/PgDn=Page • F6=Sort • Type=Filter • Ctrl+O=Inspect • Del=Remove default"
-    ));
-    assert!(help_text.contains("Enter=This session • Alt+Enter=As default"));
-}
-
-#[test]
-fn test_generate_picker_help_text_theme_picker() {
-    let mut app = create_test_app();
-    let items = vec![crate::ui::picker::PickerItem {
-        id: "dark".to_string(),
-        label: "Dark Theme".to_string(),
-        metadata: None,
-        inspect_metadata: None,
-        sort_key: None,
-    }];
-    set_theme_picker(&mut app, "", items, 0);
-
-    let help_text = generate_picker_help_text(&app);
-
-    assert!(help_text
-        .contains("↑/↓=Navigate • PgUp/PgDn=Page • F6=Sort • Type=Filter • Ctrl+O=Inspect"));
-    assert!(help_text.contains("Enter=This session • Alt+Enter=As default"));
-    assert!(!help_text.contains("Del=Remove default"));
-}
-
-#[test]
-fn test_generate_picker_help_text_theme_with_default_selected() {
-    let mut app = create_test_app();
-    // Default theme: asterisk on label
-    let items = vec![crate::ui::picker::PickerItem {
-        id: "dark".to_string(),
-        label: "Dark Theme*".to_string(),
-        metadata: None,
-        inspect_metadata: None,
-        sort_key: None,
-    }];
-    set_theme_picker(&mut app, "", items, 0);
-
-    let help_text = generate_picker_help_text(&app);
-
-    assert!(help_text.contains("Del=Remove default"));
-}
-
-#[test]
-fn test_generate_picker_help_text_no_picker() {
-    let app = create_test_app();
-    // No picker set
-
-    let help_text = generate_picker_help_text(&app);
-
-    // Should still generate basic help text
-    assert!(help_text.contains("Enter=This session • Alt+Enter=As default"));
-    assert!(!help_text.contains("Del=Remove default"));
-}
-
-#[test]
-fn test_generate_picker_help_text_character_picker() {
-    let mut app = create_test_app();
-    let items = vec![crate::ui::picker::PickerItem {
-        id: "alice".to_string(),
-        label: "Alice".to_string(),
-        metadata: Some("A helpful assistant".to_string()),
-        inspect_metadata: Some("A helpful assistant".to_string()),
-        sort_key: Some("Alice".to_string()),
-    }];
-    set_character_picker(&mut app, "", items, 0);
-
-    let help_text = generate_picker_help_text(&app);
-
-    assert!(help_text
-        .contains("↑/↓=Navigate • PgUp/PgDn=Page • F6=Sort • Type=Filter • Ctrl+O=Inspect"));
-    assert!(help_text.contains("Enter=This session • Alt+Enter=As default"));
-    assert!(!help_text.contains("Del=Remove default"));
-}
-
-#[test]
-fn test_generate_picker_help_text_character_with_filter() {
-    let mut app = create_test_app();
-    let items = vec![crate::ui::picker::PickerItem {
-        id: "alice".to_string(),
-        label: "Alice".to_string(),
-        metadata: Some("A helpful assistant".to_string()),
-        inspect_metadata: Some("A helpful assistant".to_string()),
-        sort_key: Some("Alice".to_string()),
-    }];
-    set_character_picker(&mut app, "ali", items, 0);
-
-    let help_text = generate_picker_help_text(&app);
-
-    assert!(help_text
-        .contains("↑/↓=Navigate • PgUp/PgDn=Page • Backspace=Clear • F6=Sort • Ctrl+O=Inspect"));
-    assert!(!help_text.contains("Type=Filter"));
-}
-
-#[test]
-fn test_generate_picker_help_text_character_with_default_selected() {
-    let mut app = create_test_app();
-    let items = vec![crate::ui::picker::PickerItem {
-        id: "alice".to_string(),
-        label: "Alice*".to_string(),
-        metadata: Some("A helpful assistant".to_string()),
-        inspect_metadata: Some("A helpful assistant".to_string()),
-        sort_key: Some("Alice".to_string()),
-    }];
-    set_character_picker(&mut app, "", items, 0);
-
-    let help_text = generate_picker_help_text(&app);
-
-    assert!(help_text.contains("Del=Remove default"));
+    app.ui.start_tool_prompt(ToolPromptRequest {
+        server_id: "alpha".into(),
+        server_name: "Alpha".into(),
+        tool_name: "search_everything".into(),
+        display_name: None,
+        args_summary: String::new(),
+        raw_arguments: String::new(),
+        batch_index: 0,
+        hint: Some(crate::mcp::tools::McpToolHint::ReadOnly),
+    });
+    let text = screen(&mut app, 80, 12);
+    assert!(text.contains("Allow search_everything on Alpha?"), "{text}");
+    let keys = "A once  S session  R all read-only  D deny  B block  Ctrl+O inspect";
+    assert!(text.contains(keys), "{text}");
+    let text = screen(&mut app, 60, 12);
+    assert!(text.contains("R all read-only  D deny  B block"), "{text}");
+    let text = screen(&mut app, 30, 12);
+    assert!(text.contains("search_everything?"), "{text}");
 }
 
 #[test]
@@ -635,16 +553,18 @@ fn image_mode_uses_image_input_title_and_activity_label() {
     app.session.provider_protocol.image_protocol =
         Some(crate::core::image_generation::ImageGenerationProtocol::Venice);
 
-    assert!(input_title_base(&app, 80).contains("Describe an image to generate"));
+    app.ui.focus_input();
+    assert!(input_text(&app).starts_with("Image description | Enter generate"));
     let title = build_main_title(&app, 1000);
     assert!(title.contains("venice-sd35 • Image"));
 
     app.ui.begin_image_generation();
-    assert!(input_title_base(&app, 80).contains("Generating image"));
+    assert!(input_text(&app).starts_with("Image description | Esc stop"));
     assert_eq!(activity_indicator_label(&app), " [image]");
 
     app.ui.end_streaming();
-    assert!(input_title_base(&app, 80).contains("Describe an image to generate"));
+    app.ui.focus_input();
+    assert!(input_text(&app).starts_with("Image description | Enter generate"));
     assert_eq!(activity_indicator_label(&app), "");
 }
 #[test]
@@ -658,8 +578,8 @@ fn edit_select_title_advertises_image_save() {
         Message::new(TranscriptRole::Assistant, "").with_images(vec![test_png_attachment(16, 16)]),
     );
     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
-    assert!(input_title_base(&app, 80).contains("s=Save image"));
-    assert!(!input_title_base(&app, 80).contains("s=Save images"));
+    assert!(input_text(&app).contains("S save image,"));
+    assert!(!input_text(&app).contains("S save images,"));
 
     app.ui
         .messages
@@ -667,7 +587,7 @@ fn edit_select_title_advertises_image_save() {
         .unwrap()
         .images
         .push(test_png_attachment(32, 16));
-    assert!(input_title_base(&app, 80).contains("s=Save images"));
+    assert!(input_text(&app).contains("S save images,"));
 
     app.ui
         .messages
@@ -686,13 +606,13 @@ fn edit_select_title_advertises_image_save() {
         .messages
         .push_back(Message::new(TranscriptRole::Assistant, "final"));
     app.ui.enter_edit_select_mode(EditSelectTarget::Assistant);
-    assert!(input_title_base(&app, 80).contains("s=Save images"));
+    assert!(input_text(&app).contains("S save images,"));
 
     app.ui.start_file_prompt_save_attachments(
         "chart.png".into(),
         vec![test_png_attachment(16, 16).into()],
     );
-    assert!(input_title_base(&app, 80).contains("Save image filename"));
+    assert!(input_text(&app).starts_with("Save image as"));
 }
 
 fn screen(app: &mut App, width: u16, height: u16) -> String {
@@ -783,15 +703,15 @@ fn progress_of_tool_calls_is_next_to_the_activity() {
         params.as_object_mut().unwrap().extend(fields);
         reports.report(&serde_json::from_value(params).unwrap());
         let screen = screen(&mut app, width, 12);
-        let start = screen.find("retry)").expect("title") + "retry)".len();
+        let start = screen.find("Message ").expect("title") + "Message".len();
         screen[start..].lines().next().unwrap().to_owned()
     };
 
     let report = serde_json::json!({"progress": 3, "total": 10, "message": "Indexing files"});
     assert!(title(report.clone(), 100).contains(" [MCP 3/10: Indexing files]"));
-    assert!(title(report.clone(), 77).contains(" [MCP 3/10: Inde"));
-    assert!(title(report.clone(), 77).contains("…]"));
-    assert!(title(report.clone(), 68).contains(" [MCP 3/10]"));
-    assert!(title(report, 62).contains(" [MCP]"));
+    assert!(title(report.clone(), 36).contains(" [MCP 3/10: Inde"));
+    assert!(title(report.clone(), 36).contains("…]"));
+    assert!(title(report.clone(), 26).contains(" [MCP 3/10]"));
+    assert!(title(report, 20).contains(" [MCP]"));
     assert!(title(serde_json::json!({"progress": 4}), 100).contains(" [MCP]"));
 }

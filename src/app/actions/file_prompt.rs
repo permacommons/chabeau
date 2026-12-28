@@ -37,9 +37,7 @@ pub(super) fn handle_file_prompt_action(
                         close_file_prompt(app);
                         format!("Dumped: {}", filename)
                     }
-                    Err(ExportError::AlreadyExists) => {
-                        "File exists (Alt+Enter to overwrite)".to_string()
-                    }
+                    Err(ExportError::AlreadyExists) => "File exists".to_string(),
                     Err(e) => format!("Dump error: {}", e),
                 };
                 input::set_status_message(app, status, ctx);
@@ -62,7 +60,7 @@ pub(super) fn handle_file_prompt_action(
             attachments,
             overwrite,
         } => save_attachments(filename, attachments, overwrite, |_, _, _| {
-            "File already exists (Alt+Enter to overwrite)"
+            "File already exists"
         }),
     };
     Some(job.into())
@@ -248,10 +246,7 @@ mod tests {
             default_ctx(),
         );
 
-        assert_eq!(
-            app.ui.status.as_deref(),
-            Some("File exists (Alt+Enter to overwrite)")
-        );
+        assert_eq!(app.ui.status.as_deref(), Some("File exists"));
         assert!(app.ui.file_prompt().is_some());
     }
 
@@ -331,10 +326,7 @@ mod tests {
             },
             default_ctx(),
         );
-        assert_eq!(
-            app.ui.status.as_deref(),
-            Some("File already exists (Alt+Enter to overwrite)")
-        );
+        assert_eq!(app.ui.status.as_deref(), Some("File already exists"));
         assert!(app.ui.file_prompt().is_some());
 
         let multi_base = dir.path().join("variants.png");

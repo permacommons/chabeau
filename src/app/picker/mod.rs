@@ -271,24 +271,17 @@ impl PickerData {
         }
     }
 
-    fn filter_hint_threshold(&self) -> usize {
-        match self.mode() {
-            PickerMode::Model => 20,
-            _ => 10,
-        }
-    }
-
     pub(crate) fn base_title(&self) -> &'static str {
         match self.mode() {
-            PickerMode::Model => "Pick Model",
-            PickerMode::Provider => "Pick Provider",
-            PickerMode::Theme => "Pick Theme",
-            PickerMode::Character => "Pick Character",
-            PickerMode::Persona => "Pick Persona",
-            PickerMode::Preset => "Pick Preset",
-            PickerMode::Effort => "Pick Effort",
-            PickerMode::SavedSession => "Load Session",
-            PickerMode::Tools => "Built-in Tools",
+            PickerMode::Model => "Models",
+            PickerMode::Provider => "Providers",
+            PickerMode::Theme => "Themes",
+            PickerMode::Character => "Characters",
+            PickerMode::Persona => "Personas",
+            PickerMode::Preset => "Presets",
+            PickerMode::Effort => "Effort",
+            PickerMode::SavedSession => "Sessions",
+            PickerMode::Tools => "Built-in tools",
             PickerMode::Commands => "Commands",
         }
     }
@@ -383,15 +376,11 @@ impl ActivePicker {
         }
     }
 
-    fn filter_hint_threshold(&self) -> usize {
-        self.data.filter_hint_threshold()
-    }
-
     pub(crate) fn base_title(&self) -> &'static str {
         self.data.base_title()
     }
 
-    fn search_filter(&self) -> &String {
+    pub(crate) fn search_filter(&self) -> &String {
         self.data.search_filter()
     }
 
@@ -673,81 +662,33 @@ impl PickerController {
             return;
         };
 
-        let prefers_alpha = session.prefers_alphabetical();
-        let base_title = session.base_title();
-        let item_count = session.all_items().len();
-        let threshold = session.filter_hint_threshold();
-        let search_filter = session.search_filter().clone();
-
-        let mode = session.mode();
-        let enabled_count = session
-            .tools_state()
-            .map(ToolsPickerState::enabled_count)
-            .unwrap_or(0);
-        let filtered_count = session.state.items.len();
-        let picker = &mut session.state;
-        if mode == PickerMode::Tools {
-            let total_tools = crate::core::builtin_tools::tool_specs().len();
-            picker.title = if search_filter.is_empty() {
-                format!(
-                    "{} ({} of {} enabled)",
-                    base_title, enabled_count, total_tools
-                )
-            } else {
-                format!(
-                    "{} ({} of {} enabled - filter: '{}' - {} matches)",
-                    base_title, enabled_count, total_tools, search_filter, filtered_count
-                )
-            };
-            return;
-        }
-        if mode == PickerMode::Commands {
-            picker.title = if search_filter.is_empty() {
-                base_title.to_string()
-            } else {
-                format!("{base_title}: {search_filter}")
-            };
-            return;
-        }
-        if mode == PickerMode::Effort {
-            picker.title = if search_filter.is_empty() {
-                base_title.to_string()
-            } else {
-                format!("{base_title} (filter: '{search_filter}')")
-            };
-            return;
-        }
-        let sort_text = if prefers_alpha {
-            match picker.sort_mode {
-                SortMode::Name => "A-Z",
-                SortMode::Date => "Z-A",
-            }
-        } else {
-            match picker.sort_mode {
-                SortMode::Date if mode == PickerMode::SavedSession => "last modified",
-                SortMode::Date => "date",
-                SortMode::Name => "name",
-            }
+        let sort = match session.state.sort_mode {
+            SortMode::Name if session.prefers_alphabetical() => "A-Z",
+            SortMode::Date if session.prefers_alphabetical() => "Z-A",
+            SortMode::Date if session.mode() == PickerMode::SavedSession => "last modified",
+            SortMode::Date => "date",
+            SortMode::Name => "name",
         };
-
-        picker.title = if search_filter.is_empty() {
-            if item_count > threshold {
-                format!(
-                    "{} ({} available - Sort by: {} - type to filter)",
-                    base_title, item_count, sort_text
-                )
-            } else {
-                format!("{} (Sort by: {})", base_title, sort_text)
+        let note = match session.mode() {
+            PickerMode::Tools => {
+                let enabled = session
+                    .tools_state()
+                    .map_or(0, |state| state.enabled_count());
+                let total = crate::core::builtin_tools::tool_specs().len();
+                Some(format!("{enabled} of {total} enabled"))
             }
-        } else {
-            format!(
-                "{} (filter: '{}' - {} matches - Sort by: {})",
-                base_title,
-                search_filter,
-                picker.items.len(),
-                sort_text
-            )
+            PickerMode::Commands | PickerMode::Effort => None,
+            _ => Some(sort.to_owned()),
         };
+        let filter = session.search_filter();
+        let mut title = session.base_title().to_owned();
+        if !filter.is_empty() {
+            title.push_str(&format!(": {filter}"));
+        }
+        if let Some(note) = note {
+            title.push_str(&format!(" · {note}"));
+        }
+        session.state.title = title;
     }
 
     fn prefers_alphabetical(&self) -> bool {

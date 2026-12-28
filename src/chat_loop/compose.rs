@@ -98,6 +98,7 @@ impl ComposeCommand {
             {
                 (false, "Finish or cancel the selection first")
             }
+            Self::Copy | Self::Cut if app.hides_text() => (false, "Hidden text can't be copied"),
             Self::Copy | Self::Cut => (
                 text.is_some_and(|text| text.selection().is_some()),
                 "Nothing selected",

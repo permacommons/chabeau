@@ -174,7 +174,11 @@ pub(super) fn picker_keys(app: &App) -> Vec<Key> {
 
     let mut keys = vec![Key::main("Enter", "use")];
     let is_special = is_special_entry(id);
-    if matches!(mode, Some(PickerMode::Persona | PickerMode::Preset)) && !is_special {
+    if matches!(
+        mode,
+        Some(PickerMode::Persona | PickerMode::Preset | PickerMode::Provider)
+    ) && !is_special
+    {
         keys.push(Key::new("F2", "edit"));
     }
     // Settings from the environment have no place in the config file.

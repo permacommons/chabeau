@@ -2691,6 +2691,78 @@ async fn personas_are_created_changed_and_deleted_in_their_list() {
 }
 
 #[tokio::test]
+async fn providers_are_added_changed_and_deleted_in_their_list() {
+    use crate::api::adapters::AdapterKind;
+    use crate::auth::AuthManager;
+    let _config = crate::utils::test_utils::TestConfigEnv::new();
+    let mut flow = KeyFlow::with_default_app();
+    let saved = || Config::load().expect("config").custom_providers;
+    let key = |id: &str| {
+        let auth = AuthManager::new().expect("auth");
+        auth.get_token(id).expect("keyring")
+    };
+
+    flow.type_text("/provider").await;
+    flow.press(KeyCode::Enter).await;
+    flow.press(KeyCode::End).await;
+    assert_eq!(flow.selected_label().await.unwrap(), "[New provider]");
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("other").await;
+    let screen = flow.render().await;
+    assert!(screen.contains("Address") && screen.contains("▸ More settings"));
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("Form Test").await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("https://form.example/v1/").await;
+    flow.press(KeyCode::Enter).await;
+    flow.press(KeyCode::Right).await;
+    flow.press(KeyCode::Right).await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("first-key").await;
+    assert!(!flow.render().await.contains("first-key"));
+    flow.press_with(KeyCode::Char('s'), CTRL).await;
+    assert_eq!(flow.status().await.unwrap(), "Saved provider: Form Test");
+    let provider = saved().remove(0);
+    assert_eq!(provider.id, "form-test");
+    assert_eq!(provider.base_url, "https://form.example/v1");
+    assert_eq!(provider.adapter, AdapterKind::AnthropicMessages);
+    assert_eq!(provider.mode.as_deref(), Some("anthropic"));
+    assert_eq!(key("form-test").as_deref(), Some("first-key"));
+    let config = toml::to_string(&Config::load().unwrap()).unwrap();
+    assert!(!config.contains("first-key"));
+
+    // The one in use takes over changes, and can't be deleted.
+    flow.update(|app| app.session.provider_name = "form-test".into())
+        .await;
+    assert_eq!(flow.selected_label().await.unwrap(), "Form Test (custom)");
+    flow.press(KeyCode::F(2)).await;
+    let screen = flow.render().await;
+    assert!(screen.contains("You are using this provider") && !screen.contains("Ctrl+D"));
+    flow.type_text("!").await;
+    for _ in 0..3 {
+        flow.press(KeyCode::Down).await;
+    }
+    flow.type_text("second-key").await;
+    flow.press_with(KeyCode::Char('s'), CTRL).await;
+    flow.read(|app| {
+        assert_eq!(app.session.api_key, "second-key");
+        assert_eq!(app.session.provider_display_name, "Form Test!");
+        assert_eq!(app.session.base_url, "https://form.example/v1");
+        assert_eq!(app.config.custom_providers[0].display_name, "Form Test!");
+    })
+    .await;
+
+    flow.update(|app| app.session.provider_name = "another".into())
+        .await;
+    flow.press(KeyCode::F(2)).await;
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    assert_eq!(flow.status().await.unwrap(), "Deleted provider: Form Test!");
+    assert!(saved().is_empty());
+    assert_eq!(key("form-test"), None);
+}
+
+#[tokio::test]
 async fn built_in_presets_can_be_changed_and_restored() {
     let _config = crate::utils::test_utils::TestConfigEnv::new();
     let mut flow = KeyFlow::with_default_app();

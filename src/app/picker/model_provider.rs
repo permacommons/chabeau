@@ -2,6 +2,7 @@
 //! provider-to-model transition.
 
 use super::inspect::{provider_metadata_builtin, provider_metadata_custom};
+use super::roleplay::new_entry;
 use super::{
     sanitize_picker_metadata, sanitize_picker_metadata_for_inspect, ActivePicker, ModelPickerState,
     PickerController, PickerData, PickerMode, ProviderPickerState,
@@ -265,7 +266,7 @@ impl PickerController {
         self.provider_model_transition_state = None;
     }
 
-    /// Lists the providers that have a stored key. Reads the config file and the
+    /// Lists the providers that have a stored key, and an entry for a new one. Reads the config file and the
     /// keyring.
     pub(crate) fn load_provider_items() -> Result<Vec<PickerItem>, String> {
         let auth_manager = AuthManager::new().map_err(|err| err.to_string())?;
@@ -337,12 +338,10 @@ impl PickerController {
             }
         }
 
-        if items.is_empty() {
-            return Err(
-                "No configured providers found. Run 'chabeau provider add' and 'chabeau provider token add <provider-id>' to set up authentication."
-                    .to_string(),
-            );
-        }
+        items.push(new_entry(
+            "[New provider]",
+            "Add an API key for a provider, or another provider",
+        ));
         Ok(items)
     }
 

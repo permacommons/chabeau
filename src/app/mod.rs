@@ -27,6 +27,7 @@ mod input_edit;
 pub mod inspect;
 pub mod picker;
 mod placeholders;
+mod provider_forms;
 mod roleplay_forms;
 pub mod session;
 pub mod settings;

@@ -167,6 +167,12 @@ chabeau -m                           # List available models
 chabeau -p openrouter -m             # List models for specific provider
 ```
 
+In the TUI, run `/provider` and select "[New provider]" to add an API key for a built-in
+provider, or any other provider with a compatible API. Press F2 to change the selected one,
+including settings such as its context size. Ctrl+D in the form deletes it, or removes the
+key of a built-in one. API keys are stored in the system keyring, and changes to the
+provider in use apply from your next message.
+
 Manage providers from the CLI:
 
 ```bash
@@ -349,7 +355,7 @@ selected image-model kind is remembered when saved as a default or stored in a
 session. Custom providers can opt into the same protocols with
 `image_protocol` in `config.toml`.
 
-Use `chabeau provider add -a` or `chabeau provider edit <id>` to choose both
+Use `/provider`, `chabeau provider add -a` or `chabeau provider edit <id>` to choose both
 settings interactively. Custom providers default to `openai` authentication
 and `openai-chat-completions` when the settings are omitted. For a native
 Messages gateway, the config looks like this:

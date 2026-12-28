@@ -175,6 +175,7 @@ pub fn answer(outcome: FormOutcome) -> Value {
             let values = values.into_iter().map(|(name, value)| {
                 let value = match value {
                     FieldValue::Text(text) | FieldValue::Choice(text) => text.into(),
+                    FieldValue::Secret(secret) => secret.0.into(),
                     FieldValue::Number(number) => number.into(),
                     FieldValue::Bool(value) => value.into(),
                     FieldValue::Choices(values) => values.into(),

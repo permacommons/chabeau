@@ -6,17 +6,29 @@ use crate::ui::key_bar::Key;
 use crate::ui::text_editor::{TextEditor, Viewport};
 use crate::utils::text::{plain_text, sanitize_pasted_text};
 use serde_json::Number;
+use std::fmt;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldValue {
     Text(String),
+    Secret(Secret),
     Number(Number),
     Bool(bool),
     /// The value of the selected [`Choice`].
     Choice(String),
     /// The values of the checked [`Choice`]s, in the order of the choices.
     Choices(Vec<String>),
+}
+
+/// A text that debug output leaves out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(…)")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +56,10 @@ pub enum TextFormat {
     DateTime,
     /// The name of something in commands.
     Id,
+    /// An ID that only has characters that are safe everywhere.
+    PlainId,
+    /// Where to find something on the web.
+    WebAddress,
 }
 
 impl TextFormat {
@@ -54,6 +70,8 @@ impl TextFormat {
             Self::Date => "A date, such as 2026-12-31",
             Self::DateTime => "A date and time, such as 2026-12-31T18:30:00Z",
             Self::Id => "An ID without spaces",
+            Self::PlainId => "An ID with only a-z, 0-9, - and _",
+            Self::WebAddress => "An address that starts with https:// or http://",
         }
     }
 
@@ -72,6 +90,14 @@ impl TextFormat {
             }
             Self::DateTime => chrono::DateTime::parse_from_rfc3339(text).is_ok(),
             Self::Id => !text.contains(char::is_whitespace),
+            Self::PlainId => {
+                let is_plain = |c| matches!(c, 'a'..='z' | '0'..='9' | '-' | '_');
+                text.chars().all(is_plain)
+            }
+            Self::WebAddress => {
+                let is_web = |url: reqwest::Url| matches!(url.scheme(), "https" | "http");
+                Self::Uri.accepts(text) && reqwest::Url::parse(text).is_ok_and(is_web)
+            }
         }
     }
 }
@@ -86,6 +112,12 @@ pub(super) enum FieldKind {
         is_one_line: bool,
         /// Values that other things have already.
         taken: Vec<String>,
+    },
+    /// A text that is never shown or copied, such as a password.
+    Secret {
+        input: TextEditor,
+        /// Whether there is one already, which stays if nothing is entered.
+        is_stored: bool,
     },
     Number {
         input: TextEditor,
@@ -105,6 +137,10 @@ pub(super) enum FieldKind {
         min: Option<u64>,
         max: Option<u64>,
     },
+    /// Shows or hides the fields after it. It has no value.
+    Section {
+        is_open: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +150,10 @@ pub struct Field {
     pub(super) description: String,
     pub(super) required: bool,
     pub(super) kind: FieldKind,
+    /// What a list shows if nothing is selected.
+    pub(super) empty_label: String,
+    /// The choice that the field belongs to, and the values with which it is needed.
+    pub(super) condition: Option<(String, Vec<String>)>,
     search: Search,
     /// What is wrong with the value, found when the focus left the field.
     pub(super) problem: Option<String>,
@@ -129,6 +169,8 @@ impl Field {
             description: String::new(),
             required: false,
             kind,
+            empty_label: "nothing selected".to_owned(),
+            condition: None,
             search: Search::default(),
             problem: None,
             scroll: 0,
@@ -147,6 +189,17 @@ impl Field {
         Self::new(id, label, kind)
     }
 
+    /// A text that is hidden. If one `is_stored`, leaving the field empty keeps it.
+    pub fn secret(
+        id: impl Into<String>,
+        label: impl AsRef<str>,
+        value: &str,
+        is_stored: bool,
+    ) -> Self {
+        let input = TextEditor::new(text_input(value));
+        Self::new(id, label, FieldKind::Secret { input, is_stored })
+    }
+
     pub fn number(id: impl Into<String>, label: impl AsRef<str>, value: Option<Number>) -> Self {
         let value = value.map(|value| value.to_string()).unwrap_or_default();
         let kind = FieldKind::Number {
@@ -160,6 +213,11 @@ impl Field {
 
     pub fn toggle(id: impl Into<String>, label: impl AsRef<str>, value: bool) -> Self {
         Self::new(id, label, FieldKind::Toggle(value))
+    }
+
+    /// A line that shows or hides the fields from there to the next section.
+    pub(super) fn section(label: impl AsRef<str>, is_open: bool) -> Self {
+        Self::new("", label, FieldKind::Section { is_open })
     }
 
     /// A list of which one is selected. `value` is ignored if it isn't one of them.
@@ -195,6 +253,20 @@ impl Field {
 
     pub fn description(mut self, description: &str) -> Self {
         self.description = plain_text(description).trim().to_owned();
+        self
+    }
+
+    /// Says what it means if nothing is selected, such as "automatic".
+    pub fn empty_label(mut self, label: &str) -> Self {
+        self.empty_label = one_line(label);
+        self
+    }
+
+    /// Only asks for this if one of the `values` is selected in the choice with this ID.
+    /// Otherwise, there is no value, whatever it was before.
+    pub fn only_with(mut self, choice: &str, values: &[&str]) -> Self {
+        let values = values.iter().map(|value| value.to_string()).collect();
+        self.condition = Some((choice.to_owned(), values));
         self
     }
 
@@ -257,9 +329,10 @@ impl Field {
     /// The value in a form that shows whether it has changed.
     pub(super) fn content(&self) -> String {
         match &self.kind {
-            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => {
-                input.text().to_owned()
-            }
+            FieldKind::Text { input, .. }
+            | FieldKind::Secret { input, .. }
+            | FieldKind::Number { input, .. } => input.text().to_owned(),
+            FieldKind::Section { .. } => String::new(),
             FieldKind::Toggle(value) => value.to_string(),
             FieldKind::Choice { selected, .. } => format!("{selected:?}"),
             FieldKind::Choices { choices, .. } => choices
@@ -279,6 +352,10 @@ impl Field {
                 Key::new("Alt+Enter", "new line"),
                 Key::new("Ctrl+T", "editor"),
             ],
+            FieldKind::Secret { .. } => Vec::new(),
+            FieldKind::Section { is_open } => {
+                vec![Key::new("Space", if *is_open { "hide" } else { "show" })]
+            }
             FieldKind::Toggle(_) => vec![Key::new("Space", "change")],
             FieldKind::Choice { .. } => vec![Key::new("←/→", "choose")],
             FieldKind::Choices { .. } => {
@@ -318,7 +395,9 @@ impl Field {
                     None => kind.to_owned(),
                 }
             }
-            FieldKind::Toggle(_) => String::new(),
+            FieldKind::Toggle(_) | FieldKind::Secret { .. } | FieldKind::Section { .. } => {
+                String::new()
+            }
             FieldKind::Choice { choices, .. } => {
                 let labels: Vec<_> = choices.iter().map(|c| c.label.as_str()).collect();
                 format!("One of: {}", labels.join(", "))
@@ -333,15 +412,36 @@ impl Field {
     pub(super) fn check(&mut self) -> Option<FieldValue> {
         let result = self.value();
         self.problem = match &result {
-            Ok(None) if self.required => Some("This is required".to_owned()),
+            Ok(None) if self.needs_value() => Some("This is required".to_owned()),
             Ok(_) => None,
             Err(problem) => Some(problem.clone()),
         };
         result.ok().flatten()
     }
 
+    /// Whether it can't stay empty.
+    pub(super) fn needs_value(&self) -> bool {
+        let has_stored = matches!(self.kind, FieldKind::Secret { is_stored, .. } if is_stored);
+        self.required && !has_stored
+    }
+
+    /// The selected value, if this is a list with one.
+    pub(super) fn selected(&self) -> Option<&str> {
+        match &self.kind {
+            FieldKind::Choice { choices, selected } => {
+                selected.map(|index| choices[index].value.as_str())
+            }
+            _ => None,
+        }
+    }
+
     fn value(&self) -> Result<Option<FieldValue>, String> {
         Ok(Some(match &self.kind {
+            FieldKind::Section { .. } => return Ok(None),
+            FieldKind::Secret { input, .. } => match input.text().trim() {
+                "" => return Ok(None),
+                text => FieldValue::Secret(Secret(text.to_owned())),
+            },
             FieldKind::Text {
                 input,
                 min_length,
@@ -444,14 +544,18 @@ impl Field {
 
     pub(super) fn text_editor(&self) -> Option<&TextEditor> {
         match &self.kind {
-            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => Some(input),
+            FieldKind::Text { input, .. }
+            | FieldKind::Secret { input, .. }
+            | FieldKind::Number { input, .. } => Some(input),
             _ => None,
         }
     }
 
     pub(super) fn text_editor_mut(&mut self) -> Option<&mut TextEditor> {
         match &mut self.kind {
-            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => Some(input),
+            FieldKind::Text { input, .. }
+            | FieldKind::Secret { input, .. }
+            | FieldKind::Number { input, .. } => Some(input),
             _ => None,
         }
     }
@@ -469,9 +573,16 @@ impl Field {
             _ => None,
         };
         match &mut self.kind {
-            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => {
+            FieldKind::Text { input, .. }
+            | FieldKind::Secret { input, .. }
+            | FieldKind::Number { input, .. } => {
                 input.apply(edit, viewport);
             }
+            FieldKind::Section { is_open } => match edit {
+                InputEdit::Insert(' ') => *is_open = !*is_open,
+                _ if step.is_some() => *is_open = !*is_open,
+                _ => return,
+            },
             FieldKind::Toggle(value) => match edit {
                 InputEdit::Insert(' ') => *value = !*value,
                 _ if step.is_some() => *value = !*value,

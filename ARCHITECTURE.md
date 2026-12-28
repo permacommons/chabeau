@@ -863,6 +863,12 @@ a third of the window, and then scroll. Up and Down first go to the field, and m
 only if the cursor couldn't move. Ctrl+T edits the text in the external editor
 (`run_external_editor` in `src/chat_loop/event_loop.rs`).
 
+Fields can depend on a choice (`Field::only_with`): without it, they are not shown and have
+no value. The fields after a `Form::section` can be hidden by the user. They keep their
+values, and the section opens if one of them has a problem. `Field::secret` shows dots, and
+its text can't be copied or opened in the editor (`App::hides_text`). Its value is a `Secret`,
+which debug output leaves out.
+
 Esc takes a second Esc if values have changed, and `decline_question` does the same for
 declining. Any other key then only goes back to the form.
 
@@ -873,6 +879,11 @@ paused typing, so that text meant for the chat doesn't answer them. While a form
 `route_keyboard_event` sends it all keys except Ctrl+C and Ctrl+X, and pasted text goes to it
 as well. Ctrl+X commands for text find it with `App::edited_text`, which is the focused field
 or the input.
+
+`src/app/provider_forms.rs` has the form for providers. Settings go to the config file and the
+key to the keyring. If the settings can't be saved, the old key is restored and the form
+opens again with what was entered. The session takes over changes to the provider in use
+(`ProviderController::refresh_provider`).
 
 `src/app/roleplay_forms.rs` has the forms for personas and presets, which open from their
 lists. They change the config file with `put_item` and `remove_item`
@@ -1290,6 +1301,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `tools.rs` – Checkbox picker for built-in tools and permission scopes
   - `placeholders.rs` – Attachment placeholders in the input, and what is sent
   - `pickers.rs` – `App` methods that open pickers and apply their selections
+  - `provider_forms.rs` – Form for adding, changing and deleting providers
   - `roleplay_forms.rs` – Forms for creating, changing and deleting personas and presets
   - `session.rs` – Session bootstrap, provider/model state, and tool pipeline state
   - `settings.rs` – Theme and provider controllers, and the jobs that load and save their settings
@@ -1484,6 +1496,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `scroll.rs` – Text wrapping and scroll calculations
   - `sixel.rs` – Cropping, quantization, and Sixel encoding for inline terminal previews
   - `input_edit.rs` – Editing commands for text, and their keys
+  - `tool_calls.rs` – Lines for tool calls in the transcript, and permission questions
   - `text_editor/` – Text editor shared by input areas
     - `mod.rs` – Text, cursor, selection and editing commands
     - `movement.rs` – Characters, words, lines and paragraphs around a position

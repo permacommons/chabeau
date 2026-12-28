@@ -33,6 +33,11 @@ impl App {
         }
     }
 
+    /// Whether this text must not be copied or shown elsewhere, such as a password.
+    pub fn hides_text(&self) -> bool {
+        self.forms.current().is_some_and(|form| form.hides_text())
+    }
+
     pub fn select_all(&mut self) {
         match self.forms.current_mut() {
             Some(form) => form.select_all(),

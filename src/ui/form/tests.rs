@@ -137,6 +137,17 @@ fn formats_and_limits_are_checked() {
             "2024-02-29T10:00:00+01:00",
             "2024-02-29",
         ),
+        (TextFormat::PlainId, "my-server_2", "My server"),
+        (
+            TextFormat::WebAddress,
+            "http://localhost:1234/v1",
+            "localhost:1234/v1",
+        ),
+        (
+            TextFormat::WebAddress,
+            "https://example.com",
+            "ftp://example.com",
+        ),
     ];
     for (format, good, bad) in formats {
         let field = || Field::text("t", "Text", "").format(Some(format));
@@ -587,4 +598,87 @@ fn texts_can_be_replaced() {
     let mut form = Form::new("Test").field(date);
     form.replace_text("2026-12-31\n");
     assert_eq!(value(&mut form), "2026-12-31");
+}
+
+#[test]
+fn fields_are_only_asked_for_with_their_choice_and_can_be_hidden() {
+    let text = |id: &str, label: &str| Field::text(id, label, "").one_line();
+    let mut form = Form::new("Test")
+        .field(Field::choice("c", "Color", colors(), None).required(true))
+        .field(text("a", "Shade").required(true).only_with("c", &["red"]))
+        .section("More", false)
+        .field(
+            text("b", "Secret one")
+                .format(Some(TextFormat::PlainId))
+                .only_with("c", &["red"]),
+        );
+    let (before, _) = screen(&mut form, 60, 20);
+    assert!(!before.contains("Shade") && !before.contains("More"));
+    // Enter doesn't stop at fields that aren't there.
+    press(&mut form, KeyCode::Char('g'));
+    let green = ("c".to_owned(), FieldValue::Choice("green".into()));
+    assert_eq!(
+        press(&mut form, KeyCode::Enter),
+        Some(FormOutcome::Submitted(vec![green.clone()]))
+    );
+
+    press(&mut form, KeyCode::Left);
+    let (closed, _) = screen(&mut form, 60, 20);
+    assert!(closed.contains("▸ More") && closed.contains("Secret one"));
+    press(&mut form, KeyCode::Down);
+    type_text(&mut form, "dark");
+    press(&mut form, KeyCode::Down);
+    press(&mut form, KeyCode::Char(' '));
+    assert!(screen(&mut form, 60, 20).0.contains("▾ More"));
+    press(&mut form, KeyCode::Down);
+    type_text(&mut form, "A b");
+    press(&mut form, KeyCode::Tab);
+    assert_eq!(form.focus, 0, "goes round");
+    press(&mut form, KeyCode::BackTab);
+    assert_eq!(form.focus, 3);
+    press(&mut form, KeyCode::Up);
+    press(&mut form, KeyCode::Left);
+    press(&mut form, KeyCode::BackTab);
+    assert_eq!(form.focus, 1);
+
+    // Hidden values count, and a problem with one brings it back.
+    assert_eq!(press_ctrl(&mut form, 's'), None);
+    assert_eq!(form.focus, 3);
+    assert!(screen(&mut form, 60, 20).0.contains("▾ More"));
+    // Without their choice, they don't matter.
+    form.set_focus(0);
+    press(&mut form, KeyCode::Right);
+    assert_eq!(submitted(&mut form), [green]);
+}
+
+#[test]
+fn secrets_are_never_shown_or_copied() {
+    let mut form = Form::new("Test").field(Field::secret("k", "Key", "", true).required(true));
+    assert!(screen(&mut form, 60, 10)
+        .0
+        .contains("stored, type to replace"));
+    assert_eq!(submitted(&mut form), [], "the stored one stays");
+
+    form.paste("  hunter2\n");
+    form.select_all();
+    let (text, _) = screen(&mut form, 60, 10);
+    assert!(text.contains("•••••••") && !text.contains("hunter2"));
+    assert!(form.hides_text());
+    assert_eq!(form.take_selection(true), None);
+    let values = submitted(&mut form);
+    assert!(!format!("{values:?}").contains("hunter2"));
+    assert_eq!(values[0].1, FieldValue::Secret(Secret("hunter2".into())));
+
+    let mut form = Form::new("Test").field(Field::secret("k", "Key", "", false).required(true));
+    assert_eq!(form.submit(), None);
+}
+
+#[test]
+fn the_cursor_in_a_secret_is_where_it_is_in_the_text() {
+    let mut form = Form::new("Test").field(Field::secret("k", "Key", "äbc", false));
+    let (_, end) = screen(&mut form, 60, 10);
+    press(&mut form, KeyCode::Left);
+    press(&mut form, KeyCode::Left);
+    let (_, position) = screen(&mut form, 60, 10);
+    assert_eq!(position.x + 2, end.x);
 }

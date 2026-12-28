@@ -1,8 +1,10 @@
 //! Tool calls in the transcript: one line for each call, which its result completes.
 //!
 //! Calls that a model makes together appear at once and run one after the other. Their
-//! lines never wrap, so nothing in the list moves while that happens.
+//! lines never wrap and their columns are fixed, so nothing in the list moves while that
+//! happens or when more calls follow.
 
+use crate::core::attachments::format_size;
 use crate::core::builtin_tools::{find_spec_by_model_name, BUILTIN_TOOLS_SERVER_ID};
 use crate::core::message::{AppMessageKind, Message};
 use crate::core::tool_history::{
@@ -11,10 +13,11 @@ use crate::core::tool_history::{
 use crate::ui::span::SpanKind;
 use crate::ui::theme::Theme;
 use crate::utils::text::{collapse_whitespace, plain_text, truncate_to_width};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// Arguments that say the most about what a built-in tool does.
@@ -22,8 +25,16 @@ const MAIN_ARGUMENTS: [&str; 5] = ["path", "command", "url", "query", "prompt"];
 /// Longer texts are only shown in part, which also keeps drawing them quick.
 const MAX_QUESTION_CHARS: usize = 8_000;
 const MAX_LINE_CHARS: usize = 1_000;
-/// Columns for arguments that a long result leaves.
-const MIN_ARGUMENT_WIDTH: usize = 16;
+/// Results are at the end of the line, but not too far away in wide terminals.
+const MAX_LINE_WIDTH: usize = 100;
+/// Space for the name. Longer ones only push the rest of their own line.
+const NAME_WIDTH: usize = 18;
+/// Narrower lines don't align what follows the name.
+const MIN_WIDTH_FOR_COLUMNS: usize = 60;
+/// Space that is kept for results from the start, so that they don't shorten arguments.
+const RESULT_WIDTH: usize = 12;
+const MAX_RESULT_WIDTH: usize = 30;
+const GAP: usize = 2;
 
 /// How far a call has come.
 #[derive(Debug, Clone, Copy)]
@@ -81,7 +92,8 @@ impl<'a> ToolResults<'a> {
     }
 }
 
-/// The line of a call, which fits in `width` columns.
+/// The line of a call, which fits in `width` columns: what ran, on what, and what came
+/// back.
 pub fn call_line(
     call: &ToolCallRecord,
     state: CallState,
@@ -103,76 +115,93 @@ pub fn call_line(
             ToolResultStatus::Denied | ToolResultStatus::Blocked => ("–", muted),
         },
     };
+    let (name_style, argument_style) = match state {
+        CallState::Asking => (strong, strong),
+        _ => (muted, text),
+    };
     let (outcome, outcome_style) = match state {
         CallState::Cancelled => ("cancelled".to_owned(), muted),
         CallState::Done(result, images) => {
-            let outcome = outcome(result, images);
             let has_failed = result.status == ToolResultStatus::Error;
-            (outcome, if has_failed { error } else { muted })
+            (
+                outcome(result, images),
+                if has_failed { error } else { muted },
+            )
         }
         _ => (String::new(), muted),
     };
-    let server = match state {
-        CallState::Done(result, _) => server_label(result),
-        _ => None,
-    };
 
-    let name = tool_label(&call.name, server.is_some());
-    let name = truncate_to_width(&name, width.saturating_sub(2));
-    let mut room = width.saturating_sub(2 + name.width());
-    let server = server.filter(|server| server.width() + 2 + MIN_ARGUMENT_WIDTH * 2 <= room);
-    if let Some(server) = &server {
-        room -= server.width() + 2;
-    }
-    let arguments = short_arguments(&call.name, &call.arguments);
-    const ARROW: &str = " → ";
-    let wanted = match arguments.width() {
-        0 => 0,
-        width => width + 1,
+    let width = width.min(MAX_LINE_WIDTH);
+    let is_from_server = match state {
+        CallState::Done(result, _) => result.server_id.as_deref() != Some(BUILTIN_TOOLS_SERVER_ID),
+        _ => false,
     };
-    let outcome_room = room
-        .saturating_sub(wanted.min(MIN_ARGUMENT_WIDTH.max(room / 2)))
-        .saturating_sub(ARROW.width());
+    let name = tool_label(&call.name, is_from_server);
+    let mut name = truncate_to_width(&name, width.saturating_sub(2));
+    let column = if width < MIN_WIDTH_FOR_COLUMNS {
+        0
+    } else {
+        NAME_WIDTH
+    };
+    let padding = column.saturating_sub(name.width()).max(1);
+    name.push_str(&" ".repeat(padding.min(width.saturating_sub(2 + name.width()))));
+
+    let room = width.saturating_sub(2 + name.width());
+    let outcome_room = match call.arguments.len() {
+        0..=2 => room,
+        _ => (room / 2).max(RESULT_WIDTH).min(room),
+    };
     let outcome = truncate_to_width(&outcome, outcome_room);
-    if !outcome.is_empty() {
-        room -= ARROW.width() + outcome.width();
-    }
-    let arguments = truncate_to_width(&arguments, room.saturating_sub(1));
+    let kept = outcome.width().max(RESULT_WIDTH.min(room / 3)) + GAP;
+    let arguments = short_arguments(&call.name, &call.arguments);
+    let arguments = shorten(&arguments, room.saturating_sub(kept));
+    let gap = room.saturating_sub(arguments.width() + outcome.width());
 
     let mut spans = vec![
         (
             Span::styled(format!("{mark} "), mark_style),
             SpanKind::AppPrefix,
         ),
-        (Span::styled(name, text), SpanKind::Text),
+        (Span::styled(name, name_style), SpanKind::Text),
+        (Span::styled(arguments, argument_style), SpanKind::Text),
     ];
-    if !arguments.is_empty() {
-        spans.push((Span::styled(format!(" {arguments}"), muted), SpanKind::Text));
-    }
     if !outcome.is_empty() {
-        spans.push((Span::styled(ARROW, muted), SpanKind::Text));
+        spans.push((Span::raw(" ".repeat(gap)), SpanKind::Text));
         spans.push((Span::styled(outcome, outcome_style), SpanKind::Text));
-    }
-    if let Some(server) = server {
-        let used: usize = spans.iter().map(|(span, _)| span.width()).sum();
-        let gap = width.saturating_sub(used + server.width());
-        spans.push((
-            Span::styled(" ".repeat(gap), Style::default()),
-            SpanKind::Text,
-        ));
-        spans.push((Span::styled(server, muted), SpanKind::Text));
     }
     let (spans, kinds): (Vec<_>, Vec<_>) = spans.into_iter().unzip();
     (Line::from(spans), kinds)
 }
 
-/// The server of a tool, unless it is built in.
-fn server_label(result: &ToolResultRecord) -> Option<String> {
-    if result.server_id.as_deref() == Some(BUILTIN_TOOLS_SERVER_ID) {
-        return None;
+/// Shortens addresses and paths in the middle, as their end says the most, and other
+/// text at the end.
+fn shorten(text: &str, width: usize) -> String {
+    let is_path = text.contains('/') && !text.contains(' ');
+    if !is_path || text.width() <= width || width < 8 {
+        return truncate_to_width(text, width);
     }
-    let name = result.server_name.as_deref()?;
-    Some(one_line(name)).filter(|name| !name.is_empty())
+    let end_width = width / 2;
+    let mut end = text.len();
+    for (index, grapheme) in text.grapheme_indices(true).rev() {
+        if text[index..].width() > end_width {
+            break;
+        }
+        debug_assert_eq!(index + grapheme.len(), end);
+        end = index;
+    }
+    let start = truncate_to_width(text, width - text[end..].width());
+    format!("{start}{}", &text[end..])
+}
+
+/// Leaves out what most addresses have in common.
+fn without_scheme(text: &str) -> &str {
+    match text.strip_prefix("https://") {
+        Some(rest) if !rest.contains(' ') => {
+            let rest = rest.strip_prefix("www.").unwrap_or(rest);
+            rest.strip_suffix('/').unwrap_or(rest)
+        }
+        _ => text,
+    }
 }
 
 fn tool_label(name: &str, is_from_server: bool) -> String {
@@ -219,14 +248,12 @@ fn short_arguments(tool: &str, raw: &str) -> String {
     let Some(arguments) = sorted_arguments(tool, raw) else {
         return one_line(raw);
     };
-    let is_single = arguments.len() == 1;
-    let parts = arguments.iter().map(|(name, value, is_main)| {
-        if is_single || *is_main {
-            one_line(&value_text(value))
-        } else {
-            one_line(&format!("{name}={value}"))
-        }
-    });
+    if let [(_, value, _)] | [(_, value, true), ..] = arguments.as_slice() {
+        return without_scheme(&one_line(&value_text(value))).to_owned();
+    }
+    let parts = arguments
+        .iter()
+        .map(|(name, value, _)| one_line(&format!("{name}={value}")));
     parts.collect::<Vec<_>>().join(", ")
 }
 
@@ -272,7 +299,9 @@ fn outcome(result: &ToolResultRecord, images: usize) -> String {
     }
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     if result.status == ToolResultStatus::Error {
-        return lines.next().map_or_else(|| "failed".to_owned(), one_line);
+        return lines
+            .next()
+            .map_or_else(|| "failed".to_owned(), short_error);
     }
     let attached: Vec<_> = [(images, "image"), (result.files.len(), "file")]
         .into_iter()
@@ -282,10 +311,38 @@ fn outcome(result: &ToolResultRecord, images: usize) -> String {
     if !attached.is_empty() {
         return attached.join(", ");
     }
+    if let Ok(value) = serde_json::from_str::<Value>(&text) {
+        return match &value {
+            value if is_empty(value) => "empty".to_owned(),
+            Value::Array(items) => count(items.len(), "item"),
+            Value::Object(_) => format_size(text.len() as u64),
+            value => truncate_to_width(&one_line(&value_text(value)), MAX_RESULT_WIDTH),
+        };
+    }
     match (lines.next(), lines.next()) {
-        (None, _) => "nothing".to_owned(),
-        (Some(line), None) => one_line(line),
+        (None, _) => "empty".to_owned(),
+        (Some(line), None) => truncate_to_width(&one_line(line), MAX_RESULT_WIDTH),
         (Some(_), Some(_)) => count(text.trim_end().lines().count(), "line"),
+    }
+}
+
+/// The first sentence, without what the mark says already.
+fn short_error(line: &str) -> String {
+    let mut line = line;
+    for start in ["Tool call failure: ", "Request failed: "] {
+        line = line.strip_prefix(start).unwrap_or(line);
+    }
+    let sentence = line.split(". ").next().unwrap_or(line);
+    one_line(sentence.strip_suffix('.').unwrap_or(sentence))
+}
+
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.values().all(is_empty),
+        Value::Bool(_) | Value::Number(_) => false,
     }
 }
 
@@ -302,13 +359,14 @@ fn builtin_outcome(text: &str) -> Option<String> {
     }
     if first.starts_with("File: ") {
         let range = text.lines().nth(1)?.strip_prefix("Lines ")?;
-        let (range, total) = range.split_once(" of ")?;
-        let total: usize = total.parse().ok()?;
-        return Some(if range == format!("1-{total}") {
-            count(total, "line")
-        } else {
-            format!("lines {range} of {total}")
-        });
+        let (start, end) = range.split_once(" of ")?.0.split_once('-')?;
+        let (start, end) = (start.parse::<usize>().ok()?, end.parse::<usize>().ok()?);
+        return Some(count((end + 1).saturating_sub(start), "line"));
+    }
+    if first.starts_with("Failed to ") {
+        // The line shows already what the first part names.
+        let (_, reason) = first.rsplit_once(": ")?;
+        return Some(one_line(reason.split(" (os error").next()?));
     }
     if first.starts_with("URL: ") {
         let (_, body) = text.split_once("\n\n")?;
@@ -377,68 +435,86 @@ mod tests {
         line.to_string()
     }
 
+    fn columns(call: &ToolCallRecord, state: CallState) -> (String, String, String) {
+        let text = line(call, state, 100);
+        let (name, rest) = text.split_at_checked(18 + 2 + "✓".len() - 1).unwrap();
+        let (arguments, result) = rest.rsplit_once("  ").unwrap_or((rest, ""));
+        let [name, arguments, result] = [name, arguments, result].map(|it| it.trim().to_owned());
+        (name, arguments, result)
+    }
+
     #[test]
     fn lines_say_what_came_back() {
         use ToolResultStatus::*;
         let read = call(READ_FILE_TOOL, r#"{"head": 20, "path": "src/main.rs"}"#);
-        let run = call(EXECUTE_COMMAND_TOOL, r#"{"command": "cargo check"}"#);
-        for (call, status, content, expected) in [
+        for (status, content, mark, expected) in [
+            (Success, "a\nb\n", '✓', "2 lines"),
+            (Success, "", '✓', "empty"),
             (
-                &read,
                 Success,
-                "a\nb\n",
-                "✓ Read file src/main.rs, head=20 → 2 lines",
+                "File: /x\nLines 1-94 of 94\n\nx\ny",
+                '✓',
+                "94 lines",
             ),
+            (Success, "File: /x\nLines 1-20 of 94\n\nx", '✓', "20 lines"),
+            (Success, "42", '✓', "42"),
+            (Success, r#"{"a": [], "b": {"c": null}}"#, '✓', "empty"),
+            (Success, r#"[1, 2]"#, '✓', "2 items"),
+            (Success, r#"{"id": 12345}"#, '✓', "13 bytes"),
+            (Error, "\nNo such file\nx", '✗', "No such file"),
             (
-                &read,
-                Success,
-                "",
-                "✓ Read file src/main.rs, head=20 → nothing",
-            ),
-            (
-                &read,
                 Error,
-                "\nNo such file\nx",
-                "✗ Read file src/main.rs, head=20 → No such file",
+                "Failed to read /x: No such file or directory (os error 2)",
+                '✗',
+                "No such file or directory",
             ),
+            (Error, r#"{"error": "Exit code: 101\nx"}"#, '✗', "exit 101"),
             (
-                &run,
-                Success,
-                "Exit code: 101\nx",
-                "✓ Execute command cargo check → exit 101",
+                Error,
+                r#"{"error": "Request failed: HTTP 404 Not Found. The site responded: Oh"}"#,
+                '✗',
+                "HTTP 404 Not Found",
             ),
-            (
-                &run,
-                Denied,
-                "",
-                "– Execute command cargo check → not allowed",
-            ),
+            (Denied, "", '–', "not allowed"),
         ] {
             let result = result(BUILTIN_TOOLS_SERVER_ID, status, content);
-            assert_eq!(line(call, CallState::Done(&result, 0), 80), expected);
+            let (name, arguments, result) = columns(&read, CallState::Done(&result, 0));
+            assert_eq!(name, format!("{mark} Read file"));
+            assert_eq!(
+                (arguments.as_str(), result.as_str()),
+                ("src/main.rs", expected)
+            );
         }
-        assert_eq!(
-            line(&run, CallState::Queued, 80),
-            "· Execute command cargo check"
-        );
         let image = result(BUILTIN_TOOLS_SERVER_ID, Success, "x");
-        assert!(line(&run, CallState::Done(&image, 2), 80).ends_with("→ 2 images"));
+        assert_eq!(columns(&read, CallState::Done(&image, 2)).2, "2 images");
     }
 
     #[test]
-    fn servers_are_named_at_the_right() {
-        let sum = call("sum", r#"{"a": 2, "b": "x"}"#);
-        let content = r#"{"content": [{"type": "text", "text": "42"}]}"#;
-        let result = result("Alpha", ToolResultStatus::Success, content);
-        let text = line(&sum, CallState::Done(&result, 0), 60);
-        assert!(text.starts_with(r#"✓ sum a=2, b="x" → 42  "#), "{text}");
-        assert!(text.ends_with("  Alpha") && text.width() == 60, "{text}");
-        assert!(!line(&sum, CallState::Done(&result, 0), 30).contains("Alpha"));
+    fn columns_stay_where_they_are() {
+        let done = result("Alpha", ToolResultStatus::Success, "x\ny");
+        let long = format!(
+            r#"{{"url": "https://www.example.org/{}/last-part/"}}"#,
+            "a/b".repeat(60)
+        );
+        for width in [60, 80, 100, 200] {
+            let (short, long) = (call("sum", r#"{"a": 42}"#), call("sum", &long));
+            let queued = line(&long, CallState::Queued, width);
+            let finished = line(&long, CallState::Done(&done, 0), width);
+            assert!(
+                finished["✓".len()..].starts_with(&queued["·".len()..]),
+                "{queued}\n{finished}"
+            );
+            assert!(queued.contains(" example.org/") && queued.ends_with("/last-part"));
+            assert_eq!(finished.width(), width.min(100));
+            let short = line(&short, CallState::Done(&done, 0), width);
+            assert_eq!(short.width(), width.min(100));
+            assert_eq!(short.find("42"), finished.find("example"));
+        }
 
         // A server can't pass its tool off as a built-in one.
         let read = call(READ_FILE_TOOL, "{}");
-        assert!(line(&read, CallState::Done(&result, 0), 60)
-            .starts_with(&format!("✓ {READ_FILE_TOOL} → 42")));
+        let text = line(&read, CallState::Done(&done, 0), 60);
+        assert!(text.contains(READ_FILE_TOOL), "{text}");
     }
 
     #[test]
@@ -447,13 +523,15 @@ mod tests {
         let arguments = serde_json::json!({ "x": long }).to_string();
         let call = call("lookup", &arguments);
         let result = result("Alpha", ToolResultStatus::Error, &long);
-        for width in 2..100 {
+        for width in 2..120 {
             let text = line(&call, CallState::Done(&result, 0), width);
             assert!(!text.contains(['\u{1b}', '\u{202e}', '\n']));
             if width > 45 {
-                assert!(text.contains("lookup word") && text.contains("→ word"));
+                assert!(text.matches("word").count() >= 2, "{text}");
             }
         }
+        let http = without_scheme("http://www.example.org/");
+        assert_eq!(http, "http://www.example.org/");
     }
 
     #[test]

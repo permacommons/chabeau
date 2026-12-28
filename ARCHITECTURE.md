@@ -841,8 +841,9 @@ their keys when they have the focus.
 Models can ask for several tool calls at once. Chabeau lists all of them right away and
 then runs them one by one, so what happens to one call must not move the others:
 
-- Every call is one line that never wraps (`src/ui/tool_calls.rs`). Its result completes
-  the line. The message with the result takes no space of its own, except for images,
+- Every call is one line that never wraps (`src/ui/tool_calls.rs`). It has fixed columns
+  for the tool, its main argument and the result, which is filled in later. Fitting the
+  columns to the longest name would move the others when more calls follow. The message with the result takes no space of its own, except for images,
   which come after the list.
 - The layout, which is cached, only knows calls that are done or were cancelled. The
   renderer draws over the lines of queued and running calls (`show_running_calls`).

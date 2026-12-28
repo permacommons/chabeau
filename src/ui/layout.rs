@@ -264,14 +264,17 @@ mod tests {
             let config = LayoutConfig::default();
             let layout = LayoutEngine::layout_messages(messages, &Theme::dark_default(), &config);
             assert_eq!(layout.message_spans.len(), messages.len());
-            layout.lines.iter().map(|line| line.to_string()).collect()
+            let words = |line: &ratatui::text::Line| {
+                crate::utils::text::collapse_whitespace(&line.to_string())
+            };
+            layout.lines.iter().map(words).collect()
         };
 
         let mut messages = VecDeque::from([call("a"), call("b")]);
-        let unfinished = ["– lookup a → cancelled", "– lookup b → cancelled", ""];
+        let unfinished = ["– lookup a cancelled", "– lookup b cancelled", ""];
         assert_eq!(lines(&messages), unfinished);
         messages.push_back(result("b"));
-        let half = ["– lookup a → cancelled", "✓ lookup b → found", ""];
+        let half = ["– lookup a cancelled", "✓ lookup b found", ""];
         assert_eq!(lines(&messages), half);
         messages.push_back(result("a"));
         // The next round belongs to the same list.
@@ -281,9 +284,9 @@ mod tests {
             Message::new(TranscriptRole::Assistant, "Done"),
         ]);
         let all = [
-            "✓ lookup a → found",
-            "✓ lookup b → found",
-            "✓ lookup c → found",
+            "✓ lookup a found",
+            "✓ lookup b found",
+            "✓ lookup c found",
             "",
             "Done",
             "",
@@ -295,7 +298,7 @@ mod tests {
         if let Some(ToolEntry::Result(result)) = messages[3].tool.as_deref_mut() {
             result.content = stopped;
         }
-        assert_eq!(lines(&messages)[0], "– lookup a → cancelled");
+        assert_eq!(lines(&messages)[0], "– lookup a cancelled");
 
         // Results without their call are shown in the old way.
         messages.drain(..2);

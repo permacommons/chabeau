@@ -23,6 +23,9 @@ const MIN_VALUE_WIDTH: usize = 24;
 /// The marker of the field with the focus.
 const MARKER_WIDTH: usize = 2;
 const MIN_HELP_LIMIT: usize = 4;
+/// Lines of a long text that are shown at once. It's a third of the space in between.
+const MIN_TEXT_HEIGHT: usize = 3;
+const MAX_TEXT_HEIGHT: usize = 12;
 /// Lines for the keys and limits of a field, which can include a long list of choices.
 const MAX_HINT_HEIGHT: usize = 2;
 
@@ -78,7 +81,8 @@ pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Them
     let width = space.width.saturating_sub(2).min(MAX_WIDTH);
     // Borders and a column of space on both sides.
     let inner_width = usize::from(width.saturating_sub(4)).max(1);
-    let body = build_body(form, inner_width, &styles);
+    let text_height = usize::from(space.height / 3).clamp(MIN_TEXT_HEIGHT, MAX_TEXT_HEIGHT);
+    let body = build_body(form, inner_width, text_height, &styles);
     form.text_width = body.text_width;
 
     let max_height = usize::from(space.height.saturating_sub(2));
@@ -228,7 +232,7 @@ fn footer_lines(form: &Form, scrolls: bool, width: usize) -> Vec<String> {
     lines
 }
 
-fn build_body(form: &Form, width: usize, styles: &Styles) -> Body {
+fn build_body(form: &mut Form, width: usize, text_height: usize, styles: &Styles) -> Body {
     let mut body = Body::default();
     for note in &form.notes {
         let style = match note.kind {
@@ -261,7 +265,7 @@ fn build_body(form: &Form, width: usize, styles: &Styles) -> Body {
     // The cursor can be behind the last character.
     body.text_width = value_width.saturating_sub(1).max(1);
 
-    for (index, (field, label)) in form.fields.iter().zip(&labels).enumerate() {
+    for (index, (field, label)) in form.fields.iter_mut().zip(&labels).enumerate() {
         let has_focus = index == form.focus;
         let start = body.lines.len();
         let label_style = if has_focus {
@@ -278,8 +282,14 @@ fn build_body(form: &Form, width: usize, styles: &Styles) -> Body {
             }
         }
 
-        let (mut value_lines, cursor, active) =
-            value_lines(field, has_focus, value_width, body.text_width, styles);
+        let (mut value_lines, cursor, active) = value_lines(
+            field,
+            has_focus,
+            value_width,
+            body.text_width,
+            text_height,
+            styles,
+        );
         if has_focus {
             body.active = body.lines.len() + active;
             body.cursor = cursor.map(|(line, column)| (body.lines.len() + line, indent + column));
@@ -319,10 +329,11 @@ type Cursor = Option<(usize, usize)>;
 
 /// The value of a field, with the place of the text cursor in it and the line that keys act on.
 fn value_lines(
-    field: &Field,
+    field: &mut Field,
     has_focus: bool,
     width: usize,
     text_width: usize,
+    text_height: usize,
     styles: &Styles,
 ) -> (Vec<Line<'static>>, Cursor, usize) {
     // What the keys act on next.
@@ -339,7 +350,14 @@ fn value_lines(
     };
     match &field.kind {
         FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => {
-            let (lines, cursor) = text_lines(input, has_focus, text_width, styles);
+            // Without the focus, a text shows how it starts.
+            field.scroll = if has_focus {
+                input.scroll_to_cursor(field.scroll, text_width, text_height)
+            } else {
+                0
+            };
+            let rows = field.scroll..field.scroll + text_height;
+            let (lines, cursor) = text_lines(input, has_focus, text_width, rows, styles);
             (lines, cursor, cursor.map_or(0, |(line, _)| line))
         }
         FieldKind::Toggle(true) => (line("[x] yes".into(), active), None, 0),
@@ -386,10 +404,12 @@ fn value_lines(
     }
 }
 
+/// Some of the lines of a text, and the cursor as seen from the first one.
 fn text_lines(
     input: &TextEditor,
     has_focus: bool,
     width: usize,
+    rows: Range<usize>,
     styles: &Styles,
 ) -> (Vec<Line<'static>>, Cursor) {
     if input.text().is_empty() && !has_focus {
@@ -405,6 +425,13 @@ fn text_lines(
         selection,
         placeholder: Style::default(),
     };
-    let lines = input.lines(width, 0..usize::MAX, &editor_styles);
-    (lines, has_focus.then(|| input.cursor_place(width)))
+    let mut lines = input.lines(width, rows.clone(), &editor_styles);
+    let count = input.layout(width).line_count();
+    if count > rows.len() {
+        let shown = format!("lines {}–{} of {count}", rows.start + 1, rows.end);
+        lines.push(Line::styled(shown, styles.dim));
+    }
+    let cursor = has_focus.then(|| input.cursor_place(width));
+    let cursor = cursor.map(|(line, column)| (line - rows.start, column));
+    (lines, cursor)
 }

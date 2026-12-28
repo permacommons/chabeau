@@ -109,6 +109,8 @@ pub struct Field {
     search: Search,
     /// What is wrong with the value, found when the focus left the field.
     pub(super) problem: Option<String>,
+    /// The first line shown of a long text. Kept in range when the form is drawn.
+    pub(super) scroll: usize,
 }
 
 impl Field {
@@ -121,6 +123,7 @@ impl Field {
             kind,
             search: Search::default(),
             problem: None,
+            scroll: 0,
         }
     }
 
@@ -237,11 +240,11 @@ impl Field {
                 let format = format.map(|format| format.hint().to_owned());
                 let length = limits(*min_length, *max_length);
                 let length = length.map(|limits| format!("{limits} characters"));
-                [format, length]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                let keys = self
+                    .accepts_lines()
+                    .then(|| "Alt+Enter=new line".to_owned());
+                let parts: Vec<_> = [keys, format, length].into_iter().flatten().collect();
+                parts.join(". ")
             }
             FieldKind::Number {
                 is_integer,
@@ -357,10 +360,19 @@ impl Field {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
+        let mut text = text_input(text);
+        if !self.accepts_lines() {
+            text = text.trim_matches('\n').replace('\n', " ");
+        }
         if let Some(input) = self.text_editor_mut() {
-            input.insert(&text_input(text));
+            input.insert(&text);
             self.problem = None;
         }
+    }
+
+    /// Whether the value can have several lines, unlike a number or an email address.
+    fn accepts_lines(&self) -> bool {
+        matches!(self.kind, FieldKind::Text { format: None, .. })
     }
 
     pub(super) fn text_editor(&self) -> Option<&TextEditor> {
@@ -378,6 +390,9 @@ impl Field {
     }
 
     pub(super) fn edit(&mut self, edit: InputEdit, viewport: Viewport) {
+        if edit == InputEdit::Insert('\n') && !self.accepts_lines() {
+            return;
+        }
         let step = match edit {
             InputEdit::Move { motion, .. } => match motion {
                 CursorMotion::Left => Some(-1),

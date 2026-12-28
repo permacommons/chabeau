@@ -143,6 +143,11 @@ impl Form {
                 return Some(FormOutcome::Declined);
             }
             KeyCode::Char('s') if is_ctrl => return self.submit(),
+            KeyCode::Enter | KeyCode::Char('j')
+                if Self::starts_line(key) && !self.fields.is_empty() =>
+            {
+                self.edit(InputEdit::Insert('\n'));
+            }
             KeyCode::Enter if self.focus + 1 < self.fields.len() => self.focus_next(),
             KeyCode::Enter => return self.submit(),
             KeyCode::Tab if self.focus + 1 < self.fields.len() => self.focus_next(),
@@ -155,25 +160,49 @@ impl Form {
             KeyCode::PageDown => self.scroll_by(5),
             KeyCode::Up if self.fields.is_empty() => self.scroll_by(-1),
             KeyCode::Down if self.fields.is_empty() => self.scroll_by(1),
-            KeyCode::Up => self.set_focus(self.focus.saturating_sub(1)),
-            KeyCode::Down => self.focus_next(),
+            KeyCode::Up | KeyCode::Down => {
+                let has_moved = input_edit_for_key(key).is_some_and(|edit| self.edit(edit));
+                // Other keys for these directions select text or move by paragraph.
+                let leaves = key.modifiers.is_empty() || self.edited_text().is_none();
+                match key.code {
+                    _ if has_moved || !leaves => {}
+                    KeyCode::Up => self.set_focus(self.focus.saturating_sub(1)),
+                    _ => self.focus_next(),
+                }
+            }
             KeyCode::Char(c) if self.fields.is_empty() && modifiers.is_empty() => {
                 return self.handle_letter(c.to_ascii_lowercase());
             }
             _ => {
-                if let Some(field) = self.fields.get_mut(self.focus) {
-                    self.follows_focus = true;
-                    if let Some(edit) = input_edit_for_key(key) {
-                        let viewport = Viewport {
-                            width: self.text_width,
-                            page: 1,
-                        };
-                        field.edit(edit, viewport);
-                    }
+                self.follows_focus = !self.fields.is_empty();
+                if let Some(edit) = input_edit_for_key(key) {
+                    self.edit(edit);
                 }
             }
         }
         None
+    }
+
+    /// Whether a key starts a new line, as in the main input.
+    fn starts_line(key: &KeyEvent) -> bool {
+        match key.code {
+            KeyCode::Enter => key.modifiers == KeyModifiers::ALT,
+            _ => key.modifiers == KeyModifiers::CONTROL,
+        }
+    }
+
+    /// Passes a command to the field with the focus. Returns whether that has moved the
+    /// text cursor to another place on screen.
+    fn edit(&mut self, edit: InputEdit) -> bool {
+        let Some(field) = self.fields.get_mut(self.focus) else {
+            return false;
+        };
+        self.follows_focus = true;
+        let width = self.text_width;
+        let cursor = |field: &Field| field.text_editor().map(|text| text.cursor_place(width));
+        let before = cursor(field);
+        field.edit(edit, Viewport { width, page: 1 });
+        cursor(field) != before
     }
 
     fn handle_letter(&self, letter: char) -> Option<FormOutcome> {

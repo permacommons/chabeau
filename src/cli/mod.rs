@@ -40,48 +40,49 @@ use tracing_subscriber::EnvFilter;
 #[cfg(test)]
 use crate::ui::builtin_themes::find_builtin_theme;
 
+/// The kind of build, given what `git describe` said, if anything.
+fn build_type(git_describe: Option<&str>) -> &'static str {
+    match git_describe {
+        None => "Distribution build",
+        // Commits after the tag and local changes are added with a hyphen.
+        Some(tag) if tag.starts_with('v') && !tag.contains('-') => "Release build",
+        Some(_) => "Development build",
+    }
+}
+
+fn build_time(seconds: &str) -> Option<String> {
+    let time = chrono::DateTime::from_timestamp(seconds.parse().ok()?, 0)?;
+    Some(time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// Prints the version and the details that `build.rs` collected.
 fn print_version_info() {
     println!("chabeau {}", env!("CARGO_PKG_VERSION"));
 
-    // Use option_env! to handle missing git environment variables
-    let git_describe = option_env!("VERGEN_GIT_DESCRIBE").unwrap_or("unknown");
-    let git_sha = option_env!("VERGEN_GIT_SHA").unwrap_or("unknown");
-    let git_branch = option_env!("VERGEN_GIT_BRANCH").unwrap_or("unknown");
-
-    // Check if git information is available
-    let has_git_info = git_describe != "unknown" && !git_describe.starts_with("VERGEN_");
-
-    // Determine build type
-    let build_type = if !has_git_info {
-        "Distribution build"
-    } else if git_describe.starts_with('v')
-        && !git_describe.contains('-')
-        && !git_describe.contains("dirty")
-    {
-        "Release build"
-    } else {
-        "Development build"
-    };
-    println!("{}", build_type);
-
-    // Show git information if available
-    if has_git_info {
-        println!("Git commit: {}", &git_sha[..7.min(git_sha.len())]);
-
-        if !git_branch.is_empty() && !git_branch.starts_with("VERGEN_") {
-            println!("Git branch: {}", git_branch);
-        }
-
-        if git_describe != git_sha {
-            println!("Git describe: {}", git_describe);
-        }
+    let git_describe = option_env!("CHABEAU_BUILD_DESCRIBE");
+    println!("{}", build_type(git_describe));
+    if let Some(commit) = option_env!("CHABEAU_BUILD_COMMIT") {
+        println!("Git commit: {}", &commit[..7.min(commit.len())]);
+    }
+    if let Some(branch) = option_env!("CHABEAU_BUILD_BRANCH") {
+        println!("Git branch: {branch}");
+    }
+    if let Some(describe) = git_describe {
+        println!("Git describe: {describe}");
     }
 
-    if let Some(timestamp) = option_env!("VERGEN_BUILD_TIMESTAMP") {
-        println!("Build timestamp: {}", timestamp);
+    if let Some(time) = option_env!("CHABEAU_BUILD_TIME").and_then(build_time) {
+        println!("Build timestamp: {time}");
     }
-    println!("Rust version: {}", env!("VERGEN_RUSTC_SEMVER"));
-    println!("Target triple: {}", env!("VERGEN_CARGO_TARGET_TRIPLE"));
+    let or_unknown = |value: Option<&'static str>| value.unwrap_or("unknown");
+    println!(
+        "Rust version: {}",
+        or_unknown(option_env!("CHABEAU_BUILD_RUSTC"))
+    );
+    println!(
+        "Target triple: {}",
+        or_unknown(option_env!("CHABEAU_BUILD_TARGET"))
+    );
     println!(
         "Build profile: {}",
         if cfg!(debug_assertions) {

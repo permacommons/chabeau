@@ -572,3 +572,21 @@ fn oauth_clients_with_a_secret_are_only_reused_for_the_same_server() {
     grant.client_secret = None;
     assert!(reusable_oauth_client(Some(&grant), &discovery("https://a.example")).is_none());
 }
+
+#[test]
+fn version_tells_the_kind_and_time_of_a_build() {
+    for (describe, expected) in [
+        (None, "Distribution build"),
+        (Some("v0.7.4"), "Release build"),
+        (Some("v0.7.4-dirty"), "Development build"),
+        (Some("v0.7.4-3-gabc1234"), "Development build"),
+        (Some("nightly"), "Development build"),
+        (Some("abc1234"), "Development build"),
+    ] {
+        assert_eq!(build_type(describe), expected, "{describe:?}");
+    }
+    assert_eq!(
+        build_time("1640995200").as_deref(),
+        Some("2022-01-01T00:00:00Z")
+    );
+}

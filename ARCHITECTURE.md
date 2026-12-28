@@ -1362,6 +1362,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `config/` – Configuration data, defaults, caching, and persistence
     - `data.rs` – Configuration data types and pure helpers
     - `defaults.rs` – Default selection helpers and `Config` implementations
+    - `edit.rs` – Writes changed settings into the existing file, keeping comments, layout and unknown keys
     - `io.rs` – Config path resolution and persistence routines
     - `mod.rs` – Public exports for configuration helpers
     - `orchestrator.rs` – Cached config loader, mutation orchestrator, and test isolation

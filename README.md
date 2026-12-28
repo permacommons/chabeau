@@ -447,7 +447,7 @@ reject those that the model lacks.
 
 Copy [examples/config.toml.sample](examples/config.toml.sample) to your config directory for a starting point.
 
-Both the CLI and TUI run mutations through the same configuration orchestrator. Chabeau caches the parsed file based on its last-modified timestamp, skipping redundant reloads when nothing has changed, and persists updates atomically so a failed write never clobbers your existing `config.toml`.
+Both the CLI and TUI run mutations through the same configuration orchestrator. Chabeau caches the parsed file based on its last-modified timestamp, skipping redundant reloads when nothing has changed, and persists updates atomically so a failed write never clobbers your existing `config.toml`. Only the settings that changed are written, so your comments, the layout and any keys that Chabeau doesn't know stay as they are.
 
 ## MCP Servers
 

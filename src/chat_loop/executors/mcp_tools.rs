@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::core::tool_history::CALL_INTERRUPTED;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
@@ -246,7 +247,7 @@ pub fn spawn_mcp_sampling_call(
             .as_ref()
             .is_some_and(CancellationToken::is_cancelled)
         {
-            let error = Some("MCP operation interrupted by user.".to_string());
+            let error = Some(CALL_INTERRUPTED.to_string());
             let update = |app: &mut App| app.mcp.update_session(&connection, error);
             context.app.update(update).await;
             context
@@ -420,7 +421,7 @@ where
 {
     if let Some(token) = cancel_token {
         tokio::select! {
-            _ = token.cancelled() => Err("MCP operation interrupted by user.".to_string()),
+            _ = token.cancelled() => Err(CALL_INTERRUPTED.to_string()),
             result = operation => result,
         }
     } else {
@@ -456,10 +457,7 @@ mod tests {
         })
         .await;
 
-        assert_eq!(
-            result,
-            Err("MCP operation interrupted by user.".to_string())
-        );
+        assert_eq!(result, Err(CALL_INTERRUPTED.to_string()));
     }
 
     #[tokio::test]

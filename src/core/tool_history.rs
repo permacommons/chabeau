@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 const TOOL_NOTE_MARKER: &str = "TOOL CALL (system-added note):";
 const OMITTED_PREFIX: &str = "[result omitted, ";
 const CANCELLED: &str = "Tool call cancelled before it finished.";
+/// Why a call failed that the user stopped while it was running.
+pub const CALL_INTERRUPTED: &str = "MCP operation interrupted by user.";
 const FORGOTTEN: &str = "[result removed by the user]";
 const MAX_ARGUMENT_SUMMARY_CHARS: usize = 60;
 /// Leaving out a result this short would not make the request smaller.

@@ -702,6 +702,7 @@ impl<'a> ConversationController<'a> {
             token.cancel();
         }
         self.session.stream_cancel_token = None;
+        self.ui.tool_questions.clear();
         self.ui.end_streaming();
         self.ui.stream_interrupted = true;
     }

@@ -57,7 +57,7 @@ pub(super) fn handle_tool_permission_decision(
         return None;
     }
     if let Some(request) = app.session.tool_pipeline.active_tool_request.take() {
-        app.ui.cancel_tool_prompt();
+        app.ui.finish_tool_prompt();
         app.clear_status();
 
         match decision {

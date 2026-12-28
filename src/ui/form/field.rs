@@ -1,10 +1,10 @@
 //! Fields of a form, and the checks of their values.
 
-use super::{one_line, visible_text, CursorMotion, InputEdit};
+use super::{one_line, CursorMotion, InputEdit};
 use crate::core::text_wrapping::display_text;
 use crate::ui::key_bar::Key;
 use crate::ui::text_editor::{TextEditor, Viewport};
-use crate::utils::text::sanitize_pasted_text;
+use crate::utils::text::{plain_text, sanitize_pasted_text};
 use serde_json::Number;
 use std::time::{Duration, Instant};
 
@@ -194,7 +194,7 @@ impl Field {
     }
 
     pub fn description(mut self, description: &str) -> Self {
-        self.description = visible_text(description).trim().to_owned();
+        self.description = plain_text(description).trim().to_owned();
         self
     }
 

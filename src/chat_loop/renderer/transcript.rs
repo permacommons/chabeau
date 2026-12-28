@@ -1,12 +1,14 @@
 //! The chat itself, with the highlights of select modes.
 
-use crate::app::ui_state::ToolPrompt;
+use super::input::activity_frame;
 use crate::app::App;
 use crate::chat_loop::title::build_main_title;
-use crate::core::message::{AppMessageKind, TranscriptRole};
+use crate::core::message::TranscriptRole;
+use crate::core::tool_history::ToolEntry;
 use crate::ui::osc_state::{compute_render_state, set_render_state, OscRenderState};
 use crate::ui::scroll::ScrollCalculator;
 use crate::ui::span::SpanKind;
+use crate::ui::tool_calls::{call_line, CallState};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -14,7 +16,7 @@ use ratatui::{
     widgets::{Block, Paragraph},
     Frame,
 };
-use std::collections::VecDeque;
+use std::collections::HashMap;
 
 /// Draws the visible lines only, so that long chats don't make each frame slower.
 /// Something else is drawn over the last `covered` rows.
@@ -40,27 +42,12 @@ pub(super) fn render_transcript(
     let inner_area = block.inner(transcript_area);
     let rows = usize::from(inner_area.height);
 
-    let is_selecting = app.ui.in_edit_select_mode() || app.ui.in_block_select_mode();
-    let waiting_at = app
-        .ui
-        .tool_prompt()
-        .filter(|_| !is_selecting)
-        .and_then(|prompt| {
-            let line_count = layout.lines.len();
-            tool_prompt_insert_index(&app.ui.messages, prompt, &layout.message_spans, line_count)
-        });
-    let waiting_row = waiting_at
-        .and_then(|line| line.checked_sub(scroll_offset))
-        .filter(|row| *row < rows);
-
-    // The note about the permission moves the lines after it down by one.
-    let is_past_note = waiting_at.is_some_and(|line| line < scroll_offset);
-    let first_line = scroll_offset - usize::from(is_past_note);
-    let first_line = first_line.min(layout.lines.len());
-    let line_count = rows - usize::from(waiting_row.is_some());
-    let end_line = (first_line + line_count).min(layout.lines.len());
+    let first_line = scroll_offset.min(layout.lines.len());
+    let end_line = (first_line + rows).min(layout.lines.len());
     let mut lines = layout.lines[first_line..end_line].to_vec();
     let metadata = &layout.span_metadata[first_line..end_line];
+
+    show_running_calls(app, &mut lines, first_line, usize::from(width));
 
     if app.ui.in_edit_select_mode() {
         let selected_index = app.ui.selected_edit_message_index().filter(|&selected| {
@@ -97,13 +84,6 @@ pub(super) fn render_transcript(
         }
     }
 
-    if let Some(row) = waiting_row {
-        let style = theme.app_message_style(AppMessageKind::Info).text_style;
-        let style = style.add_modifier(Modifier::DIM | Modifier::ITALIC);
-        let note = Line::from(Span::styled("(waiting for permission)", style));
-        lines.insert(row.min(lines.len()), note);
-    }
-
     let messages_paragraph = Paragraph::new(lines)
         .style(Style::default().bg(theme.background_color))
         .block(block)
@@ -112,28 +92,18 @@ pub(super) fn render_transcript(
 
     let mut state = OscRenderState::default();
     if !suppress_links {
-        // Images are always completely above or below the note.
-        let above = waiting_row.unwrap_or(rows);
         let uncovered = rows.saturating_sub(usize::from(covered));
-        for (from, to, line) in [
-            (0, above, first_line),
-            (above + 1, rows, first_line + above),
-        ] {
-            let area = Rect {
-                y: inner_area.y + from.min(rows) as u16,
-                height: to.min(uncovered).saturating_sub(from) as u16,
-                ..inner_area
-            };
-            let part = compute_render_state(
-                area,
-                &layout.lines,
-                &layout.span_metadata,
-                line,
-                app.ui.horizontal_scroll_offset,
-            );
-            state.spans.extend(part.spans);
-            state.images.extend(part.images);
-        }
+        let area = Rect {
+            height: uncovered as u16,
+            ..inner_area
+        };
+        state = compute_render_state(
+            area,
+            &layout.lines,
+            &layout.span_metadata,
+            first_line,
+            app.ui.horizontal_scroll_offset,
+        );
     }
     set_render_state(state);
 }
@@ -142,45 +112,47 @@ fn suppress_link_rendering(app: &App) -> bool {
     app.picker_state().is_some() || app.inspect_state().is_some() || app.forms.is_open()
 }
 
-fn tool_prompt_insert_index(
-    messages: &VecDeque<crate::core::message::Message>,
-    prompt: &ToolPrompt,
-    spans: &[crate::ui::layout::MessageLineSpan],
-    line_count: usize,
-) -> Option<usize> {
-    if messages.len() != spans.len() {
-        return None;
-    }
-
-    let mut last_tool_call = None;
-    for (idx, message) in messages.iter().enumerate().rev() {
-        if message.role == TranscriptRole::ToolCall {
-            last_tool_call = Some(idx);
-            break;
-        }
-    }
-
-    let last_tool_call = last_tool_call?;
-    let mut first_in_batch = last_tool_call;
-    for idx in (0..=last_tool_call).rev() {
-        let message = &messages[idx];
-        if message.role == TranscriptRole::ToolCall {
-            first_in_batch = idx;
+/// Draws the calls that are not done yet with what is happening to them. The layout
+/// doesn't know, so that it can be kept while only this changes.
+fn show_running_calls(app: &App, lines: &mut [Line<'static>], first_line: usize, width: usize) {
+    let pipeline = &app.session.tool_pipeline;
+    let active = pipeline.active_tool_request.as_ref();
+    let mut waiting: HashMap<&str, CallState> = pipeline
+        .pending_tool_queue
+        .iter()
+        .filter_map(|request| Some((request.tool_call_id.as_deref()?, CallState::Queued)))
+        .collect();
+    if let Some(id) = active.and_then(|request| request.tool_call_id.as_deref()) {
+        let is_asking = app
+            .ui
+            .tool_prompt()
+            .is_some_and(|prompt| prompt.tool_name != crate::mcp::MCP_SAMPLING_TOOL);
+        let state = if is_asking {
+            CallState::Asking
         } else {
+            CallState::Running(activity_frame(&app.ui))
+        };
+        waiting.insert(id, state);
+    }
+    let Some(layout) = app.ui.prewrap_cache().filter(|_| !waiting.is_empty()) else {
+        return;
+    };
+    let messages = app.ui.messages.iter().zip(&layout.message_spans).rev();
+    for (message, span) in messages {
+        let Some(ToolEntry::Call(call)) = message.tool.as_deref() else {
+            continue;
+        };
+        let Some(state) = waiting.remove(call.id.as_str()) else {
+            continue;
+        };
+        let row = span.start.checked_sub(first_line);
+        if let Some(line) = row.and_then(|row| lines.get_mut(row)) {
+            *line = call_line(call, state, width, &app.ui.theme).0;
+        }
+        if waiting.is_empty() {
             break;
         }
     }
-
-    let batch_offset = prompt.batch_index;
-    let target_idx = first_in_batch
-        .saturating_add(batch_offset)
-        .min(last_tool_call);
-    let span = spans.get(target_idx)?;
-    if span.len == 0 {
-        return Some(span.start.min(line_count));
-    }
-    let insert_at = span.start.saturating_add(span.len.saturating_sub(1));
-    Some(insert_at.min(line_count))
 }
 
 /// Applies highlighting to spans belonging to a specific code block.

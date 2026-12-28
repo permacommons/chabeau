@@ -36,3 +36,4 @@ pub mod span;
 pub mod syntax;
 pub mod text_editor;
 pub mod theme;
+pub mod tool_calls;

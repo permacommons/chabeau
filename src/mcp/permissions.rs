@@ -55,6 +55,13 @@ impl ToolPermissionStore {
         decision
     }
 
+    /// Whether there is a decision for this tool. Doesn't use up one that is for one call.
+    pub fn has_decision(&self, server_id: &str, tool_name: &str) -> bool {
+        self.decisions
+            .get(server_id)
+            .is_some_and(|tools| tools.contains_key(tool_name))
+    }
+
     /// Whether tools that this server marks as read-only are allowed, unless there is a
     /// decision for the tool itself.
     pub fn allows_read_only(&self, server_id: &str) -> bool {

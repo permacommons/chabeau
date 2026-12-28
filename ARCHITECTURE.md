@@ -836,6 +836,21 @@ their keys when they have the focus.
   open. The event loop redraws the screen when the time is over
   (`shows_message_in_dialog`).
 
+## Tool calls on the screen
+
+Models can ask for several tool calls at once. Chabeau lists all of them right away and
+then runs them one by one, so what happens to one call must not move the others:
+
+- Every call is one line that never wraps (`src/ui/tool_calls.rs`). Its result completes
+  the line. The message with the result takes no space of its own, except for images,
+  which come after the list.
+- The layout, which is cached, only knows calls that are done or were cancelled. The
+  renderer draws over the lines of queued and running calls (`show_running_calls`).
+- Arguments that need more space are shown when asking for permission. The question takes
+  the place of the draft in the input area. `UiState::tool_questions` holds the questions
+  of all calls that will need one, and the area has the height of the longest until the
+  last one is answered, up to a third of the screen.
+
 ## Forms
 `src/ui/form/` is a general form: notes, fields of several types with defaults and checks,
 and a few keys that end it. It knows nothing about who asks. Its owner gets a `FormOutcome`

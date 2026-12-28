@@ -71,6 +71,13 @@ pub fn sanitize_pasted_text(text: &str) -> String {
         .collect()
 }
 
+/// Text without characters that are invisible or change the order of others, as it can
+/// come from elsewhere and shouldn't look different from what it is.
+pub fn plain_text(text: &str) -> String {
+    let is_hidden = |c: char| matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    crate::core::text_wrapping::display_text(&sanitize_pasted_text(text)).replace(is_hidden, "")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

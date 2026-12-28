@@ -43,6 +43,13 @@ fn submitted(form: &mut Form) -> Vec<(String, FieldValue)> {
 }
 
 /// What is wrong with a value, if anything.
+fn value(form: &mut Form) -> String {
+    match submitted(form).remove(0).1 {
+        FieldValue::Text(text) => text,
+        value => panic!("{value:?}"),
+    }
+}
+
 fn problem(field: Field, text: &str) -> Option<String> {
     let mut field = field;
     field.paste(text);
@@ -371,4 +378,42 @@ fn long_help_keeps_the_keys_and_shows_what_is_missing() {
     let (text, _) = screen(&mut form, 60, 20);
     assert!(text.contains("←/→ or type to choose: Option 01"), "{text}");
     assert_eq!(text.matches(" …").count(), 2, "{text}");
+}
+
+#[test]
+fn text_fields_edit_like_the_main_input() {
+    let press_shift = |form: &mut Form, code| {
+        form.handle_key(&KeyEvent::new(code, KeyModifiers::SHIFT));
+    };
+    let mut form = Form::new("Test").field(Field::text("name", "Name", ""));
+    type_text(&mut form, "one two three");
+    press_ctrl(&mut form, 'z');
+    assert_eq!(value(&mut form), "one two");
+    press_ctrl(&mut form, 'z');
+    press_ctrl(&mut form, 'y');
+    assert_eq!(value(&mut form), "one two");
+
+    // Leaving a selection lands on its edge.
+    for _ in 0..3 {
+        press_shift(&mut form, KeyCode::Left);
+    }
+    press(&mut form, KeyCode::Right);
+    type_text(&mut form, "!");
+    assert_eq!(value(&mut form), "one two!");
+
+    form.paste("\r\n\u{1b}x\ty");
+    assert_eq!(value(&mut form), "one two!\nx    y");
+}
+
+#[test]
+fn home_and_end_stay_in_the_line_on_screen() {
+    let mut form = Form::new("Test").field(Field::text("long", "Long", &"word ".repeat(30)));
+    press(&mut form, KeyCode::Left);
+    let (_, before) = screen(&mut form, 50, 16);
+    press(&mut form, KeyCode::Home);
+    let (_, home) = screen(&mut form, 50, 16);
+    press(&mut form, KeyCode::End);
+    let (_, end) = screen(&mut form, 50, 16);
+    assert!(before.y > 0 && home.x < before.x && end.x > before.x);
+    assert_eq!((home.y, end.y), (before.y, before.y));
 }

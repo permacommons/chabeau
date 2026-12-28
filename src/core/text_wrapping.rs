@@ -7,9 +7,8 @@
 //!
 //! [`WrappedCursorLayout`] is the single description of a wrapped text: the
 //! renderer draws its lines as they are, so the cursor and the text always agree.
-//! Positions are cursor indices counted in `char`s. A grapheme made of several
-//! `char`s occupies one place on screen, and the indices inside it share the
-//! column where it starts.
+//! Positions are byte offsets. A grapheme made of several bytes occupies one place
+//! on screen, and the positions inside it share the column where it starts.
 
 use ratatui::buffer::CellWidth;
 use std::ops::Range;
@@ -37,14 +36,12 @@ pub struct TextWrapper;
 /// One line of wrapped text as drawn on screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisualLine {
-    /// Cursor indices from the start to the end of the line.
-    pub chars: Range<usize>,
-    /// Byte range of the drawn text in the source.
-    pub bytes: Range<usize>,
+    /// The drawn text in the source. Its start and end are cursor positions.
+    pub range: Range<usize>,
     /// Display width in terminal cells.
     pub width: usize,
-    /// Whether the next line starts at the very index where this one ends, as
-    /// happens when a long word is split. That index then has two places on screen.
+    /// Whether the next line starts at the very position where this one ends, as
+    /// happens when a long word is split. That position then has two places on screen.
     pub continues: bool,
 }
 
@@ -66,45 +63,38 @@ impl WrappedCursorLayout {
         &self.lines
     }
 
-    /// Returns the cursor indices at the start and end of a visual line.
-    pub fn line_bounds(&self, line: usize) -> Option<(usize, usize)> {
-        self.lines
-            .get(line)
-            .map(|line| (line.chars.start, line.chars.end))
-    }
-
-    /// Clamp the requested cursor index into the valid range and return its coordinates.
-    pub fn coordinates_for_index(&self, idx: usize) -> (usize, usize) {
-        let clamped = idx.min(self.position_map.len().saturating_sub(1));
+    /// Line and column of a position, or of the end of the text if it is past that.
+    pub fn coordinates_for_position(&self, position: usize) -> (usize, usize) {
+        let clamped = position.min(self.position_map.len().saturating_sub(1));
         self.position_map.get(clamped).copied().unwrap_or((0, 0))
     }
 
     /// Coordinates for a cursor that may rest at the end of a split line. With
-    /// `at_line_end`, an index shared by two lines resolves to the upper one.
-    pub fn cursor_coordinates(&self, idx: usize, at_line_end: bool) -> (usize, usize) {
-        let (line, col) = self.coordinates_for_index(idx);
+    /// `at_line_end`, a position shared by two lines resolves to the upper one.
+    pub fn cursor_coordinates(&self, position: usize, at_line_end: bool) -> (usize, usize) {
+        let (line, col) = self.coordinates_for_position(position);
         if at_line_end && line > 0 {
             let previous = &self.lines[line - 1];
-            if previous.continues && previous.chars.end == idx {
+            if previous.continues && previous.range.end == position {
                 return (line - 1, previous.width);
             }
         }
         (line, col)
     }
 
-    /// Find the cursor index for the desired visual line and column, or the end of
+    /// Find the position for the desired visual line and column, or the end of
     /// the line when it is shorter. The flag is the `at_line_end` value that keeps
     /// the cursor on the requested line.
     pub fn find_position_on_line(&self, line: usize, col: usize) -> Option<(usize, bool)> {
         let line = self.lines.get(line)?;
         if col >= line.width {
-            return Some((line.chars.end, line.continues));
+            return Some((line.range.end, line.continues));
         }
-        line.chars
+        line.range
             .clone()
-            .find(|&idx| self.position_map[idx].1 >= col)
-            .map(|idx| (idx, false))
-            .or(Some((line.chars.end, line.continues)))
+            .find(|&position| self.position_map[position].1 >= col)
+            .map(|position| (position, false))
+            .or(Some((line.range.end, line.continues)))
     }
 }
 
@@ -117,7 +107,7 @@ impl TextWrapper {
             if i > 0 {
                 wrapped.push('\n');
             }
-            wrapped.push_str(&display_text(&text[line.bytes.clone()]));
+            wrapped.push_str(&display_text(&text[line.range.clone()]));
         }
         wrapped
     }
@@ -129,7 +119,7 @@ impl TextWrapper {
 
     /// Compute the cursor layout for wrapped text, including the position map and total lines.
     pub fn cursor_layout(text: &str, config: &WrapConfig) -> WrappedCursorLayout {
-        let mut builder = LayoutBuilder::new(config.width, text.chars().count());
+        let mut builder = LayoutBuilder::new(config.width, text.len());
         let segments = segment_text(text);
 
         for (i, segment) in segments.iter().enumerate() {
@@ -146,16 +136,16 @@ impl TextWrapper {
             }
         }
 
-        builder.finish(text.len())
+        builder.finish()
     }
 
-    /// Calculate cursor position within wrapped text using a character-by-character mapping
+    /// Calculate cursor position within wrapped text
     pub fn calculate_cursor_position_in_wrapped_text(
         text: &str,
         cursor_position: usize,
         config: &WrapConfig,
     ) -> (usize, usize) {
-        Self::cursor_layout(text, config).coordinates_for_index(cursor_position)
+        Self::cursor_layout(text, config).coordinates_for_position(cursor_position)
     }
 }
 
@@ -175,18 +165,11 @@ fn grapheme_width(grapheme: &str) -> usize {
     }
 }
 
-/// A place in the source text, as a cursor index and a byte offset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TextPosition {
-    idx: usize,
-    byte: usize,
-}
-
 /// One grapheme with its place in the source text.
 #[derive(Debug, Clone, Copy)]
 struct Unit {
-    start: TextPosition,
-    end: TextPosition,
+    start: usize,
+    end: usize,
     width: usize,
     plain_space: bool,
 }
@@ -195,25 +178,21 @@ struct Unit {
 enum Segment {
     Word { units: Vec<Unit>, width: usize },
     Spaces(Vec<Unit>),
-    Newline(TextPosition),
+    Newline(usize),
 }
 
 fn segment_text(text: &str) -> Vec<Segment> {
     let mut segments: Vec<Segment> = Vec::new();
-    let mut at = TextPosition { idx: 0, byte: 0 };
+    let mut at = 0;
 
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             segments.push(Segment::Newline(at));
-            at.idx += 1;
-            at.byte += 1;
+            at += 1;
         }
 
         for grapheme in line.graphemes(true) {
-            let end = TextPosition {
-                idx: at.idx + grapheme.chars().count(),
-                byte: at.byte + grapheme.len(),
-            };
+            let end = at + grapheme.len();
             let unit = Unit {
                 start: at,
                 end,
@@ -250,17 +229,17 @@ struct LayoutBuilder {
     width: usize,
     position_map: Vec<(usize, usize)>,
     lines: Vec<VisualLine>,
-    line_start: TextPosition,
+    line_start: usize,
     current_col: usize,
 }
 
 impl LayoutBuilder {
-    fn new(width: usize, char_count: usize) -> Self {
+    fn new(width: usize, text_len: usize) -> Self {
         Self {
             width,
-            position_map: vec![(0, 0); char_count + 1],
+            position_map: vec![(0, 0); text_len + 1],
             lines: Vec::new(),
-            line_start: TextPosition { idx: 0, byte: 0 },
+            line_start: 0,
             current_col: 0,
         }
     }
@@ -304,46 +283,35 @@ impl LayoutBuilder {
         }
     }
 
-    fn handle_newline(&mut self, at: TextPosition) {
-        let next = TextPosition {
-            idx: at.idx + 1,
-            byte: at.byte + 1,
-        };
-        self.break_line(at, next);
+    fn handle_newline(&mut self, at: usize) {
+        self.break_line(at, at + 1);
     }
 
     fn push(&mut self, unit: &Unit) {
         let line = self.lines.len();
-        for idx in unit.start.idx + 1..unit.end.idx {
-            self.position_map[idx] = (line, self.current_col);
-        }
+        self.position_map[unit.start + 1..unit.end].fill((line, self.current_col));
         self.current_col = self.current_col.saturating_add(unit.width);
-        self.position_map[unit.end.idx] = (line, self.current_col);
+        self.position_map[unit.end] = (line, self.current_col);
     }
 
     /// Ends the current line at `end` and starts the next one at `next`.
-    fn break_line(&mut self, end: TextPosition, next: TextPosition) {
+    fn break_line(&mut self, end: usize, next: usize) {
         self.push_line(end, end == next);
         self.line_start = next;
         self.current_col = 0;
-        self.position_map[next.idx] = (self.lines.len(), 0);
+        self.position_map[next] = (self.lines.len(), 0);
     }
 
-    fn push_line(&mut self, end: TextPosition, continues: bool) {
+    fn push_line(&mut self, end: usize, continues: bool) {
         self.lines.push(VisualLine {
-            chars: self.line_start.idx..end.idx,
-            bytes: self.line_start.byte..end.byte,
+            range: self.line_start..end,
             width: self.current_col,
             continues,
         });
     }
 
-    fn finish(mut self, byte_len: usize) -> WrappedCursorLayout {
-        let end = TextPosition {
-            idx: self.position_map.len() - 1,
-            byte: byte_len,
-        };
-        self.push_line(end, false);
+    fn finish(mut self) -> WrappedCursorLayout {
+        self.push_line(self.position_map.len() - 1, false);
         WrappedCursorLayout {
             position_map: self.position_map,
             lines: self.lines,
@@ -393,8 +361,8 @@ mod tests {
         let space_index = text.chars().position(|c| c == ' ').unwrap();
         let layout = TextWrapper::cursor_layout(text, &config);
 
-        assert_eq!(layout.coordinates_for_index(space_index), (0, 5));
-        assert_eq!(layout.coordinates_for_index(space_index + 1), (1, 0));
+        assert_eq!(layout.coordinates_for_position(space_index), (0, 5));
+        assert_eq!(layout.coordinates_for_position(space_index + 1), (1, 0));
     }
 
     #[test]
@@ -439,7 +407,12 @@ mod tests {
         let config = WrapConfig::new(4);
         let text = "😀😀😀";
 
-        let expectations = [(0, (0usize, 0usize)), (1, (0, 2)), (2, (1, 0)), (3, (1, 2))];
+        let expectations = [
+            (0, (0usize, 0usize)),
+            (4, (0, 2)),
+            (8, (1, 0)),
+            (12, (1, 2)),
+        ];
 
         for (cursor, expected) in expectations {
             let (line, col) =
@@ -497,14 +470,14 @@ mod tests {
         let text = "abcdefgh";
         let layout = TextWrapper::cursor_layout(text, &config);
 
-        assert_eq!(layout.coordinates_for_index(0), (0, 0));
+        assert_eq!(layout.coordinates_for_position(0), (0, 0));
         assert_eq!(
-            layout.coordinates_for_index(4),
+            layout.coordinates_for_position(4),
             (1, 0),
             "start of wrapped line should be column zero"
         );
         assert_eq!(
-            layout.coordinates_for_index(8),
+            layout.coordinates_for_position(8),
             (1, 4),
             "cursor after final char stays on last line"
         );
@@ -520,16 +493,15 @@ mod tests {
 
         let first_newline = text.find('\n').unwrap();
         let blank_line_start = first_newline + 1;
-        assert_eq!(layout.coordinates_for_index(blank_line_start), (1, 0));
+        assert_eq!(layout.coordinates_for_position(blank_line_start), (1, 0));
 
-        let (start, end) = layout
-            .line_bounds(1)
-            .expect("blank line should have bounds");
-        assert_eq!(start, blank_line_start);
-        assert_eq!(end, blank_line_start);
+        assert_eq!(layout.lines()[1].range, blank_line_start..blank_line_start);
 
         // After the second newline we move to the third line at column zero.
-        assert_eq!(layout.coordinates_for_index(blank_line_start + 1), (2, 0));
+        assert_eq!(
+            layout.coordinates_for_position(blank_line_start + 1),
+            (2, 0)
+        );
     }
 
     #[test]
@@ -540,7 +512,7 @@ mod tests {
 
         let mut last_line = 0usize;
         for idx in 0..=text.chars().count() {
-            let (line, _) = layout.coordinates_for_index(idx);
+            let (line, _) = layout.coordinates_for_position(idx);
             assert!(
                 line >= last_line,
                 "visual lines should not decrease ({} -> {})",
@@ -572,7 +544,7 @@ mod tests {
             layout.find_position_on_line(1, 10),
             Some((end_index, false))
         );
-        assert_eq!(layout.coordinates_for_index(end_index), (1, 5));
+        assert_eq!(layout.coordinates_for_position(end_index), (1, 5));
     }
 
     #[test]
@@ -604,10 +576,10 @@ mod tests {
             ("🇩🇪", 2),
         ] {
             let layout = TextWrapper::cursor_layout(text, &WrapConfig::new(20));
-            let end = text.chars().count();
-            assert_eq!(layout.coordinates_for_index(end), (0, width), "{text}");
+            let end = text.len();
+            assert_eq!(layout.coordinates_for_position(end), (0, width), "{text}");
             for inside in 1..end {
-                assert_eq!(layout.coordinates_for_index(inside), (0, 0), "{text}");
+                assert_eq!(layout.coordinates_for_position(inside), (0, 0), "{text}");
             }
         }
 
@@ -630,7 +602,7 @@ mod tests {
         let config = WrapConfig::new(20);
         assert_eq!(TextWrapper::wrap_text("\tx", &config), "    x");
         assert_eq!(
-            TextWrapper::cursor_layout("\tx", &config).coordinates_for_index(1),
+            TextWrapper::cursor_layout("\tx", &config).coordinates_for_position(1),
             (0, 4)
         );
     }
@@ -639,6 +611,6 @@ mod tests {
     fn carriage_returns_do_not_hide_line_breaks() {
         let layout = TextWrapper::cursor_layout("a\r\nb", &WrapConfig::new(20));
         assert_eq!(layout.line_count(), 2);
-        assert_eq!(layout.coordinates_for_index(4), (1, 1));
+        assert_eq!(layout.coordinates_for_position(4), (1, 1));
     }
 }

@@ -1,7 +1,9 @@
 //! Fields of a form, and the checks of their values.
 
-use super::text::TextInput;
 use super::{one_line, visible_text, CursorMotion, InputEdit};
+use crate::core::text_wrapping::display_text;
+use crate::ui::text_editor::{TextEditor, Viewport};
+use crate::utils::text::sanitize_pasted_text;
 use serde_json::Number;
 use std::time::{Duration, Instant};
 
@@ -72,13 +74,13 @@ impl TextFormat {
 #[derive(Debug, Clone)]
 pub(super) enum FieldKind {
     Text {
-        input: TextInput,
+        input: TextEditor,
         min_length: Option<u64>,
         max_length: Option<u64>,
         format: Option<TextFormat>,
     },
     Number {
-        input: TextInput,
+        input: TextEditor,
         is_integer: bool,
         min: Option<f64>,
         max: Option<f64>,
@@ -124,7 +126,7 @@ impl Field {
 
     pub fn text(id: impl Into<String>, label: impl AsRef<str>, value: &str) -> Self {
         let kind = FieldKind::Text {
-            input: TextInput::new(value),
+            input: TextEditor::new(text_input(value)),
             min_length: None,
             max_length: None,
             format: None,
@@ -135,7 +137,7 @@ impl Field {
     pub fn number(id: impl Into<String>, label: impl AsRef<str>, value: Option<Number>) -> Self {
         let value = value.map(|value| value.to_string()).unwrap_or_default();
         let kind = FieldKind::Number {
-            input: TextInput::new(&value),
+            input: TextEditor::new(value),
             is_integer: false,
             min: None,
             max: None,
@@ -295,14 +297,14 @@ impl Field {
                 if text.is_empty() {
                     return Ok(None);
                 }
-                if let Some(format) = format.filter(|format| !format.accepts(&text)) {
+                if let Some(format) = format.filter(|format| !format.accepts(text)) {
                     return Err(format!("Enter {}", lower_first(format.hint())));
                 }
                 let length = text.chars().count() as u64;
                 if let Some(limits) = broken_limits(length, *min_length, *max_length) {
                     return Err(format!("Enter {limits} characters, not {length}"));
                 }
-                FieldValue::Text(text)
+                FieldValue::Text(text.to_owned())
             }
             FieldKind::Number {
                 input,
@@ -310,8 +312,7 @@ impl Field {
                 min,
                 max,
             } => {
-                let text = input.text();
-                let text = text.trim();
+                let text = input.text().trim();
                 if text.is_empty() {
                     return Ok(None);
                 }
@@ -356,13 +357,27 @@ impl Field {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        if let FieldKind::Text { input, .. } | FieldKind::Number { input, .. } = &mut self.kind {
-            input.paste(text);
+        if let Some(input) = self.text_editor_mut() {
+            input.insert(&text_input(text));
             self.problem = None;
         }
     }
 
-    pub(super) fn edit(&mut self, edit: InputEdit) {
+    pub(super) fn text_editor(&self) -> Option<&TextEditor> {
+        match &self.kind {
+            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => Some(input),
+            _ => None,
+        }
+    }
+
+    pub(super) fn text_editor_mut(&mut self) -> Option<&mut TextEditor> {
+        match &mut self.kind {
+            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => Some(input),
+            _ => None,
+        }
+    }
+
+    pub(super) fn edit(&mut self, edit: InputEdit, viewport: Viewport) {
         let step = match edit {
             InputEdit::Move { motion, .. } => match motion {
                 CursorMotion::Left => Some(-1),
@@ -372,7 +387,9 @@ impl Field {
             _ => None,
         };
         match &mut self.kind {
-            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => input.edit(edit),
+            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => {
+                input.apply(edit, viewport);
+            }
             FieldKind::Toggle(value) => match edit {
                 InputEdit::Insert(' ') => *value = !*value,
                 _ if step.is_some() => *value = !*value,
@@ -429,6 +446,11 @@ impl Field {
             self.problem = None;
         }
     }
+}
+
+/// Text from elsewhere as it can go into a field.
+fn text_input(text: &str) -> String {
+    display_text(&sanitize_pasted_text(text))
 }
 
 fn moved(position: usize, step: isize, count: usize) -> usize {

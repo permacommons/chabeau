@@ -15,8 +15,8 @@
 //! - [`UiFocus`] tracks which pane receives keyboard input.
 //! - Streaming flags (`is_streaming`, `activity_indicator`) are synchronized by
 //!   [`UiState::begin_streaming`] and [`UiState::end_streaming`].
-//! - Input and textarea representations are kept in sync through
-//!   `sync_input_from_textarea` and setter helpers.
+//! - The input is a `TextEditor`. Changes go through `edit_input`, which keeps
+//!   what depends on the text up to date.
 //!
 //! # Call flow entrypoints
 //! Event-loop handlers dispatch actions that eventually invoke transition methods
@@ -24,24 +24,19 @@
 //! transitions drive the next render pass directly; command emission is handled
 //! by `actions` reducers rather than this module.
 
-use super::input_edit::UndoSteps;
 use crate::core::attachments::Attachment;
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
-use crate::core::text_wrapping::{TextWrapper, WrapConfig, WrappedCursorLayout};
 use crate::core::user_attachments::UserAttachment;
 use crate::mcp::tools::McpToolHint;
 use crate::ui::span::SpanKind;
+use crate::ui::text_editor::TextEditor;
 use crate::ui::theme::Theme;
 use ratatui::prelude::Size;
 use ratatui::text::Line;
-use ratatui_textarea::{CursorMove, TextArea};
 use std::collections::VecDeque;
-use std::ops::Range;
-use std::sync::Arc;
 use std::time::Instant;
-use unicode_segmentation::UnicodeSegmentation;
 
 /// Background activity being performed in the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,18 +180,10 @@ pub enum UiFocus {
     Thinking,
 }
 
-#[derive(Debug, Clone)]
-struct InputLayoutCache {
-    width: usize,
-    revision: u64,
-    layout: Arc<WrappedCursorLayout>,
-}
-
 /// Unsent input set aside while a prompt or message edit uses the input area.
 #[derive(Debug, Clone)]
 struct StashedDraft {
-    textarea: TextArea<'static>,
-    undo_steps: UndoSteps,
+    input: TextEditor,
     editing_assistant_message: bool,
 }
 
@@ -213,8 +200,8 @@ pub enum ExitPrompt {
 #[derive(Debug, Clone)]
 pub struct UiState {
     pub messages: VecDeque<Message>,
-    input: String,
-    input_cursor_position: usize,
+    /// Change it with `edit_input`.
+    input: TextEditor,
     pub mode: UiMode,
     pub current_response: String,
     pub scroll_offset: usize,
@@ -225,8 +212,6 @@ pub struct UiState {
     pub pulse_start: Instant,
     pub stream_interrupted: bool,
     pub input_scroll_offset: usize,
-    textarea: TextArea<'static>,
-    pub(super) undo_steps: UndoSteps,
     pub theme: Theme,
     pub current_theme_id: Option<String>,
     pub markdown_enabled: bool,
@@ -246,18 +231,12 @@ pub struct UiState {
     pub(super) terminal_size: Size,
     pub thinking: super::thinking::ThinkingPanel,
     pub focus: UiFocus,
-    pub input_cursor_preferred_column: Option<usize>,
     editing_assistant_message: bool,
     stashed_drafts: Vec<StashedDraft>,
     /// The input holds a command from the palette that needs more text.
     completing_command: bool,
-    input_layout_cache: Option<InputLayoutCache>,
-    input_revision: u64,
-    /// The cursor rests at the end of a split line rather than the start of the
-    /// next one; both share an index.
-    input_cursor_at_line_end: bool,
-    /// Text last copied or cut from the input.
-    input_clipboard: String,
+    /// Text last copied or cut from the input or a form.
+    pub(super) own_clipboard: String,
     /// When Ctrl+X was pressed, if the next key selects a command.
     pub compose_started: Option<Instant>,
     /// Files that placeholders in unsent text can refer to.
@@ -266,22 +245,6 @@ pub struct UiState {
     pub(super) attached_status: Option<(String, Vec<String>)>,
     /// The status about a failed request, until it is sent again.
     retry_status: Option<String>,
-}
-
-/// Edits kept for undo. Typing records one per character.
-const INPUT_UNDO_LIMIT: usize = 10_000;
-
-fn new_textarea(lines: Vec<String>) -> TextArea<'static> {
-    let mut textarea = TextArea::from(lines);
-    textarea.set_max_histories(INPUT_UNDO_LIMIT);
-    textarea
-}
-
-/// Vertical movement direction for wrapped-input cursor navigation.
-#[derive(Debug, Clone, Copy)]
-pub enum VerticalCursorDirection {
-    Up,
-    Down,
 }
 
 impl UiState {
@@ -345,12 +308,6 @@ impl UiState {
 
     pub fn is_transcript_focused(&self) -> bool {
         self.focus == UiFocus::Transcript
-    }
-
-    fn bump_input_revision(&mut self) {
-        self.input_revision = self.input_revision.wrapping_add(1);
-        self.input_layout_cache = None;
-        self.clear_outdated_attached_status();
     }
 
     pub fn in_edit_select_mode(&self) -> bool {
@@ -656,8 +613,7 @@ impl UiState {
     ) -> Self {
         Self {
             messages: VecDeque::new(),
-            input: String::new(),
-            input_cursor_position: 0,
+            input: TextEditor::default(),
             mode: UiMode::Typing,
             current_response: String::new(),
             scroll_offset: 0,
@@ -668,8 +624,6 @@ impl UiState {
             pulse_start: Instant::now(),
             stream_interrupted: false,
             input_scroll_offset: 0,
-            textarea: new_textarea(Vec::new()),
-            undo_steps: UndoSteps::default(),
             theme,
             current_theme_id,
             markdown_enabled,
@@ -687,14 +641,10 @@ impl UiState {
             terminal_size: Size::default(),
             thinking: Default::default(),
             focus: UiFocus::Transcript,
-            input_cursor_preferred_column: None,
             editing_assistant_message: false,
             stashed_drafts: Vec::new(),
             completing_command: false,
-            input_layout_cache: None,
-            input_revision: 0,
-            input_cursor_at_line_end: false,
-            input_clipboard: String::new(),
+            own_clipboard: String::new(),
             compose_started: None,
             attached_status: None,
             retry_status: None,
@@ -713,224 +663,35 @@ impl UiState {
         ui
     }
 
-    pub(crate) fn configure_textarea(&mut self) {
-        let textarea_style = self
-            .theme
-            .input_text_style
-            .patch(ratatui::style::Style::default().bg(self.theme.background_color));
-        self.textarea.set_style(textarea_style);
-        self.textarea
-            .set_cursor_style(self.theme.input_cursor_style);
-        self.textarea
-            .set_cursor_line_style(self.theme.input_cursor_line_style);
-    }
-
-    pub fn get_input_text(&self) -> &str {
+    /// The text being written, with its cursor and selection.
+    pub fn input(&self) -> &TextEditor {
         &self.input
     }
 
-    pub fn get_input_cursor_position(&self) -> usize {
-        self.input_cursor_position
+    pub fn get_input_text(&self) -> &str {
+        self.input.text()
     }
 
-    pub fn get_textarea_cursor(&self) -> (usize, usize) {
-        let cursor = self.textarea.cursor();
-        (cursor.0, cursor.1)
-    }
-
-    pub fn get_textarea_line_count(&self) -> usize {
-        self.textarea.lines().len()
-    }
-
-    pub fn get_textarea_line_len(&self, row: usize) -> usize {
-        self.textarea
-            .lines()
-            .get(row)
-            .map(|l| l.chars().count())
-            .unwrap_or(0)
-    }
-
-    pub fn set_cursor_position(&mut self, pos: usize) {
-        self.jump_cursor_to_position(pos);
-        self.input_cursor_preferred_column = None;
+    /// Changes the input. Everything that changes it goes through here.
+    pub(crate) fn edit_input<T>(&mut self, edit: impl FnOnce(&mut TextEditor) -> T) -> T {
+        let result = edit(&mut self.input);
+        self.clear_outdated_attached_status();
+        result
     }
 
     pub fn set_input_text(&mut self, text: String) {
         self.editing_assistant_message = false;
-        self.input = text;
-        let lines: Vec<String> = if self.input.is_empty() {
-            Vec::new()
-        } else {
-            self.input.split('\n').map(|s| s.to_string()).collect()
-        };
-        self.textarea = new_textarea(lines);
-        self.undo_steps = UndoSteps::default();
-        self.input_cursor_at_line_end = false;
-        self.input_cursor_position = self.input.chars().count();
-        self.input_cursor_preferred_column = None;
-        self.textarea.move_cursor(CursorMove::Bottom);
-        self.textarea.move_cursor(CursorMove::End);
-        self.configure_textarea();
-        self.bump_input_revision();
+        self.edit_input(|input| input.set_text(text));
     }
 
-    pub fn set_input_text_with_cursor(&mut self, text: String, cursor_pos: usize) {
+    pub fn set_input_text_with_cursor(&mut self, text: String, cursor: usize) {
         self.set_input_text(text);
-        self.jump_cursor_to_position(cursor_pos);
-        self.input_cursor_preferred_column = None;
+        self.edit_input(|input| input.set_cursor(cursor));
     }
 
-    /// Moves the cursor to an index in the whole input, extending the selection
-    /// when one was started.
-    fn jump_cursor_to_position(&mut self, cursor_pos: usize) {
-        let mut row = 0;
-        let mut col = cursor_pos;
-        let lines = self.textarea.lines();
-        for (index, line) in lines.iter().enumerate() {
-            let len = line.chars().count();
-            row = index;
-            if col <= len {
-                break;
-            }
-            if index + 1 == lines.len() {
-                col = len;
-            } else {
-                col -= len + 1;
-            }
-        }
-
-        // `Jump` takes 16-bit coordinates, so step over whatever they can't reach.
-        let near_row = row.min(usize::from(u16::MAX));
-        let near_col = if near_row < row {
-            0
-        } else {
-            col.min(usize::from(u16::MAX))
-        };
-        self.textarea
-            .move_cursor(CursorMove::Jump(near_row as u16, near_col as u16));
-        for _ in near_row..row {
-            self.textarea.move_cursor(CursorMove::Down);
-        }
-        for _ in near_col..col {
-            self.textarea.move_cursor(CursorMove::Forward);
-        }
-        self.sync_input_from_textarea();
-    }
-
-    /// Cursor index and byte offset in the input for a textarea row and column.
-    fn input_offsets(&self, (row, col): (usize, usize)) -> (usize, usize) {
-        let mut chars = 0;
-        let mut bytes = 0;
-        for line in &self.textarea.lines()[..row] {
-            chars += line.chars().count() + 1;
-            bytes += line.len() + 1;
-        }
-        let before_cursor = self.textarea.lines()[row].chars().take(col);
-        (
-            chars + col,
-            bytes + before_cursor.map(char::len_utf8).sum::<usize>(),
-        )
-    }
-
-    /// The nearest grapheme boundary before or after the cursor. A placeholder
-    /// counts as one grapheme.
-    pub fn adjacent_grapheme_boundary(&self, forward: bool) -> usize {
-        let (row, col) = self.get_textarea_cursor();
-        let position = self.input_cursor_position;
-        if let Some(position) = self.position_past_placeholder(position, forward) {
-            return position;
-        }
-        let lines = self.textarea.lines();
-        let line_start = position - col;
-
-        let mut start = 0;
-        for grapheme in lines[row].graphemes(true) {
-            let end = start + grapheme.chars().count();
-            if forward && end > col {
-                return line_start + end;
-            }
-            if !forward && end >= col {
-                return if col == 0 {
-                    position.saturating_sub(1)
-                } else {
-                    line_start + start
-                };
-            }
-            start = end;
-        }
-
-        if forward {
-            position + usize::from(row + 1 < lines.len())
-        } else {
-            position.saturating_sub(1)
-        }
-    }
-
-    /// Starts selecting from the cursor unless a selection is already under way.
-    pub fn start_input_selection(&mut self) {
-        if !self.textarea.is_selecting() {
-            self.textarea.start_selection();
-        }
-    }
-
-    pub fn clear_input_selection(&mut self) {
-        self.textarea.cancel_selection();
-    }
-
-    fn selection_offsets(&self) -> Option<((usize, usize), (usize, usize))> {
-        let (start, end) = self.textarea.selection_range()?;
-        (start != end).then(|| (self.input_offsets(start), self.input_offsets(end)))
-    }
-
-    /// The selected cursor indices, if any text is selected.
-    pub fn input_selection(&self) -> Option<Range<usize>> {
-        self.selection_offsets().map(|(start, end)| start.0..end.0)
-    }
-
-    /// The selected byte range of the input text, if any text is selected.
-    pub fn input_selection_bytes(&self) -> Option<Range<usize>> {
-        self.selection_offsets().map(|(start, end)| start.1..end.1)
-    }
-
-    pub fn delete_input_selection(&mut self) {
-        let selected = self.input_selection().is_some();
-        self.apply_textarea_edit(|ta| {
-            if selected {
-                ta.delete_char();
-            }
-            ta.cancel_selection();
-        });
-    }
-
-    pub fn select_all_input(&mut self) {
-        self.clear_input_selection();
-        self.set_cursor_position(0);
-        self.start_input_selection();
-        self.set_cursor_position(usize::MAX);
-    }
-
-    /// Takes the selected text for pasting later and returns it. Copying drops the
-    /// selection, and cutting also deletes the text.
-    pub fn take_input_selection(&mut self, cut: bool) -> Option<String> {
-        let text = self.input[self.input_selection_bytes()?].to_string();
-        self.input_clipboard = text.clone();
-        if cut {
-            self.delete_input_selection();
-        } else {
-            self.clear_input_selection();
-        }
-        Some(text)
-    }
-
-    /// Inserts the text last copied or cut from the input. Returns whether there
-    /// was any.
-    pub fn paste_input_clipboard(&mut self) -> bool {
-        if self.input_clipboard.is_empty() {
-            return false;
-        }
-        let text = self.input_clipboard.clone();
-        self.insert_input_text(&text);
-        true
+    /// Inserts text at the cursor as one undo step, replacing the selection.
+    pub fn insert_input_text(&mut self, text: &str) {
+        self.edit_input(|input| input.insert(text));
     }
 
     pub fn clear_input(&mut self) {
@@ -941,13 +702,12 @@ impl UiState {
     /// prompt opened during a message edit returns to that edit first.
     pub fn stash_draft(&mut self) {
         self.completing_command = false;
-        if self.input.is_empty() {
+        if self.input.text().is_empty() {
             return;
         }
-        self.clear_input_selection();
+        self.input.clear_selection();
         self.stashed_drafts.push(StashedDraft {
-            textarea: self.textarea.clone(),
-            undo_steps: self.undo_steps.clone(),
+            input: self.input.clone(),
             editing_assistant_message: self.editing_assistant_message,
         });
     }
@@ -976,12 +736,9 @@ impl UiState {
             self.clear_input();
             return;
         };
-        self.textarea = draft.textarea;
-        self.undo_steps = draft.undo_steps;
         self.editing_assistant_message = draft.editing_assistant_message;
-        self.input_cursor_preferred_column = None;
-        self.configure_textarea();
-        self.sync_input_from_textarea();
+        self.edit_input(|input| *input = draft.input);
+        self.update_input_placeholders();
     }
 
     pub fn set_input_text_for_assistant_edit(&mut self, text: String) {
@@ -997,18 +754,17 @@ impl UiState {
         self.editing_assistant_message = false;
     }
 
-    pub fn sync_input_from_textarea(&mut self) {
-        let new_input = self.textarea.lines().join("\n");
-        self.input_cursor_position = self.input_offsets(self.get_textarea_cursor()).0;
-        self.input_cursor_at_line_end = false;
-        if new_input != self.input {
-            self.input = new_input;
-            self.bump_input_revision();
-        }
+    /// Columns for text in an input area. The rest is for borders, the focus indicator
+    /// with its spacer, and a right margin.
+    pub fn input_text_width(input_area_width: u16) -> usize {
+        usize::from(input_area_width.saturating_sub(5))
     }
 
-    pub fn calculate_input_area_height(&mut self, width: u16) -> u16 {
-        let wrapped_lines = self.input_layout(width).line_count();
+    pub fn calculate_input_area_height(&self, width: u16) -> u16 {
+        let wrapped_lines = self
+            .input
+            .layout(Self::input_text_width(width))
+            .line_count();
         if wrapped_lines <= 1 {
             return 1;
         }
@@ -1026,143 +782,11 @@ impl UiState {
     /// drawn text area. The renderer calls this each frame, so the offset always
     /// matches the current text, cursor, and terminal size.
     pub fn update_input_scroll(&mut self, input_area_height: u16, terminal_width: u16) {
-        let height = usize::from(input_area_height.max(1));
-        let line_count = self.input_layout(terminal_width).line_count();
-        let (cursor_line, _) = self.input_cursor_coordinates(terminal_width);
-
-        self.input_scroll_offset = self
-            .input_scroll_offset
-            .clamp((cursor_line + 1).saturating_sub(height), cursor_line)
-            .min(line_count.saturating_sub(height));
-    }
-
-    /// Runs a text area operation that moves the cursor or makes a single edit,
-    /// and records the edit as an undo step.
-    pub fn apply_textarea_edit<F>(&mut self, f: F)
-    where
-        F: FnOnce(&mut TextArea<'static>),
-    {
-        let revision = self.input_revision;
-        self.update_textarea(f);
-        if self.input_revision != revision {
-            self.undo_steps.record();
-        }
-    }
-
-    pub(super) fn update_textarea<F>(&mut self, f: F)
-    where
-        F: FnOnce(&mut TextArea<'static>),
-    {
-        let previous = self.input_cursor_position;
-        f(&mut self.textarea);
-        self.sync_input_from_textarea();
-        let position = self.position_outside_placeholder(self.input_cursor_position, previous);
-        if position != self.input_cursor_position {
-            self.jump_cursor_to_position(position);
-        }
-        self.input_cursor_preferred_column = None;
-    }
-
-    /// The input as it would be after an edit.
-    pub(super) fn input_after(&self, edit: impl FnOnce(&mut TextArea<'static>)) -> String {
-        let mut textarea = self.textarea.clone();
-        edit(&mut textarea);
-        textarea.lines().join("\n")
-    }
-
-    /// The wrapped input at a terminal width, computed once per text and width.
-    pub fn input_layout(&mut self, terminal_width: u16) -> Arc<WrappedCursorLayout> {
-        // Borders, the focus indicator with its spacer, and a one-column right margin.
-        let width = usize::from(terminal_width.saturating_sub(5));
-
-        if let Some(cache) = &self.input_layout_cache {
-            if cache.width == width && cache.revision == self.input_revision {
-                return Arc::clone(&cache.layout);
-            }
-        }
-
-        let layout = Arc::new(TextWrapper::cursor_layout(
-            &self.input,
-            &WrapConfig::new(width),
-        ));
-        self.input_layout_cache = Some(InputLayoutCache {
-            width,
-            revision: self.input_revision,
-            layout: Arc::clone(&layout),
-        });
-        layout
-    }
-
-    /// Visual line and column of the input cursor.
-    pub fn input_cursor_coordinates(&mut self, terminal_width: u16) -> (usize, usize) {
-        self.input_layout(terminal_width)
-            .cursor_coordinates(self.input_cursor_position, self.input_cursor_at_line_end)
-    }
-
-    /// Moves the cursor within the wrapped input and returns whether it changed place.
-    fn place_input_cursor(&mut self, index: usize, at_line_end: bool, column: usize) -> bool {
-        let before = (self.input_cursor_position, self.input_cursor_at_line_end);
-        let target = index;
-        let index = self.position_outside_placeholder(target, before.0);
-        let at_line_end = at_line_end && index == target;
-        self.jump_cursor_to_position(index);
-        self.input_cursor_at_line_end = at_line_end;
-        self.input_cursor_preferred_column = Some(column);
-        before != (index, at_line_end)
-    }
-
-    pub fn move_cursor_in_wrapped_input(
-        &mut self,
-        terminal_width: u16,
-        direction: VerticalCursorDirection,
-    ) -> bool {
-        let layout = self.input_layout(terminal_width);
-        let (line, col) = self.input_cursor_coordinates(terminal_width);
-        let desired_col = self.input_cursor_preferred_column.unwrap_or(col);
-        self.input_cursor_preferred_column = Some(desired_col);
-
-        let target_line = match direction {
-            VerticalCursorDirection::Up => line.checked_sub(1),
-            VerticalCursorDirection::Down => Some(line + 1),
-        };
-        let Some((index, at_line_end)) =
-            target_line.and_then(|line| layout.find_position_on_line(line, desired_col))
-        else {
-            return false;
-        };
-        self.place_input_cursor(index, at_line_end, desired_col)
-    }
-
-    pub fn move_cursor_page_in_wrapped_input(
-        &mut self,
-        terminal_width: u16,
-        direction: VerticalCursorDirection,
-        steps: usize,
-    ) -> bool {
-        let mut moved = false;
-        for _ in 0..steps {
-            if self.move_cursor_in_wrapped_input(terminal_width, direction) {
-                moved = true;
-            } else {
-                break;
-            }
-        }
-
-        moved
-    }
-
-    pub fn move_cursor_to_visual_line_start(&mut self, terminal_width: u16) -> bool {
-        let layout = self.input_layout(terminal_width);
-        let (line, _) = self.input_cursor_coordinates(terminal_width);
-        let start = layout.lines()[line].chars.start;
-        self.place_input_cursor(start, false, 0)
-    }
-
-    pub fn move_cursor_to_visual_line_end(&mut self, terminal_width: u16) -> bool {
-        let layout = self.input_layout(terminal_width);
-        let (line, _) = self.input_cursor_coordinates(terminal_width);
-        let line = &layout.lines()[line];
-        self.place_input_cursor(line.chars.end, line.continues, line.width)
+        self.input_scroll_offset = self.input.scroll_to_cursor(
+            self.input_scroll_offset,
+            Self::input_text_width(terminal_width),
+            usize::from(input_area_height),
+        );
     }
 
     pub fn file_prompt(&self) -> Option<&FilePrompt> {
@@ -1625,27 +1249,6 @@ mod tests {
         assert_eq!(ui.assistant_turn_image_count(6), 1);
         assert_eq!(ui.assistant_turn_image_count(0), 0);
         assert!(ui.assistant_turn_images(0).is_empty());
-    }
-
-    #[test]
-    fn undo_stops_cleanly_when_the_oldest_edits_are_gone() {
-        use crate::app::InputEdit;
-
-        let mut ui = UiState::new_basic(Theme::dark_default(), true, true, None);
-        ui.textarea.set_max_histories(10);
-        for c in "one two three four".chars() {
-            ui.apply_input_edit(InputEdit::Insert(c), 80);
-        }
-
-        // The last 10 edits cover " four" and "three", but not the space before it.
-        for expected in ["one two three", "one two ", "one two "] {
-            ui.apply_input_edit(InputEdit::Undo, 80);
-            assert_eq!(ui.get_input_text(), expected);
-        }
-        for _ in 0..5 {
-            ui.apply_input_edit(InputEdit::Redo, 80);
-        }
-        assert_eq!(ui.get_input_text(), "one two three four");
     }
 }
 

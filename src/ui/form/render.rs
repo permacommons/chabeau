@@ -1,11 +1,11 @@
 //! Drawing of forms.
 
 use super::field::FieldKind;
-use super::text::TextInput;
 use super::{Field, Form, NoteKind};
 use crate::core::message::AppMessageKind;
-use crate::core::text_wrapping::{display_text, TextWrapper, WrapConfig};
+use crate::core::text_wrapping::{TextWrapper, WrapConfig};
 use crate::ui::dialog::{dialog_block, key_hints, render_dialog_block};
+use crate::ui::text_editor::{EditorStyles, TextEditor};
 use crate::ui::theme::Theme;
 use ratatui::{
     layout::{Alignment, Constraint, Layout, Margin, Position, Rect},
@@ -68,6 +68,8 @@ struct Body {
     active: usize,
     /// Line and column of the text cursor.
     cursor: Option<(usize, usize)>,
+    /// The columns for text in fields.
+    text_width: usize,
 }
 
 /// Draws the form in the middle of `space`, as large as it needs to be.
@@ -77,6 +79,7 @@ pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Them
     // Borders and a column of space on both sides.
     let inner_width = usize::from(width.saturating_sub(4)).max(1);
     let body = build_body(form, inner_width, &styles);
+    form.text_width = body.text_width;
 
     let max_height = usize::from(space.height.saturating_sub(2));
     let help_limit = (max_height / 3).max(MIN_HELP_LIMIT);
@@ -255,6 +258,9 @@ fn build_body(form: &Form, width: usize, styles: &Styles) -> Body {
         (label_width, value_width, MARKER_WIDTH + label_width + 2)
     };
 
+    // The cursor can be behind the last character.
+    body.text_width = value_width.saturating_sub(1).max(1);
+
     for (index, (field, label)) in form.fields.iter().zip(&labels).enumerate() {
         let has_focus = index == form.focus;
         let start = body.lines.len();
@@ -272,7 +278,8 @@ fn build_body(form: &Form, width: usize, styles: &Styles) -> Body {
             }
         }
 
-        let (mut value_lines, cursor, active) = value_lines(field, has_focus, value_width, styles);
+        let (mut value_lines, cursor, active) =
+            value_lines(field, has_focus, value_width, body.text_width, styles);
         if has_focus {
             body.active = body.lines.len() + active;
             body.cursor = cursor.map(|(line, column)| (body.lines.len() + line, indent + column));
@@ -315,6 +322,7 @@ fn value_lines(
     field: &Field,
     has_focus: bool,
     width: usize,
+    text_width: usize,
     styles: &Styles,
 ) -> (Vec<Line<'static>>, Cursor, usize) {
     // What the keys act on next.
@@ -331,7 +339,7 @@ fn value_lines(
     };
     match &field.kind {
         FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => {
-            let (lines, cursor) = text_lines(input, has_focus, width, styles);
+            let (lines, cursor) = text_lines(input, has_focus, text_width, styles);
             (lines, cursor, cursor.map_or(0, |(line, _)| line))
         }
         FieldKind::Toggle(true) => (line("[x] yes".into(), active), None, 0),
@@ -379,39 +387,24 @@ fn value_lines(
 }
 
 fn text_lines(
-    input: &TextInput,
+    input: &TextEditor,
     has_focus: bool,
     width: usize,
     styles: &Styles,
 ) -> (Vec<Line<'static>>, Cursor) {
-    let text = input.text();
-    // The cursor can be behind the last character.
-    let config = WrapConfig::new(width.saturating_sub(1).max(1));
-    let layout = TextWrapper::cursor_layout(&text, &config);
-    let selection = input.selection().filter(|_| has_focus);
-    let byte_of = |index: usize| {
-        let mut starts = text.char_indices().map(|(byte, _)| byte);
-        starts.nth(index).unwrap_or(text.len())
-    };
-    let selection = selection.map(|range| byte_of(range.start)..byte_of(range.end));
-
-    let lines = layout.lines().iter().map(|line| {
-        let Range { start, end } = line.bytes;
-        let (from, to) = match &selection {
-            Some(range) => (range.start.clamp(start, end), range.end.clamp(start, end)),
-            None => (end, end),
-        };
-        let selected = styles.value.add_modifier(Modifier::REVERSED);
-        Line::from(vec![
-            Span::styled(display_text(&text[start..from]), styles.value),
-            Span::styled(display_text(&text[from..to]), selected),
-            Span::styled(display_text(&text[to..end]), styles.value),
-        ])
-    });
-    let mut lines: Vec<_> = lines.collect();
-    if text.is_empty() && !has_focus {
-        lines = vec![Line::styled("–", styles.dim)];
+    if input.text().is_empty() && !has_focus {
+        return (vec![Line::styled("–", styles.dim)], None);
     }
-    let cursor = has_focus.then(|| layout.coordinates_for_index(input.cursor()));
-    (lines, cursor)
+    let selection = if has_focus {
+        Style::default().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::default()
+    };
+    let editor_styles = EditorStyles {
+        text: styles.value,
+        selection,
+        placeholder: Style::default(),
+    };
+    let lines = input.lines(width, 0..usize::MAX, &editor_styles);
+    (lines, has_focus.then(|| input.cursor_place(width)))
 }

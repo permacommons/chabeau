@@ -1,7 +1,7 @@
 //! Attachments in the text input.
 //!
-//! An attachment is shown as a placeholder such as `[Image #1]`. The cursor can't
-//! enter a placeholder, so it can be moved past, selected or deleted, but not
+//! An attachment is shown as a placeholder such as `[Image #1]`. The text editor
+//! treats it as one character: it can be moved past, selected or deleted, but not
 //! edited. Attachments stay available after their placeholder is deleted, so that
 //! undo and paste can bring it back. The text decides which ones are sent.
 
@@ -10,8 +10,6 @@ use super::App;
 use crate::core::message::Message;
 use crate::core::model_info::ModelTarget;
 use crate::core::user_attachments::{placeholder_ranges, used_in, LoadedFile, UserAttachment};
-use ratatui_textarea::TextArea;
-use std::ops::Range;
 use std::time::Instant;
 
 impl UiState {
@@ -36,13 +34,13 @@ impl UiState {
         };
         let label = attachment.label().to_string();
         self.attachments.push(attachment);
+        self.update_input_placeholders();
 
         self.focus_input();
-        let selection = self.input_selection_bytes();
-        let start = selection.map_or_else(
-            || byte_offset(self.get_input_text(), self.get_input_cursor_position()),
-            |range| range.start,
-        );
+        let input = self.input();
+        let start = input
+            .selection()
+            .map_or(input.cursor(), |range| range.start);
         let before = self.get_input_text()[..start].chars().next_back();
         let space = before.map_or("", |c| if c.is_whitespace() { "" } else { " " });
         self.insert_input_text(&format!("{space}{label} "));
@@ -73,6 +71,13 @@ impl UiState {
         }
     }
 
+    /// Tells the input which texts are placeholders.
+    pub(super) fn update_input_placeholders(&mut self) {
+        let labels = self.attachments.iter().map(UserAttachment::label);
+        let labels = labels.map(str::to_string).collect();
+        self.edit_input(|input| input.set_placeholders(labels));
+    }
+
     fn input_contains(&self, label: &str) -> bool {
         self.get_input_text().contains(label)
     }
@@ -96,6 +101,7 @@ impl UiState {
                 self.set_input_text(input);
             }
         }
+        self.update_input_placeholders();
     }
 
     /// Makes the attachments of a message available for editing it.
@@ -110,6 +116,7 @@ impl UiState {
                 None => self.attachments.push(attachment),
             }
         }
+        self.update_input_placeholders();
     }
 
     /// Takes the attachments whose placeholders are in a text that is sent.
@@ -117,6 +124,7 @@ impl UiState {
         let used = used_in(text, &self.attachments);
         self.attachments
             .retain(|attachment| !text.contains(attachment.label()));
+        self.update_input_placeholders();
         used
     }
 
@@ -124,7 +132,8 @@ impl UiState {
     /// space after them.
     pub fn leading_placeholders(&self, text: &str) -> usize {
         let mut end = 0;
-        for range in self.placeholders_in(text) {
+        let labels = self.attachments.iter().map(UserAttachment::label);
+        for range in placeholder_ranges(text, labels) {
             if !text[end..range.start].trim().is_empty() {
                 break;
             }
@@ -134,80 +143,6 @@ impl UiState {
             return 0;
         }
         text.len() - text[end..].trim_start().len()
-    }
-
-    fn placeholders_in(&self, text: &str) -> Vec<Range<usize>> {
-        placeholder_ranges(text, self.attachments.iter().map(UserAttachment::label))
-    }
-
-    /// Byte ranges of the placeholders in the input.
-    pub fn input_placeholder_bytes(&self) -> Vec<Range<usize>> {
-        self.placeholders_in(self.get_input_text())
-    }
-
-    /// Cursor positions around each placeholder in the input.
-    fn input_placeholders(&self) -> Vec<Range<usize>> {
-        let text = self.get_input_text();
-        let position = |byte: usize| text[..byte].chars().count();
-        self.input_placeholder_bytes()
-            .into_iter()
-            .map(|range| position(range.start)..position(range.end))
-            .collect()
-    }
-
-    /// The other side of a placeholder next to the cursor.
-    pub(super) fn position_past_placeholder(&self, cursor: usize, forward: bool) -> Option<usize> {
-        self.input_placeholders().into_iter().find_map(|range| {
-            if forward {
-                (range.start == cursor).then_some(range.end)
-            } else {
-                (range.end == cursor).then_some(range.start)
-            }
-        })
-    }
-
-    /// Moves a target out of a placeholder, onward from where the cursor was.
-    pub(super) fn position_outside_placeholder(&self, target: usize, previous: usize) -> usize {
-        self.input_placeholders()
-            .into_iter()
-            .find(|range| range.start < target && target < range.end)
-            .map_or(target, |range| {
-                if target > previous {
-                    range.end
-                } else {
-                    range.start
-                }
-            })
-    }
-
-    /// Deletes a word, and all of a placeholder that it is part of.
-    pub(super) fn delete_input_word(&mut self, forward: bool) {
-        let delete = move |textarea: &mut TextArea<'static>| {
-            if forward {
-                textarea.delete_next_word();
-            } else {
-                textarea.delete_word();
-            }
-        };
-        let placeholders = self.input_placeholders();
-        if placeholders.is_empty() || self.input_selection().is_some() {
-            self.apply_textarea_edit(delete);
-            return;
-        }
-
-        let cursor = self.get_input_cursor_position();
-        let deleted =
-            self.get_input_text().chars().count() - self.input_after(delete).chars().count();
-        let target = if forward {
-            cursor + deleted
-        } else {
-            cursor - deleted
-        };
-        let target = self.position_outside_placeholder(target, cursor);
-        self.clear_input_selection();
-        self.start_input_selection();
-        self.set_cursor_position(target);
-        self.delete_input_selection();
     }
 }
 
@@ -274,12 +209,6 @@ fn message_labels(message: &Message) -> impl Iterator<Item = &str> {
         .chain(message.media.iter().map(|file| file.label.as_str()))
 }
 
-fn byte_offset(text: &str, position: usize) -> usize {
-    text.char_indices()
-        .nth(position)
-        .map_or(text.len(), |(offset, _)| offset)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,10 +245,10 @@ mod tests {
     fn ui_with_image() -> UiState {
         let mut ui = ui();
         ui.set_input_text("see now".into());
-        ui.set_cursor_position(3);
+        ui.edit_input(|input| input.set_cursor(3));
         assert_eq!(ui.attach(image()), "[Image #1]");
         assert_eq!(ui.get_input_text(), "see [Image #1]  now");
-        ui.set_cursor_position(14);
+        ui.edit_input(|input| input.set_cursor(14));
         ui
     }
 
@@ -332,9 +261,9 @@ mod tests {
             (4, CursorMotion::WordRight, 14),
         ] {
             let mut ui = ui_with_image();
-            ui.set_cursor_position(from);
+            ui.edit_input(|input| input.set_cursor(from));
             ui.apply_input_edit(step(motion), WIDTH);
-            assert_eq!(ui.get_input_cursor_position(), to, "{motion:?}");
+            assert_eq!(ui.input().cursor(), to, "{motion:?}");
         }
     }
 
@@ -355,12 +284,12 @@ mod tests {
                 ui.set_input_text("0123456789\n0 ".into());
                 ui.attach(image());
                 ui.insert_input_text("\n0123456789");
-                let inside = ui.input_placeholders()[0].clone();
-                let end = ui.get_input_text().chars().count();
+                let inside = ui.input().placeholder_ranges()[0].clone();
+                let end = ui.get_input_text().len();
                 for start in (0..=end).filter(|p| *p <= inside.start || *p >= inside.end) {
-                    ui.set_cursor_position(start);
+                    ui.edit_input(|input| input.set_cursor(start));
                     ui.apply_input_edit(step(motion), width);
-                    let position = ui.get_input_cursor_position();
+                    let position = ui.input().cursor();
                     assert!(
                         position <= inside.start || position >= inside.end,
                         "{motion:?} from {start} to {position} at width {width}"
@@ -376,11 +305,11 @@ mod tests {
         ui.set_input_text("0 ".into());
         ui.attach(image());
         ui.insert_input_text("tail and more text");
-        ui.set_cursor_position(0);
+        ui.edit_input(|input| input.set_cursor(0));
         for _ in 0..10 {
             ui.apply_input_edit(step(CursorMotion::Down), 12);
         }
-        assert!(ui.get_input_cursor_position() > 12);
+        assert!(ui.input().cursor() > 12);
     }
 
     #[test]
@@ -394,21 +323,21 @@ mod tests {
             (14, InputEdit::DeleteToLineStart, "  now"),
         ] {
             let mut ui = ui_with_image();
-            ui.set_cursor_position(from);
+            ui.edit_input(|input| input.set_cursor(from));
             ui.apply_input_edit(edit, WIDTH);
             assert_eq!(ui.get_input_text(), expected, "{edit:?} from {from}");
             assert!(ui.take_attachments(expected).is_empty());
 
             ui.apply_input_edit(InputEdit::Undo, WIDTH);
             assert_eq!(ui.get_input_text(), "see [Image #1]  now", "{edit:?}");
-            assert_eq!(ui.input_placeholders(), vec![4..14]);
+            assert_eq!(ui.input().placeholder_ranges(), vec![4..14]);
         }
     }
 
     #[test]
     fn words_next_to_placeholders_are_deleted_as_usual() {
         let mut ui = ui_with_image();
-        ui.set_cursor_position(3);
+        ui.edit_input(|input| input.set_cursor(3));
         ui.apply_input_edit(InputEdit::DeleteWordBack, WIDTH);
         assert_eq!(ui.get_input_text(), " [Image #1]  now");
     }
@@ -422,7 +351,7 @@ mod tests {
         let text = ui.get_input_text().to_string();
         let attachments = ui.take_attachments(&text);
         assert_eq!(attachments.len(), 2);
-        assert!(ui.input_placeholder_bytes().is_empty());
+        assert!(ui.input().placeholder_ranges().is_empty());
 
         let message = Message::new(TranscriptRole::User, text).with_attachments(attachments);
         ui.messages.push_back(message.clone());
@@ -432,7 +361,7 @@ mod tests {
 
         ui.restore_attachments(&message);
         ui.set_input_text(message.content.clone());
-        assert_eq!(ui.input_placeholders().len(), 2);
+        assert_eq!(ui.input().placeholder_ranges().len(), 2);
     }
 
     #[test]

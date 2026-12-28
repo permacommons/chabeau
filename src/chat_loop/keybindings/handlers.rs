@@ -1052,12 +1052,7 @@ mod tests {
             assert_eq!(result, KeyResult::Handled);
 
             let (cursor, hscroll) = app
-                .read(|app| {
-                    (
-                        app.ui.get_input_cursor_position(),
-                        app.ui.horizontal_scroll_offset,
-                    )
-                })
+                .read(|app| (app.ui.input().cursor(), app.ui.horizontal_scroll_offset))
                 .await;
             // Cursor stays at end while horizontal scroll increases
             assert_eq!(cursor, 2);

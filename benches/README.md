@@ -2,7 +2,7 @@
 
 This repository ships six benches:
 
-- `input_layout` measures wrapping the text input, including long words and wide or multi-codepoint graphemes.
+- `input_layout` measures wrapping the text input, including long words and wide or multi-codepoint graphemes, and typing into short and long texts.
 - `render_cache` validates the cached prewrapped rendering path, prewrapping on its own, and inline image layout, cached redraw, and streaming updates.
 - `frame` measures drawing the whole screen, which should take about as long for long chats as for short ones.
 - `syntax_highlight` measures loading syntect's bundled syntaxes and highlighting code blocks, including a long block that approximates re-highlighting a large fence while a response streams.

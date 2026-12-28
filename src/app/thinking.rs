@@ -105,7 +105,7 @@ impl ThinkingPanel {
             let layout = TextWrapper::cursor_layout(text, &config);
             let lines = layout.lines().iter();
             self.lines
-                .extend(lines.map(|line| display_text(&text[line.bytes.clone()])));
+                .extend(lines.map(|line| display_text(&text[line.range.clone()])));
         };
         if let Some(paragraphs) = paragraphs {
             add(paragraphs);

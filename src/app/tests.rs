@@ -5,18 +5,14 @@ use crate::app::picker::{
     ActivePicker, ModelPickerState, PickerData, ProviderPickerState, ThemePickerState,
 };
 use crate::app::session::{PendingToolCall, StreamContinuation};
-use crate::app::ui_state::VerticalCursorDirection;
-use crate::app::InputEdit;
 use crate::core::config::data::McpServerConfig;
 use crate::core::message::{Message, TranscriptRole};
-use crate::core::text_wrapping::{TextWrapper, WrapConfig};
 use crate::core::tool_call::ToolCallRequest;
 use crate::ui::picker::{PickerItem, PickerState};
 use crate::utils::test_utils::{
     create_test_app, create_test_message, create_test_message_with_role, push_tool_call,
     tool_results,
 };
-use ratatui_textarea::CursorMove;
 use rust_mcp_schema::{
     ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, Resource, ResourceTemplate,
     Tool, ToolInputSchema,
@@ -973,44 +969,6 @@ fn prewrap_cache_plain_text_last_message_wrapping() {
 }
 
 #[test]
-fn test_sync_cursor_mapping_single_and_multi_line() {
-    let mut app = create_test_app();
-
-    // Single line: move to end
-    app.ui.set_input_text("hello world".to_string());
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::End));
-    assert_eq!(app.ui.get_input_text(), "hello world");
-    assert_eq!(app.ui.get_input_cursor_position(), 11);
-
-    // Multi-line: jump to (row=1, col=3) => after "wor" on second line
-    app.ui.set_input_text("hello\nworld".to_string());
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Jump(1, 3)));
-    // 5 (hello) + 1 (\n) + 3 = 9
-    assert_eq!(app.ui.get_input_cursor_position(), 9);
-}
-
-#[test]
-fn backspace_at_text_start_does_nothing() {
-    let mut app = create_test_app();
-    app.ui.set_input_text_with_cursor("abc".to_string(), 0);
-    app.ui.apply_input_edit(InputEdit::DeleteBack, 80);
-    assert_eq!(app.ui.get_input_text(), "abc");
-    assert_eq!(app.ui.get_input_cursor_position(), 0);
-}
-
-#[test]
-fn backspace_at_line_start_joins_lines() {
-    let mut app = create_test_app();
-    app.ui
-        .set_input_text_with_cursor("hello\nworld".to_string(), 6);
-    app.ui.apply_input_edit(InputEdit::DeleteBack, 80);
-    assert_eq!(app.ui.get_input_text(), "helloworld");
-    assert_eq!(app.ui.get_input_cursor_position(), 5);
-}
-
-#[test]
 fn test_update_input_scroll_keeps_cursor_visible() {
     let mut app = create_test_app();
     // Long line that wraps at width 10 into multiple lines
@@ -1021,124 +979,10 @@ fn test_update_input_scroll_keeps_cursor_visible() {
     let input_area_height: u16 = 2; // only 2 lines visible
                                     // Place cursor near end
     app.ui
-        .set_cursor_position(text.chars().count().saturating_sub(1));
+        .set_input_text_with_cursor(text.to_string(), text.len() - 1);
     app.ui.update_input_scroll(input_area_height, width);
     // With cursor near end, scroll offset should be > 0 to bring cursor into view
     assert!(app.ui.input_scroll_offset > 0);
-}
-
-#[test]
-fn test_shift_like_up_down_moves_one_line_on_many_newlines() {
-    let mut app = create_test_app();
-    // Build text with many blank lines
-    let text = "top\n\n\n\n\n\n\n\n\n\nbottom";
-    app.ui.set_input_text(text.to_string());
-    // Jump to bottom line, col=3 (after 'bot')
-    let bottom_row_usize = app.ui.get_textarea_line_count().saturating_sub(1);
-    let bottom_row = bottom_row_usize as u16;
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Jump(bottom_row, 3)));
-    let (row_before, col_before) = app.ui.get_textarea_cursor();
-    assert_eq!(row_before, bottom_row as usize);
-    assert!(col_before <= app.ui.get_textarea_line_len(bottom_row_usize));
-
-    // Move up exactly one line
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Up));
-    let (row_after_up, col_after_up) = app.ui.get_textarea_cursor();
-    assert_eq!(row_after_up, bottom_row_usize.saturating_sub(1));
-    // Column should clamp reasonably; we just assert it's within line bounds
-    assert!(col_after_up <= app.ui.get_textarea_line_len(8));
-
-    // Move down exactly one line
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Down));
-    let (row_after_down, _col_after_down) = app.ui.get_textarea_cursor();
-    assert_eq!(row_after_down, bottom_row_usize);
-}
-
-#[test]
-fn test_wrapped_vertical_navigation_preserves_visual_column() {
-    let mut app = create_test_app();
-    app.ui.set_input_text_with_cursor("abcdefgh".to_string(), 6);
-
-    let moved_up = app
-        .ui
-        .move_cursor_in_wrapped_input(8, VerticalCursorDirection::Up);
-    assert!(moved_up);
-    assert_eq!(app.ui.get_input_cursor_position(), 3);
-
-    let moved_down = app
-        .ui
-        .move_cursor_in_wrapped_input(8, VerticalCursorDirection::Down);
-    assert!(moved_down);
-    assert_eq!(app.ui.get_input_cursor_position(), 6);
-}
-
-#[test]
-fn test_wrapped_vertical_navigation_clamps_to_shorter_line() {
-    let mut app = create_test_app();
-    app.ui.set_input_text_with_cursor("abcdefgh".to_string(), 8);
-
-    let moved_up = app
-        .ui
-        .move_cursor_in_wrapped_input(8, VerticalCursorDirection::Up);
-    assert!(moved_up);
-    assert_eq!(app.ui.get_input_cursor_position(), 5);
-
-    let moved_down = app
-        .ui
-        .move_cursor_in_wrapped_input(8, VerticalCursorDirection::Down);
-    assert!(moved_down);
-    assert_eq!(app.ui.get_input_cursor_position(), 8);
-}
-
-#[test]
-fn test_wrapped_vertical_navigation_handles_multiple_paragraphs() {
-    let mut app = create_test_app();
-    let text = "aaaaa bbbbb ccccc ddddd\neeeee fffff ggggg hhhhh";
-    app.ui
-        .set_input_text_with_cursor(text.to_string(), text.chars().count());
-
-    let newline_idx = text.find('\n').unwrap();
-    let mut saw_above_newline = false;
-
-    loop {
-        let moved = app
-            .ui
-            .move_cursor_in_wrapped_input(15, VerticalCursorDirection::Up);
-        if !moved {
-            break;
-        }
-        if app.ui.get_input_cursor_position() <= newline_idx {
-            saw_above_newline = true;
-        }
-    }
-
-    assert!(
-        saw_above_newline,
-        "cursor should cross the hard newline boundary"
-    );
-    let (row, _) = app.ui.get_textarea_cursor();
-    assert_eq!(row, 0);
-}
-
-#[test]
-fn test_wrapped_vertical_navigation_keeps_column_zero_on_descend() {
-    let mut app = create_test_app();
-    app.ui.set_input_text_with_cursor("abcdefgh".to_string(), 0);
-
-    let moved_down = app
-        .ui
-        .move_cursor_in_wrapped_input(9, VerticalCursorDirection::Down);
-    assert!(moved_down);
-    assert_eq!(app.ui.get_input_cursor_position(), 4);
-
-    let moved_up = app
-        .ui
-        .move_cursor_in_wrapped_input(9, VerticalCursorDirection::Up);
-    assert!(moved_up);
-    assert_eq!(app.ui.get_input_cursor_position(), 0);
 }
 
 #[test]
@@ -1149,148 +993,7 @@ fn paste_inserts_cursor_at_end_of_insert() {
     app.insert_into_input(text);
 
     assert_eq!(app.ui.get_input_text(), text);
-    assert_eq!(app.ui.get_input_cursor_position(), text.chars().count());
-}
-
-#[test]
-fn visual_line_start_end_track_wrapped_columns() {
-    let mut app = create_test_app();
-    let text = "alpha beta gamma delta epsilon zeta eta".to_string();
-    let cursor_pos = text.find("gamma").unwrap() + 2; // inside "gamma"
-    let term_width = 20u16;
-    let wrap_width = term_width.saturating_sub(5) as usize;
-
-    app.ui.set_input_text_with_cursor(text.clone(), cursor_pos);
-
-    let layout = TextWrapper::cursor_layout(&text, &WrapConfig::new(wrap_width));
-    let line = layout
-        .coordinates_for_index(app.ui.get_input_cursor_position())
-        .0;
-    let (line_start, line_end) = layout
-        .line_bounds(line)
-        .expect("line bounds available for wrapped line");
-
-    assert!(app.ui.move_cursor_to_visual_line_start(term_width));
-    assert_eq!(app.ui.get_input_cursor_position(), line_start);
-
-    assert!(app.ui.move_cursor_to_visual_line_end(term_width));
-    assert_eq!(app.ui.get_input_cursor_position(), line_end);
-}
-
-#[test]
-fn wrapped_cursor_crosses_paragraph_boundaries() {
-    let mut app = create_test_app();
-    let text = "one two three four five six seven eight nine ten\nalpha beta gamma delta epsilon zeta eta theta".to_string();
-    let newline_index = text.find('\n').unwrap();
-    let cursor_pos = newline_index + 4; // inside the second paragraph
-    let term_width = 22u16;
-
-    app.ui.set_input_text_with_cursor(text.clone(), cursor_pos);
-
-    assert!(app
-        .ui
-        .move_cursor_in_wrapped_input(term_width, VerticalCursorDirection::Up));
-    assert!(app.ui.get_input_cursor_position() <= newline_index);
-
-    assert!(app
-        .ui
-        .move_cursor_in_wrapped_input(term_width, VerticalCursorDirection::Down));
-    assert!(app.ui.get_input_cursor_position() > newline_index);
-}
-
-#[test]
-fn wrapped_cursor_moves_through_blank_lines() {
-    let mut app = create_test_app();
-    let text = "line one\n\n\nline two content that wraps across multiple words".to_string();
-    let term_width = 32u16;
-    app.ui
-        .set_input_text_with_cursor(text.clone(), text.chars().count());
-
-    let top_boundary = text.find('\n').unwrap();
-    let mut crossed = false;
-    for _ in 0..6 {
-        if !app
-            .ui
-            .move_cursor_in_wrapped_input(term_width, VerticalCursorDirection::Up)
-        {
-            break;
-        }
-        if app.ui.get_input_cursor_position() <= top_boundary {
-            crossed = true;
-            break;
-        }
-    }
-
-    assert!(crossed, "cursor should move across consecutive blank lines");
-}
-
-#[test]
-fn visual_line_controls_handle_blank_lines() {
-    let mut app = create_test_app();
-    let text = "alpha beta gamma\n\nsecond paragraph".to_string();
-    let term_width = 28u16;
-    app.ui
-        .set_input_text_with_cursor(text.clone(), text.chars().count());
-
-    // Move cursor onto the blank line between paragraphs.
-    assert!(app
-        .ui
-        .move_cursor_in_wrapped_input(term_width, VerticalCursorDirection::Up));
-    let blank_line_start = text.find('\n').unwrap() + 1;
-    assert_eq!(app.ui.get_input_cursor_position(), blank_line_start);
-
-    // Home should stay on the blank line (no-op but returns false because already there).
-    assert!(!app.ui.move_cursor_to_visual_line_start(term_width));
-    assert_eq!(app.ui.get_input_cursor_position(), blank_line_start);
-
-    // End should also be a no-op but leave the preferred column at zero.
-    assert!(!app.ui.move_cursor_to_visual_line_end(term_width));
-    assert_eq!(app.ui.get_input_cursor_position(), blank_line_start);
-    assert_eq!(app.ui.input_cursor_preferred_column, Some(0));
-}
-
-#[test]
-fn page_cursor_movement_skips_multiple_wrapped_lines() {
-    let mut app = create_test_app();
-    let text = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua".to_string();
-    let term_width = 24u16;
-
-    app.ui
-        .set_input_text_with_cursor(text.clone(), text.chars().count());
-
-    let before = app.ui.get_input_cursor_position();
-    let moved =
-        app.ui
-            .move_cursor_page_in_wrapped_input(term_width, VerticalCursorDirection::Up, 3);
-
-    assert!(moved);
-    assert!(app.ui.get_input_cursor_position() < before);
-}
-
-#[test]
-fn test_cursor_mapping_blankline_insert_no_desync() {
-    let mut app = create_test_app();
-    let text = "asdf\n\nasdf\n\nasdf";
-    app.ui.set_input_text(text.to_string());
-    // Jump to blank line 2 (0-based row 3), column 0
-    app.ui
-        .apply_textarea_edit(|ta| ta.move_cursor(CursorMove::Jump(3, 0)));
-    // Insert a character on the blank line
-    app.ui.apply_textarea_edit(|ta| {
-        ta.insert_str("x");
-    });
-
-    // Compute wrapped position using same wrapper logic (no wrapping with wide width)
-    let config = WrapConfig::new(120);
-    let (line, col) = TextWrapper::calculate_cursor_position_in_wrapped_text(
-        app.ui.get_input_text(),
-        app.ui.get_input_cursor_position(),
-        &config,
-    );
-    // Compare to textarea's cursor row/col
-    let (row, c) = app.ui.get_textarea_cursor();
-    assert_eq!(line, row);
-    assert_eq!(col, c);
+    assert_eq!(app.ui.input().cursor(), text.len());
 }
 
 #[test]
@@ -1301,7 +1004,7 @@ fn complete_slash_command_fills_unique_match() {
     let handled = app.complete_slash_command();
     assert!(handled);
     assert_eq!(app.ui.get_input_text(), "/help ");
-    assert_eq!(app.ui.get_input_cursor_position(), "/help ".chars().count());
+    assert_eq!(app.ui.input().cursor(), "/help ".chars().count());
     assert!(app.ui.is_input_focused());
 }
 
@@ -1353,16 +1056,13 @@ fn complete_slash_command_completes_mcp_server() {
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
 
-    app.ui.set_input_text("/mcp agp".into());
-    app.ui.set_cursor_position("/mcp agp".chars().count());
+    app.ui
+        .set_input_text_with_cursor("/mcp agp".into(), "/mcp agp".len());
 
     let handled = app.complete_slash_command();
     assert!(handled);
     assert_eq!(app.ui.get_input_text(), "/mcp agpedia ");
-    assert_eq!(
-        app.ui.get_input_cursor_position(),
-        "/mcp agpedia ".chars().count()
-    );
+    assert_eq!(app.ui.input().cursor(), "/mcp agpedia ".chars().count());
 }
 
 #[test]
@@ -1388,16 +1088,13 @@ fn complete_slash_command_completes_yolo_server() {
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
 
-    app.ui.set_input_text("/yolo agp".into());
-    app.ui.set_cursor_position("/yolo agp".chars().count());
+    app.ui
+        .set_input_text_with_cursor("/yolo agp".into(), "/yolo agp".len());
 
     let handled = app.complete_slash_command();
     assert!(handled);
     assert_eq!(app.ui.get_input_text(), "/yolo agpedia ");
-    assert_eq!(
-        app.ui.get_input_cursor_position(),
-        "/yolo agpedia ".chars().count()
-    );
+    assert_eq!(app.ui.input().cursor(), "/yolo agpedia ".chars().count());
 }
 
 #[test]
@@ -1441,8 +1138,8 @@ fn complete_slash_command_lists_mcp_servers() {
     });
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
 
-    app.ui.set_input_text("/mcp a".into());
-    app.ui.set_cursor_position("/mcp a".chars().count());
+    app.ui
+        .set_input_text_with_cursor("/mcp a".into(), "/mcp a".len());
 
     let handled = app.complete_slash_command();
     assert!(handled);
@@ -1727,20 +1424,6 @@ fn test_prev_next_user_message_index_navigation() {
     assert_eq!(app.ui.previous_selectable_message(User, 1), Some(0));
     // From index 1 next should be 3
     assert_eq!(app.ui.next_selectable_message(User, 1), Some(3));
-}
-
-#[test]
-fn test_set_input_text_places_cursor_at_end() {
-    let mut app = create_test_app();
-    let text = String::from("line1\nline2");
-    app.ui.set_input_text(text.clone());
-    // Linear cursor at end
-    assert_eq!(app.ui.get_input_cursor_position(), text.chars().count());
-    // Textarea cursor at end (last row/col)
-    let (row, col) = app.ui.get_textarea_cursor();
-    let lines_len = app.ui.get_textarea_line_count();
-    assert_eq!(row, lines_len - 1);
-    assert_eq!(col, app.ui.get_textarea_line_len(lines_len - 1));
 }
 
 #[test]

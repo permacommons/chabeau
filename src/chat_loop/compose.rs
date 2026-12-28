@@ -90,18 +90,34 @@ impl ComposeCommand {
     /// Why the command can't be used right now.
     pub fn unavailable(self, app: &App) -> Option<&'static str> {
         let ui = &app.ui;
+        let is_form_open = app.forms.is_open();
+        let text = app.edited_text();
         let (is_available, reason) = match self {
-            Self::Copy | Self::Cut | Self::Paste | Self::SelectAll if !ui.accepts_text() => {
+            Self::Copy | Self::Cut | Self::Paste | Self::SelectAll
+                if text.is_none() && !is_form_open =>
+            {
                 (false, "Finish or cancel the selection first")
             }
-            Self::Copy | Self::Cut => (ui.input_selection().is_some(), "Nothing selected"),
-            Self::Paste => (true, ""),
-            Self::SelectAll => (!ui.get_input_text().is_empty(), "Input is empty"),
+            Self::Copy | Self::Cut => (
+                text.is_some_and(|text| text.selection().is_some()),
+                "Nothing selected",
+            ),
+            Self::Paste => (text.is_some(), "Can't paste here"),
+            Self::SelectAll => (
+                text.is_some_and(|text| !text.text().is_empty()),
+                if is_form_open {
+                    "No text to select"
+                } else {
+                    "Input is empty"
+                },
+            ),
             Self::CopyReply => (ui.latest_reply().is_some(), "No reply to copy"),
             Self::CopyTranscript => (ui.messages.iter().any(is_exported), "Nothing to copy"),
             Self::CopyThinking => (!ui.thinking.text().is_empty(), "No thinking to copy"),
             Self::SelectMessage(_)
-                if ui.in_place_edit_index().is_some() || ui.file_prompt().is_some() =>
+                if is_form_open
+                    || ui.in_place_edit_index().is_some()
+                    || ui.file_prompt().is_some() =>
             {
                 (false, "Finish or cancel this first")
             }
@@ -133,19 +149,18 @@ impl ComposeCommand {
         };
         match self {
             Self::Copy => copy(
-                app.ui.take_input_selection(false),
+                app.take_selection(false),
                 "Copied selection",
                 "Copied selection, but only within Chabeau",
             ),
             Self::Cut => copy(
-                app.ui.take_input_selection(true),
+                app.take_selection(true),
                 "Cut selection",
                 "Cut selection, but only within Chabeau",
             ),
             Self::Paste => Some(ComposeAction::PasteClipboard { image_only: false }.into()),
             Self::SelectAll => {
-                app.ui.focus_input();
-                app.ui.select_all_input();
+                app.select_all();
                 None
             }
             Self::CopyReply => {
@@ -169,8 +184,13 @@ impl ComposeCommand {
     }
 }
 
-/// Whether Ctrl+X can be used, rather than belonging to something on top of the chat.
+/// Whether Ctrl+X can be used. It works in forms, but not in lists or for a tool prompt.
 pub fn can_compose(app: &App) -> bool {
+    app.forms.is_open() || is_chat_on_top(app)
+}
+
+/// Whether nothing but the chat takes keys.
+pub fn is_chat_on_top(app: &App) -> bool {
     let picker_open = app.active_picker().is_some();
     let context = KeyContext::from_ui_mode(&app.ui.mode, picker_open);
     !app.forms.is_open()

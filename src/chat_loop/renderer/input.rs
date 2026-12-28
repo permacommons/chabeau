@@ -1,14 +1,14 @@
 //! The input area: text, title, activity and status.
 
 use super::{pending_session_delete, truncate_to_width};
-use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt};
+use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt, UiState};
 use crate::app::{App, ExitPrompt};
 use crate::chat_loop::compose::is_composing;
 use crate::core::attachments::Attachment;
 use crate::core::message::TranscriptRole;
-use crate::core::text_wrapping::{display_text, VisualLine};
 use crate::mcp::progress::Progress;
 use crate::mcp::tools::McpToolHint;
+use crate::ui::text_editor::EditorStyles;
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -17,7 +17,6 @@ use ratatui::{
     Frame,
 };
 use std::borrow::Cow;
-use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 
 pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
@@ -147,7 +146,7 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
         None
     };
 
-    // Render border/title and the textarea inside
+    // Render border/title and the text inside
     let mut input_block = Block::default()
         .borders(Borders::ALL)
         .style(Style::default().bg(app.ui.theme.background_color))
@@ -213,32 +212,20 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
     if available_width > 0 && text_area.height > 0 {
         let terminal_width = input_area.width;
         app.ui.update_input_scroll(text_area.height, terminal_width);
-        let layout = app.ui.input_layout(terminal_width);
+        let width = UiState::input_text_width(terminal_width);
         let scroll = app.ui.input_scroll_offset;
         let style = app
             .ui
             .theme
             .input_text_style
             .patch(Style::default().bg(app.ui.theme.background_color));
-        let selection = app.ui.input_selection_bytes();
-        let placeholders = app.ui.input_placeholder_bytes();
-        let placeholder_style = style.patch(app.ui.theme.md_link_style());
-        let lines: Vec<Line> = layout
-            .lines()
-            .iter()
-            .skip(scroll)
-            .take(usize::from(text_area.height))
-            .map(|line| {
-                input_line(
-                    app.ui.get_input_text(),
-                    line,
-                    selection.as_ref(),
-                    &placeholders,
-                    style,
-                    placeholder_style,
-                )
-            })
-            .collect();
+        let styles = EditorStyles {
+            text: style,
+            selection: Style::default().add_modifier(Modifier::REVERSED),
+            placeholder: app.ui.theme.md_link_style(),
+        };
+        let rows = scroll..scroll + usize::from(text_area.height);
+        let lines = app.ui.input().lines(width, rows, &styles);
         f.render_widget(Paragraph::new(lines).style(style), text_area);
 
         // Suppress cursor when picker is open (as when selecting messages or code)
@@ -247,7 +234,7 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
             && app.active_picker().is_none()
             && !app.forms.is_open()
         {
-            let (line, col) = app.ui.input_cursor_coordinates(terminal_width);
+            let (line, col) = app.ui.input().cursor_place(width);
             f.set_cursor_position((
                 text_area.x.saturating_add(col as u16),
                 text_area.y.saturating_add((line - scroll) as u16),
@@ -310,59 +297,6 @@ pub(super) fn fitting_label<'a>(label: &'a str, title: &str, input_width: u16) -
     }
 }
 
-/// Styles one visual line of the input, with the selected part in reverse video.
-fn input_line<'a>(
-    text: &'a str,
-    line: &VisualLine,
-    selection: Option<&Range<usize>>,
-    placeholders: &[Range<usize>],
-    style: Style,
-    placeholder_style: Style,
-) -> Line<'a> {
-    let Range { start, end } = line.bytes;
-    let (from, to) = selection.map_or((end, end), |selection| {
-        (
-            selection.start.clamp(start, end),
-            selection.end.clamp(start, end),
-        )
-    });
-    let selected_style = style.add_modifier(Modifier::REVERSED);
-
-    let edges = placeholders
-        .iter()
-        .flat_map(|range| [range.start, range.end])
-        .chain([from, to, end])
-        .filter(|edge| (start..=end).contains(edge));
-    let mut edges: Vec<usize> = edges.collect();
-    edges.sort_unstable();
-    let mut spans = Vec::new();
-    let mut position = start;
-    for edge in edges {
-        if edge == position {
-            continue;
-        }
-        let in_placeholder = placeholders.iter().any(|range| range.contains(&position));
-        let mut span_style = if in_placeholder {
-            placeholder_style
-        } else {
-            style
-        };
-        if (from..to).contains(&position) {
-            span_style = span_style.add_modifier(Modifier::REVERSED);
-        }
-        spans.push(Span::styled(
-            display_text(&text[position..edge]),
-            span_style,
-        ));
-        position = edge;
-    }
-    // Show that a selection includes the line break, so blank lines are visible too.
-    if !line.continues && selection.is_some_and(|range| range.start <= end && range.end > end) {
-        spans.push(Span::styled(" ", selected_style));
-    }
-    Line::from(spans)
-}
-
 /// The first of the alternatives that fits in the input title.
 fn exit_prompt_title(prompt: ExitPrompt, input_width: u16) -> &'static str {
     let (long, short) = match prompt {
@@ -408,10 +342,10 @@ fn attachment_warning(
 pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
     if let Some(prompt) = app.ui.exit_prompt {
         Cow::Borrowed(exit_prompt_title(prompt, input_width))
-    } else if app.forms.is_open() {
-        Cow::Borrowed("Answer in the window (Esc=cancel • Ctrl+C=quit)")
     } else if is_composing(app) {
         Cow::Borrowed("Ctrl+X, then a key (Esc=Cancel)")
+    } else if app.forms.is_open() {
+        Cow::Borrowed("Answer in the window (Esc=cancel • Ctrl+C=quit)")
     } else if let Some(index) = app.ui.selected_edit_message_index() {
         let is_user = app.ui.messages.get(index).is_some_and(|it| it.is_user());
         let kind = if is_user { "user" } else { "assistant" };

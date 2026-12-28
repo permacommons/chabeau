@@ -118,6 +118,11 @@ impl FormController {
         self.current_mut()
     }
 
+    /// Whether a form that is open takes keys already. If not, it waits longer.
+    pub(crate) fn takes_input(&mut self) -> bool {
+        self.form_for_input().is_some()
+    }
+
     pub(crate) fn paste(&mut self, text: &str) {
         if let Some(form) = self.form_for_input() {
             form.paste(text);

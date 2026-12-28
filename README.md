@@ -834,8 +834,8 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
 - Unsent text is kept while you edit an earlier message or enter a filename. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
 - The input supports common editor keys: Ctrl+Left/Right moves by word, Ctrl+Z/Ctrl+Y undoes and redoes by word, and Shift with a movement key selects text.
-- Ctrl+X, then a letter, runs a command: `c`, `x`, `v` and `a` copy, cut, paste and select all in the input; `l`, `t` and `k` copy the last reply, the transcript (in the format of `/dump`) and the thinking; `p`, `r` and `m` select your messages, replies, or either. You can keep Ctrl pressed. If you wait a moment, the keys are shown above the input.
-- If the system clipboard isn't available, copying and pasting still works within the input.
+- Ctrl+X, then a letter, runs a command: `c`, `x`, `v` and `a` copy, cut, paste and select all in the input or the text field of a form; `l`, `t` and `k` copy the last reply, the transcript (in the format of `/dump`) and the thinking; `p`, `r` and `m` select your messages, replies, or either. You can keep Ctrl pressed. If you wait a moment, the keys are shown above the input.
+- If the system clipboard isn't available, copying and pasting still works within Chabeau's input and forms.
 - PgUp/PgDn scroll the focused area — the transcript, the thinking panel, or the multi-line input — by a page at a time.
 - Ctrl+N repeats your most recent `/refine` prompt on the latest assistant reply.
 - Alt+Up selects the latest message, yours or a reply. Alt+Up and Alt+Down then step through them. If your terminal keeps these keys for itself, use Ctrl+X `m`.

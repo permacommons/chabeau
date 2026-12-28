@@ -33,7 +33,8 @@ use crate::app::{
 };
 use crate::character::CharacterService;
 use crate::chat_loop::compose::{
-    can_compose, shows_compose_panel, step_through_messages, ComposeCommand, Direction,
+    can_compose, is_chat_on_top, shows_compose_panel, step_through_messages, ComposeCommand,
+    Direction,
 };
 use crate::chat_loop::palette::handle_palette_key;
 use crate::chat_loop::renderer::ui;
@@ -240,6 +241,9 @@ async fn handle_compose_key(
             // The key was not meant for what has opened since.
             return was_composing;
         }
+        if app.forms.is_open() && !app.forms.takes_input() {
+            return was_composing;
+        }
         if was_composing {
             let command = ComposeCommand::for_key(key);
             if let Some(action) = command.and_then(|command| command.run(app, ctx)) {
@@ -264,7 +268,7 @@ async fn handle_message_key(app: &AppHandle, key: &event::KeyEvent, ctx: AppActi
         _ => return false,
     };
     app.update(|app| {
-        if !can_compose(app) {
+        if !is_chat_on_top(app) {
             return false;
         }
         // Without a selection, there is nothing to go forward from.

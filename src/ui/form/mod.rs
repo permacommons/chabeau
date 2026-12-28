@@ -6,13 +6,13 @@
 
 mod field;
 mod render;
-mod text;
 
 pub use field::{Choice, Field, FieldValue, TextFormat};
 pub use render::render_form;
 
 use crate::core::text_wrapping::display_text;
 use crate::ui::input_edit::{input_edit_for_key, CursorMotion, InputEdit};
+use crate::ui::text_editor::{TextEditor, Viewport};
 use crate::utils::text::sanitize_pasted_text;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -58,6 +58,8 @@ pub struct Form {
     /// Whether the field with the focus must be visible. Otherwise, a form with a long
     /// text would open at the end of it.
     follows_focus: bool,
+    /// The columns for text in fields when the form was last drawn.
+    text_width: usize,
 }
 
 impl Form {
@@ -72,6 +74,7 @@ impl Form {
             shortcuts: Vec::new(),
             scroll: 0,
             follows_focus: false,
+            text_width: 0,
         }
     }
 
@@ -161,7 +164,11 @@ impl Form {
                 if let Some(field) = self.fields.get_mut(self.focus) {
                     self.follows_focus = true;
                     if let Some(edit) = input_edit_for_key(key) {
-                        field.edit(edit);
+                        let viewport = Viewport {
+                            width: self.text_width,
+                            page: 1,
+                        };
+                        field.edit(edit, viewport);
                     }
                 }
             }
@@ -182,6 +189,30 @@ impl Form {
             self.follows_focus = true;
             field.paste(text);
         }
+    }
+
+    /// The text of the field with the focus, if it has any.
+    pub fn edited_text(&self) -> Option<&TextEditor> {
+        self.fields.get(self.focus)?.text_editor()
+    }
+
+    pub fn select_all(&mut self) {
+        self.follows_focus = true;
+        let field = self.fields.get_mut(self.focus);
+        if let Some(editor) = field.and_then(Field::text_editor_mut) {
+            editor.select_all();
+        }
+    }
+
+    /// Returns the selected text and drops the selection. Cutting also deletes the text.
+    pub fn take_selection(&mut self, cut: bool) -> Option<String> {
+        self.follows_focus = true;
+        let field = self.fields.get_mut(self.focus)?;
+        let text = field.text_editor_mut()?.take_selection(cut)?;
+        if cut {
+            field.problem = None;
+        }
+        Some(text)
     }
 
     /// Checks all values, and returns them if they are valid. Otherwise, the first field

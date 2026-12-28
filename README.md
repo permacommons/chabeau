@@ -830,7 +830,7 @@ See [the built-in help](src/builtins/help.md) for a full list of keyboard contro
 
 - Alt+Enter (or Ctrl+J) to start a new line; Enter sends. Arrow keys always act on the focused area.
 - Ctrl+P opens the command palette, which lists all commands and settings, such as turning Markdown on or off. Type to search, and press Enter to run the selected one. Its shortcut or slash command is shown next to it. A dimmed command can't be used right now, and the reason is shown instead. Commands that need more text, such as `/attach`, are placed in the input for you to complete; your unsent text returns afterwards.
-- In forms, Enter goes on to the next field, and Alt+Enter (or Ctrl+J) starts a new line in a text. ↑/↓ move within a longer text before they leave the field.
+- In forms, Enter goes on to the next field, and Alt+Enter (or Ctrl+J) starts a new line in a text. ↑/↓ move within a longer text before they leave the field. Ctrl+T opens the text in your external editor. Esc asks before it discards changes.
 - Compose mode (F4) flips the newline/send defaults of the input; focus behavior stays the same.
 - Home/End and Ctrl+A/Ctrl+E jump to the start or end of the visible line in the focused pane, even when text is soft-wrapped.
 - Unsent text is kept while you edit an earlier message or enter a filename. It returns when you finish or cancel; if you rewind the conversation to a message, it returns after you send the edited version.
@@ -859,6 +859,8 @@ export EDITOR="code --wait" # VS Code with wait
 ```
 
 Once set, press Ctrl+T in the TUI to launch the external editor. Chabeau parses `EDITOR` as a command plus arguments—quoted paths and arguments are supported—and runs it without invoking a shell. Chabeau suspends its input reader and terminal UI while the editor is open, then restores, refreshes, and redraws the interface when the editor exits. If the editor cannot start or exits with an error, the interface is still restored and the error appears in the status line.
+
+In a form, Ctrl+T opens the text of the current field instead, and puts it back when you save and quit.
 
 ## Architecture Overview
 

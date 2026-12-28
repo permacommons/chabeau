@@ -719,13 +719,22 @@ pub struct CtrlTHandler;
 impl KeyHandler for CtrlTHandler {
     async fn handle(
         &self,
-        _app: &AppHandle,
+        app: &AppHandle,
         _dispatcher: &AppActionDispatcher,
         _key: &KeyEvent,
         _term_width: u16,
         _term_height: u16,
     ) -> KeyResult {
-        KeyResult::LaunchExternalEditor
+        let has_text = app
+            .update(|app| {
+                !app.forms.is_open() || (app.forms.takes_input() && app.edited_text().is_some())
+            })
+            .await;
+        if has_text {
+            KeyResult::LaunchExternalEditor
+        } else {
+            KeyResult::Handled
+        }
     }
 }
 

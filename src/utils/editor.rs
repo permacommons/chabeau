@@ -184,15 +184,28 @@ fn split_windows_command_line(value: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// Lets the user write a message in the external editor.
 pub async fn launch_external_editor(
     initial_text: &str,
 ) -> Result<ExternalEditorOutcome, ExternalEditorError> {
+    Ok(match edit_text(initial_text).await? {
+        Err(status) => ExternalEditorOutcome::with_status(status),
+        Ok(text) if text.trim().is_empty() => {
+            ExternalEditorOutcome::with_status("Editor file empty — no message")
+        }
+        Ok(text) => ExternalEditorOutcome::with_message(text.trim_end().to_string()),
+    })
+}
+
+/// Opens a text in the external editor, and returns it as it was saved. The inner error
+/// says why there is no text.
+pub async fn edit_text(initial_text: &str) -> Result<Result<String, String>, ExternalEditorError> {
     let editor = match std::env::var("EDITOR") {
         Ok(editor) if !editor.trim().is_empty() => parse_editor_command(&editor)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
         _ => {
-            return Ok(ExternalEditorOutcome::with_status(
-                "EDITOR not set. Configure $EDITOR (e.g., nano)",
+            return Ok(Err(
+                "EDITOR not set. Configure $EDITOR (e.g., nano)".to_string()
             ));
         }
     };
@@ -224,20 +237,10 @@ pub async fn launch_external_editor(
     };
 
     if !status.success() {
-        return Ok(ExternalEditorOutcome::with_status(format!(
-            "Editor exited with status: {status}"
-        )));
+        return Ok(Err(format!("Editor exited with status: {status}")));
     }
 
-    let content = fs::read_to_string(&temp_path)?;
-    if content.trim().is_empty() {
-        Ok(ExternalEditorOutcome::with_status(
-            "Editor file empty — no message",
-        ))
-    } else {
-        let message = content.trim_end().to_string();
-        Ok(ExternalEditorOutcome::with_message(message))
-    }
+    Ok(Ok(fs::read_to_string(&temp_path)?))
 }
 
 #[cfg(test)]

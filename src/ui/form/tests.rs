@@ -207,8 +207,9 @@ fn forms_can_be_closed_in_different_ways() {
     );
     let mut form = form.decline_label("decline");
     assert_eq!(press_ctrl(&mut form, 'd'), Some(FormOutcome::Declined));
-    assert_eq!(press(&mut form, KeyCode::Char('d')), None);
     assert_eq!(press(&mut form, KeyCode::Esc), Some(FormOutcome::Cancelled));
+    assert_eq!(press(&mut form, KeyCode::Char('d')), None);
+    assert_eq!(value(&mut form), "d");
 
     let form = Form::new("Test").shortcut('o', "open");
     let mut form = form.submit_label(None).decline_label("decline");
@@ -510,4 +511,78 @@ fn long_texts_scroll_in_their_field() {
     press(&mut form, KeyCode::Tab);
     let (text, _) = screen(&mut form, 60, 24);
     assert!(text.contains("lines 1–8 of 30"), "{text}");
+}
+
+#[test]
+fn closing_a_form_with_changes_takes_a_second_esc() {
+    let mut form = Form::new("Test")
+        .field(Field::text("name", "Name", "Ada"))
+        .field(Field::choices("many", "Many", colors(), &[]))
+        .decline_label("delete")
+        .decline_question("Delete it?");
+    type_text(&mut form, "m");
+    assert_eq!(press(&mut form, KeyCode::Esc), None);
+    let (text, _) = screen(&mut form, 60, 20);
+    assert!(text.contains("Discard your changes?"), "{text}");
+    assert!(
+        text.contains("Esc discard   Any other key go back"),
+        "{text}"
+    );
+
+    // Another key only goes back.
+    assert_eq!(press(&mut form, KeyCode::Char('x')), None);
+    let (text, _) = screen(&mut form, 60, 20);
+    assert!(
+        text.contains("Adam ") && !text.contains("Discard"),
+        "{text}"
+    );
+    press(&mut form, KeyCode::Esc);
+    form.paste("!");
+    assert_eq!(press(&mut form, KeyCode::Esc), None);
+    assert_eq!(press(&mut form, KeyCode::Esc), Some(FormOutcome::Cancelled));
+
+    // Without changes, there is nothing to ask.
+    press(&mut form, KeyCode::Backspace);
+    press(&mut form, KeyCode::Backspace);
+    let mut unchanged = form.clone();
+    let outcome = press(&mut unchanged, KeyCode::Esc);
+    assert_eq!(outcome, Some(FormOutcome::Cancelled));
+    press(&mut form, KeyCode::Tab);
+    press(&mut form, KeyCode::Char(' '));
+    assert_eq!(press(&mut form, KeyCode::Esc), None);
+}
+
+#[test]
+fn declining_can_take_a_second_key() {
+    let mut form = Form::new("Test")
+        .field(Field::text("name", "Name", "Ada"))
+        .decline_label("delete")
+        .decline_question("Delete it?");
+    assert_eq!(press_ctrl(&mut form, 'd'), None);
+    let (text, _) = screen(&mut form, 60, 20);
+    assert!(text.contains("Delete it?"), "{text}");
+    assert!(text.contains("Ctrl+D delete"), "{text}");
+    for code in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char('d')] {
+        assert_eq!(press(&mut form, code), None);
+        assert_eq!(press_ctrl(&mut form, 'd'), None, "{code:?}");
+    }
+    assert_eq!(press_ctrl(&mut form, 'd'), Some(FormOutcome::Declined));
+}
+
+#[test]
+fn texts_can_be_replaced() {
+    let mut form = Form::new("Test").field(Field::text("bio", "Bio", "one"));
+    form.replace_text("one\n");
+    assert!(!form.is_changed(), "editors end the last line");
+    form.replace_text("one\r\ntwo\n");
+    assert_eq!(value(&mut form), "one\ntwo");
+    form.replace_text("\n");
+    assert_eq!(submitted(&mut form), []);
+    press_ctrl(&mut form, 'z');
+    assert_eq!(value(&mut form), "one\ntwo");
+
+    let date = Field::text("date", "Date", "").format(Some(TextFormat::Date));
+    let mut form = Form::new("Test").field(date);
+    form.replace_text("2026-12-31\n");
+    assert_eq!(value(&mut form), "2026-12-31");
 }

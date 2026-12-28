@@ -828,7 +828,11 @@ with the values, or how else the user closed it.
 
 Text fields can have several lines, unless they have a format such as a date. They grow up to
 a third of the window, and then scroll. Up and Down first go to the field, and move the focus
-only if the cursor couldn't move.
+only if the cursor couldn't move. Ctrl+T edits the text in the external editor
+(`run_external_editor` in `src/chat_loop/event_loop.rs`).
+
+Esc takes a second Esc if values have changed, and `decline_question` does the same for
+declining. Any other key then only goes back to the form.
 
 `FormController` (`App.forms`, `src/app/forms.rs`) keeps the open forms and what to do with
 their outcome. `open` shows a form that the user asked for. `open_unexpected` is for forms

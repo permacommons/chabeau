@@ -228,6 +228,21 @@ impl Field {
         self
     }
 
+    /// The value in a form that shows whether it has changed.
+    pub(super) fn content(&self) -> String {
+        match &self.kind {
+            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => {
+                input.text().to_owned()
+            }
+            FieldKind::Toggle(value) => value.to_string(),
+            FieldKind::Choice { selected, .. } => format!("{selected:?}"),
+            FieldKind::Choices { choices, .. } => choices
+                .iter()
+                .map(|(_, is_checked)| if *is_checked { 'x' } else { ' ' })
+                .collect(),
+        }
+    }
+
     /// The keys and limits of the field.
     pub(super) fn hint(&self) -> String {
         match &self.kind {
@@ -242,7 +257,7 @@ impl Field {
                 let length = length.map(|limits| format!("{limits} characters"));
                 let keys = self
                     .accepts_lines()
-                    .then(|| "Alt+Enter=new line".to_owned());
+                    .then(|| "Alt+Enter=new line, Ctrl+T=external editor".to_owned());
                 let parts: Vec<_> = [keys, format, length].into_iter().flatten().collect();
                 parts.join(". ")
             }

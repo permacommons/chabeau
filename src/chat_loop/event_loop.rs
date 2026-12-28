@@ -43,7 +43,9 @@ use crate::core::model_info;
 use crate::core::tool_call::ToolCallOutput;
 use crate::core::user_attachments::LoadedFile;
 use crate::ui::image_prepare;
-use crate::utils::editor::{launch_external_editor, ExternalEditorError, ExternalEditorOutcome};
+use crate::utils::editor::{
+    edit_text, launch_external_editor, ExternalEditorError, ExternalEditorOutcome,
+};
 use crate::utils::interactive_command::run_interactive_command;
 use crate::utils::text::sanitize_pasted_text;
 use ratatui::crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
@@ -783,6 +785,15 @@ async fn run_external_editor(
     dispatcher: &AppActionDispatcher,
 ) -> Result<(), Box<dyn Error>> {
     let app = handoff.app;
+    let field_text = app
+        .read(|app| {
+            let form = app.forms.current()?;
+            Some(form.edited_text()?.text().to_string())
+        })
+        .await;
+    if let Some(text) = field_text {
+        return edit_form_field(handoff, &text).await;
+    }
     let (result, reclaimed) = handoff
         .run(async {
             let initial_text = app.read(|app| app.ui.get_input_text().to_string()).await;
@@ -802,6 +813,34 @@ async fn run_external_editor(
 
     let term_size = app.read(|app| app.ui.last_term_size).await;
     super::modes::dispatch_external_editor_outcome(dispatcher, outcome, term_size);
+    Ok(())
+}
+
+/// Edits the text of the field with the focus in the external editor.
+async fn edit_form_field(
+    handoff: &mut TerminalHandoff<'_>,
+    text: &str,
+) -> Result<(), Box<dyn Error>> {
+    let app = handoff.app;
+    let form = app.read(|app| app.forms.current_id()).await;
+    let (result, reclaimed) = handoff.run(edit_text(text)).await;
+    let result = match result {
+        Ok(result) => result,
+        Err(ExternalEditorError::Editor(error)) => Err(format!("Editor error: {error}")),
+        Err(ExternalEditorError::Terminal(error)) => return Err(error),
+    };
+    reclaimed?;
+    app.update(|app| match result {
+        // The form can have become pointless in the meantime.
+        Ok(text) if app.forms.current_id() == form => {
+            if let Some(form) = app.forms.current_mut() {
+                form.replace_text(&text);
+            }
+        }
+        Ok(_) => {}
+        Err(status) => app.conversation().set_status(status),
+    })
+    .await;
     Ok(())
 }
 

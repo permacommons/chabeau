@@ -2247,6 +2247,24 @@ async fn open_forms_take_all_input_and_leave_the_draft_alone() {
 }
 
 #[tokio::test]
+async fn external_editor_opens_for_texts_in_forms() {
+    use crate::ui::form::{Field, Form};
+    let mut flow = flow_with_draft("draft").await;
+    flow.update(|app| {
+        let form = Form::new("Alpha asks")
+            .field(Field::text("name", "Name", "Ada L."))
+            .field(Field::toggle("sure", "Sure", true));
+        app.forms.open(form, |_, _, _| None);
+    })
+    .await;
+    let opened = flow.press_with(KeyCode::Char('t'), CTRL).await;
+    assert_eq!(opened, KeyResult::LaunchExternalEditor);
+    flow.press(KeyCode::Tab).await;
+    let opened = flow.press_with(KeyCode::Char('t'), CTRL).await;
+    assert_eq!(opened, KeyResult::Handled, "there is no text here");
+}
+
+#[tokio::test]
 async fn compose_commands_work_in_forms() {
     use crate::ui::form::{Field, Form};
     let mut flow = flow_with_draft("draft").await;

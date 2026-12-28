@@ -23,6 +23,7 @@ reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], defau
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 toml = "1.1.6"
+toml_edit = "0.25"
 directories = "6.0"
 ratatui = "0.30"
 pulldown-cmark = "0.13"

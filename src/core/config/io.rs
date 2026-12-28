@@ -1,4 +1,5 @@
 use crate::core::config::data::{path_display, Config};
+use crate::core::config::edit;
 use std::env;
 use std::error::Error as StdError;
 use std::fmt;
@@ -95,7 +96,13 @@ impl Config {
             fs::create_dir_all(dir)?;
         }
 
-        let contents = toml::to_string_pretty(self)?;
+        let updated = fs::read_to_string(config_path)
+            .ok()
+            .and_then(|contents| edit::update(&contents, self));
+        let contents = match updated {
+            Some(contents) => contents,
+            None => toml::to_string_pretty(self)?,
+        };
         let mut temp_file = match parent {
             Some(dir) => NamedTempFile::new_in(dir)?,
             None => NamedTempFile::new()?,

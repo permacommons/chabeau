@@ -25,15 +25,12 @@ const MAIN_ARGUMENTS: [&str; 5] = ["path", "command", "url", "query", "prompt"];
 /// Longer texts are only shown in part, which also keeps drawing them quick.
 const MAX_QUESTION_CHARS: usize = 8_000;
 const MAX_LINE_CHARS: usize = 1_000;
-/// Results are at the end of the line, but not too far away in wide terminals.
-const MAX_LINE_WIDTH: usize = 100;
 /// Space for the name. Longer ones only push the rest of their own line.
 const NAME_WIDTH: usize = 18;
 /// Narrower lines don't align what follows the name.
 const MIN_WIDTH_FOR_COLUMNS: usize = 60;
 /// Space that is kept for results from the start, so that they don't shorten arguments.
 const RESULT_WIDTH: usize = 12;
-const MAX_RESULT_WIDTH: usize = 30;
 const GAP: usize = 2;
 
 /// How far a call has come.
@@ -92,6 +89,12 @@ impl<'a> ToolResults<'a> {
     }
 }
 
+/// Results are at the end of the line. In wide terminals, that is before the edge, so that
+/// they aren't too far away from the rest.
+fn line_width(width: usize) -> usize {
+    width.min((width * 3 / 4).clamp(100, 140))
+}
+
 /// The line of a call, which fits in `width` columns: what ran, on what, and what came
 /// back.
 pub fn call_line(
@@ -131,7 +134,7 @@ pub fn call_line(
         _ => (String::new(), muted),
     };
 
-    let width = width.min(MAX_LINE_WIDTH);
+    let width = line_width(width);
     let is_from_server = match state {
         CallState::Done(result, _) => result.server_id.as_deref() != Some(BUILTIN_TOOLS_SERVER_ID),
         _ => false,
@@ -147,9 +150,12 @@ pub fn call_line(
     name.push_str(&" ".repeat(padding.min(width.saturating_sub(2 + name.width()))));
 
     let room = width.saturating_sub(2 + name.width());
+    let is_error = matches!(state, CallState::Done(result, _)
+        if result.status == ToolResultStatus::Error);
     let outcome_room = match call.arguments.len() {
         0..=2 => room,
-        _ => (room / 2).max(RESULT_WIDTH).min(room),
+        _ if is_error => (room / 2).max(RESULT_WIDTH).min(room),
+        _ => (width * 3 / 10).max(RESULT_WIDTH).min(room),
     };
     let outcome = truncate_to_width(&outcome, outcome_room);
     let kept = outcome.width().max(RESULT_WIDTH.min(room / 3)) + GAP;
@@ -316,12 +322,12 @@ fn outcome(result: &ToolResultRecord, images: usize) -> String {
             value if is_empty(value) => "empty".to_owned(),
             Value::Array(items) => count(items.len(), "item"),
             Value::Object(_) => format_size(text.len() as u64),
-            value => truncate_to_width(&one_line(&value_text(value)), MAX_RESULT_WIDTH),
+            value => one_line(&value_text(value)),
         };
     }
     match (lines.next(), lines.next()) {
         (None, _) => "empty".to_owned(),
-        (Some(line), None) => truncate_to_width(&one_line(line), MAX_RESULT_WIDTH),
+        (Some(line), None) => one_line(line),
         (Some(_), Some(_)) => count(text.trim_end().lines().count(), "line"),
     }
 }
@@ -496,7 +502,7 @@ mod tests {
             r#"{{"url": "https://www.example.org/{}/last-part/"}}"#,
             "a/b".repeat(60)
         );
-        for width in [60, 80, 100, 200] {
+        for width in [60, 80, 100, 160, 200] {
             let (short, long) = (call("sum", r#"{"a": 42}"#), call("sum", &long));
             let queued = line(&long, CallState::Queued, width);
             let finished = line(&long, CallState::Done(&done, 0), width);
@@ -505,10 +511,14 @@ mod tests {
                 "{queued}\n{finished}"
             );
             assert!(queued.contains(" example.org/") && queued.ends_with("/last-part"));
-            assert_eq!(finished.width(), width.min(100));
+            assert_eq!(finished.width(), line_width(width));
             let short = line(&short, CallState::Done(&done, 0), width);
-            assert_eq!(short.width(), width.min(100));
+            assert_eq!(short.width(), line_width(width));
             assert_eq!(short.find("42"), finished.find("example"));
+        }
+
+        for (terminal, line) in [(60, 60), (120, 100), (160, 120), (190, 140), (300, 140)] {
+            assert_eq!(line_width(terminal), line);
         }
 
         // A server can't pass its tool off as a built-in one.

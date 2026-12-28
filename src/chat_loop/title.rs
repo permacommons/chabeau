@@ -45,7 +45,7 @@ fn build_variants(label: &str, value: &str) -> Vec<FieldVariant> {
 
 fn compute_total_width(
     base_width: usize,
-    logging_width: usize,
+    logging: Option<&FieldVariant>,
     char_variant: Option<&FieldVariant>,
     preset_variant: Option<&FieldVariant>,
     mcp_variant: Option<&FieldVariant>,
@@ -61,7 +61,9 @@ fn compute_total_width(
     if let Some(mcp_variant) = mcp_variant {
         widths.push(mcp_variant.width);
     }
-    widths.push(logging_width);
+    if let Some(logging) = logging {
+        widths.push(logging.width);
+    }
 
     let separators = widths.len().saturating_sub(1);
     widths.into_iter().sum::<usize>() + separators * separator_width
@@ -70,14 +72,14 @@ fn compute_total_width(
 fn select_char_only(
     char_variants: &[FieldVariant],
     base_width: usize,
-    logging_width: usize,
+    logging: Option<&FieldVariant>,
     separator_width: usize,
     available_width: usize,
 ) -> Option<usize> {
     for (index, variant) in char_variants.iter().enumerate() {
         if compute_total_width(
             base_width,
-            logging_width,
+            logging,
             Some(variant),
             None,
             None,
@@ -94,14 +96,14 @@ fn select_char_only(
 fn select_preset_only(
     preset_variants: &[FieldVariant],
     base_width: usize,
-    logging_width: usize,
+    logging: Option<&FieldVariant>,
     separator_width: usize,
     available_width: usize,
 ) -> Option<usize> {
     for (index, variant) in preset_variants.iter().enumerate() {
         if compute_total_width(
             base_width,
-            logging_width,
+            logging,
             None,
             Some(variant),
             None,
@@ -119,7 +121,7 @@ fn select_char_and_preset(
     char_variants: &[FieldVariant],
     preset_variants: &[FieldVariant],
     base_width: usize,
-    logging_width: usize,
+    logging: Option<&FieldVariant>,
     separator_width: usize,
     available_width: usize,
 ) -> Option<(usize, usize)> {
@@ -131,7 +133,7 @@ fn select_char_and_preset(
     for (index, char_variant) in char_variants.iter().enumerate() {
         if compute_total_width(
             base_width,
-            logging_width,
+            logging,
             Some(char_variant),
             Some(preset_full),
             None,
@@ -146,7 +148,7 @@ fn select_char_and_preset(
         for (char_index, char_variant) in char_variants.iter().enumerate() {
             if compute_total_width(
                 base_width,
-                logging_width,
+                logging,
                 Some(char_variant),
                 Some(preset_variant),
                 None,
@@ -166,7 +168,7 @@ fn assemble_title(
     char_variant: Option<&FieldVariant>,
     preset_variant: Option<&FieldVariant>,
     mcp_variant: Option<&FieldVariant>,
-    logging: &FieldVariant,
+    logging: Option<&FieldVariant>,
 ) -> String {
     let mut parts: Vec<&str> = Vec::new();
     parts.push(base);
@@ -179,7 +181,9 @@ fn assemble_title(
     if let Some(mcp_variant) = mcp_variant {
         parts.push(mcp_variant.text.as_str());
     }
-    parts.push(logging.text.as_str());
+    if let Some(logging) = logging {
+        parts.push(logging.text.as_str());
+    }
     parts.join(SEPARATOR)
 }
 
@@ -296,7 +300,10 @@ fn build_session_title(app: &App, available_width: u16) -> String {
     );
     let base_width = UnicodeWidthStr::width(base_text.as_str());
 
-    let logging_variant = FieldVariant::new(format!("Logging: {}", app.get_logging_status()));
+    let logging = app
+        .get_logging_status()
+        .map(|status| FieldVariant::new(format!("Logging: {status}")));
+    let logging = logging.as_ref();
 
     let char_variants = (!image_mode)
         .then(|| {
@@ -326,7 +333,7 @@ fn build_session_title(app: &App, available_width: u16) -> String {
                 char_variants,
                 preset_variants,
                 base_width,
-                logging_variant.width,
+                logging,
                 separator_width,
                 available_width,
             ) {
@@ -336,7 +343,7 @@ fn build_session_title(app: &App, available_width: u16) -> String {
         } else if let Some(char_index) = select_char_only(
             char_variants,
             base_width,
-            logging_variant.width,
+            logging,
             separator_width,
             available_width,
         ) {
@@ -349,7 +356,7 @@ fn build_session_title(app: &App, available_width: u16) -> String {
             if let Some(preset_index) = select_preset_only(
                 preset_variants,
                 base_width,
-                logging_variant.width,
+                logging,
                 separator_width,
                 available_width,
             ) {
@@ -361,7 +368,7 @@ fn build_session_title(app: &App, available_width: u16) -> String {
     if let Some(mcp_variant) = mcp_variant.as_ref() {
         if compute_total_width(
             base_width,
-            logging_variant.width,
+            logging,
             selected_char,
             selected_preset,
             Some(mcp_variant),
@@ -373,18 +380,12 @@ fn build_session_title(app: &App, available_width: u16) -> String {
                 selected_char,
                 selected_preset,
                 Some(mcp_variant),
-                &logging_variant,
+                logging,
             );
         }
     }
 
-    assemble_title(
-        &base_text,
-        selected_char,
-        selected_preset,
-        None,
-        &logging_variant,
-    )
+    assemble_title(&base_text, selected_char, selected_preset, None, logging)
 }
 
 #[cfg(test)]
@@ -415,6 +416,26 @@ mod tests {
 
         let narrow = UnicodeWidthStr::width(without_usage.as_str()) as u16 + 5;
         assert_eq!(build_main_title(&app, narrow), without_usage);
+    }
+
+    #[test]
+    fn logging_is_shown_once_there_is_a_log_file() {
+        let mut app = create_test_app();
+        let without_logging = build_main_title(&app, 1000);
+        assert!(!without_logging.contains("Logging"));
+
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let path = folder.path().join("chat.log").display().to_string();
+        app.session.logging.set_log_file(path).expect("log file");
+        assert_eq!(
+            build_main_title(&app, 1000),
+            format!("{without_logging} • Logging: active (chat.log)")
+        );
+        app.session.logging.toggle_logging("paused").expect("pause");
+        assert_eq!(
+            build_main_title(&app, 1000),
+            format!("{without_logging} • Logging: paused (chat.log)")
+        );
     }
 
     #[test]

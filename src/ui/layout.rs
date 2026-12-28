@@ -5,7 +5,9 @@ use ratatui::text::Line;
 use super::image::render_image_block;
 use super::span::SpanKind;
 use super::theme::Theme;
+use super::tool_calls::{call_line, ToolResults};
 use crate::core::message::Message;
+use crate::core::tool_history::{RecallRecord, ToolEntry};
 
 /// Policy for how tables should behave when they cannot reasonably fit within the terminal width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +74,8 @@ impl LayoutEngine {
         let mut next_image_placement_id = 1u32;
         let available_width = cfg.width.unwrap_or(80).max(1);
 
-        for msg in messages {
+        let results = ToolResults::new(messages);
+        for (index, msg) in messages.iter().enumerate() {
             let start = lines.len();
             let render_cfg = crate::ui::markdown::MessageRenderConfig::markdown(
                 cfg.markdown_enabled,
@@ -86,7 +89,29 @@ impl LayoutEngine {
             let crate::ui::markdown::RenderedMessageDetails {
                 lines: mut msg_lines,
                 span_metadata: msg_meta,
-            } = crate::ui::markdown::render_message_with_config(msg, theme, render_cfg);
+            } = match msg.tool.as_deref() {
+                Some(ToolEntry::Call(call) | ToolEntry::Recall(RecallRecord { call, .. })) => {
+                    let (line, kinds) =
+                        call_line(call, results.state(call), &results, available_width, theme);
+                    let mut lines = vec![line];
+                    let mut kinds = vec![kinds];
+                    if !continues_with_call(messages, index, &results) {
+                        lines.push(Line::default());
+                        kinds.push(Vec::new());
+                    }
+                    crate::ui::markdown::RenderedMessageDetails {
+                        lines,
+                        span_metadata: Some(kinds),
+                    }
+                }
+                Some(ToolEntry::Result(result)) if results.is_shown_by_call(result) => {
+                    crate::ui::markdown::RenderedMessageDetails {
+                        lines: Vec::new(),
+                        span_metadata: Some(Vec::new()),
+                    }
+                }
+                _ => crate::ui::markdown::render_message_with_config(msg, theme, render_cfg),
+            };
             let mut msg_metadata = msg_meta.unwrap_or_else(|| {
                 msg_lines
                     .iter()
@@ -191,6 +216,19 @@ impl LayoutEngine {
     }
 }
 
+/// Whether the next thing on the screen is another call, so that no space is needed.
+fn continues_with_call(messages: &VecDeque<Message>, index: usize, results: &ToolResults) -> bool {
+    for message in messages.iter().skip(index + 1) {
+        match message.tool.as_deref() {
+            Some(ToolEntry::Call(_) | ToolEntry::Recall(_)) => return true,
+            Some(ToolEntry::Result(result))
+                if message.images.is_empty() && results.is_shown_by_call(result) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::{LayoutConfig, LayoutEngine, Theme};
@@ -198,6 +236,74 @@ mod tests {
     #[cfg(test)]
     use crate::core::message::TranscriptRole;
     use std::collections::VecDeque;
+
+    #[test]
+    fn calls_are_one_line_each_and_results_do_not_move_them() {
+        use crate::core::tool_history::*;
+        let call = |id: &str| {
+            Message::tool_call("").with_tool(ToolEntry::Call(ToolCallRecord {
+                id: id.into(),
+                name: "lookup".into(),
+                arguments: format!(r#"{{"q": "{id}"}}"#),
+                provider: "p".into(),
+            }))
+        };
+        let result = |id: &str| {
+            Message::tool_result("the title").with_tool(ToolEntry::Result(ToolResultRecord {
+                tool_name: "lookup".into(),
+                server_name: None,
+                server_id: None,
+                status: ToolResultStatus::Success,
+                failure_kind: None,
+                content: "found".into(),
+                tool_call_id: Some(id.into()),
+                files: Vec::new(),
+            }))
+        };
+        let lines = |messages: &VecDeque<Message>| -> Vec<String> {
+            let config = LayoutConfig::default();
+            let layout = LayoutEngine::layout_messages(messages, &Theme::dark_default(), &config);
+            assert_eq!(layout.message_spans.len(), messages.len());
+            let words = |line: &ratatui::text::Line| {
+                crate::utils::text::collapse_whitespace(&line.to_string())
+            };
+            layout.lines.iter().map(words).collect()
+        };
+
+        let mut messages = VecDeque::from([call("a"), call("b")]);
+        let unfinished = ["– lookup a cancelled", "– lookup b cancelled", ""];
+        assert_eq!(lines(&messages), unfinished);
+        messages.push_back(result("b"));
+        let half = ["– lookup a cancelled", "✓ lookup b found", ""];
+        assert_eq!(lines(&messages), half);
+        messages.push_back(result("a"));
+        // The next round belongs to the same list.
+        messages.extend([
+            call("c"),
+            result("c"),
+            Message::new(TranscriptRole::Assistant, "Done"),
+        ]);
+        let all = [
+            "✓ lookup a found",
+            "✓ lookup b found",
+            "✓ lookup c found",
+            "",
+            "Done",
+            "",
+        ];
+        assert_eq!(lines(&messages), all);
+
+        // A call that was stopped while it was running.
+        let stopped = format!("Tool call failure: {CALL_INTERRUPTED}");
+        if let Some(ToolEntry::Result(result)) = messages[3].tool.as_deref_mut() {
+            result.content = stopped;
+        }
+        assert_eq!(lines(&messages)[0], "– lookup a cancelled");
+
+        // Results without their call are shown in the old way.
+        messages.drain(..2);
+        assert_eq!(lines(&messages)[0], "Tool result: the title");
+    }
 
     #[test]
     fn markdown_layout_populates_span_metadata() {

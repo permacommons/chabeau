@@ -17,6 +17,7 @@ use crate::core::tool_history::{
 };
 use crate::mcp::permissions::ToolPermissionDecision;
 use crate::mcp::tools::McpToolHint;
+use crate::ui::tool_calls::question_text;
 use std::collections::VecDeque;
 
 pub(super) fn prepare_tool_flow(
@@ -104,16 +105,11 @@ pub(super) fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option
         return Some(run_tool_command(request, app.session.current_stream_id));
     }
 
-    let server = app.mcp.server(&request.server_id);
-    let hint = server.and_then(|server| server.tool_hint(&request.tool_name));
-    let mut decision = app
-        .mcp_permissions
-        .decision_for(&request.server_id, &request.tool_name);
-    if hint == Some(McpToolHint::ReadOnly)
-        && app.mcp_permissions.allows_read_only(&request.server_id)
-    {
-        decision = decision.or(Some(ToolPermissionDecision::AllowReadOnly));
-    }
+    let decision =
+        app.mcp_permissions
+            .decision_for(&request.server_id, &request.tool_name)
+            .or(is_allowed_as_read_only(app, &request)
+                .then_some(ToolPermissionDecision::AllowReadOnly));
     if let Some(decision) = decision {
         if decision == ToolPermissionDecision::Block {
             tool_calls::record_refusal(app, request, ToolResultStatus::Blocked, ctx);
@@ -127,6 +123,7 @@ pub(super) fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option
 
     let server_name = resolve_server_label(app, &request.server_id);
 
+    let hint = tool_hint(app, &request);
     let args_summary = summarize_arguments(&request.raw_arguments);
     let server_id = request.server_id.clone();
     let tool_name = request.tool_name.clone();
@@ -147,14 +144,20 @@ pub(super) fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option
             .map(|spec| spec.label)
             .unwrap_or(tool_name.as_str());
         if interactive {
-            format!("Allow {label} on {server_name} (terminal handoff)?")
+            format!("Allow {label} (terminal handoff)?")
         } else {
-            format!("Allow {label} on {server_name}?")
+            format!("Allow {label}?")
         }
     } else {
         let hint = hint.map_or_else(String::new, |hint| format!(", marked {}", hint.label()));
         format!("Allow {server_name} to run {tool_name}{hint}?")
     };
+    if app.ui.tool_questions.is_empty() {
+        let queue = &app.session.tool_pipeline.pending_tool_queue;
+        let questions = std::iter::once(&request).chain(queue.iter().filter(|it| asks(app, it)));
+        let questions = questions.map(|it| question_text(&it.tool_name, &it.raw_arguments));
+        app.ui.tool_questions = questions.collect();
+    }
     app.session.tool_pipeline.active_tool_request = Some(request);
     app.ui.start_tool_prompt(ToolPromptRequest {
         server_id,
@@ -166,7 +169,30 @@ pub(super) fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option
         batch_index,
         hint,
     });
+    app.scroll_to_latest(ctx.term_width, ctx.term_height);
     None
+}
+
+fn tool_hint(app: &App, request: &ToolCallRequest) -> Option<McpToolHint> {
+    app.mcp
+        .server(&request.server_id)?
+        .tool_hint(&request.tool_name)
+}
+
+/// Whether the user allowed all tools that the server marks as read-only, and this is one.
+fn is_allowed_as_read_only(app: &App, request: &ToolCallRequest) -> bool {
+    tool_hint(app, request) == Some(McpToolHint::ReadOnly)
+        && app.mcp_permissions.allows_read_only(&request.server_id)
+}
+
+/// Whether the user will have to allow a call that is still waiting.
+fn asks(app: &App, request: &ToolCallRequest) -> bool {
+    !is_instant_recall_tool(&request.tool_name)
+        && !is_mcp_yolo_enabled(app, &request.server_id)
+        && !app
+            .mcp_permissions
+            .has_decision(&request.server_id, &request.tool_name)
+        && !is_allowed_as_read_only(app, request)
 }
 
 pub(super) fn discard_stale_tool_flow(app: &mut App) -> bool {
@@ -274,6 +300,10 @@ pub(super) fn set_status_for_tool_run(
     } else {
         app.begin_mcp_operation()
     };
+    let mut queue = app.session.tool_pipeline.pending_tool_queue.iter();
+    if !queue.any(|request| asks(app, request)) {
+        app.ui.tool_questions.clear();
+    }
     app.scroll_to_latest(ctx.term_width, ctx.term_height);
 }
 
@@ -538,6 +568,50 @@ mod tests {
     }
 
     #[test]
+    fn the_input_area_keeps_its_height_between_questions() {
+        let mut app = create_test_app();
+        app.ui.set_terminal_size(ratatui::layout::Size::new(80, 24));
+        app.config.builtin_tools.enabled = vec!["execute_command".into(), "models".into()];
+        let call = |index: u32, name: &str, arguments: &str| {
+            let call = PendingToolCall {
+                id: Some(format!("call-{index}")),
+                name: Some(name.into()),
+                arguments: arguments.into(),
+            };
+            (index, call)
+        };
+        let run = builtin_tools::EXECUTE_COMMAND_TOOL;
+        let calls = vec![
+            call(0, run, r#"{"command": "ls"}"#),
+            call(1, builtin_tools::MODELS_TOOL, "{}"),
+            call(2, run, r#"{"command": "a\nb\nc"}"#),
+            call(3, builtin_tools::MODELS_TOOL, "{}"),
+        ];
+        let height = |app: &App| app.ui.calculate_input_area_height(80);
+        assert_eq!(height(&app), 1);
+        prepare_tool_flow(&mut app, calls, default_ctx());
+
+        let mut heights = Vec::new();
+        for index in 0..4 {
+            assert!(app.ui.tool_prompt().is_some());
+            heights.push(height(&app));
+            let decision = ToolPermissionDecision::AllowOnce;
+            let action = StreamingAction::ToolPermissionDecision { decision };
+            let command = handle_streaming_action(&mut app, action, default_ctx());
+            assert!(command.is_some());
+            heights.push(height(&app));
+            let action = StreamingAction::ToolCallCompleted {
+                tool_name: run.into(),
+                tool_call_id: Some(format!("call-{index}")),
+                result: Err("x".into()),
+                stream_id: app.session.current_stream_id,
+            };
+            handle_streaming_action(&mut app, action, default_ctx());
+        }
+        assert_eq!(heights, [3, 3, 3, 3, 3, 3, 3, 1]);
+    }
+
+    #[test]
     fn interactive_execute_command_respects_yolo_and_session_allow() {
         let mut app = create_test_app();
         app.config.builtin_tools.enabled = vec!["execute_command".to_string()];
@@ -706,6 +780,50 @@ mod tests {
         assert!(sent.content.len() < 1000);
         assert_eq!(tool_results(&app).len(), 1);
         assert_eq!(tool_results(&app)[0].content, content);
+    }
+
+    #[test]
+    fn recalls_have_their_place_among_the_calls_but_are_not_sent_again() {
+        use crate::core::tool_history::{self, unique_call_id, Retention, ToolEntry, ToolRounds};
+        let mut app = create_test_app();
+        app.config.builtin_tools.enabled = vec!["models".into()];
+        crate::utils::test_utils::push_tool_call(&mut app, "call-1", "alpha", "{}", "secret");
+        let call = |name: &str, arguments: &str| PendingToolCall {
+            id: Some(format!("id-{name}")),
+            name: Some(name.into()),
+            arguments: arguments.into(),
+        };
+        let recall = r#"{"tool_call_id": "call-1", "query": "secret"}"#;
+        let calls = &mut app.session.tool_pipeline.pending_tool_calls;
+        calls.insert(0, call(INSTANT_RECALL_TOOL, recall));
+        calls.insert(1, call(builtin_tools::MODELS_TOOL, "{}"));
+        let pending = app.conversation().take_pending_tool_calls();
+        prepare_tool_flow(&mut app, pending, default_ctx());
+
+        let Some(ToolEntry::Recall(record)) = app.ui.messages[2].tool.as_deref() else {
+            panic!("the recall should be the first new entry");
+        };
+        assert_eq!(record.outcome.as_ref().unwrap().text, "1 match");
+        assert_eq!(app.ui.messages.len(), 4, "only the two calls were added");
+        let id = record.call.id.clone();
+        assert_ne!(unique_call_id(id.clone(), &app.ui.messages), id);
+
+        let history: Vec<_> = app.ui.messages.iter().collect();
+        let mut rounds = ToolRounds::new(&history, "p", |_| Retention::All);
+        let mut request = Vec::new();
+        for message in &history {
+            rounds.add(message.tool.as_deref().unwrap(), &mut request);
+        }
+        rounds.finish(&mut request);
+        let sent = format!("{request:?}");
+        assert!(!sent.contains(INSTANT_RECALL_TOOL), "{sent}");
+
+        tool_history::forget_server(&mut app.ui.messages, "alpha");
+        let Some(ToolEntry::Recall(record)) = app.ui.messages[2].tool.as_deref() else {
+            panic!("the recall should still be there");
+        };
+        assert_eq!(record.query(), None);
+        assert!(!app.ui.messages[2].content.contains("secret"));
     }
 
     #[test]

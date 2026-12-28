@@ -356,10 +356,16 @@ fn tool_questions_fit_in_narrow_terminals() {
     });
     let text = screen(&mut app, 80, 12);
     assert!(text.contains("Allow search_everything on Alpha?"), "{text}");
+    assert!(text.contains("  No arguments "), "{text}");
     let keys = "A once  S session  R all read-only  D deny  B block  Ctrl+O inspect";
     assert!(text.contains(keys), "{text}");
     let text = screen(&mut app, 60, 12);
-    assert!(text.contains("R all read-only  D deny  B block"), "{text}");
+    assert!(
+        text.contains("R all read-only  D deny  B block ┘"),
+        "{text}"
+    );
+    let text = screen(&mut app, 36, 12);
+    assert!(text.contains("A once  S session  D deny ┘"), "{text}");
     let text = screen(&mut app, 30, 12);
     assert!(text.contains("search_everything?"), "{text}");
 }
@@ -639,45 +645,6 @@ fn chats_can_have_more_lines_than_fit_in_16_bits() {
     app.ui.page_up(16);
     let above = screen(&mut app, 80, 21);
     assert!(above.contains("line 69980"), "{above}");
-}
-
-#[test]
-fn permission_note_moves_the_lines_after_it() {
-    use crate::app::ui_state::ToolPromptRequest;
-    use crate::core::message::{Message, TranscriptRole};
-    let mut app = create_test_app();
-    for name in ["first", "second", "third"] {
-        let message = Message::new(TranscriptRole::ToolCall, name);
-        app.ui.messages.push_back(message);
-    }
-    app.ui.start_tool_prompt(ToolPromptRequest {
-        server_id: "alpha".into(),
-        server_name: "Alpha".into(),
-        tool_name: "second".into(),
-        display_name: None,
-        args_summary: String::new(),
-        raw_arguments: String::new(),
-        batch_index: 1,
-        hint: None,
-    });
-    let all = screen(&mut app, 60, 20);
-    let mut previous = 0;
-    for part in ["first", "second", "(waiting for permission)", "third"] {
-        let position = all.find(part).unwrap_or_else(|| panic!("{part}: {all}"));
-        assert!(position > previous, "{part}: {all}");
-        previous = position;
-    }
-
-    // A small window shows a part of the same lines at each position.
-    let all: Vec<&str> = all.lines().skip(1).collect();
-    let max_scroll = app.ui.calculate_max_scroll_offset(4, 60);
-    assert!(max_scroll > 1);
-    for offset in 0..=max_scroll {
-        app.ui.scroll_offset = offset;
-        let part = screen(&mut app, 60, 8);
-        let part: Vec<&str> = part.lines().skip(1).take(4).collect();
-        assert_eq!(part, all[offset..offset + 4], "at {offset}");
-    }
 }
 
 #[test]

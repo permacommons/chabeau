@@ -13,6 +13,16 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// A number with its noun, as in `1 line` and `2 matches`.
+pub fn count_noun(count: usize, noun: &str) -> String {
+    let ending = match noun {
+        _ if count == 1 => "",
+        noun if noun.ends_with("ch") => "es",
+        _ => "s",
+    };
+    format!("{count} {noun}{ending}")
+}
+
 /// Shortens text that takes more columns than this, and marks where it ends.
 pub(crate) fn truncate_to_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {
@@ -69,6 +79,13 @@ pub fn sanitize_pasted_text(text: &str) -> String {
         .chars()
         .filter(|&c| matches!(c, '\n' | '\t') || !c.is_control())
         .collect()
+}
+
+/// Text without characters that are invisible or change the order of others, as it can
+/// come from elsewhere and shouldn't look different from what it is.
+pub fn plain_text(text: &str) -> String {
+    let is_hidden = |c: char| matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    crate::core::text_wrapping::display_text(&sanitize_pasted_text(text)).replace(is_hidden, "")
 }
 
 #[cfg(test)]

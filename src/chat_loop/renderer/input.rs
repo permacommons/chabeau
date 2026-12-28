@@ -5,10 +5,13 @@ use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt, UiFocus
 use crate::app::{App, ExitPrompt};
 use crate::chat_loop::compose::is_composing;
 use crate::core::attachments::Attachment;
+use crate::core::message::AppMessageKind;
+use crate::core::text_wrapping::{display_text, TextWrapper, WrapConfig};
 use crate::mcp::progress::Progress;
 use crate::mcp::tools::McpToolHint;
 use crate::ui::key_bar::{Key, KeyBar, Message};
 use crate::ui::text_editor::EditorStyles;
+use crate::ui::theme::Theme;
 use crate::utils::text::truncate_to_width;
 use ratatui::{
     layout::Rect,
@@ -20,16 +23,17 @@ use ratatui::{
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
-pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
-    // Pulsing indicator rendered in the title for simplicity
-    const STREAMING_FRAMES: [&str; 8] = ["○", "◔", "◑", "◕", "●", "◕", "◑", "◔"];
+/// The current frame of the pulsing indicator.
+pub(super) fn activity_frame(ui: &UiState) -> &'static str {
+    const FRAMES: [&str; 8] = ["○", "◔", "◑", "◕", "●", "◕", "◑", "◔"];
     const ROTATIONS_PER_SECOND: f32 = 0.5;
+    let elapsed = ui.pulse_start.elapsed().as_secs_f32();
+    FRAMES[(elapsed * ROTATIONS_PER_SECOND * FRAMES.len() as f32) as usize % FRAMES.len()]
+}
 
+pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
     let indicator = if app.ui.is_activity_indicator_visible() {
-        let elapsed = app.ui.pulse_start.elapsed().as_secs_f32();
-        let total_frames =
-            (elapsed * ROTATIONS_PER_SECOND * STREAMING_FRAMES.len() as f32).floor() as usize;
-        STREAMING_FRAMES[total_frames % STREAMING_FRAMES.len()]
+        activity_frame(&app.ui)
     } else {
         ""
     };
@@ -77,6 +81,18 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
     let area = input_area;
     let inner = input_block.inner(area);
     f.render_widget(input_block, area);
+
+    if let Some(prompt) = app.ui.tool_prompt() {
+        let width = UiState::input_text_width(input_area.width);
+        let text = question_lines(&prompt.question, width, inner.height, &app.ui.theme);
+        let area = Rect {
+            x: inner.x + 2.min(inner.width),
+            width: inner.width.saturating_sub(2),
+            ..inner
+        };
+        f.render_widget(Paragraph::new(text), area);
+        return;
+    }
 
     // Reserve a column for the focus indicator and render it
     let mut text_area = inner;
@@ -164,6 +180,31 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
             .wrap(Wrap { trim: false });
         f.render_widget(blank, text_area);
     }
+}
+
+/// The start of a question, with a note if there is more.
+fn question_lines(text: &str, width: usize, height: u16, theme: &Theme) -> Vec<Line<'static>> {
+    let layout = TextWrapper::cursor_layout(text, &WrapConfig::new(width));
+    let height = usize::from(height);
+    let mut lines: Vec<_> = layout
+        .lines()
+        .iter()
+        .take(height)
+        .map(|line| {
+            Line::styled(
+                display_text(&text[line.range.clone()]),
+                theme.input_text_style,
+            )
+        })
+        .collect();
+    let hidden = layout.line_count().saturating_sub(height);
+    if hidden > 0 {
+        let note = format!("… {} more lines, Ctrl+O shows all", hidden + 1);
+        let style = theme.app_message_style(AppMessageKind::Warning).text_style;
+        lines.pop();
+        lines.push(Line::styled(truncate_to_width(&note, width), style));
+    }
+    lines
 }
 
 /// The status, brighter while it is new.
@@ -407,11 +448,6 @@ fn base_mode(app: &App, input_width: u16) -> InputMode {
 }
 
 fn tool_prompt_mode(app: &App, prompt: &ToolPrompt, width: u16) -> InputMode {
-    const FRAMES: [&str; 4] = ["-", "\\", "|", "/"];
-    const ROTATIONS_PER_SECOND: f32 = 1.5;
-    let elapsed = app.ui.pulse_start.elapsed().as_secs_f32();
-    let frame = (elapsed * ROTATIONS_PER_SECOND * FRAMES.len() as f32) as usize % FRAMES.len();
-
     let tool = &prompt.tool_name;
     let server = if prompt.server_name.trim().is_empty() {
         &prompt.server_id
@@ -426,8 +462,13 @@ fn tool_prompt_mode(app: &App, prompt: &ToolPrompt, width: u16) -> InputMode {
         format!("{tool}?"),
         "Tool permission".to_owned(),
     ]);
-    // The corners, the space around the title, and the marks before and after it.
-    let room = usize::from(width.saturating_sub(4 + 3 + 2));
+    let position = call_position(app)
+        .filter(|_| *tool != crate::mcp::MCP_SAMPLING_TOOL)
+        .map_or_else(String::new, |(number, count)| {
+            format!(" · {number} of {count}")
+        });
+    // The corners and the space around the title.
+    let room = usize::from(width.saturating_sub(4)).saturating_sub(position.width());
     let title = titles
         .into_iter()
         .find(|title| UnicodeWidthStr::width(title.as_str()) <= room)
@@ -435,12 +476,26 @@ fn tool_prompt_mode(app: &App, prompt: &ToolPrompt, width: u16) -> InputMode {
 
     let mut keys = vec![Key::main("A", "once"), Key::main("S", "session")];
     if prompt.hint == Some(McpToolHint::ReadOnly) {
-        keys.push(Key::main("R", "all read-only"));
+        keys.push(Key::new("R", "all read-only"));
     }
     keys.extend([
         Key::main("D", "deny"),
-        Key::main("B", "block"),
+        Key::new("B", "block"),
         Key::new("Ctrl+O", "inspect"),
     ]);
-    InputMode::new(format!("❓ {title} {}", FRAMES[frame]), keys)
+    InputMode::new(format!("{title}{position}"), keys)
+}
+
+/// The place of the current call among those that were made together.
+fn call_position(app: &App) -> Option<(usize, usize)> {
+    let pipeline = &app.session.tool_pipeline;
+    let id = pipeline
+        .active_tool_request
+        .as_ref()?
+        .tool_call_id
+        .as_ref()?;
+    let calls = &pipeline.tool_call_records;
+    let index = calls.iter().position(|call| call.id == *id)?;
+    let count = calls.len();
+    (count > 1).then_some((index + 1, count))
 }

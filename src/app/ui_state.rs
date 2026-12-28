@@ -28,11 +28,13 @@ use crate::core::attachments::Attachment;
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
+use crate::core::text_wrapping::{TextWrapper, WrapConfig};
 use crate::core::user_attachments::UserAttachment;
 use crate::mcp::tools::McpToolHint;
 use crate::ui::span::SpanKind;
 use crate::ui::text_editor::TextEditor;
 use crate::ui::theme::Theme;
+use crate::ui::tool_calls::question_text;
 use ratatui::prelude::Size;
 use ratatui::text::Line;
 use std::collections::VecDeque;
@@ -96,6 +98,8 @@ pub struct ToolPrompt {
     pub raw_arguments: String,
     pub batch_index: usize,
     pub hint: Option<McpToolHint>,
+    /// What the tool would do, as shown in place of the input.
+    pub question: String,
 }
 
 /// Serializable MCP tool permission request captured from stream actions.
@@ -231,6 +235,9 @@ pub struct UiState {
     pub(super) terminal_size: Size,
     pub thinking: super::thinking::ThinkingPanel,
     pub focus: UiFocus,
+    /// All questions about calls that were made together, while more may follow. The
+    /// input area has space for the longest, so that nothing moves between them.
+    pub tool_questions: Vec<String>,
     /// Since when dialogs have been open without a pause.
     pub dialog_open_since: Option<Instant>,
     editing_assistant_message: bool,
@@ -643,6 +650,7 @@ impl UiState {
             terminal_size: Size::default(),
             thinking: Default::default(),
             focus: UiFocus::Transcript,
+            tool_questions: Vec::new(),
             dialog_open_since: None,
             editing_assistant_message: false,
             stashed_drafts: Vec::new(),
@@ -764,6 +772,22 @@ impl UiState {
     }
 
     pub fn calculate_input_area_height(&self, width: u16) -> u16 {
+        let asked = self.tool_prompt().map(|prompt| &prompt.question);
+        let questions = self.tool_questions.iter().chain(asked);
+        let text_width = Self::input_text_width(width);
+        let question_height = questions
+            .map(|text| TextWrapper::count_wrapped_lines(text, &WrapConfig::new(text_width)))
+            .max()
+            .unwrap_or(0)
+            .min(usize::from(self.terminal_size.height / 3).max(1))
+            as u16;
+        if self.tool_prompt().is_some() {
+            return question_height;
+        }
+        self.draft_height(width).max(question_height)
+    }
+
+    fn draft_height(&self, width: u16) -> u16 {
         let wrapped_lines = self
             .input
             .layout(Self::input_text_width(width))
@@ -853,6 +877,7 @@ impl UiState {
     }
 
     pub fn start_tool_prompt(&mut self, request: ToolPromptRequest) {
+        let question = question_text(&request.tool_name, &request.raw_arguments);
         self.focus_transcript();
         self.pulse_start = Instant::now();
         self.set_mode(UiMode::ToolPrompt(ToolPrompt {
@@ -864,10 +889,17 @@ impl UiState {
             raw_arguments: request.raw_arguments,
             batch_index: request.batch_index,
             hint: request.hint,
+            question,
         }));
     }
 
+    /// Ends the question, and with it the space for those that were to follow.
     pub fn cancel_tool_prompt(&mut self) {
+        self.tool_questions.clear();
+        self.finish_tool_prompt();
+    }
+
+    pub fn finish_tool_prompt(&mut self) {
         if let UiMode::ToolPrompt(_) = self.mode {
             self.set_mode(UiMode::Typing);
         }
@@ -934,7 +966,10 @@ impl UiState {
                 if c.last_msg_hash == last_hash {
                     can_reuse = true;
                 } else {
-                    only_last_changed = true;
+                    // How tool calls look depends on the messages around them.
+                    let is_tool = |message: &Message| message.role.is_tool();
+                    only_last_changed =
+                        !c.ends_with_tool && !self.messages.back().is_some_and(is_tool);
                 }
             }
         }
@@ -985,6 +1020,7 @@ impl UiState {
                 theme_sig,
                 messages_len: msg_len,
                 last_msg_hash: last_hash,
+                ends_with_tool: self.messages.back().is_some_and(|it| it.role.is_tool()),
                 lines,
                 span_metadata,
                 message_spans,
@@ -1263,6 +1299,7 @@ pub(crate) struct PrewrapCache {
     theme_sig: u64,
     messages_len: usize,
     last_msg_hash: u64,
+    ends_with_tool: bool,
     pub(crate) lines: Vec<Line<'static>>,
     pub(crate) span_metadata: Vec<Vec<SpanKind>>,
     pub(crate) message_spans: Vec<crate::ui::layout::MessageLineSpan>,

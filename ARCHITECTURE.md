@@ -611,7 +611,8 @@ What the model sees is worked out for each request and never changes what is sto
 - `chabeau_instant_recall` reads the stored text back (`src/core/recall.rs`): a range,
   or the passages around a search term. The amount is limited unless the model asks
   for more, because MCP results have no size limit. Recalled text is only sent during
-  the current turn and is not stored again.
+  the current turn and is not stored again. The transcript keeps a `RecallRecord` with
+  the call and how much was found, which is left out of later requests.
 - `describe_calls` turns calls into plain notes for a request without tools, and for
   calls made with another provider, which may not accept their ids.
 - Call ids are made unique within the conversation (`unique_call_id`), because some
@@ -835,6 +836,22 @@ their keys when they have the focus.
 - Dialogs show status messages for a few seconds, and only those that came while they were
   open. The event loop redraws the screen when the time is over
   (`shows_message_in_dialog`).
+
+## Tool calls on the screen
+
+Models can ask for several tool calls at once. Chabeau lists all of them right away and
+then runs them one by one, so what happens to one call must not move the others:
+
+- Every call is one line that never wraps (`src/ui/tool_calls.rs`). It has fixed columns
+  for the tool, its main argument and the result, which is filled in later. Fitting the
+  columns to the longest name would move the others when more calls follow. The message with the result takes no space of its own, except for images,
+  which come after the list.
+- The layout, which is cached, only knows calls that are done or were cancelled. The
+  renderer draws over the lines of queued and running calls (`show_running_calls`).
+- Arguments that need more space are shown when asking for permission. The question takes
+  the place of the draft in the input area. `UiState::tool_questions` holds the questions
+  of all calls that will need one, and the area has the height of the longest until the
+  last one is answered, up to a third of the screen.
 
 ## Forms
 `src/ui/form/` is a general form: notes, fields of several types with defaults and checks,

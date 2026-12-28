@@ -2729,11 +2729,11 @@ fn forgetting_an_mcp_server_leaves_nothing_of_it_on_screen() {
         let server = format!("id = \"{id}\"\ndisplay_name = \"{id}\"\ncommand = \"x\"");
         let server = toml::from_str(&server).expect("server");
         app.config.mcp_servers.push(server);
-        push_tool_call(&mut app, id, id, "{}", "result");
+        let arguments = format!(r#"{{"q": "{id}-secret"}}"#);
+        push_tool_call(&mut app, id, id, &arguments, "result");
     }
     app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
-    for (index, server) in [(0, "alpha"), (2, "beta")] {
-        app.ui.messages[index].content = format!("lookup | Arguments: q={server}-secret");
+    for index in [0, 2] {
         app.ui.messages[index + 1].images = vec![test_png_attachment(4, 4)];
     }
     let screen = |app: &mut App| -> String {

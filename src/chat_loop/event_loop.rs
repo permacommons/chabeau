@@ -999,7 +999,6 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let mut tool_prompt_visible = false;
     let mut compose_panel_visible = false;
     let mut dialog_message_visible = false;
-    let mut last_tool_prompt_frame = Instant::now() - frame_duration;
     let mut last_image_generation = image_prepare::generation();
     let mut last_model_generation = model_info::generation();
 
@@ -1160,17 +1159,6 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
         if tool_prompt_now != tool_prompt_visible {
             tool_prompt_visible = tool_prompt_now;
             request_redraw = true;
-            if !tool_prompt_visible {
-                last_tool_prompt_frame = Instant::now() - frame_duration;
-            }
-        }
-
-        if tool_prompt_visible {
-            let now = Instant::now();
-            if now.duration_since(last_tool_prompt_frame) >= frame_duration {
-                request_redraw = true;
-                last_tool_prompt_frame = now;
-            }
         }
 
         let compose_panel_now = app.read(shows_compose_panel).await;

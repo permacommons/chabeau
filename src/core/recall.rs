@@ -47,6 +47,13 @@ impl RecallArguments {
         })
     }
 
+    /// How often the search term occurs in `content`, if there is one.
+    pub fn count_matches(&self, content: &str) -> Option<usize> {
+        let chars: Vec<char> = content.chars().collect();
+        let query: Vec<char> = self.query.as_ref()?.chars().map(fold_case).collect();
+        Some(find_matches(&chars, &query, self.offset).len())
+    }
+
     /// Picks the requested part of `content`. A short result is returned as it is.
     pub fn select(&self, content: &str) -> Result<String, String> {
         let chars: Vec<char> = content.chars().collect();

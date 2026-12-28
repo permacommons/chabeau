@@ -82,7 +82,7 @@ pub async fn mock_json_http(
                 name.eq_ignore_ascii_case("content-length")
                     .then(|| value.trim().parse::<usize>().unwrap())
             })
-            .unwrap();
+            .unwrap_or(0);
         let mut body = vec![0; length];
         stream.read_exact(&mut body).await.unwrap();
         let response = response.as_ref();
@@ -92,7 +92,11 @@ pub async fn mock_json_http(
         );
         stream.write_all(head.as_bytes()).await.unwrap();
         stream.write_all(response).await.unwrap();
-        (headers, serde_json::from_slice(&body).unwrap())
+        let body = match length {
+            0 => serde_json::Value::Null,
+            _ => serde_json::from_slice(&body).unwrap(),
+        };
+        (headers, body)
     });
     (base_url, server)
 }

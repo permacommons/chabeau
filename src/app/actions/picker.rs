@@ -1084,7 +1084,7 @@ mod tests {
         let original_color = app.ui.theme.background_color;
 
         app.open_theme_picker();
-        handle_picker_action(&mut app, PickerAction::PickerMoveDown, ctx);
+        handle_picker_action(&mut app, PickerAction::PickerMoveToEnd, ctx);
 
         assert_ne!(app.ui.theme.background_color, original_color);
 

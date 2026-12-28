@@ -13,7 +13,8 @@ default_provider = "poe"
 markdown = true
 syntax = true
 
-# Choose a theme. Built-in options include: dark, light, solarized-dark, solarized-light.
+# Choose a theme. Built-in options: dark, light, dracula, amber, phosphor, paper,
+# solarized-dark, solarized-light, high-contrast-dark, high-contrast-light.
 # Use `/theme` (Alt+Enter to persist) or `chabeau set theme <theme-id>`.
 theme = "dark"
 

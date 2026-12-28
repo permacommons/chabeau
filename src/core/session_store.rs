@@ -18,7 +18,7 @@ use crate::core::image::{content_hash, decode_image_bytes, inspect_image_bytes, 
 use crate::core::message::{Message, TranscriptRole};
 use crate::core::providers::ProviderProtocol;
 use crate::core::tool_history::{
-    ToolCallRecord, ToolEntry, ToolFailureKind, ToolResultRecord, ToolResultStatus,
+    RecallRecord, ToolCallRecord, ToolEntry, ToolFailureKind, ToolResultRecord, ToolResultStatus,
 };
 use crate::core::user_attachments::{MediaFile, TextFile};
 use crate::utils::text::truncate_chars;
@@ -406,6 +406,7 @@ struct StoredTextFile {
 enum StoredTool {
     Call(ToolCallRecord),
     Result(StoredToolResult),
+    Recall(RecallRecord),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -519,6 +520,7 @@ impl StoredMessage {
             Some(ToolEntry::Result(result)) => Some(StoredTool::Result(
                 StoredToolResult::from_record(result, attachments)?,
             )),
+            Some(ToolEntry::Recall(recall)) => Some(StoredTool::Recall(recall.clone())),
             None => None,
         };
         Ok(Self {
@@ -571,6 +573,7 @@ impl StoredMessage {
             Some(StoredTool::Result(result)) => {
                 message.with_tool(ToolEntry::Result(result.into_record(attachments)))
             }
+            Some(StoredTool::Recall(recall)) => message.with_tool(ToolEntry::Recall(recall)),
             None => message,
         }
     }

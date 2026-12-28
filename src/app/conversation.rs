@@ -28,7 +28,8 @@ use crate::core::config::data::McpToolPayloadRetention;
 use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::tool_history::{
-    unique_call_id, Retention, ToolCallRecord, ToolEntry, ToolResultRecord, ToolRounds,
+    is_recall, unique_call_id, RecallOutcome, RecallRecord, Retention, ToolCallRecord, ToolEntry,
+    ToolResultRecord, ToolRounds,
 };
 use crate::ui::scroll::ScrollCalculator;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
@@ -376,13 +377,6 @@ impl<'a> ConversationController<'a> {
                 id = unique;
             }
             tool_call.id = Some(id.clone());
-            if tool_call
-                .name
-                .as_deref()
-                .is_some_and(|name| name.eq_ignore_ascii_case(crate::core::INSTANT_RECALL_TOOL))
-            {
-                continue;
-            }
             let arguments = tool_call.arguments.trim();
             let is_execute_command = tool_call.name.as_deref().is_some_and(|name| {
                 name.eq_ignore_ascii_case(crate::core::builtin_tools::EXECUTE_COMMAND_TOOL)
@@ -407,9 +401,16 @@ impl<'a> ConversationController<'a> {
                 arguments: arguments.to_string(),
                 provider: self.session.provider_name.clone(),
             };
-            self.ui
-                .messages
-                .push_back(Message::tool_call(content).with_tool(ToolEntry::Call(record)));
+            let entry = if is_recall(&record.name) {
+                ToolEntry::Recall(RecallRecord {
+                    call: record,
+                    outcome: None,
+                })
+            } else {
+                ToolEntry::Call(record)
+            };
+            let message = Message::tool_call(content).with_tool(entry);
+            self.ui.messages.push_back(message);
         }
 
         pending
@@ -417,6 +418,19 @@ impl<'a> ConversationController<'a> {
 
     pub fn clear_pending_tool_calls(&mut self) {
         self.session.tool_pipeline.pending_tool_calls.clear();
+    }
+
+    pub fn finish_recall(&mut self, id: &str, outcome: RecallOutcome) {
+        let messages = self.ui.messages.iter_mut().rev();
+        let mut entries = messages.filter_map(|message| message.tool.as_deref_mut());
+        let recall = entries.find_map(|entry| match entry {
+            ToolEntry::Recall(recall) if recall.call.id == id => Some(recall),
+            _ => None,
+        });
+        if let Some(recall) = recall {
+            recall.outcome = Some(outcome);
+            self.ui.invalidate_prewrap_cache();
+        }
     }
 
     pub fn add_tool_result(&mut self, result: ToolResultRecord, images: Vec<ImageAttachment>) {

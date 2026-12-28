@@ -783,6 +783,50 @@ mod tests {
     }
 
     #[test]
+    fn recalls_have_their_place_among_the_calls_but_are_not_sent_again() {
+        use crate::core::tool_history::{self, unique_call_id, Retention, ToolEntry, ToolRounds};
+        let mut app = create_test_app();
+        app.config.builtin_tools.enabled = vec!["models".into()];
+        crate::utils::test_utils::push_tool_call(&mut app, "call-1", "alpha", "{}", "secret");
+        let call = |name: &str, arguments: &str| PendingToolCall {
+            id: Some(format!("id-{name}")),
+            name: Some(name.into()),
+            arguments: arguments.into(),
+        };
+        let recall = r#"{"tool_call_id": "call-1", "query": "secret"}"#;
+        let calls = &mut app.session.tool_pipeline.pending_tool_calls;
+        calls.insert(0, call(INSTANT_RECALL_TOOL, recall));
+        calls.insert(1, call(builtin_tools::MODELS_TOOL, "{}"));
+        let pending = app.conversation().take_pending_tool_calls();
+        prepare_tool_flow(&mut app, pending, default_ctx());
+
+        let Some(ToolEntry::Recall(record)) = app.ui.messages[2].tool.as_deref() else {
+            panic!("the recall should be the first new entry");
+        };
+        assert_eq!(record.outcome.as_ref().unwrap().text, "1 match");
+        assert_eq!(app.ui.messages.len(), 4, "only the two calls were added");
+        let id = record.call.id.clone();
+        assert_ne!(unique_call_id(id.clone(), &app.ui.messages), id);
+
+        let history: Vec<_> = app.ui.messages.iter().collect();
+        let mut rounds = ToolRounds::new(&history, "p", |_| Retention::All);
+        let mut request = Vec::new();
+        for message in &history {
+            rounds.add(message.tool.as_deref().unwrap(), &mut request);
+        }
+        rounds.finish(&mut request);
+        let sent = format!("{request:?}");
+        assert!(!sent.contains(INSTANT_RECALL_TOOL), "{sent}");
+
+        tool_history::forget_server(&mut app.ui.messages, "alpha");
+        let Some(ToolEntry::Recall(record)) = app.ui.messages[2].tool.as_deref() else {
+            panic!("the recall should still be there");
+        };
+        assert_eq!(record.query(), None);
+        assert!(!app.ui.messages[2].content.contains("secret"));
+    }
+
+    #[test]
     fn builtin_tool_validation_errors_prevent_permission_prompt() {
         let mut app = create_test_app();
         app.config.builtin_tools.enabled = vec!["memory_write".to_string()];

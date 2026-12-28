@@ -494,12 +494,8 @@ fn call_position(app: &App) -> Option<(usize, usize)> {
         .as_ref()?
         .tool_call_id
         .as_ref()?;
-    let is_listed = |name: &str| !name.eq_ignore_ascii_case(crate::core::INSTANT_RECALL_TOOL);
-    let mut calls = pipeline
-        .tool_call_records
-        .iter()
-        .filter(|call| is_listed(&call.name));
-    let count = calls.clone().count();
-    let index = calls.position(|call| call.id == *id)?;
+    let calls = &pipeline.tool_call_records;
+    let index = calls.iter().position(|call| call.id == *id)?;
+    let count = calls.len();
     (count > 1).then_some((index + 1, count))
 }

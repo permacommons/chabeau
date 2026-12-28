@@ -8,7 +8,7 @@ use crate::core::tool_history::ToolEntry;
 use crate::ui::osc_state::{compute_render_state, set_render_state, OscRenderState};
 use crate::ui::scroll::ScrollCalculator;
 use crate::ui::span::SpanKind;
-use crate::ui::tool_calls::{call_line, CallState};
+use crate::ui::tool_calls::{call_line, CallState, ToolResults};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -137,17 +137,20 @@ fn show_running_calls(app: &App, lines: &mut [Line<'static>], first_line: usize,
     let Some(layout) = app.ui.prewrap_cache().filter(|_| !waiting.is_empty()) else {
         return;
     };
+    let results = ToolResults::new(&app.ui.messages);
     let messages = app.ui.messages.iter().zip(&layout.message_spans).rev();
     for (message, span) in messages {
-        let Some(ToolEntry::Call(call)) = message.tool.as_deref() else {
-            continue;
+        let call = match message.tool.as_deref() {
+            Some(ToolEntry::Call(call)) => call,
+            Some(ToolEntry::Recall(recall)) => &recall.call,
+            _ => continue,
         };
         let Some(state) = waiting.remove(call.id.as_str()) else {
             continue;
         };
         let row = span.start.checked_sub(first_line);
         if let Some(line) = row.and_then(|row| lines.get_mut(row)) {
-            *line = call_line(call, state, width, &app.ui.theme).0;
+            *line = call_line(call, state, &results, width, &app.ui.theme).0;
         }
         if waiting.is_empty() {
             break;

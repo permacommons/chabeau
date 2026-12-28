@@ -8,15 +8,16 @@ use crate::core::attachments::format_size;
 use crate::core::builtin_tools::{find_spec_by_model_name, BUILTIN_TOOLS_SERVER_ID};
 use crate::core::message::{AppMessageKind, Message};
 use crate::core::tool_history::{
-    ToolCallRecord, ToolEntry, ToolResultRecord, ToolResultStatus, CALL_INTERRUPTED,
+    RecallOutcome, RecallRecord, ToolCallRecord, ToolEntry, ToolResultRecord, ToolResultStatus,
+    CALL_INTERRUPTED,
 };
 use crate::ui::span::SpanKind;
 use crate::ui::theme::Theme;
-use crate::utils::text::{collapse_whitespace, plain_text, truncate_to_width};
+use crate::utils::text::{collapse_whitespace, count_noun, plain_text, truncate_to_width};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -44,29 +45,36 @@ pub enum CallState<'a> {
     Cancelled,
     /// Done, with the number of images that came back.
     Done(&'a ToolResultRecord, usize),
+    /// An earlier result was read again.
+    Recalled(&'a RecallOutcome),
 }
 
 /// Finds the results of the calls in a transcript.
 pub struct ToolResults<'a> {
     by_call: HashMap<&'a str, (&'a ToolResultRecord, usize)>,
-    calls: HashSet<&'a str>,
+    calls: HashMap<&'a str, &'a ToolCallRecord>,
+    recalls: HashMap<&'a str, &'a RecallRecord>,
 }
 
 impl<'a> ToolResults<'a> {
     pub fn new(messages: impl IntoIterator<Item = &'a Message>) -> Self {
         let mut results = Self {
             by_call: HashMap::new(),
-            calls: HashSet::new(),
+            calls: HashMap::new(),
+            recalls: HashMap::new(),
         };
         for message in messages {
             match message.tool.as_deref() {
                 Some(ToolEntry::Call(call)) => {
-                    results.calls.insert(&call.id);
+                    results.calls.insert(&call.id, call);
                 }
                 Some(ToolEntry::Result(result)) => {
                     if let Some(id) = &result.tool_call_id {
                         results.by_call.insert(id, (result, message.images.len()));
                     }
+                }
+                Some(ToolEntry::Recall(recall)) => {
+                    results.recalls.insert(&recall.call.id, recall);
                 }
                 None => {}
             }
@@ -75,6 +83,10 @@ impl<'a> ToolResults<'a> {
     }
 
     pub fn state(&self, call: &ToolCallRecord) -> CallState<'a> {
+        let recall = self.recalls.get(call.id.as_str());
+        if let Some(outcome) = recall.and_then(|recall| recall.outcome.as_ref()) {
+            return CallState::Recalled(outcome);
+        }
         match self.by_call.get(call.id.as_str()) {
             Some((result, _)) if result.content.ends_with(CALL_INTERRUPTED) => CallState::Cancelled,
             Some((result, images)) => CallState::Done(result, *images),
@@ -85,7 +97,37 @@ impl<'a> ToolResults<'a> {
     /// Whether the line of a call shows this result.
     pub fn is_shown_by_call(&self, result: &ToolResultRecord) -> bool {
         let id = result.tool_call_id.as_deref();
-        id.is_some_and(|id| self.calls.contains(id))
+        id.is_some_and(|id| self.calls.contains_key(id) || self.recalls.contains_key(id))
+    }
+
+    /// The name of the tool and what it works on.
+    fn describe(&self, call: &ToolCallRecord) -> (String, String) {
+        if let Some(recall) = self.recalls.get(call.id.as_str()) {
+            return ("Recall".to_owned(), self.recalled_call(recall));
+        }
+        let result = self.by_call.get(call.id.as_str());
+        let is_from_server = result.is_some_and(|(result, _)| {
+            result.server_id.as_deref() != Some(BUILTIN_TOOLS_SERVER_ID)
+        });
+        (
+            tool_label(&call.name, is_from_server),
+            short_arguments(&call.name, &call.arguments),
+        )
+    }
+
+    fn recalled_call(&self, recall: &RecallRecord) -> String {
+        let target = recall.target().unwrap_or_default();
+        let subject = match self.calls.get(target.as_str()) {
+            Some(call) => {
+                let (name, arguments) = self.describe(call);
+                format!("{name} {arguments}").trim_end().to_owned()
+            }
+            None => one_line(&target),
+        };
+        match recall.query() {
+            Some(query) => format!("\"{}\" in {subject}", one_line(&query)),
+            None => subject,
+        }
     }
 }
 
@@ -100,6 +142,7 @@ fn line_width(width: usize) -> usize {
 pub fn call_line(
     call: &ToolCallRecord,
     state: CallState,
+    results: &ToolResults,
     width: usize,
     theme: &Theme,
 ) -> (Line<'static>, Vec<SpanKind>) {
@@ -117,29 +160,27 @@ pub fn call_line(
             ToolResultStatus::Error => ("✗", error),
             ToolResultStatus::Denied | ToolResultStatus::Blocked => ("–", muted),
         },
+        CallState::Recalled(outcome) if outcome.has_failed => ("✗", error),
+        CallState::Recalled(_) => ("✓", muted),
     };
     let (name_style, argument_style) = match state {
         CallState::Asking => (strong, strong),
         _ => (muted, text),
     };
-    let (outcome, outcome_style) = match state {
-        CallState::Cancelled => ("cancelled".to_owned(), muted),
-        CallState::Done(result, images) => {
-            let has_failed = result.status == ToolResultStatus::Error;
-            (
-                outcome(result, images),
-                if has_failed { error } else { muted },
-            )
-        }
-        _ => (String::new(), muted),
+    let (outcome, has_failed) = match state {
+        CallState::Cancelled => ("cancelled".to_owned(), false),
+        CallState::Recalled(outcome) if outcome.has_failed => (short_error(&outcome.text), true),
+        CallState::Recalled(outcome) => (one_line(&outcome.text), false),
+        CallState::Done(result, images) => (
+            outcome(result, images),
+            result.status == ToolResultStatus::Error,
+        ),
+        _ => (String::new(), false),
     };
+    let outcome_style = if has_failed { error } else { muted };
 
     let width = line_width(width);
-    let is_from_server = match state {
-        CallState::Done(result, _) => result.server_id.as_deref() != Some(BUILTIN_TOOLS_SERVER_ID),
-        _ => false,
-    };
-    let name = tool_label(&call.name, is_from_server);
+    let (name, arguments) = results.describe(call);
     let mut name = truncate_to_width(&name, width.saturating_sub(2));
     let column = if width < MIN_WIDTH_FOR_COLUMNS {
         0
@@ -150,16 +191,13 @@ pub fn call_line(
     name.push_str(&" ".repeat(padding.min(width.saturating_sub(2 + name.width()))));
 
     let room = width.saturating_sub(2 + name.width());
-    let is_error = matches!(state, CallState::Done(result, _)
-        if result.status == ToolResultStatus::Error);
-    let outcome_room = match call.arguments.len() {
-        0..=2 => room,
-        _ if is_error => (room / 2).max(RESULT_WIDTH).min(room),
+    let outcome_room = match arguments.len() {
+        0 => room,
+        _ if has_failed => (room / 2).max(RESULT_WIDTH).min(room),
         _ => (width * 3 / 10).max(RESULT_WIDTH).min(room),
     };
     let outcome = truncate_to_width(&outcome, outcome_room);
     let kept = outcome.width().max(RESULT_WIDTH.min(room / 3)) + GAP;
-    let arguments = short_arguments(&call.name, &call.arguments);
     let arguments = shorten(&arguments, room.saturating_sub(kept));
     let gap = room.saturating_sub(arguments.width() + outcome.width());
 
@@ -312,7 +350,7 @@ fn outcome(result: &ToolResultRecord, images: usize) -> String {
     let attached: Vec<_> = [(images, "image"), (result.files.len(), "file")]
         .into_iter()
         .filter(|(number, _)| *number > 0)
-        .map(|(number, noun)| count(number, noun))
+        .map(|(number, noun)| count_noun(number, noun))
         .collect();
     if !attached.is_empty() {
         return attached.join(", ");
@@ -320,7 +358,7 @@ fn outcome(result: &ToolResultRecord, images: usize) -> String {
     if let Ok(value) = serde_json::from_str::<Value>(&text) {
         return match &value {
             value if is_empty(value) => "empty".to_owned(),
-            Value::Array(items) => count(items.len(), "item"),
+            Value::Array(items) => count_noun(items.len(), "item"),
             Value::Object(_) => format_size(text.len() as u64),
             value => one_line(&value_text(value)),
         };
@@ -328,7 +366,7 @@ fn outcome(result: &ToolResultRecord, images: usize) -> String {
     match (lines.next(), lines.next()) {
         (None, _) => "empty".to_owned(),
         (Some(line), None) => one_line(line),
-        (Some(_), Some(_)) => count(text.trim_end().lines().count(), "line"),
+        (Some(_), Some(_)) => count_noun(text.trim_end().lines().count(), "line"),
     }
 }
 
@@ -352,11 +390,6 @@ fn is_empty(value: &Value) -> bool {
     }
 }
 
-fn count(count: usize, noun: &str) -> String {
-    let ending = if count == 1 { "" } else { "s" };
-    format!("{count} {noun}{ending}")
-}
-
 /// What the headers of built-in tools say, which are written for models.
 fn builtin_outcome(text: &str) -> Option<String> {
     let first = text.lines().next()?;
@@ -367,7 +400,7 @@ fn builtin_outcome(text: &str) -> Option<String> {
         let range = text.lines().nth(1)?.strip_prefix("Lines ")?;
         let (start, end) = range.split_once(" of ")?.0.split_once('-')?;
         let (start, end) = (start.parse::<usize>().ok()?, end.parse::<usize>().ok()?);
-        return Some(count((end + 1).saturating_sub(start), "line"));
+        return Some(count_noun((end + 1).saturating_sub(start), "line"));
     }
     if first.starts_with("Failed to ") {
         // The line shows already what the first part names.
@@ -376,11 +409,11 @@ fn builtin_outcome(text: &str) -> Option<String> {
     }
     if first.starts_with("URL: ") {
         let (_, body) = text.split_once("\n\n")?;
-        return Some(count(body.trim_end().lines().count(), "line"));
+        return Some(count_noun(body.trim_end().lines().count(), "line"));
     }
     if first.starts_with("Title: ") {
         let results = text.lines().filter(|line| line.starts_with("Title: "));
-        return Some(count(results.count(), "result"));
+        return Some(count_noun(results.count(), "result"));
     }
     None
 }
@@ -435,7 +468,13 @@ mod tests {
     }
 
     fn line(call: &ToolCallRecord, state: CallState, width: usize) -> String {
-        let (line, kinds) = call_line(call, state, width, &Theme::dark_default());
+        let mut messages = vec![Message::tool_call("").with_tool(ToolEntry::Call(call.clone()))];
+        if let CallState::Done(result, _) = state {
+            let entry = ToolEntry::Result(result.clone());
+            messages.push(Message::tool_result("").with_tool(entry));
+        }
+        let results = ToolResults::new(&messages);
+        let (line, kinds) = call_line(call, state, &results, width, &Theme::dark_default());
         assert_eq!(line.spans.len(), kinds.len());
         assert!(line.width() <= width, "{line}");
         line.to_string()
@@ -542,6 +581,55 @@ mod tests {
         }
         let http = without_scheme("http://www.example.org/");
         assert_eq!(http, "http://www.example.org/");
+    }
+
+    #[test]
+    fn recalls_name_the_call_that_they_read() {
+        let entry = |id: &str, name: &str, arguments: &str| ToolCallRecord {
+            id: id.into(),
+            ..call(name, arguments)
+        };
+        let message = |entry| Message::tool_call("").with_tool(entry);
+        let recall = |id: &str, arguments: &str, text: &str, has_failed| RecallRecord {
+            call: entry(id, crate::core::INSTANT_RECALL_TOOL, arguments),
+            outcome: Some(RecallOutcome {
+                text: text.into(),
+                has_failed,
+            }),
+        };
+        let read = entry("read", READ_FILE_TOOL, r#"{"path": "a.txt"}"#);
+        let recalls = [
+            recall("1", r#"{"tool_call_id": "read"}"#, "12 KB", false),
+            recall(
+                "2",
+                r#"{"tool_call_id": "read", "query": "x y"}"#,
+                "3 matches",
+                false,
+            ),
+            recall("3", r#"{"tool_call_id": "gone"}"#, "No result. Oh", true),
+        ];
+        let mut messages = vec![message(ToolEntry::Call(read))];
+        messages.extend(
+            recalls
+                .iter()
+                .cloned()
+                .map(|it| message(ToolEntry::Recall(it))),
+        );
+        let results = ToolResults::new(&messages);
+        let lines = recalls.each_ref().map(|recall| {
+            let state = results.state(&recall.call);
+            let theme = Theme::dark_default();
+            let line = call_line(&recall.call, state, &results, 80, &theme).0;
+            collapse_whitespace(&line.to_string())
+        });
+        assert_eq!(
+            lines,
+            [
+                "✓ Recall Read file a.txt 12 KB",
+                "✓ Recall \"x y\" in Read file a.txt 3 matches",
+                "✗ Recall gone No result",
+            ]
+        );
     }
 
     #[test]

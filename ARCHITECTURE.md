@@ -611,7 +611,8 @@ What the model sees is worked out for each request and never changes what is sto
 - `chabeau_instant_recall` reads the stored text back (`src/core/recall.rs`): a range,
   or the passages around a search term. The amount is limited unless the model asks
   for more, because MCP results have no size limit. Recalled text is only sent during
-  the current turn and is not stored again.
+  the current turn and is not stored again. The transcript keeps a `RecallRecord` with
+  the call and how much was found, which is left out of later requests.
 - `describe_calls` turns calls into plain notes for a request without tools, and for
   calls made with another provider, which may not accept their ids.
 - Call ids are made unique within the conversation (`unique_call_id`), because some

@@ -28,6 +28,24 @@ const MAX_ALWAYS_SENT_BYTES: usize = 200;
 pub enum ToolEntry {
     Call(ToolCallRecord),
     Result(ToolResultRecord),
+    /// Only for the user. The model saw the recalled text in its turn, and the original
+    /// result is still there, so this is not part of later requests.
+    Recall(RecallRecord),
+}
+
+/// A model's request to read an earlier result again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecallRecord {
+    pub call: ToolCallRecord,
+    /// Unless it was interrupted before.
+    pub outcome: Option<RecallOutcome>,
+}
+
+/// How much was found, or what went wrong.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecallOutcome {
+    pub text: String,
+    pub has_failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,10 +171,31 @@ pub fn results<'a>(
                     .and_then(|id| arguments.get(id).copied());
                 results.push((message, result, arguments));
             }
-            None => {}
+            Some(ToolEntry::Recall(_)) | None => {}
         }
     }
     results
+}
+
+pub fn is_recall(tool_name: &str) -> bool {
+    tool_name.eq_ignore_ascii_case(INSTANT_RECALL_TOOL)
+}
+
+impl RecallRecord {
+    fn argument(&self, name: &str) -> Option<String> {
+        let arguments: serde_json::Value = serde_json::from_str(&self.call.arguments).ok()?;
+        let text = arguments.get(name)?.as_str()?.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
+    /// The id of the call whose result was read.
+    pub fn target(&self) -> Option<String> {
+        self.argument("tool_call_id")
+    }
+
+    pub fn query(&self) -> Option<String> {
+        self.argument("query")
+    }
 }
 
 /// Returns `id`, changed if the conversation already has a call with that id.
@@ -166,6 +205,7 @@ pub fn unique_call_id<'a>(id: String, messages: impl IntoIterator<Item = &'a Mes
         .into_iter()
         .filter_map(|message| match message.tool.as_deref() {
             Some(ToolEntry::Call(call)) => Some(call.id.as_str()),
+            Some(ToolEntry::Recall(recall)) => Some(recall.call.id.as_str()),
             _ => None,
         })
         .collect();
@@ -198,11 +238,20 @@ pub fn forget_server<'a>(messages: impl IntoIterator<Item = &'a mut Message>, se
         }
     }
     for message in messages {
-        if let Some(ToolEntry::Call(call)) = message.tool.as_deref_mut() {
-            if forgotten.contains(&call.id) {
+        match message.tool.as_deref_mut() {
+            Some(ToolEntry::Call(call)) if forgotten.contains(&call.id) => {
                 call.arguments = "{}".to_string();
                 message.content = call.name.clone();
             }
+            Some(ToolEntry::Recall(recall)) => {
+                // What was searched for can say something about the result.
+                let target = recall.target().filter(|id| forgotten.contains(id));
+                if let Some(id) = target {
+                    recall.call.arguments = serde_json::json!({ "tool_call_id": id }).to_string();
+                    message.content = recall.call.name.clone();
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -263,6 +312,7 @@ impl<'a> ToolRounds<'a> {
                 self.calls.push(call);
             }
             ToolEntry::Result(result) => self.results.push(result),
+            ToolEntry::Recall(_) => {}
         }
     }
 

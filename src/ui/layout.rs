@@ -7,7 +7,7 @@ use super::span::SpanKind;
 use super::theme::Theme;
 use super::tool_calls::{call_line, ToolResults};
 use crate::core::message::Message;
-use crate::core::tool_history::ToolEntry;
+use crate::core::tool_history::{RecallRecord, ToolEntry};
 
 /// Policy for how tables should behave when they cannot reasonably fit within the terminal width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,9 +90,9 @@ impl LayoutEngine {
                 lines: mut msg_lines,
                 span_metadata: msg_meta,
             } = match msg.tool.as_deref() {
-                Some(ToolEntry::Call(call)) => {
+                Some(ToolEntry::Call(call) | ToolEntry::Recall(RecallRecord { call, .. })) => {
                     let (line, kinds) =
-                        call_line(call, results.state(call), available_width, theme);
+                        call_line(call, results.state(call), &results, available_width, theme);
                     let mut lines = vec![line];
                     let mut kinds = vec![kinds];
                     if !continues_with_call(messages, index, &results) {
@@ -220,7 +220,7 @@ impl LayoutEngine {
 fn continues_with_call(messages: &VecDeque<Message>, index: usize, results: &ToolResults) -> bool {
     for message in messages.iter().skip(index + 1) {
         match message.tool.as_deref() {
-            Some(ToolEntry::Call(_)) => return true,
+            Some(ToolEntry::Call(_) | ToolEntry::Recall(_)) => return true,
             Some(ToolEntry::Result(result))
                 if message.images.is_empty() && results.is_shown_by_call(result) => {}
             _ => return false,

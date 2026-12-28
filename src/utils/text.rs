@@ -13,6 +13,16 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// A number with its noun, as in `1 line` and `2 matches`.
+pub fn count_noun(count: usize, noun: &str) -> String {
+    let ending = match noun {
+        _ if count == 1 => "",
+        noun if noun.ends_with("ch") => "es",
+        _ => "s",
+    };
+    format!("{count} {noun}{ending}")
+}
+
 /// Shortens text that takes more columns than this, and marks where it ends.
 pub(crate) fn truncate_to_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {

@@ -114,14 +114,38 @@ pub struct CustomTheme {
     pub dialog_backdrop: Option<u8>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(try_from = "PersonaEntry")]
 pub struct Persona {
     pub id: String,
     pub display_name: String,
     pub bio: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+/// A persona as it can be in the file. `name` is another name for `display_name`.
+#[derive(Deserialize)]
+struct PersonaEntry {
+    id: String,
+    display_name: Option<String>,
+    name: Option<String>,
+    bio: Option<String>,
+}
+
+impl TryFrom<PersonaEntry> for Persona {
+    type Error = String;
+
+    fn try_from(entry: PersonaEntry) -> Result<Self, String> {
+        let display_name = entry.display_name.or(entry.name);
+        Ok(Self {
+            display_name: display_name
+                .ok_or_else(|| format!("persona '{}' has no `display_name`", entry.id))?,
+            id: entry.id,
+            bio: entry.bio,
+        })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct Preset {
     pub id: String,
     #[serde(default)]

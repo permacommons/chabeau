@@ -620,17 +620,17 @@ Add personas to your `config.toml`:
 ```toml
 [[personas]]
 id = "developer"
-name = "Alex"
+display_name = "Alex"
 bio = "You are talking to Alex, a senior software developer with expertise in Rust and distributed systems."
 
 [[personas]]
 id = "student"
-name = "Sam"
+display_name = "Sam"
 bio = "Sam is a computer science student learning about AI and machine learning."
 
 [[personas]]
 id = "casual"
-name = "Jordan"
+display_name = "Jordan"
 # bio is optional - persona will just change the display name
 ```
 
@@ -641,7 +641,7 @@ chabeau set default-persona openai gpt-4o developer
 ```
 
 ```toml
-[default-personas.openai]
+[default_personas.openai]
 "gpt-4o" = "developer"
 ```
 
@@ -713,7 +713,7 @@ chabeau set default-preset openai gpt-4o focus
 ```
 
 ```toml
-[default-presets.openai]
+[default_presets.openai]
 "gpt-4o" = "focus"
 ```
 

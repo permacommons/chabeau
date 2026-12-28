@@ -5,8 +5,12 @@ use toml_edit::{Decor, DocumentMut, Item, RawString, Table, TableLike};
 
 use super::data::Config;
 
-/// Other names under which a file can hold a setting of a provider, and the usual ones.
-const PROVIDER_ALIASES: [(&str, &str); 2] = [("mode", "auth_mode"), ("adapter", "api_protocol")];
+/// Other names under which entries of a list can have a setting, and the usual ones.
+const ALIASES: [(&str, &str, &str); 3] = [
+    ("custom_providers", "mode", "auth_mode"),
+    ("custom_providers", "adapter", "api_protocol"),
+    ("personas", "name", "display_name"),
+];
 
 /// Returns the contents of the file with the settings of `config`, or `None` if they can't
 /// be put into it.
@@ -222,9 +226,7 @@ fn merge_list(
             continue;
         };
         let (mut entry, old_entry) = existing.remove(index);
-        if key == "custom_providers" {
-            use_current_names(&mut entry, &old_entry, new_entry);
-        }
+        use_current_names(key, &mut entry, &old_entry, new_entry);
         let position = entry.position().unwrap_or(-1);
         merge(&mut entry, &old_entry, new_entry, position, comments);
         updated.push(entry);
@@ -249,12 +251,12 @@ fn merge_list(
 }
 
 /// Renames settings that are about to change, so that they aren't in the file twice.
-fn use_current_names(entry: &mut Table, old: &Table, new: &Table) {
-    for (alias, name) in PROVIDER_ALIASES {
+fn use_current_names(list: &str, entry: &mut Table, old: &Table, new: &Table) {
+    for (_, alias, name) in ALIASES.iter().filter(|(key, ..)| *key == list) {
         let text = |table: &Table| table.get(name).map(Item::to_string);
         if text(old) != text(new) {
             if let Some(item) = entry.remove(alias) {
-                entry.insert(name, item);
+                entry.entry(name).or_insert(item);
             }
         }
     }
@@ -496,6 +498,33 @@ mode = \"openai\"
         assert!(updated.contains("default_models = { poe = \"other\" } # inline\n"));
         assert!(updated.contains("auth_mode = \"anthropic\"\n"), "{updated}");
         assert!(!updated.contains("\nmode ="), "{updated}");
+    }
+
+    #[test]
+    fn personas_can_have_a_name_instead_of_a_display_name() {
+        let contents = "# Me\n[[personas]]\nid = \"dev\"\nname = \"Alex\"\n";
+        let updated = change(contents, |config| {
+            assert_eq!(config.personas[0].display_name, "Alex");
+            config.personas[0].bio = Some("Writes Rust".into());
+        });
+        assert_eq!(updated, format!("{contents}bio = \"Writes Rust\"\n"));
+        let updated = change(contents, |config| {
+            config.personas[0].display_name = "Sam".into();
+        });
+        assert_eq!(
+            updated,
+            contents.replace("name = \"Alex\"", "display_name = \"Sam\"")
+        );
+
+        let both = contents.replace("name", "name = \"Other\"\ndisplay_name");
+        let updated = change(&both, |config| {
+            assert_eq!(config.personas[0].display_name, "Alex");
+            config.personas[0].display_name = "Sam".into();
+        });
+        assert!(updated.contains("display_name = \"Sam\""), "{updated}");
+
+        let neither = toml::from_str::<Config>("[[personas]]\nid = \"dev\"\n");
+        assert!(neither.unwrap_err().to_string().contains("'dev'"));
     }
 
     #[test]

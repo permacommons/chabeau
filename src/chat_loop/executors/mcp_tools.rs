@@ -366,7 +366,7 @@ pub fn spawn_mcp_list_reload(context: ExecutorContext, server_id: String, delay:
     });
 }
 
-pub fn spawn_mcp_refresh(context: ExecutorContext, server_id: String) {
+pub fn spawn_mcp_refresh(context: ExecutorContext, server_id: String, has_report: bool) {
     tokio::spawn(async move {
         let ctx = context.action_context();
         let mcp_disabled = context.app.read(|app| app.session.mcp_disabled).await;
@@ -377,7 +377,10 @@ pub fn spawn_mcp_refresh(context: ExecutorContext, server_id: String) {
             refresh_server(&context.app, &server_id).await
         };
         context.dispatcher.dispatch_many(
-            [StreamingAction::McpRefreshCompleted { server, report }],
+            [StreamingAction::McpRefreshCompleted {
+                server,
+                report: has_report.then_some(report),
+            }],
             ctx,
         );
     });
@@ -392,10 +395,13 @@ async fn refresh_server(app: &AppHandle, server_id: &str) -> (Option<Box<McpServ
     let token_store = McpTokenStore::new_with_keyring(keyring_enabled);
 
     mcp.connect_server(server_id, &token_store).await;
-    mcp.refresh_tools(server_id).await;
-    mcp.refresh_resources(server_id).await;
-    mcp.refresh_resource_templates(server_id).await;
-    mcp.refresh_prompts(server_id).await;
+    // Without a connection, their errors would replace the one that matters.
+    if mcp.server(server_id).is_some_and(|server| server.connected) {
+        mcp.refresh_tools(server_id).await;
+        mcp.refresh_resources(server_id).await;
+        mcp.refresh_resource_templates(server_id).await;
+        mcp.refresh_prompts(server_id).await;
+    }
 
     match mcp.server(server_id) {
         Some(server) => {

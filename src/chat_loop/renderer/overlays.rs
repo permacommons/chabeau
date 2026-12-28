@@ -8,6 +8,7 @@ use crate::ui::detail_modal::{render_detail_list, LIST_MARKER_WIDTH};
 use crate::ui::dialog::{dialog_block, render_dialog_block};
 use crate::ui::key_bar::{Key, KeyBar};
 use crate::ui::picker::PickerState;
+use crate::utils::text::collapse_whitespace;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::Style,
@@ -106,21 +107,24 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
     let metadata_area = chunks[1];
 
     // Items styled to match theme; we render inside inner content area to create whitespace
-    const DEFAULT: &str = "default";
+    let is_mcp = app.current_picker_mode() == Some(PickerMode::Mcp);
     let width = usize::from(list_area.width.saturating_sub(LIST_MARKER_WIDTH));
     let items: Vec<ListItem> = picker
         .items
         .iter()
         .map(|it| {
             let text = theme.assistant_text_style;
-            let Some(label) = it.label.strip_suffix('*') else {
-                return ListItem::new(Line::styled(it.label.clone(), text));
+            let server = is_mcp.then(|| app.mcp.server(&it.id)).flatten();
+            let (label, note) = match (it.label.strip_suffix('*'), server) {
+                (_, Some(server)) => (it.label.as_str(), app.mcp_server_status(server)),
+                (Some(label), None) => (label, "default"),
+                (None, None) => return ListItem::new(Line::styled(it.label.clone(), text)),
             };
-            let gap = width.saturating_sub(label.width() + DEFAULT.len());
+            let gap = width.saturating_sub(label.width() + note.len());
             ListItem::new(Line::from(vec![
                 Span::styled(label.to_owned(), text),
                 Span::raw(" ".repeat(gap.max(1))),
-                Span::styled(DEFAULT, theme.dialog.muted),
+                Span::styled(note, theme.dialog.muted),
             ]))
         })
         .collect();
@@ -128,8 +132,12 @@ pub(super) fn render_picker(f: &mut Frame, app: &App, picker: &PickerState, moda
     render_detail_list(f, list_area, items, picker.selected, theme);
 
     // Render metadata footer for selected item
-    let metadata_text = picker
-        .get_selected_metadata()
+    let server = picker.selected_id().filter(|_| is_mcp);
+    let server = server.and_then(|id| app.mcp.server(id));
+    let server_details = server.map(|server| collapse_whitespace(&app.mcp_server_details(server)));
+    let metadata_text = server_details
+        .as_deref()
+        .or(picker.get_selected_metadata())
         .unwrap_or("No metadata available");
     let metadata = Paragraph::new(Span::styled(metadata_text, app.ui.theme.dialog.muted));
     f.render_widget(metadata, metadata_area);
@@ -172,18 +180,19 @@ pub(super) fn picker_keys(app: &App) -> Vec<Key> {
         return vec![Key::main("Enter", "create"), close];
     }
 
-    let mut keys = vec![Key::main("Enter", "use")];
+    let is_mcp = mode == Some(PickerMode::Mcp);
+    let mut keys = vec![Key::main("Enter", if is_mcp { "show" } else { "use" })];
     let is_special = is_special_entry(id);
     if matches!(
         mode,
-        Some(PickerMode::Persona | PickerMode::Preset | PickerMode::Provider)
+        Some(PickerMode::Persona | PickerMode::Preset | PickerMode::Provider | PickerMode::Mcp)
     ) && !is_special
     {
         keys.push(Key::new("F2", "edit"));
     }
     // Settings from the environment have no place in the config file.
-    let can_save = !(app.session.startup_env_only && mode == Some(PickerMode::Model));
-    if selected.is_some_and(|item| item.label.ends_with('*')) {
+    let can_save = !is_mcp && !(app.session.startup_env_only && mode == Some(PickerMode::Model));
+    if !is_mcp && selected.is_some_and(|item| item.label.ends_with('*')) {
         keys.push(Key::new("Del", "remove default"));
     } else if can_save && !is_special {
         keys.push(Key::new("Alt+Enter", "make default"));

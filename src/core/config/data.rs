@@ -418,6 +418,23 @@ impl McpServerConfig {
         self.enabled.unwrap_or(true)
     }
 
+    /// Whether a connection made with the `other` settings is also right for these.
+    pub fn connects_like(&self, other: &Self) -> bool {
+        let settings = |server: &Self| {
+            let transport = server.transport.clone().map(|it| it.to_ascii_lowercase());
+            (
+                transport.filter(|it| it == "stdio"),
+                server.base_url.clone(),
+                server.command.clone(),
+                server.args.clone(),
+                server.env.clone(),
+                server.headers.clone(),
+                server.protocol_version.clone(),
+            )
+        };
+        settings(self) == settings(other)
+    }
+
     pub fn is_yolo(&self) -> bool {
         self.yolo.unwrap_or(false)
     }

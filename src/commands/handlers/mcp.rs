@@ -6,7 +6,6 @@ use crate::commands::CommandResult;
 use crate::core::config::data::McpServerConfig;
 use crate::core::config::ConfigChange;
 use crate::core::mcp_auth::McpTokenStore;
-use crate::core::message::AppMessageKind;
 use crate::core::tool_call::McpPromptRequest;
 use crate::ui::form::{Field, FieldValue, Form, FormOutcome};
 use rust_mcp_schema::{Prompt, PromptArgument};
@@ -141,7 +140,8 @@ fn prompt_arguments(outcome: FormOutcome) -> Option<HashMap<String, String>> {
 
 pub(crate) fn handle_mcp(app: &mut App, invocation: CommandInvocation<'_>) -> CommandResult {
     let Some(server_id) = invocation.arg(0) else {
-        return handle_mcp_list(app);
+        app.open_mcp_picker();
+        return CommandResult::Continue;
     };
 
     match invocation.args_len() {
@@ -271,46 +271,6 @@ fn handle_tools_yolo(
             CommandResult::Continue
         },
     ))
-}
-
-fn handle_mcp_list(app: &mut App) -> CommandResult {
-    let servers: Vec<_> = app.mcp.servers().collect();
-    let mut output = String::from("## MCP servers\n");
-    if app.session.mcp_disabled {
-        output.push_str("MCP: **disabled for this session**\n");
-    } else {
-        output.push_str("MCP: enabled\n");
-    }
-    output.push('\n');
-    if servers.is_empty() {
-        output.push_str("No MCP servers configured. Add `[[mcp_servers]]` to config.toml.\n");
-        app.conversation()
-            .add_command_output(AppMessageKind::Info, output);
-        return CommandResult::ContinueWithTranscriptFocus;
-    }
-
-    for server in servers {
-        let disabled_marker = if server.config.is_enabled() {
-            ""
-        } else {
-            " — **disabled**"
-        };
-        let yolo_marker = if server.config.is_yolo() {
-            " — **YOLO**"
-        } else {
-            ""
-        };
-        output.push_str(&format!(
-            "- **{}** ({}){}{}\n",
-            server.config.id, server.config.display_name, disabled_marker, yolo_marker
-        ));
-    }
-    output
-        .push_str("\nUse `/mcp <server-id>` to fetch tools, resources, prompts, and templates.\n");
-
-    app.conversation()
-        .add_command_output(AppMessageKind::Info, output);
-    CommandResult::ContinueWithTranscriptFocus
 }
 
 fn handle_mcp_server(app: &mut App, server_id: &str) -> CommandResult {

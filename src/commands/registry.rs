@@ -262,7 +262,7 @@ const COMMANDS: &[Command] = &[
         usages: &[
             CommandUsage {
                 syntax: "/mcp",
-                description: "List configured MCP servers.",
+                description: "Pick an MCP server to see its tools, or add, change or delete one.",
             },
             CommandUsage {
                 syntax: "/mcp <server-id>",

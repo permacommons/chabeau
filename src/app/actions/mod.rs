@@ -102,10 +102,10 @@ pub enum StreamingAction {
         servers: Vec<McpServerState>,
     },
     /// Carries the server as it is after refreshing, unless that was skipped,
-    /// and a report for the transcript.
+    /// and a report for the transcript if there should be one.
     McpRefreshCompleted {
         server: Option<Box<McpServerState>>,
-        report: String,
+        report: Option<String>,
     },
     McpSendPendingWithoutTools,
     ToolPermissionDecision {
@@ -419,8 +419,12 @@ pub enum AppCommand {
         server_id: String,
         delay: std::time::Duration,
     },
+    /// Connects to a server if necessary, and loads its lists again.
     RefreshMcp {
         server_id: String,
+        /// Whether to describe the server in the transcript. Otherwise, there is only a
+        /// status.
+        has_report: bool,
     },
 }
 

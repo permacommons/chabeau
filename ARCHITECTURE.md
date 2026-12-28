@@ -880,10 +880,20 @@ paused typing, so that text meant for the chat doesn't answer them. While a form
 as well. Ctrl+X commands for text find it with `App::edited_text`, which is the focused field
 or the input.
 
+`src/app/form_values.rs` has what forms for the config file share. Such a form is filled from
+`Values`, which come from the config file or, after an error, from what was entered.
+
 `src/app/provider_forms.rs` has the form for providers. Settings go to the config file and the
 key to the keyring. If the settings can't be saved, the old key is restored and the form
 opens again with what was entered. The session takes over changes to the provider in use
 (`ProviderController::refresh_provider`).
+
+`src/app/mcp_forms.rs` has the list of MCP servers and their form. The list only holds names;
+the renderer adds the state of each server, since it can change while the list is open. After
+saving, `McpClientManager::put_server` drops the connection if a setting that matters for it
+changed (`McpServerConfig::connects_like`), and `AppCommand::RefreshMcp` connects again without
+a report in the transcript. A connection that was started with older settings is not adopted.
+Tokens from a browser sign-in are deleted if the address changes to another host.
 
 `src/app/roleplay_forms.rs` has the forms for personas and presets, which open from their
 lists. They change the config file with `put_item` and `remove_item`
@@ -1288,10 +1298,13 @@ Paths are relative to `src/`. Every source file is listed.
   - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
   - `mod.rs` – `App` struct, initialization, and module exports
   - `persona_tests.rs` – Persona command, picker, and persistence tests
+  - `form_values.rs` – What forms for the config file have in common: values, choices and new IDs
+  - `mcp_forms.rs` – List of MCP servers, and the form for adding, changing and deleting them
   - `picker/` – Picker state and controller behind all TUI selection dialogs
     - `commands.rs` – Command palette: ranked search over a list in a fixed order
     - `effort.rs` – Reasoning effort picker, in level order
     - `inspect.rs` – Metadata and detail text for picker items
+    - `mcp.rs` – MCP server list
     - `mod.rs` – Picker state types and shared open/filter/sort/title helpers
     - `model_provider.rs` – Model and provider pickers with preview revert
     - `roleplay.rs` – Character, persona, and preset pickers

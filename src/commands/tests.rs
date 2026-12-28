@@ -680,84 +680,6 @@ fn persona_command_with_valid_id_updates_user_display_name() {
 }
 
 #[test]
-fn mcp_command_lists_empty_config() {
-    let mut app = create_test_app();
-    let res = process_input(&mut app, "/mcp");
-    assert!(matches!(res, CommandResult::ContinueWithTranscriptFocus));
-    let last = app.ui.messages.back().expect("app message");
-    assert!(last.content.contains("MCP servers"));
-    assert!(last.content.contains("No MCP servers configured"));
-}
-
-#[test]
-fn mcp_command_highlights_disabled_state() {
-    let mut app = create_test_app();
-    app.session.mcp_disabled = true;
-    let res = process_input(&mut app, "/mcp");
-    assert!(matches!(res, CommandResult::ContinueWithTranscriptFocus));
-    let last = app.ui.messages.back().expect("app message");
-    assert!(last.content.contains("MCP: **disabled for this session**"));
-}
-
-#[test]
-fn mcp_command_highlights_yolo_servers() {
-    let mut app = create_test_app();
-    app.config.mcp_servers.push(McpServerConfig {
-        id: "alpha".to_string(),
-        display_name: "Alpha".to_string(),
-        base_url: Some("https://mcp.example.com".to_string()),
-        command: None,
-        args: None,
-        env: None,
-        headers: None,
-        transport: Some("streamable-http".to_string()),
-        allowed_tools: None,
-        protocol_version: None,
-        enabled: Some(true),
-        tool_payloads: None,
-        tool_payload_window: None,
-        tool_timeout: None,
-        instructions: None,
-        yolo: Some(true),
-    });
-    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
-
-    let res = process_input(&mut app, "/mcp");
-    assert!(matches!(res, CommandResult::ContinueWithTranscriptFocus));
-    let last = app.ui.messages.back().expect("app message");
-    assert!(last.content.contains("**YOLO**"));
-}
-
-#[test]
-fn mcp_command_highlights_disabled_servers() {
-    let mut app = create_test_app();
-    app.config.mcp_servers.push(McpServerConfig {
-        id: "alpha".to_string(),
-        display_name: "Alpha".to_string(),
-        base_url: Some("https://mcp.example.com".to_string()),
-        command: None,
-        args: None,
-        env: None,
-        headers: None,
-        transport: Some("streamable-http".to_string()),
-        allowed_tools: None,
-        protocol_version: None,
-        enabled: Some(false),
-        tool_payloads: None,
-        tool_payload_window: None,
-        tool_timeout: None,
-        instructions: None,
-        yolo: None,
-    });
-    app.mcp = crate::mcp::client::McpClientManager::from_config(&app.config);
-
-    let res = process_input(&mut app, "/mcp");
-    assert!(matches!(res, CommandResult::ContinueWithTranscriptFocus));
-    let last = app.ui.messages.back().expect("app message");
-    assert!(last.content.contains("**disabled**"));
-}
-
-#[test]
 fn mcp_command_skips_refresh_for_disabled_server() {
     let mut app = create_test_app();
     app.config
@@ -2484,7 +2406,7 @@ mod interrupting_a_response {
 
     #[test]
     fn commands_that_write_to_the_chat_interrupt() {
-        for command in ["/help", "/mcp", "/yolo tools"] {
+        for command in ["/help", "/yolo tools"] {
             let (mut app, token, stream_id) = app_with_partial_response();
             process_input(&mut app, command);
             chunk(&mut app, stream_id, " late");
@@ -2521,7 +2443,7 @@ mod interrupting_a_response {
     #[test]
     fn a_late_server_report_interrupts_when_it_is_written() {
         let (mut app, token, _) = app_with_partial_response();
-        let report = "report".to_string();
+        let report = Some("report".to_string());
         let server = None;
         apply(
             &mut app,

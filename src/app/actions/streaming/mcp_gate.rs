@@ -51,15 +51,28 @@ pub(super) fn handle_mcp_lists_reloaded(
 pub(super) fn handle_mcp_refresh_completed(
     app: &mut App,
     server: Option<Box<McpServerState>>,
-    report: String,
+    report: Option<String>,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
     let server_id = server.as_ref().map(|server| server.config.id.clone());
     app.ui.end_activity(ActivityKind::McpRefresh);
     if server.is_some_and(|server| !app.mcp.adopt(*server)) {
-        // Turned off in the meantime, which set a status of its own.
+        // Changed in the meantime, which set a status of its own.
         return None;
     }
+    let Some(report) = report else {
+        let server_id = server_id?;
+        app.report_mcp_connection(&server_id);
+        let warning = app
+            .mcp
+            .server(&server_id)
+            .and_then(|server| server.too_many_tools_warning());
+        if let Some(warning) = warning {
+            app.conversation()
+                .add_app_message(AppMessageKind::Warning, warning);
+        }
+        return handle_mcp_lists_changed(app, server_id);
+    };
     app.clear_status();
     app.conversation()
         .add_command_output(AppMessageKind::Info, report);
@@ -161,7 +174,7 @@ mod tests {
         let mut app = app_with_servers(&["alpha", "beta"]);
         for id in ["alpha", "beta"] {
             let server = Some(Box::new(connected(id)));
-            handle_mcp_refresh_completed(&mut app, server, format!("{id} ok"), default_ctx());
+            handle_mcp_refresh_completed(&mut app, server, Some(format!("{id} ok")), default_ctx());
         }
 
         assert!(app.mcp.servers().all(|server| server.connected));
@@ -176,11 +189,26 @@ mod tests {
         app.conversation().set_status("MCP disabled for alpha");
 
         let server = Some(Box::new(connected("alpha")));
-        handle_mcp_refresh_completed(&mut app, server, "enabled".into(), default_ctx());
+        handle_mcp_refresh_completed(&mut app, server, Some("enabled".into()), default_ctx());
 
         assert!(!app.mcp.server("alpha").unwrap().connected);
         assert!(app.ui.messages.is_empty());
         assert!(app.ui.activity_kind().is_none());
         assert_eq!(app.ui.status.as_deref(), Some("MCP disabled for alpha"));
+    }
+
+    #[test]
+    fn connections_with_old_settings_are_dropped() {
+        let mut app = create_test_app();
+        let config = |address: &str| -> McpServerConfig {
+            let toml = format!("id = \"a\"\ndisplay_name = \"A\"\nbase_url = \"{address}\"");
+            toml::from_str(&toml).unwrap()
+        };
+        app.mcp.put_server(config("https://old.example"), false);
+        let mut old = app.mcp.server("a").unwrap().clone();
+        old.connected = true;
+        app.mcp.put_server(config("https://new.example"), false);
+        assert!(!app.mcp.adopt(old));
+        assert!(!app.mcp.server("a").unwrap().connected);
     }
 }

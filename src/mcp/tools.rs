@@ -121,7 +121,7 @@ impl McpServerState {
         tools.find(|tool| tool.name == name)?.hint()
     }
 
-    fn allowed_tools_list(&self) -> impl Iterator<Item = &McpTool> {
+    pub(crate) fn allowed_tools_list(&self) -> impl Iterator<Item = &McpTool> {
         let tools = self.cached_tools.iter().flat_map(|list| &list.tools);
         tools.filter(|tool| {
             self.allowed_tools().is_none_or(|allowed| {
@@ -145,7 +145,7 @@ impl McpServerState {
             format!(
                 "MCP server {id} has {count} tools. Models can only use the first \
                  {MAX_OFFERED_TOOLS_PER_SERVER}. To choose others, list them in \
-                 `allowed_tools` with `chabeau mcp edit {id} -a`."
+                 Tools in its settings (F2 in /mcp)."
             )
         })
     }

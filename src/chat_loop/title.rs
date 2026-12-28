@@ -1,5 +1,5 @@
 use crate::app::ui_state::UiFocus;
-use crate::app::App;
+use crate::app::{ActivityKind, App};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -198,9 +198,10 @@ fn mcp_field(app: &App) -> Option<FieldVariant> {
         return None;
     }
 
+    let is_refreshing = app.ui.activity_indicator == Some(ActivityKind::McpRefresh);
     let status = if app.session.mcp_tools_unsupported {
         "unsupported"
-    } else if app.session.mcp_init.in_progress {
+    } else if app.session.mcp_init.in_progress || is_refreshing {
         "loading"
     } else if enabled_servers
         .iter()

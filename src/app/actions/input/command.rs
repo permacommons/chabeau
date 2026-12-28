@@ -157,7 +157,10 @@ fn apply_command_result(
         CommandResult::RefreshMcp { server_id } => {
             app.ui.focus_transcript();
             update_scroll_after_command(app, ctx);
-            Some(AppCommand::RefreshMcp { server_id })
+            Some(AppCommand::RefreshMcp {
+                server_id,
+                has_report: true,
+            })
         }
     }
 }

@@ -123,6 +123,7 @@ mod tests {
                         |_, _, _| {
                             Some(AppCommand::RefreshMcp {
                                 server_id: "alpha".into(),
+                                has_report: true,
                             })
                         },
                     )

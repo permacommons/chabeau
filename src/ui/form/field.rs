@@ -102,6 +102,11 @@ impl TextFormat {
     }
 }
 
+const NOTHING_SELECTED: &str = "nothing selected";
+
+/// Returns what is wrong with a text.
+type Check = fn(&str) -> Result<(), String>;
+
 #[derive(Debug, Clone)]
 pub(super) enum FieldKind {
     Text {
@@ -112,6 +117,8 @@ pub(super) enum FieldKind {
         is_one_line: bool,
         /// Values that other things have already.
         taken: Vec<String>,
+        /// Says what else is wrong with a text, unless it is still the one that comes second.
+        verify: Option<(Check, String)>,
     },
     /// A text that is never shown or copied, such as a password.
     Secret {
@@ -169,7 +176,7 @@ impl Field {
             description: String::new(),
             required: false,
             kind,
-            empty_label: "nothing selected".to_owned(),
+            empty_label: NOTHING_SELECTED.to_owned(),
             condition: None,
             search: Search::default(),
             problem: None,
@@ -185,6 +192,7 @@ impl Field {
             format: None,
             is_one_line: false,
             taken: Vec::new(),
+            verify: None,
         };
         Self::new(id, label, kind)
     }
@@ -298,6 +306,15 @@ impl Field {
         self
     }
 
+    /// Checks a text with a function, which returns what is wrong with it. The text so far
+    /// is always accepted.
+    pub fn verify(mut self, check: Check) -> Self {
+        if let FieldKind::Text { verify, input, .. } = &mut self.kind {
+            *verify = Some((check, input.text().to_owned()));
+        }
+        self
+    }
+
     /// Limits the length of a text, or how many choices may be checked.
     pub fn length(mut self, shortest: Option<u64>, longest: Option<u64>) -> Self {
         match &mut self.kind {
@@ -399,7 +416,10 @@ impl Field {
                 String::new()
             }
             FieldKind::Choice { choices, .. } => {
-                let labels: Vec<_> = choices.iter().map(|c| c.label.as_str()).collect();
+                let empty = (self.empty_label != NOTHING_SELECTED && !self.required)
+                    .then_some(self.empty_label.as_str());
+                let labels = choices.iter().map(|choice| choice.label.as_str());
+                let labels: Vec<_> = empty.into_iter().chain(labels).collect();
                 format!("One of: {}", labels.join(", "))
             }
             FieldKind::Choices { min, max, .. } => limits(*min, *max)
@@ -449,6 +469,7 @@ impl Field {
                 format,
                 is_one_line,
                 taken,
+                verify,
             } => {
                 let mut text = input.text();
                 if *is_one_line {
@@ -462,6 +483,9 @@ impl Field {
                 }
                 if taken.iter().any(|value| value == text) {
                     return Err(format!("'{text}' is in use already"));
+                }
+                if let Some((verify, _)) = verify.as_ref().filter(|(_, first)| first != text) {
+                    verify(text)?;
                 }
                 let length = text.chars().count() as u64;
                 if let Some(limits) = broken_limits(length, *min_length, *max_length) {

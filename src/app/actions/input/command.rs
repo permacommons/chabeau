@@ -154,6 +154,7 @@ fn apply_command_result(
             streaming::handle_streaming_action(app, action, ctx)
         }
         CommandResult::RunMcpPrompt(request) => Some(AppCommand::RunMcpPrompt(request)),
+        CommandResult::SignInMcp { server_id } => app.start_mcp_sign_in(&server_id),
         CommandResult::RefreshMcp { server_id } => {
             app.ui.focus_transcript();
             update_scroll_after_command(app, ctx);

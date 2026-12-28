@@ -107,6 +107,11 @@ pub enum StreamingAction {
         server: Option<Box<McpServerState>>,
         report: Option<String>,
     },
+    /// Something happened while signing in to a server.
+    McpSignInUpdated {
+        request: Box<crate::app::mcp_sign_in::SignInRequest>,
+        update: crate::app::mcp_sign_in::SignInUpdate,
+    },
     McpSendPendingWithoutTools,
     ToolPermissionDecision {
         decision: crate::mcp::permissions::ToolPermissionDecision,
@@ -418,6 +423,11 @@ pub enum AppCommand {
     ReloadMcpLists {
         server_id: String,
         delay: std::time::Duration,
+    },
+    /// Signs in to a server with the browser. `client` continues a sign-in that needed one.
+    SignInMcp {
+        request: Box<crate::app::mcp_sign_in::SignInRequest>,
+        client: Option<crate::app::mcp_sign_in::SignInClient>,
     },
     /// Connects to a server if necessary, and loads its lists again.
     RefreshMcp {

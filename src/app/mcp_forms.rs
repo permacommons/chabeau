@@ -11,6 +11,7 @@ use crate::core::config::data::{
     Config, McpServerConfig, McpToolPayloadRetention, DEFAULT_MCP_TOOL_PAYLOAD_WINDOW,
 };
 use crate::core::mcp_auth::McpTokenStore;
+use crate::core::oauth::revoke_grant;
 use crate::mcp::client::{McpServerState, McpTransportKind};
 use crate::mcp::MCP_SESSION_MEMORY_SERVER_ID;
 use crate::ui::form::{Choice, Field, FieldValue, Form, FormOutcome, TextFormat};
@@ -273,10 +274,11 @@ fn add_fields(form: Form, subject: &Subject, values: &Values, known_tools: Vec<S
     let web = |field: Field| field.only_with("connection", &[WEB]);
     let local = |field: Field| field.only_with("connection", &[LOCAL]);
 
-    let mut access = choices(&[("none", "None"), ("token", "Access token")]);
-    if subject.access == Access::Browser {
-        access.push(Choice::new("browser", "Signed in with the browser"));
-    }
+    let access = choices(&[
+        ("none", "None"),
+        ("browser", "Browser"),
+        ("token", "Access token"),
+    ]);
     let connection = values.choice("connection").unwrap_or(WEB);
     let mut form = form
         .field(
@@ -311,7 +313,7 @@ fn add_fields(form: Form, subject: &Subject, values: &Values, known_tools: Vec<S
         )
         .required(true)
         .description(
-            "To sign in with your browser, save this first and then run `chabeau mcp oauth add` with the ID of the server.",
+            "Browser opens the page for signing in after you save this. If you don't know what the server needs, choose None: Chabeau tells you if that's not enough.",
         )))
         .field(
             Field::secret(
@@ -323,7 +325,19 @@ fn add_fields(form: Form, subject: &Subject, values: &Values, known_tools: Vec<S
             .required(true)
             .only_with("access", &["token"])
             .description("Kept in the keyring of your system, not in the config file."),
-        )
+        );
+    if subject.access == Access::Browser {
+        form = form.field(
+            Field::toggle(
+                "again",
+                "Sign in again",
+                values.toggle("again").unwrap_or(false),
+            )
+            .only_with("access", &["browser"])
+            .description("You are signed in. Sign in again to use another account."),
+        );
+    }
+    form = form
         .field(local(
             Field::text("command", "Command", values.text("command"))
                 .required(true)
@@ -660,6 +674,8 @@ fn pair_lines(pairs: Option<&HashMap<String, String>>, separator: &str) -> Strin
 struct Saved {
     server: McpServerConfig,
     has_new_access: bool,
+    /// Whether the user has to sign in with the browser now.
+    needs_sign_in: bool,
     /// Why the access couldn't be changed. The settings are saved then.
     problem: Option<String>,
 }
@@ -685,31 +701,37 @@ fn write(subject: &Subject, values: &Values, store: &McpTokenStore) -> Result<Sa
         Ok(())
     })?;
 
-    let token = values.secret("token");
     let is_elsewhere = old.is_some_and(|old| host_of(old) != host_of(&server));
     let access = match Access::from_values(values) {
         _ if is_local(&server) => Access::None,
-        // These tokens are only meant for the server that they were made for.
-        Access::Browser if is_elsewhere => Access::None,
         access => access,
     };
-    let has_new_access = access != subject.access || !token.is_empty();
+    let is_browser = access == Access::Browser;
+    let needs_sign_in = is_browser
+        && (subject.access != access || is_elsewhere || values.toggle("again") == Some(true));
+    let is_outdated = match subject.access {
+        Access::None => false,
+        // These tokens are only meant for the server that they were made for.
+        Access::Browser => !is_browser || is_elsewhere,
+        // The token works until the user has signed in.
+        Access::Token => access == Access::None || (is_browser && is_elsewhere),
+    };
+    let token = Some(values.secret("token")).filter(|text| !text.is_empty());
+    let token = token.filter(|_| access == Access::Token);
     let change = || {
-        if access != subject.access {
+        if is_outdated {
             remove_access(store, &server.id)?;
         }
-        if access == Access::Token && !token.is_empty() {
+        if let Some(token) = token {
             store.set_token(&server.id, token)?;
         }
         Ok(())
     };
-    let changed: Result<(), Box<dyn std::error::Error>> = match has_new_access {
-        true => change(),
-        false => Ok(()),
-    };
+    let changed: Result<(), Box<dyn std::error::Error>> = change();
     Ok(Saved {
         problem: changed.err().map(|error| error.to_string()),
-        has_new_access,
+        has_new_access: is_outdated || token.is_some(),
+        needs_sign_in,
         server,
     })
 }
@@ -719,9 +741,15 @@ fn host_of(server: &McpServerConfig) -> Option<reqwest::Url> {
     reqwest::Url::parse(address).ok()?.join("/").ok()
 }
 
+/// Forgets how to sign in to a server.
 fn remove_access(store: &McpTokenStore, id: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let grant = store.get_oauth_grant(id).ok().flatten();
     store.remove_oauth_grant(id)?;
     store.remove_token(id)?;
+    // The user doesn't have to wait for this. Without it, the tokens expire on their own.
+    if let (Some(grant), Ok(runtime)) = (grant, tokio::runtime::Handle::try_current()) {
+        runtime.spawn(async move { revoke_grant(&grant).await });
+    }
     Ok(())
 }
 
@@ -750,6 +778,7 @@ fn apply(app: &mut App, saved: Saved) -> Option<AppCommand> {
     let Saved {
         server,
         has_new_access,
+        needs_sign_in,
         problem,
     } = saved;
     let (id, name) = (server.id.clone(), server.display_name.clone());
@@ -758,7 +787,6 @@ fn apply(app: &mut App, saved: Saved) -> Option<AppCommand> {
         Some(existing) => *existing = server.clone(),
         None => app.config.mcp_servers.push(server.clone()),
     }
-    let is_on = server.is_enabled() && !app.session.mcp_disabled;
     let is_connected = app.mcp.put_server(server, has_new_access);
 
     if !is_connected {
@@ -771,18 +799,18 @@ fn apply(app: &mut App, saved: Saved) -> Option<AppCommand> {
         app.conversation().set_status(status);
         return None;
     }
-    if !is_on || is_connected {
-        app.conversation()
-            .set_status(format!("Saved MCP server: {name}"));
+    app.conversation()
+        .set_status(format!("Saved MCP server: {name}"));
+    if needs_sign_in {
+        return app.start_mcp_sign_in(&id);
+    }
+    if is_connected {
         return None;
     }
+    let command = app.connect_mcp_server(&id)?;
     app.conversation()
         .set_status(format!("Saved. Connecting to {name}…"));
-    app.ui.begin_activity(ActivityKind::McpRefresh);
-    Some(AppCommand::RefreshMcp {
-        server_id: id,
-        has_report: false,
-    })
+    Some(command)
 }
 
 fn delete(server: McpServerConfig) -> BlockingJob {
@@ -918,13 +946,31 @@ mod tests {
             "",
         );
         assert_eq!(Access::load("a", &store), Access::Browser);
-        write(
+        assert!(!saved.needs_sign_in);
+        let saved = write(
             Some(saved.server),
             "https://b.example/3",
             Access::Browser,
             "",
         );
         assert_eq!(Access::load("a", &store), Access::None);
+        assert!(saved.needs_sign_in);
+
+        // Until the user has signed in, the token still works.
+        let saved = write(
+            Some(saved.server),
+            "https://b.example/3",
+            Access::Token,
+            "t",
+        );
+        let saved = write(
+            Some(saved.server),
+            "https://b.example/3",
+            Access::Browser,
+            "",
+        );
+        assert!(saved.needs_sign_in && !saved.has_new_access);
+        assert_eq!(Access::load("a", &store), Access::Token);
         assert_eq!(Config::load().unwrap().mcp_servers.len(), 1);
     }
 

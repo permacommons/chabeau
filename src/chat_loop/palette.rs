@@ -377,6 +377,10 @@ fn add_mcp_servers(all: &mut Entries) {
             format!("/mcp {id}"),
         )
         .keywords("resources templates");
+        if config.base_url.is_some() {
+            all.slash(format!("Sign in to {name}"), format!("/mcp {id} sign-in"))
+                .keywords("login oauth browser permissions");
+        }
         all.on_off(
             [
                 format!("Run tools of {name} without asking"),

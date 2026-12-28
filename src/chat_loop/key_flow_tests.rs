@@ -196,6 +196,7 @@ fn command_name(cmd: &AppCommand) -> &'static str {
         AppCommand::AnswerMcpServer { .. } => "AnswerMcpServer",
         AppCommand::ReloadMcpLists { .. } => "ReloadMcpLists",
         AppCommand::RefreshMcp { .. } => "RefreshMcp",
+        AppCommand::SignInMcp { .. } => "SignInMcp",
     }
 }
 
@@ -2779,6 +2780,7 @@ async fn mcp_servers_are_added_changed_and_deleted_in_their_list() {
     flow.press(KeyCode::Enter).await;
     flow.type_text("https://form.example/mcp").await;
     flow.press(KeyCode::Enter).await;
+    flow.press(KeyCode::Right).await;
     flow.press(KeyCode::Right).await;
     flow.press(KeyCode::Enter).await;
     flow.type_text("first-token").await;

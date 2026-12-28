@@ -277,6 +277,10 @@ const COMMANDS: &[Command] = &[
                 description: "Disable an MCP server and persist to config.toml.",
             },
             CommandUsage {
+                syntax: "/mcp <server-id> sign-in",
+                description: "Sign in to an MCP server with your browser.",
+            },
+            CommandUsage {
                 syntax: "/mcp <server-id> forget",
                 description: "Disable an MCP server and erase its tool results from the conversation, along with its cached data and your permission choices for this session.",
             },

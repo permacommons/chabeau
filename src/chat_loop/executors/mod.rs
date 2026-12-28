@@ -9,6 +9,7 @@ pub mod blocking;
 pub mod builtin_tools;
 pub mod image_generation;
 pub mod mcp_init;
+pub mod mcp_sign_in;
 pub mod mcp_tools;
 pub mod model_loader;
 

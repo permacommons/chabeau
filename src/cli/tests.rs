@@ -1,4 +1,4 @@
-use super::mcp::{parse_key_value_pairs, sanitize_optional_oauth_endpoint};
+use super::mcp::parse_key_value_pairs;
 use super::*;
 use crate::core::config::data::{CustomProvider, CustomTheme};
 use crate::utils::test_utils::with_test_config_env;
@@ -322,48 +322,6 @@ fn test_parse_key_value_pairs_accepts_headers() {
 }
 
 #[test]
-fn test_sanitize_optional_oauth_endpoint_drops_invalid_registration_endpoint() {
-    let mut registration_endpoint = Some("http://auth.example.com/register".to_string());
-
-    sanitize_optional_oauth_endpoint(
-        "registration_endpoint",
-        &mut registration_endpoint,
-        "Ignoring registration endpoint and continuing without automatic client registration.",
-    );
-
-    assert!(registration_endpoint.is_none());
-}
-
-#[test]
-fn test_sanitize_optional_oauth_endpoint_keeps_loopback_http_registration_endpoint() {
-    let mut registration_endpoint = Some("http://127.0.0.1:8080/register".to_string());
-
-    sanitize_optional_oauth_endpoint(
-        "registration_endpoint",
-        &mut registration_endpoint,
-        "Ignoring registration endpoint and continuing without automatic client registration.",
-    );
-
-    assert_eq!(
-        registration_endpoint.as_deref(),
-        Some("http://127.0.0.1:8080/register")
-    );
-}
-
-#[test]
-fn test_sanitize_optional_oauth_endpoint_keeps_absent_endpoint() {
-    let mut revocation_endpoint = None;
-
-    sanitize_optional_oauth_endpoint(
-        "revocation_endpoint",
-        &mut revocation_endpoint,
-        "Skipping token revocation metadata for this grant.",
-    );
-
-    assert!(revocation_endpoint.is_none());
-}
-
-#[test]
 fn test_parse_key_value_pairs_rejects_invalid_entry() {
     let err = parse_key_value_pairs("A", "header entry", "Header name")
         .expect_err("invalid pair should fail");
@@ -540,37 +498,6 @@ fn files_can_be_attached_to_a_chat_or_a_single_message() {
     };
     assert_eq!(files(&attach), ["a.pdf"]);
     assert_eq!(prompt.join(" "), "What is this?");
-}
-
-#[test]
-fn oauth_clients_with_a_secret_are_only_reused_for_the_same_server() {
-    use super::mcp::reusable_oauth_client;
-    use crate::core::mcp_auth::McpOAuthGrant;
-    use crate::core::oauth::OAuthDiscovery;
-
-    let discovery = |server: &str| OAuthDiscovery {
-        metadata: serde_json::from_value(serde_json::json!({
-            "issuer": server,
-            "token_endpoint": format!("{server}/token"),
-        }))
-        .unwrap(),
-        resource: "https://mcp.example".into(),
-        scopes: Vec::new(),
-    };
-    let mut grant: McpOAuthGrant = serde_json::from_value(serde_json::json!({
-        "access_token": "a",
-        "client_id": "id",
-        "client_secret": "s",
-        "issuer": "https://a.example",
-        "token_endpoint": "https://a.example/token",
-    }))
-    .unwrap();
-    let client = reusable_oauth_client(Some(&grant), &discovery("https://a.example"));
-    assert_eq!(client.unwrap().id, "id");
-    assert!(reusable_oauth_client(Some(&grant), &discovery("https://b.example")).is_none());
-    assert!(reusable_oauth_client(None, &discovery("https://a.example")).is_none());
-    grant.client_secret = None;
-    assert!(reusable_oauth_client(Some(&grant), &discovery("https://a.example")).is_none());
 }
 
 #[test]

@@ -768,7 +768,7 @@ impl McpClientManager {
 
             let oauth_refresh_warning = refresh_error.map(|err| {
                 format!(
-                    "OAuth refresh failed for {}: {}. Re-authenticate with `chabeau mcp oauth add {}`.",
+                    "OAuth refresh failed for {}: {}. Sign in again with `/mcp {} sign-in`.",
                     server.config.display_name, err, server.config.id
                 )
             });

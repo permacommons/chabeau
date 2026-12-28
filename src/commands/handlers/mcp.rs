@@ -11,7 +11,7 @@ use crate::ui::form::{Field, FieldValue, Form, FormOutcome};
 use rust_mcp_schema::{Prompt, PromptArgument};
 use std::collections::HashMap;
 
-const USAGE_MCP: &str = "Usage: /mcp <server-id> [on|off|forget]";
+const USAGE_MCP: &str = "Usage: /mcp <server-id> [on|off|sign-in|forget]";
 const USAGE_YOLO: &str = "Usage: /yolo <server-id|tools> [on|off]";
 
 pub(crate) fn handle_prompt_invocation(app: &mut App, input: &str) -> Option<CommandResult> {
@@ -153,6 +153,9 @@ pub(crate) fn handle_mcp(app: &mut App, invocation: CommandInvocation<'_>) -> Co
             match arg.to_ascii_lowercase().as_str() {
                 "on" => handle_mcp_toggle(app, server_id, true),
                 "off" => handle_mcp_toggle(app, server_id, false),
+                "sign-in" => CommandResult::SignInMcp {
+                    server_id: server_id.to_owned(),
+                },
                 "forget" => handle_mcp_forget(app, server_id),
                 _ => usage_status(app, USAGE_MCP),
             }

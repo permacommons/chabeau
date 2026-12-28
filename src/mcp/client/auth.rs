@@ -14,6 +14,8 @@ struct SharedAuth {
     server_id: String,
     token_store: McpTokenStore,
     token: RwLock<Option<String>>,
+    /// What the server asked for when it last refused something.
+    missing_scope: RwLock<Option<String>>,
     /// Held during a renewal, since refresh tokens may only work once.
     renewal: Mutex<()>,
 }
@@ -24,6 +26,7 @@ impl McpHttpAuth {
             server_id: server_id.to_string(),
             token_store,
             token: RwLock::new(None),
+            missing_scope: RwLock::new(None),
             renewal: Mutex::new(()),
         }))
     }
@@ -36,6 +39,17 @@ impl McpHttpAuth {
     fn set_token(&self, token: Option<String>) {
         let mut current = self.0.token.write().unwrap_or_else(PoisonError::into_inner);
         *current = token;
+    }
+
+    /// The permissions to ask for in the next sign-in.
+    pub fn missing_scope(&self) -> Option<String> {
+        let scope = self.0.missing_scope.read();
+        scope.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub(crate) fn set_missing_scope(&self, scope: Option<String>) {
+        let current = self.0.missing_scope.write();
+        *current.unwrap_or_else(PoisonError::into_inner) = scope;
     }
 
     /// Reads the stored token, which another process may have changed.
@@ -336,12 +350,18 @@ mod tests {
         let (server, manager, store) = connect(None).await;
         *server.required_scope.lock().unwrap() = Some("files:read files:write");
         let err = call(&manager).await.unwrap_err();
-        let command = "`chabeau mcp oauth add alpha --scope \"files:read files:write\"`";
-        assert!(err.contains(command), "{err}");
+        assert!(err.contains("`/mcp alpha sign-in`"), "{err}");
+        assert!(err.contains("(files:read files:write)"), "{err}");
+        let missing_scope = || {
+            let server = manager.server("alpha").unwrap();
+            server.auth.as_ref().unwrap().missing_scope()
+        };
+        assert_eq!(missing_scope().as_deref(), Some("files:read files:write"));
 
-        *server.required_scope.lock().unwrap() = Some("$(reboot)");
+        *server.required_scope.lock().unwrap() = Some("");
         let err = call(&manager).await.unwrap_err();
-        assert!(err.contains("`chabeau mcp oauth add alpha`"), "{err}");
+        assert!(err.contains("for this. Sign in"), "{err}");
+        assert_eq!(missing_scope(), None);
 
         store.set_token("alpha", "wide").unwrap();
         server.take_log();
@@ -370,7 +390,7 @@ mod tests {
         server.expire_token();
         *server.refresh.lock().unwrap() = "revoked".into();
         let error = call(&manager).await.unwrap_err();
-        for part in ["401", "invalid_grant", "chabeau mcp oauth add alpha"] {
+        for part in ["401", "invalid_grant", "/mcp alpha sign-in"] {
             assert!(error.contains(part), "{error}");
         }
     }

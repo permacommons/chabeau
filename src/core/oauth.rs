@@ -1,8 +1,10 @@
 mod client;
 mod discovery;
+mod sign_in;
 
 pub use client::{register_oauth_client, ClientAuthMethod, OAuthClient};
 pub use discovery::{discover_oauth, BearerChallenge, OAuthDiscovery};
+pub use sign_in::{revoke_grant, store_grant, SignIn};
 
 use std::error::Error;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

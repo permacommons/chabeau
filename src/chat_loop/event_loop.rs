@@ -666,6 +666,10 @@ async fn drain_action_queue(
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
                 spawn_mcp_list_reload(context, server_id, delay);
             }
+            AppCommand::SignInMcp { request, client } => {
+                let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
+                super::executors::mcp_sign_in::spawn_mcp_sign_in(context, *request, client);
+            }
             AppCommand::RefreshMcp {
                 server_id,
                 has_report,

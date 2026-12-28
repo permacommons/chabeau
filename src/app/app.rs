@@ -108,6 +108,7 @@ impl App {
             inspect: InspectController::new(),
             forms: Default::default(),
             elicitations: Default::default(),
+            mcp_sign_ins: Default::default(),
             character_service: CharacterService::new(),
             persona_manager,
             preset_manager,

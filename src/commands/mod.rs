@@ -38,6 +38,9 @@ pub enum CommandResult {
     },
     Refine(String),
     RunMcpPrompt(crate::core::tool_call::McpPromptRequest),
+    SignInMcp {
+        server_id: String,
+    },
     RefreshMcp {
         server_id: String,
     },

@@ -4,7 +4,8 @@ use super::field::FieldKind;
 use super::{Field, Form, NoteKind, Pending};
 use crate::core::message::AppMessageKind;
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
-use crate::ui::dialog::{dialog_block, key_hints, render_dialog_block};
+use crate::ui::dialog::{dialog_block, render_dialog_block};
+use crate::ui::key_bar::{Key, KeyBar, Message};
 use crate::ui::text_editor::{EditorStyles, TextEditor};
 use crate::ui::theme::Theme;
 use ratatui::{
@@ -76,7 +77,14 @@ struct Body {
 }
 
 /// Draws the form in the middle of `space`, as large as it needs to be.
-pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Theme) {
+/// A `message` takes the place of the keys.
+pub fn render_form(
+    frame: &mut Frame,
+    space: Rect,
+    form: &mut Form,
+    message: Option<Message>,
+    theme: &Theme,
+) {
     let styles = Styles::new(theme);
     let width = space.width.saturating_sub(2).min(MAX_WIDTH);
     // Borders and a column of space on both sides.
@@ -94,18 +102,15 @@ pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Them
         .fields
         .iter()
         .map(|field| help_lines(field, inner_width, help_limit).len());
-    let help_height = help_heights.max().unwrap_or(0);
+    let question = question(form).map(|question| wrap(question, inner_width));
+    let question_height = question.as_ref().map_or(0, Vec::len);
+    let help_height = help_heights.max().unwrap_or(0).max(question_height);
+    // The borders, and a blank line above the help.
+    let fixed_height = help_height + 2 + usize::from(help_height > 0);
+    let body_height = max_height.saturating_sub(fixed_height);
+    let body_height = body_height.min(body.lines.len()).max(1);
 
-    let mut footer = footer_lines(form, false, inner_width);
-    let fixed_height = |footer: &[String]| footer.len() + help_height + 3;
-    let mut body_height = max_height.saturating_sub(fixed_height(&footer));
-    if body.lines.len() > body_height {
-        footer = footer_lines(form, true, inner_width);
-        body_height = max_height.saturating_sub(fixed_height(&footer));
-    }
-    body_height = body_height.min(body.lines.len()).max(1);
-
-    let height = (body_height + fixed_height(&footer)).min(max_height) as u16;
+    let height = (body_height + fixed_height).min(max_height) as u16;
     let area = Rect {
         x: space.x + (space.width - width) / 2,
         y: space.y + (space.height - height) / 2,
@@ -135,18 +140,24 @@ pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Them
 
     let mut block = dialog_block(&form.title, theme);
     if scroll > 0 {
-        block = block.title_top(Line::styled("↑ more", styles.dim).alignment(Alignment::Right));
+        block = block.title_top(Line::styled(" ↑ more ", styles.dim).alignment(Alignment::Right));
     }
-    if scroll < max_scroll {
-        block = block.title_bottom(Line::styled("↓ more", styles.dim).alignment(Alignment::Right));
-    }
+    let more = (scroll < max_scroll).then(|| Message {
+        text: "↓ more".to_owned(),
+        style: styles.dim,
+    });
+    let bar = KeyBar {
+        keys: keys(form, max_scroll > 0),
+        keys_first: message.is_none() || question.is_some(),
+        message: message.or(more),
+    };
+    block = bar.add_to(block, width, theme);
     render_dialog_block(frame, area, block, theme);
 
-    let [body_area, _, help_area, footer_area] = Layout::vertical([
+    let [body_area, _, help_area] = Layout::vertical([
         Constraint::Length(body_height as u16),
-        Constraint::Length(1),
+        Constraint::Length(u16::from(help_height > 0)),
         Constraint::Length(help_height as u16),
-        Constraint::Length(footer.len() as u16),
     ])
     .areas(area.inner(Margin::new(2, 1)));
     if let Some((line, column)) = body.cursor {
@@ -159,18 +170,19 @@ pub fn render_form(frame: &mut Frame, space: Rect, form: &mut Form, theme: &Them
     }
     let lines = body.lines.into_iter().skip(scroll).take(body_height);
     frame.render_widget(Paragraph::new(lines.collect::<Vec<_>>()), body_area);
-    let dimmed = |lines: Vec<String>| Paragraph::new(lines.join("\n")).style(styles.dim);
-    frame.render_widget(dimmed(help), help_area);
-    let footer = footer.into_iter().enumerate().map(|(line, text)| {
-        let is_question = form.pending.is_some() && line == 0;
-        if is_question {
-            Line::styled(text, styles.warning)
-        } else {
-            key_hints(&text, theme)
-        }
-    });
-    let footer: Vec<_> = footer.collect();
-    frame.render_widget(Paragraph::new(footer), footer_area);
+    let (help, style) = match question {
+        Some(question) => (question, styles.warning),
+        None => (help, styles.dim),
+    };
+    frame.render_widget(Paragraph::new(help.join("\n")).style(style), help_area);
+}
+
+/// What a key that was pressed is about to do, if that takes the same key again.
+fn question(form: &Form) -> Option<&str> {
+    form.pending.map(|pending| match pending {
+        Pending::Cancel => "Discard your changes?",
+        Pending::Decline => form.decline_question.as_deref().unwrap_or_default(),
+    })
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -203,54 +215,44 @@ fn shortened(mut lines: Vec<String>, limit: usize) -> Vec<String> {
     lines
 }
 
-fn footer_lines(form: &Form, scrolls: bool, width: usize) -> Vec<String> {
+fn keys(form: &Form, scrolls: bool) -> Vec<Key> {
     let has_fields = !form.fields.is_empty();
     let decline_key = if has_fields { "Ctrl+D" } else { "D" };
+    let decline = form.decline.clone();
     if let Some(pending) = form.pending {
-        let (question, key, label) = match pending {
-            Pending::Cancel => ("Discard your changes?", "Esc", "discard"),
-            Pending::Decline => (
-                form.decline_question.as_deref().unwrap_or_default(),
-                decline_key,
-                form.decline.as_deref().unwrap_or_default(),
-            ),
+        let yes = match pending {
+            Pending::Cancel => Key::main("Esc", "discard"),
+            Pending::Decline => Key::main(decline_key, decline.unwrap_or_default()),
         };
-        let question = shortened(wrap(question, width), 1);
-        let keys = format!("{key}={label} • Any other key=go back");
-        return question.into_iter().chain([keys]).collect();
-    }
-    let is_last = form.focus + 1 >= form.fields.len();
-    let mut items = Vec::new();
-    for (key, label) in &form.shortcuts {
-        items.push(format!("{}={label}", key.to_ascii_uppercase()));
-    }
-    if let Some(submit) = &form.submit {
-        if is_last {
-            items.push(format!("Enter={submit}"));
-        } else {
-            items.push("Enter=next".to_owned());
-            items.push(format!("Ctrl+S={submit}"));
-        }
-    }
-    if let Some(decline) = &form.decline {
-        items.push(format!("{decline_key}={decline}"));
-    }
-    items.push("Esc=cancel".to_owned());
-    if scrolls {
-        items.push("PgUp/PgDn=scroll".to_owned());
+        return vec![yes, Key::main("Any other key", "go back")];
     }
 
-    let mut lines: Vec<String> = Vec::new();
-    for item in items {
-        match lines.last_mut() {
-            Some(line) if line.width() + item.width() + 3 <= width => {
-                line.push_str(" • ");
-                line.push_str(&item);
-            }
-            _ => lines.push(item),
+    let mut keys = Vec::new();
+    for (key, label) in &form.shortcuts {
+        keys.push(Key::main(
+            key.to_ascii_uppercase().to_string(),
+            label.clone(),
+        ));
+    }
+    if let Some(submit) = form.submit.clone() {
+        if form.focus + 1 >= form.fields.len() {
+            keys.push(Key::main("Enter", submit));
+        } else {
+            keys.push(Key::new("Enter", "next"));
+            keys.push(Key::main("Ctrl+S", submit));
         }
     }
-    lines
+    if let Some(decline) = decline {
+        keys.push(Key::main(decline_key, decline));
+    }
+    if let Some(field) = form.fields.get(form.focus) {
+        keys.extend(field.keys());
+    }
+    if scrolls {
+        keys.push(Key::new("PgUp/PgDn", "scroll"));
+    }
+    keys.push(Key::main("Esc", "cancel"));
+    keys
 }
 
 fn build_body(form: &mut Form, width: usize, text_height: usize, styles: &Styles) -> Body {

@@ -1,14 +1,15 @@
 //! The input area: text, title, activity and status.
 
-use super::{pending_session_delete, truncate_to_width};
-use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt, UiState};
+use super::is_dialog_open;
+use crate::app::ui_state::{EditSelectTarget, FilePromptKind, ToolPrompt, UiFocus, UiState};
 use crate::app::{App, ExitPrompt};
 use crate::chat_loop::compose::is_composing;
 use crate::core::attachments::Attachment;
-use crate::core::message::TranscriptRole;
 use crate::mcp::progress::Progress;
 use crate::mcp::tools::McpToolHint;
+use crate::ui::key_bar::{Key, KeyBar, Message};
 use crate::ui::text_editor::EditorStyles;
+use crate::utils::text::truncate_to_width;
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -39,10 +40,10 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
     } else {
         app.ui.theme.input_title_style
     };
-    let base_title = warning.map_or_else(|| input_title_base(app, input_area.width), Cow::Owned);
+    let mode = input_mode(app, input_area.width);
+    let base_title = warning.map_or(mode.title, Cow::Owned);
     let progress = tool_progress(app).and_then(|progress| {
-        // Two border corners, and the indicator with a space before and after it.
-        let used = UnicodeWidthStr::width(&*base_title) + 5;
+        let used = UnicodeWidthStr::width(&*base_title) + TITLE_EXTRA_WIDTH;
         progress_label(&progress, usize::from(input_area.width).checked_sub(used)?)
     });
     let indicator_label = match progress {
@@ -53,108 +54,25 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
         }
     };
 
-    // Build a styled title with theme styling on base title and indicator
-    let input_title: Line = if indicator.is_empty() {
-        Line::from(Span::styled(base_title.to_string(), title_style))
-    } else {
-        Line::from(vec![
-            Span::styled(base_title.to_string(), title_style),
-            Span::raw(" "), // 1 space before indicator
-            Span::styled(
-                indicator.to_string(),
-                app.ui.theme.streaming_indicator_style,
-            ),
-            Span::styled(
-                indicator_label.to_string(),
-                app.ui.theme.streaming_indicator_style,
-            ),
-            Span::raw("  "), // 2 spaces after indicator for a bit more padding
-        ])
-    };
-
-    // Prepare optional bottom-left status message, shortened and left-aligned
-    let status_bottom: Option<Line> = if let Some(status) = &app.ui.status {
-        // Limit to available width minus borders and a small margin
-        let input_area_width = input_area.width;
-        let inner_width = input_area_width.saturating_sub(2) as usize; // exclude borders
-        if inner_width < 8 {
-            None
-        } else {
-            // Leave one space on both sides of the status text
-            let max_chars = inner_width.saturating_sub(2);
-            let text_raw = if status.chars().count() > max_chars {
-                // Truncate and add ellipsis
-                let mut s = String::new();
-                for (i, ch) in status.chars().enumerate() {
-                    if i + 1 >= max_chars {
-                        break;
-                    }
-                    s.push(ch);
-                }
-                s.push('…');
-                s
-            } else {
-                status.clone()
-            };
-            // Determine if this is an error status to use error color
-            let is_error = {
-                let s = text_raw.to_ascii_lowercase();
-                s.contains("error")
-                    || s.contains("exists")
-                    || s.contains("failed")
-                    || s.contains("denied")
-                    || s.contains("cancelled")
-            };
-            let base_style = if is_error {
-                app.ui.theme.error_text_style
-            } else {
-                app.ui.theme.system_text_style
-            };
-            // Build a brief highlight effect: flash brighter then dim (same timing as success)
-            let style = if let Some(set_at) = app.ui.status_set_at {
-                let ms = set_at.elapsed().as_millis() as u64;
-                if ms < 300 {
-                    // brief highlight: bold the base style
-                    base_style.add_modifier(Modifier::BOLD)
-                } else if ms < 900 {
-                    base_style.add_modifier(Modifier::DIM)
-                } else {
-                    base_style
-                }
-            } else {
-                base_style
-            };
-
-            // Compose a visual border with left-aligned status text and right filler
-            // Account for one leading and one trailing space
-            let status_len = text_raw.chars().count() + 2;
-            let dash_count = inner_width.saturating_sub(status_len);
-            let right_border = if dash_count > 0 {
-                "─".repeat(dash_count)
-            } else {
-                String::new()
-            };
-            let line = Line::from(vec![
-                Span::styled(" ", app.ui.theme.input_border_style),
-                Span::styled(text_raw, style),
-                Span::styled(" ", app.ui.theme.input_border_style),
-                Span::styled(right_border, app.ui.theme.input_border_style),
-            ]);
-            Some(line)
-        }
-    } else {
-        None
-    };
-
-    // Render border/title and the text inside
+    let mut title = vec![Span::styled(format!(" {base_title} "), title_style)];
+    if !indicator.is_empty() {
+        let label = format!("{indicator}{indicator_label} ");
+        let style = app.ui.theme.streaming_indicator_style;
+        title.push(Span::styled(label, style));
+    }
     let mut input_block = Block::default()
         .borders(Borders::ALL)
         .style(Style::default().bg(app.ui.theme.background_color))
         .border_style(app.ui.theme.input_border_style)
-        .title(input_title);
-    if let Some(bottom) = status_bottom {
-        input_block = input_block.title_bottom(bottom);
-    }
+        .title(Line::from(title));
+    // The dialog has the keys then.
+    let is_quiet = app.ui.exit_prompt.is_none() && is_dialog_open(app);
+    let bar = KeyBar {
+        keys: if is_quiet { Vec::new() } else { mode.keys },
+        message: status_message(app).filter(|_| !is_dialog_open(app)),
+        keys_first: mode.keys_first,
+    };
+    input_block = bar.add_to(input_block, input_area.width, &app.ui.theme);
 
     let area = input_area;
     let inner = input_block.inner(area);
@@ -248,6 +166,30 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
     }
 }
 
+/// The status, brighter while it is new.
+pub(super) fn status_message(app: &App) -> Option<Message> {
+    let text = app.ui.status.clone()?;
+    let lower = text.to_ascii_lowercase();
+    let is_error = ["error", "exists", "failed", "denied", "cancelled"]
+        .iter()
+        .any(|word| lower.contains(word));
+    let style = if is_error {
+        app.ui.theme.error_text_style
+    } else {
+        app.ui.theme.system_text_style
+    };
+    let age = app
+        .ui
+        .status_set_at
+        .map(|set_at| set_at.elapsed().as_millis());
+    let style = match age {
+        Some(0..300) => style.add_modifier(Modifier::BOLD),
+        Some(300..900) => style.add_modifier(Modifier::DIM),
+        _ => style,
+    };
+    Some(Message { text, style })
+}
+
 pub(super) fn activity_indicator_label(app: &App) -> &'static str {
     match app.ui.activity_kind() {
         Some(crate::app::ActivityKind::Thinking) => " [thinking]",
@@ -286,33 +228,16 @@ pub(super) fn progress_label(progress: &Progress, room: usize) -> Option<String>
     (UnicodeWidthStr::width(label.as_str()) <= room).then_some(label)
 }
 
+/// Two border corners, the space around the title, and the indicator with a space.
+const TITLE_EXTRA_WIDTH: usize = 6;
+
 /// Leaves the label out if it would be cut off after the title and indicator.
 pub(super) fn fitting_label<'a>(label: &'a str, title: &str, input_width: u16) -> &'a str {
-    // Two border corners, and the indicator with the space before it.
-    let used = UnicodeWidthStr::width(title) + UnicodeWidthStr::width(label) + 4;
+    let used = UnicodeWidthStr::width(title) + UnicodeWidthStr::width(label) + TITLE_EXTRA_WIDTH;
     if used <= usize::from(input_width) {
         label
     } else {
         ""
-    }
-}
-
-/// The first of the alternatives that fits in the input title.
-fn exit_prompt_title(prompt: ExitPrompt, input_width: u16) -> &'static str {
-    let (long, short) = match prompt {
-        ExitPrompt::Save => (
-            "Save session before quitting? (y/Ctrl+D=Save • n=Don't save • Esc=Cancel)",
-            "Save session? (y/n • Esc)",
-        ),
-        ExitPrompt::ConfirmDiscard => (
-            "Press Ctrl+C again to quit without saving (Esc=Cancel)",
-            "Ctrl+C again: quit unsaved",
-        ),
-    };
-    if UnicodeWidthStr::width(long) <= usize::from(input_width.saturating_sub(2)) {
-        long
-    } else {
-        short
     }
 }
 
@@ -339,224 +264,183 @@ fn attachment_warning(
     Some(crate::utils::text::truncate_chars(&warning, room))
 }
 
-pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
+/// What the input is for right now.
+pub(super) struct InputMode {
+    pub title: Cow<'static, str>,
+    pub keys: Vec<Key>,
+    /// Whether the keys answer a question, so that they matter more than a message.
+    pub keys_first: bool,
+}
+
+impl InputMode {
+    fn new(title: impl Into<Cow<'static, str>>, keys: impl IntoIterator<Item = Key>) -> Self {
+        Self {
+            title: title.into(),
+            keys: keys.into_iter().collect(),
+            keys_first: true,
+        }
+    }
+}
+
+pub(super) fn input_mode(app: &App, input_width: u16) -> InputMode {
+    let cancel = || Key::main("Esc", "cancel");
     if let Some(prompt) = app.ui.exit_prompt {
-        Cow::Borrowed(exit_prompt_title(prompt, input_width))
-    } else if is_composing(app) {
-        Cow::Borrowed("Ctrl+X, then a key (Esc=Cancel)")
-    } else if app.forms.is_open() {
-        Cow::Borrowed("Answer in the window (Esc=cancel • Ctrl+C=quit)")
-    } else if let Some(index) = app.ui.selected_edit_message_index() {
-        let is_user = app.ui.messages.get(index).is_some_and(|it| it.is_user());
-        let kind = if is_user { "user" } else { "assistant" };
-        let letter = match app.ui.edit_select_target() {
-            Some(EditSelectTarget::User) => "p",
-            Some(EditSelectTarget::Assistant) => "r",
-            _ => "m",
+        return match prompt {
+            ExitPrompt::Save => InputMode::new(
+                "Save session before quitting?",
+                [
+                    Key::main("Y", "save"),
+                    Key::main("N", "don't save"),
+                    cancel(),
+                ],
+            ),
+            ExitPrompt::ConfirmDiscard => InputMode::new(
+                "Quit without saving?",
+                [Key::main("Ctrl+C", "quit"), cancel()],
+            ),
         };
+    }
+    let mut mode = base_mode(app, input_width);
+    if is_composing(app) {
+        mode.keys = vec![Key::main("Ctrl+X", "then a key"), cancel()];
+        mode.keys_first = true;
+    }
+    mode
+}
+
+fn base_mode(app: &App, input_width: u16) -> InputMode {
+    let cancel = || Key::main("Esc", "cancel");
+    if let Some(index) = app.ui.selected_edit_message_index() {
+        let is_user = app.ui.messages.get(index).is_some_and(|it| it.is_user());
         let image_count = if is_user {
             app.ui.messages[index].images.len()
         } else {
             app.ui.assistant_turn_image_count(index)
         };
-        let save = match image_count {
-            0 => "",
-            1 => " • s=Save image",
-            _ => " • s=Save images",
+        // The letter steps on to the next message, as the arrow keys do.
+        let (title, step) = match app.ui.edit_select_target() {
+            Some(EditSelectTarget::User) => ("Select user message", "↑/↓/P"),
+            Some(EditSelectTarget::Assistant) => ("Select assistant message", "↑/↓/R"),
+            _ if is_user => ("Select user message", "↑/↓/M"),
+            _ => ("Select assistant message", "↑/↓/M"),
         };
-        Cow::Owned(format!(
-            "Select {kind} message (↑/↓/{letter} • Enter=Edit→Truncate • e=Edit in place • c=Copy{save} • Del=Truncate • Esc=Cancel)"
-        ))
-    } else if app.ui.in_block_select_mode() {
-        Cow::Borrowed("Select code block (↑/↓ • c=Copy • s=Save • Esc=Cancel)")
-    } else if app.active_picker().is_some() {
-        // Show specific prompt for picker mode with global shortcuts
-        match app.current_picker_mode() {
-            Some(crate::app::PickerMode::Model) => {
-                if app.session.provider_protocol.image_protocol.is_some() {
-                    Cow::Borrowed(
-                        "Select a model (image models switch to image mode • Esc=cancel • Ctrl+C=quit)",
-                    )
-                } else {
-                    Cow::Borrowed("Select a model (Esc=cancel • Ctrl+C=quit)")
-                }
-            }
-            Some(crate::app::PickerMode::Provider) => {
-                Cow::Borrowed("Select a provider (Esc=cancel • Ctrl+C=quit)")
-            }
-            Some(crate::app::PickerMode::Theme) => {
-                Cow::Borrowed("Select a theme (Esc=cancel • Ctrl+C=quit)")
-            }
-            Some(crate::app::PickerMode::Character) => {
-                Cow::Borrowed("Select a character (Esc=cancel • Ctrl+C=quit)")
-            }
-            Some(crate::app::PickerMode::Persona) => {
-                Cow::Borrowed("Select a persona (F2=edit • Esc=cancel • Ctrl+C=quit)")
-            }
-            Some(crate::app::PickerMode::Preset) => {
-                Cow::Borrowed("Select a preset (F2=edit • Esc=cancel • Ctrl+C=quit)")
-            }
-            Some(crate::app::PickerMode::Effort) => {
-                Cow::Borrowed("Select an effort level (Esc=cancel • Ctrl+C=quit)")
-            }
-            Some(crate::app::PickerMode::SavedSession) => match pending_session_delete(app) {
-                Some(item) => Cow::Owned(format!(
-                    "Delete session \"{}\"? This cannot be undone",
-                    truncate_to_width(&item.label, 30)
-                )),
-                None => Cow::Borrowed("Select a session (Esc=cancel • Ctrl+C=quit)"),
-            },
-            Some(crate::app::PickerMode::Tools) => Cow::Borrowed(
-                "Toggle built-in tools (Space=toggle • Enter=save • Esc=cancel • Ctrl+C=quit)",
-            ),
-            Some(crate::app::PickerMode::Commands) => {
-                Cow::Borrowed("Select a command (Type to search • Esc=cancel • Ctrl+C=quit)")
-            }
-            _ => Cow::Borrowed("Make a selection (Esc=cancel • Ctrl+C=quit)"),
+        let mut keys = vec![
+            Key::new(step, "step"),
+            Key::main("Enter", "edit"),
+            Key::new("E", "in place"),
+            Key::new("C", "copy"),
+        ];
+        match image_count {
+            0 => {}
+            1 => keys.push(Key::new("S", "save image")),
+            _ => keys.push(Key::new("S", "save images")),
         }
-    } else if let Some(prompt) = app.ui.tool_prompt() {
-        let tool_prompt_frame = {
-            const TOOL_PROMPT_FRAMES: [&str; 4] = ["-", "\\", "|", "/"];
-            const TOOL_PROMPT_ROTATIONS_PER_SECOND: f32 = 1.5;
-            let elapsed = app.ui.pulse_start.elapsed().as_secs_f32();
-            let total_frames =
-                (elapsed * TOOL_PROMPT_ROTATIONS_PER_SECOND * TOOL_PROMPT_FRAMES.len() as f32)
-                    .floor() as usize;
-            TOOL_PROMPT_FRAMES[total_frames % TOOL_PROMPT_FRAMES.len()]
+        keys.push(Key::new("Del", "truncate"));
+        keys.push(cancel());
+        return InputMode::new(title, keys);
+    }
+    if app.ui.in_block_select_mode() {
+        let keys = [Key::main("C", "copy"), Key::new("S", "save"), cancel()];
+        return InputMode::new("Select a code block", keys);
+    }
+    if let Some(prompt) = app.ui.tool_prompt() {
+        return tool_prompt_mode(app, prompt, input_width);
+    }
+    if let Some(prompt) = app.ui.file_prompt() {
+        let is_image = |attachment: &Attachment| matches!(attachment, Attachment::Image(_));
+        let title = match prompt.kind {
+            FilePromptKind::SaveAttachments if prompt.attachments.iter().all(is_image) => {
+                "Save image as"
+            }
+            FilePromptKind::SaveAttachments => "Save attachment as",
+            _ => "Save as",
         };
-        let title = tool_prompt_title(prompt, input_width, tool_prompt_frame);
-        Cow::Owned(title)
-    } else if let Some(prompt) = app.ui.file_prompt() {
-        match prompt.kind {
-            FilePromptKind::SaveAttachments
-                if prompt
-                    .attachments
-                    .iter()
-                    .all(|attachment| matches!(attachment, Attachment::Image(_))) =>
-            {
-                Cow::Borrowed("Save image filename (Esc=Cancel • Alt+Enter=Overwrite)")
-            }
-            FilePromptKind::SaveAttachments => {
-                Cow::Borrowed("Save attachment filename (Esc=Cancel • Alt+Enter=Overwrite)")
-            }
-            _ => Cow::Borrowed("Specify new filename (Esc=Cancel • Alt+Enter=Overwrite)"),
-        }
-    } else if let Some(index) = app.ui.in_place_edit_index() {
-        let mut title = String::from("Edit in place: Enter=Apply • Esc=Cancel (no send)");
-        if app.ui.compose_mode {
-            if let Some(message) = app.ui.messages.get(index) {
-                if message.role == TranscriptRole::Assistant {
-                    title.push_str(" • F4: toggle compose mode");
-                }
-            }
-        }
-        Cow::Owned(title)
-    } else if app.ui.is_completing_command() {
-        if app.ui.compose_mode {
-            Cow::Borrowed("Complete the command (Alt+Enter=run • Esc=cancel)")
-        } else {
-            Cow::Borrowed("Complete the command (Enter=run • Esc=cancel)")
-        }
-    } else if app.ui.is_editing_assistant_message() {
-        if app.ui.compose_mode {
-            Cow::Owned(String::from("Edit message (F4: toggle compose mode)"))
-        } else {
-            Cow::Borrowed("Edit message")
-        }
-    } else if app.session.is_image_mode() {
-        if app.ui.compose_mode {
-            Cow::Borrowed(
-                "Describe an image (F4=toggle compose mode, Enter=new line, Alt+Enter=generate)",
-            )
-        } else if app.has_interruptible_activity() {
-            Cow::Borrowed("Generating image (Esc=interrupt)")
-        } else {
-            Cow::Borrowed(
-                "Describe an image to generate (Enter=generate • Alt+Enter=new line • Ctrl+R=retry • /model to switch)",
-            )
-        }
-    } else if app.ui.compose_mode {
-        Cow::Borrowed("Compose a message (F4=toggle compose mode, Enter=new line, Alt+Enter=send)")
-    } else if app.has_interruptible_activity() {
-        Cow::Borrowed("Type a new message (Esc=interrupt • Ctrl+R=retry)")
+        let overwrite = Key::new("Alt+Enter", "overwrite");
+        return InputMode::new(title, [Key::main("Enter", "save"), overwrite, cancel()]);
+    }
+
+    let (enter, alt_enter) = if app.ui.compose_mode {
+        ("Alt+Enter", "Enter")
     } else {
-        Cow::Borrowed("Type a new message (Ctrl+P=commands • Alt+Enter=new line • Ctrl+C=quit)")
+        ("Enter", "Alt+Enter")
+    };
+    if app.ui.in_place_edit_index().is_some() {
+        let keys = [
+            Key::main(enter, "apply"),
+            Key::new(alt_enter, "new line"),
+            cancel(),
+        ];
+        return InputMode::new("Edit in place", keys);
+    }
+    if app.ui.is_completing_command() {
+        return InputMode::new("Complete the command", [Key::main(enter, "run"), cancel()]);
+    }
+
+    let is_image_mode = app.session.is_image_mode();
+    let title = match app.ui.compose_mode {
+        _ if app.ui.is_editing_assistant_message() => "Edit message",
+        true if is_image_mode => "Image description (compose mode)",
+        false if is_image_mode => "Image description",
+        true => "Message (compose mode)",
+        false => "Message",
+    };
+    let mut keys = Vec::new();
+    if app.has_interruptible_activity() {
+        keys.push(Key::main("Esc", "stop"));
+        keys.push(Key::new("Ctrl+R", "retry"));
+    } else if app.ui.focus != UiFocus::Input {
+        keys.push(Key::new("↑/↓", "scroll"));
+    } else {
+        let send = if is_image_mode { "generate" } else { "send" };
+        keys.push(Key::main(enter, send));
+        keys.push(Key::new(alt_enter, "new line"));
+    }
+    keys.push(Key::new("Ctrl+P", "commands"));
+    if app.ui.compose_mode {
+        keys.push(Key::new("F4", "leave compose mode"));
+    }
+    keys.push(Key::new("Ctrl+C", "quit"));
+    InputMode {
+        keys_first: false,
+        ..InputMode::new(title, keys)
     }
 }
 
-fn tool_prompt_title(prompt: &ToolPrompt, width: u16, frame: &str) -> String {
-    let available = width.saturating_sub(2) as usize;
-    let frame_suffix = if frame.is_empty() {
-        String::new()
-    } else {
-        format!(" {}", frame)
-    };
+fn tool_prompt_mode(app: &App, prompt: &ToolPrompt, width: u16) -> InputMode {
+    const FRAMES: [&str; 4] = ["-", "\\", "|", "/"];
+    const ROTATIONS_PER_SECOND: f32 = 1.5;
+    let elapsed = app.ui.pulse_start.elapsed().as_secs_f32();
+    let frame = (elapsed * ROTATIONS_PER_SECOND * FRAMES.len() as f32) as usize % FRAMES.len();
 
-    let (read_only, read_only_key) = if prompt.hint == Some(McpToolHint::ReadOnly) {
-        (" • R=all read-only", "/R")
-    } else {
-        ("", "")
-    };
-
-    if let Some(display_name) = prompt.display_name.as_deref() {
-        let choices = [
-            format!(" (A=once • S=session{read_only} • D/Esc=deny • B=block • Ctrl+O=inspect)"),
-            format!(" (A=once • S=session{read_only} • D=deny • B=block • Ctrl+O=inspect)"),
-            format!(" (A=once • S=session{read_only} • D=deny • B=block)"),
-            format!(" (A/S{read_only_key}/D/B • Ctrl+O)"),
-            format!(" (A/S{read_only_key}/D/B)"),
-            String::new(),
-        ];
-        let candidates = choices.map(|choices| format!("❓ {display_name}{choices}{frame_suffix}"));
-        for candidate in candidates {
-            if UnicodeWidthStr::width(candidate.as_str()) <= available {
-                return candidate;
-            }
-        }
-    }
-
-    let tool = prompt.tool_name.as_str();
+    let tool = &prompt.tool_name;
     let server = if prompt.server_name.trim().is_empty() {
-        prompt.server_id.as_str()
+        &prompt.server_id
     } else {
-        prompt.server_name.as_str()
+        &prompt.server_name
     };
+    let mut titles: Vec<String> = Vec::new();
+    titles.extend(prompt.display_name.clone());
+    titles.extend([
+        format!("Allow {tool} on {server}?"),
+        format!("{tool} on {server}?"),
+        format!("{tool}?"),
+        "Tool permission".to_owned(),
+    ]);
+    // The corners, the space around the title, and the marks before and after it.
+    let room = usize::from(width.saturating_sub(4 + 3 + 2));
+    let title = titles
+        .into_iter()
+        .find(|title| UnicodeWidthStr::width(title.as_str()) <= room)
+        .unwrap_or_default();
 
-    let mut candidates = Vec::new();
-    candidates.push(format!(
-        "❓ Allow {} on {}? (A=once • S=session{read_only} • D/Esc=deny • B=block • Ctrl+O=inspect){}",
-        tool, server, frame_suffix
-    ));
-    candidates.push(format!(
-        "❓ Allow {} on {}? (A=once • S=session{read_only} • D=deny • B=block • Ctrl+O=inspect){}",
-        tool, server, frame_suffix
-    ));
-    candidates.push(format!(
-        "❓ Allow {} on {}? (A/S{read_only_key}/D/B • Ctrl+O){}",
-        tool, server, frame_suffix
-    ));
-    candidates.push(format!(
-        "❓ {} on {}? (A/S{read_only_key}/D/B • Ctrl+O){}",
-        tool, server, frame_suffix
-    ));
-    candidates.push(format!(
-        "❓ {}? (A/S{read_only_key}/D/B • Ctrl+O){}",
-        tool, frame_suffix
-    ));
-    candidates.push(format!(
-        "❓ Tool permission (A/S{read_only_key}/D/B • Ctrl+O){}",
-        frame_suffix
-    ));
-    candidates.push(format!(
-        "❓ Tool permission (A/S{read_only_key}/D/B • Ctrl+O)"
-    ));
-    candidates.push("❓ Tool permission".to_string());
-
-    for candidate in candidates {
-        if UnicodeWidthStr::width(candidate.as_str()) <= available {
-            return candidate;
-        }
+    let mut keys = vec![Key::main("A", "once"), Key::main("S", "session")];
+    if prompt.hint == Some(McpToolHint::ReadOnly) {
+        keys.push(Key::main("R", "all read-only"));
     }
-
-    truncate_to_width("❓ Tool permission", available)
+    keys.extend([
+        Key::main("D", "deny"),
+        Key::main("B", "block"),
+        Key::new("Ctrl+O", "inspect"),
+    ]);
+    InputMode::new(format!("❓ {title} {}", FRAMES[frame]), keys)
 }

@@ -350,7 +350,7 @@ async fn delete_on_non_default_picker_item_explains_and_keeps_picker_open() {
 
     assert_eq!(
         flow.status().await.as_deref(),
-        Some("Del key only works on default items (marked with *)")
+        Some("Not the default, so nothing to remove")
     );
     assert_eq!(flow.selected_label().await, Some(before));
     assert_eq!(
@@ -360,7 +360,7 @@ async fn delete_on_non_default_picker_item_explains_and_keeps_picker_open() {
     assert!(flow
         .render()
         .await
-        .contains("Del key only works on default items"));
+        .contains("Not the default, so nothing to remove"));
 }
 
 #[tokio::test]
@@ -683,7 +683,7 @@ fn session_picker_deletes_only_after_confirmation() {
         flow.press(KeyCode::Enter).await;
         flow.type_text("alpha").await;
         assert_eq!(flow.selected_label().await.as_deref(), Some("Alpha"));
-        assert!(flow.render().await.contains("Del Delete session"));
+        assert!(flow.render().await.contains("Del delete"));
 
         // Holding Delete never confirms.
         for _ in 0..3 {
@@ -691,7 +691,10 @@ fn session_picker_deletes_only_after_confirmation() {
         }
         let screen = flow.render().await;
         assert!(screen.contains("Delete session \"Alpha\"?"), "{screen}");
-        assert!(screen.contains("y Delete session"), "{screen}");
+        assert!(
+            screen.contains("Y delete  Any other key go back"),
+            "{screen}"
+        );
         assert!(alpha.exists());
 
         // Pasted text cancels instead of standing in for the confirming key.
@@ -1320,7 +1323,7 @@ async fn compose_key_shows_its_options_and_cancels_cleanly() {
     ] {
         flow.press_with(KeyCode::Char('x'), CTRL).await;
         let screen = flow.render().await;
-        assert!(screen.contains("Ctrl+X, then a key"));
+        assert!(screen.contains("Ctrl+X then a key"));
         assert!(!screen.contains("a Select all"), "the panel comes later");
         wait_for_compose_panel(&flow).await;
         assert!(flow.render().await.contains("a Select all"));
@@ -1424,16 +1427,16 @@ async fn alt_arrows_step_through_messages_and_replies() {
         "nothing to go forward from"
     );
     for (code, modifiers, expected, title) in [
-        (KeyCode::Up, ALT, 4, "Select user message (↑/↓/m"),
-        (KeyCode::Up, ALT, 1, "Select assistant message (↑/↓/m"),
+        (KeyCode::Up, ALT, 4, "↑/↓/M"),
+        (KeyCode::Up, ALT, 1, "Select assistant"),
         (KeyCode::Char('m'), KeyModifiers::NONE, 0, "Select user"),
         (KeyCode::Up, KeyModifiers::NONE, 4, "Select user"),
         (KeyCode::Down, ALT, 0, "Select user"),
         (KeyCode::Down, KeyModifiers::NONE, 1, "Select assistant"),
         // The arrow keys stay with one kind after its letter, but not with Alt.
-        (KeyCode::Char('p'), KeyModifiers::NONE, 4, "message (↑/↓/p"),
-        (KeyCode::Up, KeyModifiers::NONE, 0, "message (↑/↓/p"),
-        (KeyCode::Down, ALT, 1, "message (↑/↓/m"),
+        (KeyCode::Char('p'), KeyModifiers::NONE, 4, "↑/↓/P"),
+        (KeyCode::Up, KeyModifiers::NONE, 0, "↑/↓/P"),
+        (KeyCode::Down, ALT, 1, "↑/↓/M"),
     ] {
         flow.press_with(code, modifiers).await;
         assert_eq!(flow.read(selected).await, Some(expected), "{code:?}");
@@ -2037,7 +2040,7 @@ async fn ctrl_c_asks_for_confirmation_only_with_an_active_transcript() {
     flow.press_with(KeyCode::Char('c'), CTRL).await;
     assert!(!flow.exit_requested);
     let screen = flow.render().await;
-    assert!(screen.contains("Press Ctrl+C again to quit"), "{screen}");
+    assert!(screen.contains("Ctrl+C quit  Esc cancel"), "{screen}");
 
     // Typing withdraws the question and is not lost.
     flow.type_text("hi").await;
@@ -2058,7 +2061,7 @@ async fn ctrl_c_prompt_is_visible_over_pickers_and_keeps_keys_from_them() {
     let selected = flow.selected_label().await;
 
     flow.press_with(KeyCode::Char('c'), CTRL).await;
-    assert!(flow.render().await.contains("Press Ctrl+C again to quit"));
+    assert!(flow.render().await.contains("Ctrl+C quit  Esc cancel"));
     flow.press(KeyCode::Down).await;
 
     assert_eq!(exit_state(&flow).await.0, None);
@@ -2361,7 +2364,7 @@ async fn read_only_tools_have_a_key_of_their_own() {
         .await;
         let screen = flow.render().await;
         assert_eq!(
-            screen.contains("(A/S/R/D/B"),
+            screen.contains("R all read-only"),
             hint == Some(McpToolHint::ReadOnly)
         );
         assert_eq!(flow.press(KeyCode::Char('r')).await, expected);
@@ -2399,7 +2402,7 @@ async fn palette_opens_from_every_focus_and_closes_again() {
             flow.press_with(KeyCode::Char('p'), CTRL).await;
             assert_eq!(palette(&flow).await.1, "Load session");
             let screen = flow.render().await;
-            for expected in ["Commands", "Conversation", "/load", "Ctrl+R", "Enter Run"] {
+            for expected in ["Commands", "Conversation", "/load", "Ctrl+R", "Enter run"] {
                 assert!(screen.contains(expected), "{expected}: {screen}");
             }
             flow.press_with(close.0, close.1).await;
@@ -2604,7 +2607,7 @@ async fn personas_are_created_changed_and_deleted_in_their_list() {
     flow.type_text("/persona").await;
     flow.press(KeyCode::Enter).await;
     assert_eq!(flow.selected_label().await.unwrap(), "[New persona]");
-    assert!(flow.render().await.contains("Enter Create"));
+    assert!(flow.render().await.contains("Enter create  Esc close"));
     flow.press(KeyCode::Enter).await;
     flow.type_text("Ada L.").await;
     flow.press(KeyCode::Enter).await;
@@ -2621,7 +2624,7 @@ async fn personas_are_created_changed_and_deleted_in_their_list() {
     };
     assert_eq!(saved(), [ada]);
 
-    assert!(flow.render().await.contains("F2 Edit"));
+    assert!(flow.render().await.contains("F2 edit"));
 
     // It is selected, so that Enter turns it on. Alt+Enter makes it the default.
     assert_eq!(flow.selected_label().await.unwrap(), "Ada L. (ada-l)");

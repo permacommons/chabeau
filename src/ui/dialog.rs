@@ -1,12 +1,12 @@
 //! How dialogs look: the styles that a theme sets or that are derived from its other
-//! colors, and the frame, backdrop and key hints that all dialogs share.
+//! colors, and the frame and backdrop that all dialogs share.
 
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
     symbols::border,
-    text::{Line, Span},
+    text::Span,
     widgets::{Block, Borders, Clear},
     Frame,
 };
@@ -248,26 +248,6 @@ pub(crate) fn fade_backdrop(buffer: &mut Buffer, area: Rect, theme: &Theme) {
     }
 }
 
-/// Shows hints such as `Enter=Run • Esc=Cancel` with the keys in the accent color. The
-/// line takes as much space as the text.
-pub(crate) fn key_hints(text: &str, theme: &Theme) -> Line<'static> {
-    let key_style = theme.dialog.accent_style().add_modifier(Modifier::BOLD);
-    let mut line = Line::default();
-    for item in text.split(" • ") {
-        if !line.spans.is_empty() {
-            line.push_span("   ");
-        }
-        match item.split_once('=') {
-            Some((key, label)) => {
-                line.push_span(Span::styled(key.to_string(), key_style));
-                line.push_span(Span::styled(format!(" {label}"), theme.dialog.muted));
-            }
-            None => line.push_span(Span::styled(item.to_string(), theme.dialog.muted)),
-        }
-    }
-    line
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,13 +348,5 @@ mod tests {
         fade_backdrop(&mut buffer, area, &theme);
         assert_eq!(buffer[(0, 0)].fg, Color::Red);
         assert!(buffer[(0, 0)].modifier.contains(Modifier::DIM));
-    }
-
-    #[test]
-    fn key_hints_keep_their_width() {
-        let text = "↑/↓=Navigate • Enter=Run";
-        let line = key_hints(text, &Theme::dark_default());
-        assert_eq!(line.to_string(), "↑/↓ Navigate   Enter Run");
-        assert_eq!(line.width(), Line::from(text).width());
     }
 }

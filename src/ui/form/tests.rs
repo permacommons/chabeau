@@ -20,7 +20,7 @@ fn screen(form: &mut Form, width: u16, height: u16) -> (String, Position) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     let theme = Theme::dark_default();
     terminal
-        .draw(|frame| render_form(frame, frame.area(), form, &theme))
+        .draw(|frame| render_form(frame, frame.area(), form, None, &theme))
         .unwrap();
     let position = terminal.get_cursor_position().unwrap();
     let buffer = terminal.backend().buffer();
@@ -253,7 +253,7 @@ fn form_shows_values_help_and_problems() {
         "› Name *  Ada",
         "  Email   ada@",
         "[x] Red  [ ] Green  [ ] Blue",
-        "Enter next   Ctrl+S send   Ctrl+D decline   Esc cancel",
+        "Enter next  Ctrl+S send  Ctrl+D decline  Alt+Enter new line  Esc cancel",
     ] {
         assert!(text.contains(part), "{part} is missing:\n{text}");
     }
@@ -377,7 +377,7 @@ fn long_help_keeps_the_keys_and_shows_what_is_missing() {
     let field = Field::choice("one", "One", choices.collect(), None);
     let mut form = Form::new("Test").field(field.description(&"Long description. ".repeat(50)));
     let (text, _) = screen(&mut form, 60, 20);
-    assert!(text.contains("←/→ or type to choose: Option 01"), "{text}");
+    assert!(text.contains("One of: Option 01"), "{text}");
     assert_eq!(text.matches(" …").count(), 2, "{text}");
 }
 
@@ -433,8 +433,10 @@ fn texts_can_have_several_lines() {
     press_alt_enter(&mut form);
     type_text(&mut form, "two");
     press_ctrl(&mut form, 'j');
-    let (text, _) = screen(&mut form, 60, 24);
-    assert!(text.contains("Alt+Enter=new line"), "{text}");
+    let (text, _) = screen(&mut form, 80, 24);
+    let keys = "Alt+Enter new line  Ctrl+T editor";
+    assert!(text.contains(keys), "{text}");
+    screen(&mut form, 60, 24);
 
     // Down only leaves the field at the last line, and Up only at the first one.
     press(&mut form, KeyCode::Up);
@@ -525,7 +527,7 @@ fn closing_a_form_with_changes_takes_a_second_esc() {
     let (text, _) = screen(&mut form, 60, 20);
     assert!(text.contains("Discard your changes?"), "{text}");
     assert!(
-        text.contains("Esc discard   Any other key go back"),
+        text.contains("Esc discard  Any other key go back"),
         "{text}"
     );
 

@@ -60,7 +60,7 @@ fn model_picker_title_uses_az_when_no_dates() {
             sort_key: None,
         },
     ];
-    let mut picker_state = PickerState::new("Pick Model", items.clone(), 0);
+    let mut picker_state = PickerState::new("Models", items.clone(), 0);
     picker_state.sort_mode = crate::ui::picker::SortMode::Name;
     app.picker.active_picker = Some(ActivePicker {
         state: picker_state,
@@ -75,7 +75,7 @@ fn model_picker_title_uses_az_when_no_dates() {
     });
     app.update_picker_title();
     let picker = app.picker_state().unwrap();
-    assert!(picker.title.contains("Sort by: A-Z"));
+    assert_eq!(picker.title, "Models · A-Z");
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn default_sort_mode_helper_behaviour() {
     let mut app = create_test_app();
     // Theme picker prefers alphabetical → Name
     app.picker.active_picker = Some(ActivePicker {
-        state: PickerState::new("Pick Theme", vec![], 0),
+        state: PickerState::new("Themes", vec![], 0),
         data: PickerData::Theme(Box::new(ThemePickerState {
             search_filter: String::new(),
             all_items: Vec::new(),
@@ -283,7 +283,7 @@ fn default_sort_mode_helper_behaviour() {
     ));
     // Provider picker prefers alphabetical → Name
     app.picker.active_picker = Some(ActivePicker {
-        state: PickerState::new("Pick Provider", vec![], 0),
+        state: PickerState::new("Providers", vec![], 0),
         data: PickerData::Provider(Box::new(ProviderPickerState {
             search_filter: String::new(),
             all_items: Vec::new(),
@@ -296,7 +296,7 @@ fn default_sort_mode_helper_behaviour() {
     ));
     // Model picker with dates → Date
     app.picker.active_picker = Some(ActivePicker {
-        state: PickerState::new("Pick Model", vec![], 0),
+        state: PickerState::new("Models", vec![], 0),
         data: PickerData::Model(Box::new(ModelPickerState {
             search_filter: String::new(),
             all_items: Vec::new(),
@@ -1457,7 +1457,7 @@ fn test_turn_off_character_mode_from_picker() {
 
     app.picker.active_picker = Some(picker::ActivePicker {
         state: PickerState::new(
-            "Pick Character",
+            "Characters",
             vec![PickerItem {
                 id: picker::TURN_OFF_CHARACTER_ID.to_string(),
                 label: "[Turn off character mode]".to_string(),

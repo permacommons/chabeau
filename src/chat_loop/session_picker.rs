@@ -1,15 +1,16 @@
 //! Saved-session picker rendering: sessions with their age, and an excerpt of the
 //! selected one.
 
-use super::renderer::{pending_session_delete, truncate_to_width};
+use super::renderer::{pending_session_delete, recent_message};
 use crate::app::App;
 use crate::core::message::AppMessageKind;
 use crate::core::session_store::{ExcerptMessage, SessionSummary};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
 use crate::ui::detail_modal::{render_detail_list, render_detail_modal_frame, LIST_MARKER_WIDTH};
-use crate::ui::dialog::key_hints;
-use crate::ui::picker::PickerState;
+use crate::ui::key_bar::{Key, KeyBar};
+use crate::ui::picker::{PickerItem, PickerState};
 use crate::ui::theme::Theme;
+use crate::utils::text::truncate_to_width;
 use chrono::{DateTime, Local, Utc};
 use ratatui::{
     layout::Rect,
@@ -249,38 +250,37 @@ fn session_detail_lines(
     lines
 }
 
-fn footer_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    let theme = &app.ui.theme;
-    if let Some(item) = pending_session_delete(app) {
-        let warning_style = theme
-            .app_messages
-            .style(AppMessageKind::Warning)
-            .text_style
-            .add_modifier(Modifier::BOLD);
-        const QUESTION: &str = "Delete session \"\"? This cannot be undone";
-        let name = truncate_to_width(&item.label, width.saturating_sub(QUESTION.len()));
-        return vec![
-            Line::from(Span::styled(
-                format!("Delete session \"{name}\"? This cannot be undone"),
-                warning_style,
-            )),
-            key_hints("y=Delete session • Any other key=Cancel", theme),
+/// Asks whether to delete a session.
+fn question_line(item: &PickerItem, width: usize, theme: &Theme) -> Line<'static> {
+    let style = theme
+        .app_messages
+        .style(AppMessageKind::Warning)
+        .text_style
+        .add_modifier(Modifier::BOLD);
+    const QUESTION: &str = "Delete session \"\"? This cannot be undone";
+    let name = truncate_to_width(&item.label, width.saturating_sub(QUESTION.len()));
+    let question = format!("Delete session \"{name}\"? This cannot be undone");
+    Line::styled(question, style)
+}
+
+fn key_bar(app: &App) -> KeyBar {
+    if pending_session_delete(app).is_some() {
+        let keys = [
+            Key::main("Y", "delete"),
+            Key::main("Any other key", "go back"),
         ];
+        return KeyBar::new(keys);
     }
     let is_filtered = app
         .saved_session_picker_state()
         .is_some_and(|state| !state.search_filter.is_empty());
-    let filter_help = if is_filtered {
-        "Backspace=Clear"
-    } else {
-        "Type=Filter"
-    };
-    [
-        "Enter=Load session • Del=Delete session • Esc=Cancel".to_string(),
-        format!("↑↓=Move • {filter_help} • F6=Sort • Ctrl+O=Longer excerpt"),
-    ]
-    .map(|line| key_hints(&line, theme))
-    .into()
+    let mut keys = vec![Key::main("Enter", "load"), Key::new("Del", "delete")];
+    if !is_filtered {
+        keys.push(Key::new("Type", "to search"));
+    }
+    keys.push(Key::new("Ctrl+O", "longer excerpt"));
+    keys.push(Key::main("Esc", "close"));
+    KeyBar::new(keys).message(recent_message(app))
 }
 
 pub(super) fn render_session_picker_modal(
@@ -290,7 +290,9 @@ pub(super) fn render_session_picker_modal(
     space: Rect,
 ) {
     let theme = &app.ui.theme;
-    let layout = render_detail_modal_frame(f, space, &picker.title, theme);
+    let question = pending_session_delete(app);
+    let footer_height = u16::from(question.is_some());
+    let layout = render_detail_modal_frame(f, space, picker, &key_bar(app), footer_height, theme);
     let session_for = |id: &str| app.saved_session_picker_state()?.sessions.get(id);
 
     let now = Utc::now();
@@ -320,10 +322,10 @@ pub(super) fn render_session_picker_modal(
         Paragraph::new(Text::from(detail)).style(background),
         layout.detail,
     );
-    f.render_widget(
-        Paragraph::new(Text::from(footer_lines(app, layout.footer.width as usize))),
-        layout.footer,
-    );
+    if let Some(item) = question {
+        let width = usize::from(layout.footer.width);
+        f.render_widget(question_line(item, width, theme), layout.footer);
+    }
 }
 
 #[cfg(test)]

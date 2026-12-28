@@ -74,6 +74,7 @@ use super::keybindings::{
 use super::lifecycle::{
     apply_cursor_color_to_terminal, restore_terminal, setup_terminal, SharedTerminal,
 };
+use super::renderer::shows_message_in_dialog;
 use super::setup::bootstrap_app;
 use super::AppHandle;
 use crate::mcp::events::McpServerEvent;
@@ -997,6 +998,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let mut last_indicator_frame = Instant::now() - frame_duration;
     let mut tool_prompt_visible = false;
     let mut compose_panel_visible = false;
+    let mut dialog_message_visible = false;
     let mut last_tool_prompt_frame = Instant::now() - frame_duration;
     let mut last_image_generation = image_prepare::generation();
     let mut last_model_generation = model_info::generation();
@@ -1174,6 +1176,12 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
         let compose_panel_now = app.read(shows_compose_panel).await;
         if compose_panel_now != compose_panel_visible {
             compose_panel_visible = compose_panel_now;
+            request_redraw = true;
+        }
+
+        let dialog_message_now = app.read(shows_message_in_dialog).await;
+        if dialog_message_now != dialog_message_visible {
+            dialog_message_visible = dialog_message_now;
             request_redraw = true;
         }
 

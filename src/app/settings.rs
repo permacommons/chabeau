@@ -368,7 +368,7 @@ mod tests {
         }];
 
         app.picker.active_picker = Some(ActivePicker {
-            state: PickerState::new("Pick Provider", items.clone(), 0),
+            state: PickerState::new("Providers", items.clone(), 0),
             data: PickerData::Provider(Box::new(ProviderPickerState {
                 search_filter: String::new(),
                 all_items: items,

@@ -19,14 +19,18 @@ use self::input::render_input;
 use self::overlays::{render_inspect, render_picker};
 use self::palette::render_palette;
 use self::transcript::render_transcript;
+use crate::app::picker::is_special_entry;
 use crate::app::thinking::PanelPlacement;
 use crate::app::ui_state::UiFocus;
 use crate::app::{App, PickerMode};
-use crate::chat_loop::compose::shows_compose_panel;
+use crate::chat_loop::compose::{is_composing, shows_compose_panel};
 use crate::chat_loop::session_picker::render_session_picker_modal;
 use crate::chat_loop::tools_picker::render_tools_picker_modal;
 use crate::ui::dialog::fade_backdrop;
 use crate::ui::form::render_form;
+use crate::ui::key_bar::Message;
+use crate::ui::picker::PickerState;
+use crate::utils::text::truncate_to_width;
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
@@ -34,10 +38,15 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap},
     Frame,
 };
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
+use std::time::Duration;
 
 pub fn ui(f: &mut Frame, app: &mut App) {
+    app.ui.dialog_open_since = is_dialog_open(app).then(|| {
+        app.ui
+            .dialog_open_since
+            .unwrap_or_else(std::time::Instant::now)
+    });
+
     // Paint full-frame background based on theme to ensure readable contrast
     let bg_block = Block::default().style(Style::default().bg(app.ui.theme.background_color));
     f.render_widget(bg_block, f.area());
@@ -96,13 +105,18 @@ pub fn ui(f: &mut Frame, app: &mut App) {
             .current_picker_mode()
             .is_some_and(|mode| mode != PickerMode::Theme);
     if is_dialog_open {
-        // The input stays readable, since its frame shows messages about the dialog.
-        fade_backdrop(f.buffer_mut(), above_input, &app.ui.theme);
+        let area = f.area();
+        fade_backdrop(f.buffer_mut(), area, &app.ui.theme);
     }
 
-    let modal_space = Rect::from((f.area().as_position(), chat_size));
+    // Dialogs only cover the input if there is little space above it.
+    let mut modal_space = Rect::from((f.area().as_position(), chat_size));
+    if above_input.height >= MIN_HEIGHT_FOR_DIALOGS {
+        modal_space.height = modal_space.height.min(above_input.height);
+    }
+    let message = recent_message(app);
     if let Some(form) = app.forms.current_mut() {
-        render_form(f, modal_space, form, &app.ui.theme);
+        render_form(f, modal_space, form, message, &app.ui.theme);
         if let Some(panel) = compose_panel {
             render_compose_panel(f, app, panel);
         }
@@ -163,25 +177,52 @@ fn render_thinking_panel(f: &mut Frame, app: &mut App, area: Rect, border: Borde
     f.render_widget(Paragraph::new(lines).style(style), inner);
 }
 
-pub(super) fn truncate_to_width(text: &str, max_width: usize) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    if UnicodeWidthStr::width(text) <= max_width {
-        return text.to_string();
-    }
+const MIN_HEIGHT_FOR_DIALOGS: u16 = 20;
+/// How long a dialog shows a message instead of its keys.
+const MESSAGE_TIME: Duration = Duration::from_secs(5);
 
-    let graphemes: Vec<&str> = UnicodeSegmentation::graphemes(text, true).collect();
-    let mut truncated = String::new();
-    for grapheme in graphemes {
-        let next = format!("{}{}", truncated, grapheme);
-        if UnicodeWidthStr::width(next.as_str()) > max_width.saturating_sub(1) {
-            truncated.push('…');
-            return truncated;
-        }
-        truncated.push_str(grapheme);
+/// Whether something is open that takes all keys and has its own frame.
+fn is_dialog_open(app: &App) -> bool {
+    app.forms.is_open() || app.inspect_state().is_some() || app.active_picker().is_some()
+}
+
+/// Commands can set a message just before they open a dialog.
+const OPENING_TIME: Duration = Duration::from_millis(300);
+
+/// Whether there is a new message for the dialog that is open.
+pub fn shows_message_in_dialog(app: &App) -> bool {
+    let (Some(set_at), Some(open_since)) = (app.ui.status_set_at, app.ui.dialog_open_since) else {
+        return false;
+    };
+    is_dialog_open(app) && set_at + OPENING_TIME > open_since && set_at.elapsed() < MESSAGE_TIME
+}
+
+/// What a dialog shows for a moment, as it takes all the attention.
+pub(super) fn recent_message(app: &App) -> Option<Message> {
+    if is_composing(app) && app.forms.is_open() {
+        return Some(Message {
+            text: "Ctrl+X, then a key".to_owned(),
+            style: app.ui.theme.system_text_style,
+        });
     }
-    truncated
+    if shows_message_in_dialog(app) {
+        input::status_message(app)
+    } else {
+        None
+    }
+}
+
+/// The place of the selected entry in the list, such as `2 of 5`.
+pub(super) fn position_label(picker: &PickerState) -> String {
+    let is_entry = |id: &str| !is_special_entry(id);
+    let count = picker.items.iter().filter(|it| is_entry(&it.id)).count();
+    let before = picker.items.iter().take(picker.selected);
+    let position = before.filter(|it| is_entry(&it.id)).count() + 1;
+    match picker.selected_id() {
+        Some(id) if is_entry(id) => format!(" {position} of {count} "),
+        _ if count > 0 => format!(" {count} "),
+        _ => String::new(),
+    }
 }
 
 /// The saved session awaiting delete confirmation, if any.

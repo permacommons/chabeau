@@ -238,7 +238,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 4096,
-                        "description": "Optional search goal: what should rank first, what to exclude, and which facts to pull."
+                        "description": "Optional search goal: what should rank first, what to exclude, and which facts to pull. Only Exa uses it; with Brave, put what matters in the query."
                     },
                     "num_results": {
                         "type": "integer",

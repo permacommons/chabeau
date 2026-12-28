@@ -848,6 +848,28 @@ fn interactive_command_result_includes_exit_status_and_sanitized_output() {
 }
 
 #[tokio::test]
+async fn brave_results_say_when_the_objective_was_ignored() {
+    let body = r#"{"web": {"results": [{"title": "Example", "url": "https://example.com"}]}}"#;
+    for (arguments, has_note) in [
+        (json!({"query": "rust"}), false),
+        (json!({"query": "rust", "objective": " "}), false),
+        (json!({"query": "rust", "objective": "no forums"}), true),
+    ] {
+        let (base_url, _server) = mock_json_http("application/json", body).await;
+        let output = super::operations::brave_search_at_endpoint(
+            &test_context(Config::default()),
+            arguments.as_object().expect("object"),
+            "key",
+            &base_url,
+        )
+        .await
+        .expect("search result");
+        assert_eq!(output.contains("ignores the objective"), has_note);
+        assert!(output.ends_with("Title: Example\nURL: https://example.com"));
+    }
+}
+
+#[tokio::test]
 async fn web_search_calls_exa_mcp_endpoint_and_parses_sse_result() {
     let rpc = json!({
         "jsonrpc": "2.0",

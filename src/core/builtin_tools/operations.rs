@@ -39,6 +39,8 @@ const FETCH_USER_AGENT: &str = concat!(
     ")"
 );
 const MAX_FETCH_ERROR_CHARS: usize = 500;
+const BRAVE_OBJECTIVE_NOTE: &str =
+    "[Searched with Brave, which ignores the objective. Put what matters in the query.]";
 const EXA_MCP_ENDPOINT: &str = "https://mcp.exa.ai/mcp";
 const BRAVE_SEARCH_ENDPOINT: &str = "https://api.search.brave.com/res/v1/web/search";
 const WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -686,7 +688,17 @@ pub(crate) async fn brave_search_at_endpoint(
             MAX_WEB_SEARCH_RESPONSE_BYTES
         ));
     }
-    parse_brave_search_response(&body_text, num_results)
+    let results = parse_brave_search_response(&body_text, num_results)?;
+    // With `auto`, the model doesn't know in advance which service it gets.
+    let has_objective = arguments
+        .get("objective")
+        .and_then(Value::as_str)
+        .is_some_and(|objective| !objective.trim().is_empty());
+    Ok(if has_objective {
+        format!("{BRAVE_OBJECTIVE_NOTE}\n\n{results}")
+    } else {
+        results
+    })
 }
 
 fn parse_brave_search_response(body: &str, limit: u64) -> Result<String, String> {

@@ -214,11 +214,30 @@ fn merge_list(
         .collect();
     let id = |table: &Table| table.get("id").and_then(Item::as_str).map(str::to_owned);
 
+    // An entry with a new ID in the place of one that is gone is the same one.
+    let is_same_length = existing.len() == new_entries.len();
+    let is_known = |entry: &Table| new_entries.iter().any(|new| id(new) == id(entry));
+    let old_ids: Vec<_> = existing.iter().map(|(_, old)| id(old)).collect();
+    let renamed_from: Vec<_> = (new_entries.iter().zip(&existing))
+        .map(|(new, (_, old))| {
+            let is_renamed = is_same_length && !old_ids.contains(&id(new)) && !is_known(old);
+            if is_renamed {
+                id(old)
+            } else {
+                id(new)
+            }
+        })
+        .collect();
+
     let mut updated = toml_edit::ArrayOfTables::new();
-    for new_entry in &new_entries {
+    for (index, new_entry) in new_entries.iter().enumerate() {
+        let old_id = renamed_from
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| id(new_entry));
         let found = existing
             .iter()
-            .position(|(_, old_entry)| id(old_entry) == id(new_entry));
+            .position(|(_, old_entry)| id(old_entry) == old_id);
         let Some(index) = found else {
             let mut added = new_entry.clone();
             prepare_addition(&mut added);
@@ -476,6 +495,23 @@ yolo = true
             config.presets[2].pre = "3".into();
         });
         assert!(updated.contains("# Second\n[[presets]]\nid = \"two\"\npre = \"3\"\n"));
+    }
+
+    #[test]
+    fn list_entries_keep_their_place_and_comment_with_another_id() {
+        let contents = "\
+# First
+[[presets]]
+id = \"one\"
+pre = \"1\"
+future = 1
+
+# Second
+[[presets]]
+id = \"two\"
+";
+        let updated = change(contents, |config| config.presets[0].id = "new".into());
+        assert_eq!(updated, contents.replace("\"one\"", "\"new\""));
     }
 
     #[test]

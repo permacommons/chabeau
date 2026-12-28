@@ -142,7 +142,7 @@ impl SettingHandler for DefaultPersonaHandler {
 
                     let hint = if available.is_empty() {
                         Some(
-                            "Add personas to your config.toml file in the [[personas]] section."
+                            "Create one with /persona in the chat, or in the [[personas]] section of config.toml."
                                 .into(),
                         )
                     } else {
@@ -262,7 +262,7 @@ impl SettingHandler for DefaultPresetHandler {
 
                     let hint = if available.is_empty() {
                         Some(
-                            "Add presets to your config.toml file in the [[presets]] section."
+                            "Create one with /preset in the chat, or in the [[presets]] section of config.toml."
                                 .into(),
                         )
                     } else {

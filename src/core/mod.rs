@@ -42,7 +42,7 @@ pub mod recall;
 pub(crate) mod retry;
 pub mod services;
 pub mod session_store;
-mod shared_selection;
+pub(crate) mod shared_selection;
 pub mod text_wrapping;
 pub mod tool_call;
 pub mod tool_history;

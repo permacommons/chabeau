@@ -41,6 +41,8 @@ pub enum TextFormat {
     Date,
     /// Such as 2026-12-31T18:30:00Z.
     DateTime,
+    /// The name of something in commands.
+    Id,
 }
 
 impl TextFormat {
@@ -50,6 +52,7 @@ impl TextFormat {
             Self::Uri => "A full address, such as https://example.com",
             Self::Date => "A date, such as 2026-12-31",
             Self::DateTime => "A date and time, such as 2026-12-31T18:30:00Z",
+            Self::Id => "An ID without spaces",
         }
     }
 
@@ -67,6 +70,7 @@ impl TextFormat {
                 text.len() == 10 && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
             }
             Self::DateTime => chrono::DateTime::parse_from_rfc3339(text).is_ok(),
+            Self::Id => !text.contains(char::is_whitespace),
         }
     }
 }
@@ -78,6 +82,9 @@ pub(super) enum FieldKind {
         min_length: Option<u64>,
         max_length: Option<u64>,
         format: Option<TextFormat>,
+        is_one_line: bool,
+        /// Values that other things have already.
+        taken: Vec<String>,
     },
     Number {
         input: TextEditor,
@@ -133,6 +140,8 @@ impl Field {
             min_length: None,
             max_length: None,
             format: None,
+            is_one_line: false,
+            taken: Vec::new(),
         };
         Self::new(id, label, kind)
     }
@@ -196,6 +205,22 @@ impl Field {
     pub fn format(mut self, value: Option<TextFormat>) -> Self {
         if let FieldKind::Text { format, .. } = &mut self.kind {
             *format = value;
+        }
+        self
+    }
+
+    /// Keeps a text on one line, without space around it.
+    pub fn one_line(mut self) -> Self {
+        if let FieldKind::Text { is_one_line, .. } = &mut self.kind {
+            *is_one_line = true;
+        }
+        self
+    }
+
+    /// Refuses these texts, as they are in use.
+    pub fn unique(mut self, values: Vec<String>) -> Self {
+        if let FieldKind::Text { taken, .. } = &mut self.kind {
+            *taken = values;
         }
         self
     }
@@ -310,13 +335,21 @@ impl Field {
                 min_length,
                 max_length,
                 format,
+                is_one_line,
+                taken,
             } => {
-                let text = input.text();
+                let mut text = input.text();
+                if *is_one_line {
+                    text = text.trim();
+                }
                 if text.is_empty() {
                     return Ok(None);
                 }
                 if let Some(format) = format.filter(|format| !format.accepts(text)) {
                     return Err(format!("Enter {}", lower_first(format.hint())));
+                }
+                if taken.iter().any(|value| value == text) {
+                    return Err(format!("'{text}' is in use already"));
                 }
                 let length = text.chars().count() as u64;
                 if let Some(limits) = broken_limits(length, *min_length, *max_length) {
@@ -387,7 +420,14 @@ impl Field {
 
     /// Whether the value can have several lines, unlike a number or an email address.
     fn accepts_lines(&self) -> bool {
-        matches!(self.kind, FieldKind::Text { format: None, .. })
+        matches!(
+            self.kind,
+            FieldKind::Text {
+                format: None,
+                is_one_line: false,
+                ..
+            }
+        )
     }
 
     pub(super) fn text_editor(&self) -> Option<&TextEditor> {

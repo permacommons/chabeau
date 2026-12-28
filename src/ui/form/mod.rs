@@ -57,6 +57,8 @@ pub struct Form {
     fields: Vec<Field>,
     /// The values that the fields had at first.
     original: Vec<String>,
+    /// Whether the first values are unsaved changes themselves.
+    starts_changed: bool,
     /// The field that takes keys, if there are any fields.
     focus: usize,
     submit: Option<String>,
@@ -81,6 +83,7 @@ impl Form {
             notes: Vec::new(),
             fields: Vec::new(),
             original: Vec::new(),
+            starts_changed: false,
             focus: 0,
             submit: Some("send".into()),
             decline: None,
@@ -126,6 +129,12 @@ impl Form {
         self
     }
 
+    /// Treats the values that the form starts with as changes that would get lost.
+    pub fn starts_changed(mut self, starts_changed: bool) -> Self {
+        self.starts_changed = starts_changed;
+        self
+    }
+
     /// Names what Enter does at the end, such as "save". `None` turns it off.
     pub fn submit_label(mut self, label: Option<&str>) -> Self {
         self.submit = label.map(one_line);
@@ -157,7 +166,7 @@ impl Form {
 
     fn is_changed(&self) -> bool {
         let content = self.fields.iter().map(Field::content);
-        !content.eq(self.original.iter().cloned())
+        self.starts_changed || !content.eq(self.original.iter().cloned())
     }
 
     /// Handles a key, and returns how the form ends if it does.

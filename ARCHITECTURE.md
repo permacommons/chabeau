@@ -842,6 +842,12 @@ paused typing, so that text meant for the chat doesn't answer them. While a form
 as well. Ctrl+X commands for text find it with `App::edited_text`, which is the focused field
 or the input.
 
+`src/app/roleplay_forms.rs` has the forms for personas and presets, which open from their
+lists. They change the config file with `put_item` and `remove_item`
+(`src/core/shared_selection.rs`), which keep the defaults in step, and `reload` then gives the
+managers the new contents without losing what is active. Saving a built-in preset adds an own
+one with the same ID to the file.
+
 ## MCP slash commands and prompt invocation
 Slash command routing is defined in `src/commands/mod.rs` with MCP handlers
 under `src/commands/handlers/mcp.rs` and prompt parsing in
@@ -1253,6 +1259,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `tools.rs` – Checkbox picker for built-in tools and permission scopes
   - `placeholders.rs` – Attachment placeholders in the input, and what is sent
   - `pickers.rs` – `App` methods that open pickers and apply their selections
+  - `roleplay_forms.rs` – Forms for creating, changing and deleting personas and presets
   - `session.rs` – Session bootstrap, provider/model state, and tool pipeline state
   - `settings.rs` – Theme and provider controllers, and the jobs that load and save their settings
   - `streaming.rs` – Stream request construction, tool-flow orchestration, and MCP integration helpers

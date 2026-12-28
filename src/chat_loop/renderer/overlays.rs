@@ -1,5 +1,6 @@
 //! The inspect window and the plain picker.
 
+use crate::app::picker::{is_special_entry, NEW_ENTRY_ID};
 use crate::app::{App, InspectMode};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig};
 use crate::ui::detail_modal::render_detail_list;
@@ -199,23 +200,36 @@ pub(super) fn generate_picker_help_text(app: &App) -> String {
         Some(crate::app::PickerMode::Effort) => "",
         _ => " • F6=Sort",
     };
+    let selected = app.picker_state().and_then(|picker| picker.selected_id());
+    let has_form = matches!(
+        app.current_picker_mode(),
+        Some(crate::app::PickerMode::Persona | crate::app::PickerMode::Preset)
+    );
+    // It comes first, as the end of the line is cut off in narrow windows.
+    let edit_help = if has_form && selected.is_some_and(|id| !is_special_entry(id)) {
+        "F2=Edit • "
+    } else {
+        ""
+    };
     let first_line = if search_filter.is_empty() {
         format!(
-            "↑/↓=Navigate • PgUp/PgDn=Page{} • Type=Filter{}{}",
-            sort_help, inspect_help, del_help
+            "{}↑/↓=Navigate • PgUp/PgDn=Page{} • Type=Filter{}{}",
+            edit_help, sort_help, inspect_help, del_help
         )
     } else {
         format!(
-            "↑/↓=Navigate • PgUp/PgDn=Page • Backspace=Clear{}{}{}",
-            sort_help, inspect_help, del_help
+            "{}↑/↓=Navigate • PgUp/PgDn=Page • Backspace=Clear{}{}{}",
+            edit_help, sort_help, inspect_help, del_help
         )
     };
 
     // Suppress persistent save option during env-only startup model selection
     let show_persist = !(app.session.startup_env_only
         && app.current_picker_mode() == Some(crate::app::PickerMode::Model));
-    if show_persist {
-        format!("{}\nEnter=This session • Alt+Enter=As default", first_line)
+    if selected == Some(NEW_ENTRY_ID) {
+        format!("{first_line}\nEnter=Create")
+    } else if show_persist {
+        format!("{first_line}\nEnter=This session • Alt+Enter=As default")
     } else {
         format!("{}\nEnter=This session", first_line)
     }

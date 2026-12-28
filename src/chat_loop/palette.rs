@@ -12,7 +12,8 @@ use super::AppHandle;
 use crate::app::picker::CommandDetails;
 use crate::app::ui_state::EditSelectTarget;
 use crate::app::{
-    App, AppActionContext, AppActionDispatcher, CommandAction, PickerMode, StreamingAction,
+    App, AppActionContext, AppActionDispatcher, CommandAction, PickerAction, PickerMode,
+    StreamingAction,
 };
 use crate::core::tool_history;
 use crate::ui::picker::PickerItem;
@@ -24,6 +25,8 @@ enum Run {
     Fill(&'static str),
     Key(KeyCode, KeyModifiers),
     Compose(ComposeCommand),
+    /// Creates something for this list.
+    Create(PickerMode),
     Stop,
     SaveAndQuit,
 }
@@ -244,6 +247,8 @@ fn add_model_and_character(all: &mut Entries) {
         .keywords("card roleplay");
     all.slash("Choose persona", "/persona")
         .keywords("roleplay name identity");
+    all.add("New persona", "", Run::Create(PickerMode::Persona))
+        .keywords("add create roleplay name identity");
     all.slash("Turn persona off", "/persona off")
         .needs(
             app.persona_manager.get_active_persona().is_some(),
@@ -252,6 +257,8 @@ fn add_model_and_character(all: &mut Entries) {
         .keywords("roleplay name identity");
     all.slash("Choose preset", "/preset")
         .keywords("instructions system prompt");
+    all.add("New preset", "", Run::Create(PickerMode::Preset))
+        .keywords("add create instructions system prompt");
     all.slash("Turn preset off", "/preset off")
         .needs(
             app.preset_manager.get_active_preset().is_some(),
@@ -465,6 +472,9 @@ pub async fn handle_palette_key(
         Some(Run::Compose(command)) => {
             let action = app.update(|app| command.run(app, ctx)).await;
             dispatcher.dispatch_input_many(action, ctx);
+        }
+        Some(Run::Create(mode)) => {
+            dispatcher.dispatch_picker_many([PickerAction::PickerCreate(mode)], ctx);
         }
         Some(Run::Stop) => {
             dispatcher.dispatch_streaming_many([StreamingAction::CancelStreaming], ctx);

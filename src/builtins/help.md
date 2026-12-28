@@ -62,6 +62,7 @@ Some terminals keep certain combinations for themselves, or send Ctrl+Backspace 
 - Space: Toggle selected built-in tool in the `/tools` picker
 - Enter: Apply selection (session only; saves `/tools` choices)
 - Alt+Enter or Ctrl+J: Apply selection and save to config
+- F2: Edit the selected persona or preset. In the form, Ctrl+D deletes it
 - Ctrl+O: Inspect full details (Esc=Back to picker)
 - Esc: Cancel picker
 - ↑/↓: Navigate options

@@ -615,7 +615,9 @@ Personas allow you to define different user identities for conversations, each w
 
 ### Configure Personas
 
-Add personas to your `config.toml`:
+Run `/persona` and select "[New persona]" to create one, or press F2 to change the selected one. In the form, Ctrl+D deletes it. Changes to the active persona apply from your next message.
+
+You can also add personas to your `config.toml`:
 
 ```toml
 [[personas]]
@@ -676,11 +678,13 @@ Personas and character cards work together seamlessly:
 
 Presets let you inject reusable system instructions into the first and last system messages that Chabeau sends to the model. They are ideal for lightweight tone or formatting tweaks that you want to toggle quickly.
 
-Chabeau ships with three built-in presets (`short`, `roleplay`, and `casual`) so you can experiment without editing your config. Set `builtin_presets = false` in `config.toml` to hide them from `/preset`, `/preset <id>`, and the `--preset` flag. If you define a preset with the same ID, your version overrides the built-in automatically.
+Chabeau ships with three built-in presets (`short`, `roleplay`, and `casual`) so you can experiment without editing your config. If you change one, your version is used instead, and Ctrl+D in the form restores the original. Set `builtin_presets = false` in `config.toml` to hide them from `/preset`, `/preset <id>`, and the `--preset` flag. If you define a preset with the same ID, your version overrides the built-in automatically.
 
 ### Configure Presets
 
-Add presets to your `config.toml`:
+Run `/preset` and select "[New preset]" to create one, or press F2 to change the selected one. In the form, Ctrl+D deletes it.
+
+You can also add presets to your `config.toml`:
 
 ```toml
 [[presets]]

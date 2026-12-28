@@ -41,7 +41,7 @@ use super::App;
 use crate::api::neutral::{Effort, FinishReason, Usage};
 use crate::api::ModelsResponse;
 use crate::api::ToolCallDelta;
-use crate::app::ModelPickerRequest;
+use crate::app::{ModelPickerRequest, PickerMode};
 use crate::core::attachments::Attachment;
 use crate::core::chat_stream::StreamParams;
 use crate::core::tool_call::{McpPromptRequest, ToolCallOutput, ToolCallRequest};
@@ -193,6 +193,10 @@ pub enum PickerAction {
     PickerApplySelection {
         persistent: bool,
     },
+    /// Edits the selected persona or preset.
+    PickerEdit,
+    /// Creates a persona or preset. No list needs to be open.
+    PickerCreate(PickerMode),
     /// Delete key: clears a default, or asks to delete a saved session.
     PickerDelete,
     PickerBackspace,

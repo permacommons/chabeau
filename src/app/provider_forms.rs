@@ -9,6 +9,7 @@ use super::settings::ResolvedProvider;
 use super::{App, AppCommand, BlockingJob};
 use crate::api::adapters::AdapterKind;
 use crate::api::neutral::RoutingField;
+use crate::api::ModelKind;
 use crate::auth::AuthManager;
 use crate::core::builtin_providers::{
     find_builtin_provider, load_builtin_providers, BuiltinProvider,
@@ -109,6 +110,93 @@ impl App {
         Some(open_job(None).into())
     }
 
+    /// When Chabeau starts without a provider that it can use, opens the form for adding one.
+    pub(crate) fn continue_provider_setup(&mut self) -> Option<AppCommand> {
+        if let Some(id) = self.picker.startup_edit_provider.take() {
+            return Some(open_job(Some(id)).into());
+        }
+        self.has_no_provider()
+            .then(|| self.create_provider())
+            .flatten()
+    }
+
+    /// Goes back to choosing a provider while Chabeau starts.
+    pub(crate) fn return_to_providers(&mut self) -> BlockingJob {
+        self.picker.startup_requires_model = false;
+        self.picker.startup_requires_provider = true;
+        self.session.provider_name.clear();
+        self.session.provider_display_name = "(no provider selected)".to_string();
+        self.session.api_key.clear();
+        self.session.base_url.clear();
+        self.provider_picker_job()
+    }
+
+    /// Asks what to do if the models of the first provider can't be listed. Often, its key
+    /// or address is wrong. Returns whether this is needed.
+    pub(crate) fn ask_for_model(&mut self, error: &str) -> bool {
+        if !self.picker.startup_requires_model || !self.session.model.is_empty() {
+            return false;
+        }
+        let id = self.session.provider_name.clone();
+        let name = &self.session.provider_display_name;
+        // Then there are no stored providers to go back to.
+        let is_from_env = self.session.startup_env_only;
+        let mut form = Form::new("Choose model")
+            .warning(&format!("Can't list the models of {name}: {error}"))
+            .submit_label(Some("use"))
+            .cancel_label(if is_from_env { "quit" } else { "back" })
+            .field(
+                Field::text("model", "Model ID", "")
+                    .required(true)
+                    .one_line()
+                    .description(
+                        "If the provider has no list of models, enter the ID of the one to use.",
+                    ),
+            );
+        if !is_from_env {
+            form = form.decline_label("edit provider");
+        }
+        self.forms
+            .open(form, move |app, outcome, ctx| match outcome {
+                FormOutcome::Submitted(values) => {
+                    let model = Values::from(values).text("model").trim().to_owned();
+                    app.picker.startup_requires_model = false;
+                    let mut controller = app.provider_controller();
+                    controller.apply_model_selection(&model, ModelKind::Chat);
+                    super::actions::finish_model_selection(app, &model, ModelKind::Chat, false, ctx)
+                }
+                FormOutcome::Declined => {
+                    app.picker.startup_edit_provider = Some(id);
+                    Some(app.return_to_providers().into())
+                }
+                _ if is_from_env => {
+                    app.request_exit();
+                    None
+                }
+                _ => Some(app.return_to_providers().into()),
+            });
+        true
+    }
+
+    /// Whether a provider has to be chosen, but there is none yet.
+    fn has_no_provider(&self) -> bool {
+        self.picker.startup_requires_provider
+            && self.current_picker_mode() == Some(PickerMode::Provider)
+            && self.active_picker().is_some_and(|picker| {
+                let mut items = picker.all_items().iter();
+                items.all(|item| is_special_entry(&item.id))
+            })
+    }
+
+    /// Whether the provider can't be used yet, although Chabeau needs one to start.
+    fn is_provider_awaited(&self, id: &str) -> bool {
+        self.picker.startup_requires_provider
+            && self.active_picker().is_some_and(|picker| {
+                let mut items = picker.all_items().iter();
+                items.all(|item| !item.id.eq_ignore_ascii_case(id))
+            })
+    }
+
     /// Opens the form for the provider that is selected in the list.
     pub(crate) fn edit_selected_provider(&mut self) -> Option<AppCommand> {
         if self.current_picker_mode() != Some(PickerMode::Provider) {
@@ -144,11 +232,26 @@ fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<St
         Subject::BuiltIn(provider) => format!("Edit {}", provider.display_name),
         Subject::Custom(provider) => format!("Edit {}", provider.display_name),
     };
+    let is_welcome = matches!(subject, Subject::New { .. }) && app.has_no_provider();
+    let lacks_key = subject.id().is_some_and(|id| app.is_provider_awaited(id));
+    let title = match is_welcome {
+        true => "Welcome to Chabeau".to_owned(),
+        false => title,
+    };
     let mut form = Form::new(title)
         .submit_label(Some("save"))
         .starts_changed(problem.is_some());
     if let Some(problem) = &problem {
         form = form.warning(problem);
+    }
+
+    if is_welcome {
+        form = form
+            .text("Which provider do you want to use? You need an account there, and an API key from its website. You can add more later with /provider.")
+            .cancel_label("quit");
+    }
+    if lacks_key && problem.is_none() {
+        form = form.warning("There is no API key for this provider. Enter one to continue, or press Esc to use another provider.");
     }
 
     let is_in_use = |id: &str| app.session.provider_name.eq_ignore_ascii_case(id);
@@ -162,6 +265,7 @@ fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<St
     };
     match &subject {
         Subject::New { .. } => {}
+        _ if lacks_key => {}
         subject if subject.id().is_some_and(is_in_use) => {
             form = form.hint(&format!(
                 "You are using this provider. To {object}, switch to another one first."
@@ -179,7 +283,7 @@ fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<St
         "key",
         "API key",
         values.secret("key"),
-        subject.id().is_some(),
+        subject.id().is_some() && !lacks_key,
     )
     .required(true)
     .description(&key_help);
@@ -204,9 +308,14 @@ fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<St
         }
     };
 
-    app.forms.open(form, move |_, outcome, _| match outcome {
+    app.forms.open(form, move |app, outcome, _| match outcome {
         FormOutcome::Submitted(values) => Some(save(subject, values.into()).into()),
         FormOutcome::Declined => delete(&subject, action),
+        FormOutcome::Cancelled if is_welcome => {
+            app.close_picker();
+            app.request_exit();
+            None
+        }
         FormOutcome::Cancelled | FormOutcome::Shortcut(_) => None,
     });
 }
@@ -511,7 +620,17 @@ fn save(subject: Subject, values: Values) -> BlockingJob {
         move |app, saved, _| match saved {
             Ok(saved) => {
                 saved.apply(app);
-                show_in_list(app, Some(id), format!("Saved provider: {name}"))
+                let is_awaited = app.is_provider_awaited(&id);
+                let list = show_in_list(app, Some(id), format!("Saved provider: {name}"));
+                if !is_awaited {
+                    return Some(list.into());
+                }
+                // Goes on to the models. From there, Esc leads back to the providers.
+                app.picker.startup_multiple_providers_available = true;
+                let next = list.then(|app, _, ctx| {
+                    super::actions::handle_picker_apply_selection(app, false, ctx)
+                });
+                Some(next.into())
             }
             Err(error) => {
                 open_form(
@@ -563,21 +682,20 @@ fn delete(subject: &Subject, action: &'static str) -> Option<AppCommand> {
                 }
                 Err(error) => format!("Couldn't {action}: {error}"),
             };
-            show_in_list(app, None, status)
+            Some(show_in_list(app, None, status).into())
         },
     );
     Some(job.into())
 }
 
-fn show_in_list(app: &App, id: Option<String>, status: String) -> Option<AppCommand> {
-    let job = app.provider_picker_job().then(move |app, command, _| {
+fn show_in_list(app: &App, id: Option<String>, status: String) -> BlockingJob {
+    app.provider_picker_job().then(move |app, command, _| {
         if let Some(id) = id {
             app.picker.select(&id);
         }
         app.conversation().set_status(status);
         command
-    });
-    Some(job.into())
+    })
 }
 
 #[cfg(test)]

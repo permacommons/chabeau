@@ -66,7 +66,7 @@ Windows show their most important keys at the bottom. These work as well where t
 - Alt+Enter or Ctrl+J: Apply selection and save to config
 - Del: Remove the default from the selected entry, or delete the selected session
 - Type to search, Backspace to change the search
-- F2: Edit the selected provider, MCP server, persona or preset. In the form, Ctrl+D deletes it
+- F2: Edit the selected provider, MCP server, persona or preset, or the key for web searches in `/tools`. In the form, Ctrl+D deletes it
 - Ctrl+O: Inspect full details (Esc=Back to picker)
 - Esc: Cancel picker
 - ↑/↓: Navigate options

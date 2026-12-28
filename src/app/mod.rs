@@ -35,6 +35,7 @@ mod provider_forms;
 mod roleplay_forms;
 pub mod session;
 pub mod settings;
+mod setup_forms;
 pub mod thinking;
 pub mod ui_state;
 mod usage;

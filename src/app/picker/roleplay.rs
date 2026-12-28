@@ -20,13 +20,6 @@ impl PickerController {
         session_context: &SessionContext,
         cfg: &Config,
     ) -> Result<(), String> {
-        if cards.is_empty() {
-            return Err(
-                "No character cards found. Use 'chabeau import <file>' to import cards."
-                    .to_string(),
-            );
-        }
-
         // Get the default character for the current provider/model
         let default_character =
             cfg.get_default_character(&session_context.provider_name, &session_context.model);
@@ -77,6 +70,11 @@ impl PickerController {
                 },
             );
         }
+
+        items.push(new_entry(
+            "[Import character card]",
+            "Add a character from a JSON or PNG file",
+        ));
 
         let selected = active_character_id
             .as_deref()

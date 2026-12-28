@@ -479,13 +479,13 @@ pub(crate) fn render_tools_picker_modal(
     let bar = if asks_to_discard {
         KeyBar::new([Key::main("Enter", "save"), Key::main("Esc", "discard")])
     } else {
-        KeyBar::new([
-            Key::main("Space", "toggle"),
-            Key::main("Enter", "save"),
-            Key::new("Ctrl+O", "full schema"),
-            Key::main("Esc", "cancel"),
-        ])
-        .message(recent_message(app))
+        let mut keys = vec![Key::main("Space", "toggle"), Key::main("Enter", "save")];
+        if picker.selected_id() == Some("web_search") {
+            keys.push(Key::new("F2", "search key"));
+        }
+        keys.push(Key::new("Ctrl+O", "full schema"));
+        keys.push(Key::main("Esc", "cancel"));
+        KeyBar::new(keys).message(recent_message(app))
     };
     let layout = render_detail_modal_frame(f, space, picker, &bar, 1, theme);
     let row_width = layout.list.width.saturating_sub(LIST_MARKER_WIDTH);

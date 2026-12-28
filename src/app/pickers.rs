@@ -277,9 +277,12 @@ impl App {
                 app.close_inspect();
                 match items {
                     Ok(items) => app.picker.open_provider_picker(items, &app.session),
-                    Err(message) => app.conversation().set_status(message),
+                    Err(message) => {
+                        app.conversation().set_status(message);
+                        return None;
+                    }
                 }
-                None
+                app.continue_provider_setup()
             },
         )
     }
@@ -342,6 +345,10 @@ impl App {
             self.close_picker();
             return None;
         };
+        if character_name == picker::NEW_ENTRY_ID {
+            self.import_character();
+            return None;
+        }
         if character_name == picker::TURN_OFF_CHARACTER_ID {
             self.turn_off_character();
             self.close_picker();

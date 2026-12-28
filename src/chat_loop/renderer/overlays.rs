@@ -212,7 +212,11 @@ pub(super) fn picker_keys(app: &App) -> Vec<Key> {
     let selected = picker.state.get_selected_item();
     let id = selected.map_or("", |item| item.id.as_str());
     if id == NEW_ENTRY_ID {
-        return vec![Key::main("Enter", "create"), close];
+        let create = match mode {
+            Some(PickerMode::Character) => "import",
+            _ => "create",
+        };
+        return vec![Key::main("Enter", create), close];
     }
 
     let is_mcp = mode == Some(PickerMode::Mcp);

@@ -83,6 +83,14 @@ fn parse_paths(args: &str) -> Result<Vec<String>, String> {
     split_args(args)
 }
 
+/// Reads an argument that names one file, which may be quoted.
+pub(crate) fn single_path(text: &str) -> Result<PathBuf, String> {
+    match parse_paths(text)?.as_slice() {
+        [path] => Ok(expand_home(path)),
+        _ => Err(format!("There is no file '{text}'")),
+    }
+}
+
 #[cfg(not(windows))]
 fn split_args(args: &str) -> Result<Vec<String>, String> {
     shell_words::split(args).map_err(|error| format!("Can't read the file names: {error}"))

@@ -232,7 +232,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                     "service": {
                         "type": "string",
                         "enum": ["auto", "exa", "brave"],
-                        "description": "Search backend. auto uses Brave when an API key is configured, otherwise Exa. exa is always anonymous; brave requires BRAVE_SEARCH_API_KEY / BRAVE_API_KEY or `chabeau service add brave`."
+                        "description": "Search backend. auto uses Brave when an API key is configured, otherwise Exa. exa is always anonymous; brave requires an API key."
                     },
                     "objective": {
                         "type": "string",

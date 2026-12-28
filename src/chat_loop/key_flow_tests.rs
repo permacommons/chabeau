@@ -2957,3 +2957,136 @@ async fn the_form_stays_if_a_persona_cannot_be_saved() {
     flow.press_with(KeyCode::Char('s'), CTRL).await;
     assert_eq!(Config::load().unwrap().personas[0].id, "ada");
 }
+
+/// The state of a first start, where Chabeau knows no provider.
+async fn start_without_providers(flow: &mut KeyFlow) {
+    crate::auth::clear_test_tokens();
+    flow.update(|app| {
+        app.picker.startup_requires_provider = true;
+        app.session.model.clear();
+        app.session.provider_name.clear();
+        let job = app.provider_picker_job();
+        app.run_job_inline(job, AppActionContext::default());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_first_start_leads_to_a_provider_and_its_models() {
+    use crate::app::PickerAction;
+    let _config = crate::utils::test_utils::TestConfigEnv::new();
+    let mut flow = KeyFlow::with_default_app();
+    start_without_providers(&mut flow).await;
+    let screen = flow.render().await;
+    assert!(
+        screen.contains("Welcome to Chabeau") && screen.contains("Esc quit"),
+        "{screen}"
+    );
+
+    flow.type_text("Groq").await;
+    flow.press(KeyCode::Tab).await;
+    flow.type_text("first-key").await;
+    flow.press_with(KeyCode::Char('s'), CTRL).await;
+    assert_eq!(flow.commands.pop(), Some("LoadModelPicker"));
+    flow.read(|app| {
+        assert_eq!(app.session.provider_name, "groq");
+        assert_eq!(app.session.api_key, "first-key");
+    })
+    .await;
+
+    // A wrong key can be corrected.
+    let fail = |app: &mut App| {
+        let error = "Unauthorized".to_owned();
+        let action = PickerAction::ModelPickerLoadFailed { error }.into();
+        let context = AppActionContext::default();
+        crate::app::apply_actions(
+            app,
+            [crate::app::actions::AppActionEnvelope { action, context }],
+        );
+    };
+    flow.update(fail).await;
+    assert!(flow.render().await.contains("Unauthorized"));
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    assert!(flow.render().await.contains("Edit Groq"));
+    flow.type_text("second-key").await;
+    flow.press(KeyCode::Enter).await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(flow.commands.pop(), Some("LoadModelPicker"));
+    let key = flow.read(|app| app.session.api_key.clone()).await;
+    assert_eq!(key, "second-key");
+
+    // Some servers have no list of models.
+    flow.update(fail).await;
+    flow.type_text("my-model").await;
+    flow.press(KeyCode::Enter).await;
+    flow.read(|app| {
+        assert_eq!(app.session.model, "my-model");
+        assert!(!app.forms.is_open() && app.active_picker().is_none());
+        assert!(!app.picker.startup_requires_model);
+    })
+    .await;
+    flow.update(fail).await;
+    assert!(!flow.read(|app| app.forms.is_open()).await, "not needed");
+}
+
+#[tokio::test]
+async fn closing_the_first_form_quits() {
+    let _config = crate::utils::test_utils::TestConfigEnv::new();
+    let mut flow = KeyFlow::with_default_app();
+    start_without_providers(&mut flow).await;
+    flow.press(KeyCode::Esc).await;
+    assert!(flow.read(|app| app.ui.exit_requested).await);
+}
+
+#[tokio::test]
+async fn a_default_provider_without_a_key_asks_for_it() {
+    let _config = crate::utils::test_utils::TestConfigEnv::new();
+    let mut flow = KeyFlow::with_default_app();
+    flow.update(|app| app.picker.startup_edit_provider = Some("groq".into()))
+        .await;
+    start_without_providers(&mut flow).await;
+    let screen = flow.render().await;
+    assert!(screen.contains("Edit Groq") && screen.contains("There is no API key"));
+    flow.type_text("new-key").await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(flow.commands.pop(), Some("LoadModelPicker"));
+}
+
+#[tokio::test]
+async fn character_cards_are_imported_in_their_list() {
+    let _config = crate::utils::test_utils::TestConfigEnv::new();
+    let mut flow = KeyFlow::with_default_app();
+    let card = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/hypatia.json");
+
+    flow.type_text("/character").await;
+    flow.press(KeyCode::Enter).await;
+    assert_eq!(
+        flow.selected_label().await.unwrap(),
+        "[Import character card]"
+    );
+    flow.press(KeyCode::Enter).await;
+    flow.type_text("/no/such card.json").await;
+    flow.press(KeyCode::Enter).await;
+    assert!(flow.render().await.contains("no file"));
+    flow.press_with(KeyCode::Char('a'), CTRL).await;
+    flow.press_with(KeyCode::Char('k'), CTRL).await;
+    flow.type_text(card).await;
+    flow.press(KeyCode::Enter).await;
+    let status = flow.status().await.unwrap();
+    assert!(
+        status.starts_with("Imported character: Hypatia"),
+        "{status}"
+    );
+    assert!(flow.selected_label().await.unwrap().contains("Hypatia"));
+
+    // Replacing one takes a decision.
+    flow.press(KeyCode::End).await;
+    flow.press(KeyCode::Enter).await;
+    flow.type_text(card).await;
+    flow.press(KeyCode::Enter).await;
+    assert!(flow.render().await.contains("You already have a card"));
+    flow.press(KeyCode::Tab).await;
+    flow.press(KeyCode::Char(' ')).await;
+    flow.press(KeyCode::Enter).await;
+    assert!(!flow.read(|app| app.forms.is_open()).await);
+}

@@ -612,7 +612,7 @@ fn choose_web_search_backend(arguments: &Map<String, Value>) -> Result<WebSearch
             let key = crate::core::services::resolve_service_api_key("brave")?
                 .filter(|key| !key.trim().is_empty())
                 .ok_or_else(|| {
-                    "Brave Search API key is not configured. Set BRAVE_SEARCH_API_KEY or BRAVE_API_KEY, or run `chabeau service add brave`."
+                    "Brave Search API key is not configured. Set BRAVE_SEARCH_API_KEY or BRAVE_API_KEY, or add a key in Chabeau: /tools, then F2 on Web search."
                         .to_string()
                 })?;
             Ok(WebSearchBackend::Brave(key))
@@ -671,7 +671,7 @@ pub(crate) async fn brave_search_at_endpoint(
     if !status.is_success() {
         return Err(match status.as_u16() {
             401 | 403 => format!(
-                "Brave Search rejected the API key (HTTP {}). Configure a valid key with `chabeau service add brave` or BRAVE_SEARCH_API_KEY.",
+                "Brave Search rejected the API key (HTTP {}). Change it in Chabeau (/tools, then F2 on Web search) or in BRAVE_SEARCH_API_KEY.",
                 status.as_u16()
             ),
             429 => format!(

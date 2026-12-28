@@ -175,7 +175,7 @@ def is_supervisor(pid, directory):
 
 def write_config(session, port, mcp_port, args):
     lines = [
-        f'default_provider = "test-{args.api}"',
+        *([] if args.new_user else [f'default_provider = "test-{args.api}"']),
         *(["thinking_panel = true"] if args.thinking else []),
     ]
     if args.config:
@@ -192,7 +192,7 @@ def write_config(session, port, mcp_port, args):
         lines += ['transport = "stdio"', 'command = "node"', f"args = {command}"]
     elif args.mcp == "http":
         lines.append(f'base_url = "http://127.0.0.1:{mcp_port}/mcp"')
-    for api, (path, protocol) in APIS.items():
+    for api, (path, protocol) in ({} if args.new_user else APIS).items():
         lines += [
             "[[custom_providers]]",
             f'id = "test-{api}"',
@@ -319,6 +319,14 @@ def launch(session, binary, args):
         time.sleep(POLL_SECONDS)
 
     width, height = args.size.split("x")
+    if args.new_user:
+        run_in_terminal(session, "new-session", ["-d", "-s", "app", "-x", width, "-y", height],
+                        [str(binary), *args.arguments])
+        session.wait_until_settled(10)
+        path, _ = APIS[args.api]
+        print(f"Address for a provider: http://127.0.0.1:{port}{path} (any key works)")
+        return
+
     # Only the provider that is used gets a token
     run_in_terminal(session, "new-session", ["-d", "-s", "app", "-x", width, "-y", height],
                     [str(binary), "provider", "token", "add", f"test-{args.api}"])
@@ -445,6 +453,7 @@ def parse_arguments():
     command.add_argument("--model", default="eliza-1.0", help="any name works (default: eliza-1.0)")
     command.add_argument("--size", default="120x30", help="columns and rows (default: 120x30)")
     command.add_argument("--thinking", action="store_true", help="open the thinking panel")
+    command.add_argument("--new-user", action="store_true", help="start without any provider, as on the first start")
     command.add_argument("--config", metavar="FILE", help="TOML to add to config.toml")
     command.add_argument("--mcp", choices=("stdio", "http"), help="connect to an MCP server this way")
     command.add_argument("--mcp-version", metavar="VERSION", help="MCP version to use, such as 2025-11-25")

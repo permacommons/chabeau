@@ -164,7 +164,7 @@ Conventions that are easy to miss:
 - Do image decoding and scaling off the event loop.
 - Pass the inline-image flag to both layout and scroll calculations, or their heights
   will disagree.
-- User-facing behavior is documented in `README.md`. Performance-sensitive changes
+- User-facing behavior is documented in `README.md`, with details in `docs/`. Performance-sensitive changes
   get a Criterion bench (see `benches/README.md`).
 
 ## Runtime entry points and CLI flow
@@ -898,6 +898,14 @@ key to the keyring. If the settings can't be saved, the old key is restored and 
 opens again with what was entered. The session takes over changes to the provider in use
 (`ProviderController::refresh_provider`).
 
+If Chabeau starts without a provider that it can use, `src/chat_loop/setup.rs` sets
+`startup_requires_provider`. The list of providers then leads on to the form for a new one, or
+for `startup_edit_provider` if the default one has no key, and saving it to the models. If
+those can't be listed, `App::ask_for_model` offers to enter one or to change the provider.
+
+`src/app/setup_forms.rs` has the forms for the Brave Search key and for importing character
+cards.
+
 `src/app/mcp_forms.rs` has the list of MCP servers and their form. The list only holds names;
 the renderer adds the state of each server, since it can change while the list is open. After
 saving, `McpClientManager::put_server` drops the connection if a setting that matters for it
@@ -1334,6 +1342,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `roleplay_forms.rs` – Forms for creating, changing and deleting personas and presets
   - `session.rs` – Session bootstrap, provider/model state, and tool pipeline state
   - `settings.rs` – Theme and provider controllers, and the jobs that load and save their settings
+  - `setup_forms.rs` – Forms for the Brave Search key and for importing character cards
   - `streaming.rs` – Stream request construction, tool-flow orchestration, and MCP integration helpers
   - `tests.rs` – App state and request construction tests
   - `ui_helpers.rs` – UI state transition helpers

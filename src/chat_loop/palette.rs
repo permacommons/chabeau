@@ -249,6 +249,11 @@ fn add_model_and_character(all: &mut Entries) {
         .keywords("card roleplay");
     all.slash("Choose persona", "/persona")
         .keywords("roleplay name identity");
+    all.add(
+        "Import character card",
+        "",
+        Run::Create(PickerMode::Character),
+    );
     all.add("New persona", "", Run::Create(PickerMode::Persona))
         .keywords("add create roleplay name identity");
     all.slash("Turn persona off", "/persona off")

@@ -18,7 +18,7 @@ use std::fmt;
 
 const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 const QUICK_FIXES: &[&str] = &[
-    "chabeau provider add            # Add a custom provider",
+    "chabeau                         # Start Chabeau to add a provider",
     "chabeau provider token add ID   # Store provider token",
     "chabeau -p                      # Check provider status",
     "export OPENAI_API_KEY=sk-...    # Use environment variable (defaults to OpenAI API)",
@@ -94,7 +94,7 @@ pub struct ProviderResolutionError {
 impl ProviderResolutionError {
     pub fn missing_authentication() -> Self {
         Self::new(
-            "❌ No authentication configured and OPENAI_API_KEY environment variable not set\n\nPlease either:\n1. Run 'chabeau provider add' to set up authentication, or\n2. Set environment variables:\n   export OPENAI_API_KEY=\"your-api-key-here\"\n   export OPENAI_BASE_URL=\"https://api.openai.com/v1\"  # Optional",
+            "❌ No authentication configured and OPENAI_API_KEY environment variable not set\n\nPlease either:\n1. Start 'chabeau' to add a provider, or\n2. Set environment variables:\n   export OPENAI_API_KEY=\"your-api-key-here\"\n   export OPENAI_BASE_URL=\"https://api.openai.com/v1\"  # Optional",
             QUICK_FIXES,
             2,
         )

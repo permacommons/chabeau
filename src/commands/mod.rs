@@ -5,7 +5,9 @@ mod mcp_prompt_parser;
 mod refine;
 mod registry;
 
-pub(crate) use handlers::attach::{attach_files, complete_path_job, path_argument, read_file};
+pub(crate) use handlers::attach::{
+    attach_files, complete_path_job, path_argument, read_file, single_path,
+};
 pub(crate) use handlers::mcp::toggle_mcp_server;
 pub(crate) use handlers::session::{load_session_job, save_session_job, session_picker_job};
 pub use registry::{all_commands, matching_commands, CommandInvocation};

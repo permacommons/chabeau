@@ -60,6 +60,7 @@ impl App {
         match mode {
             PickerMode::Persona => open_new::<Persona>(self),
             PickerMode::Preset => open_new::<Preset>(self),
+            PickerMode::Character => self.import_character(),
             _ => {}
         }
     }

@@ -105,7 +105,7 @@ static HELP_ABOUT: LazyLock<String> = LazyLock::new(|| {
     format!(
         "Chabeau is a full-screen terminal chat interface for OpenAI‑compatible APIs.\n\n\
 Authentication:\n\
-  Use 'chabeau provider add' and 'chabeau provider token add <id>' to set up credentials.\n\n\
+  Start 'chabeau' to add a provider and its API key, or use 'chabeau provider add'.\n\n\
 For one-off use, you can set environment variables (used only if no providers are configured, or with --env):\n\
   OPENAI_API_KEY    API key\n\
   OPENAI_BASE_URL   Base URL (default: https://api.openai.com/v1)\n\n\
@@ -115,7 +115,7 @@ To select providers (e.g., Anthropic, OpenAI) and their models:\n\
   • Otherwise, it will ask you to select the provider.\n\
   • It will then give you a choice of models.\n\n\
 Character cards:\n\
-  • Import character cards with 'chabeau import <file.json|file.png>'.\n\
+  • Import character cards with '/character', or with 'chabeau import <file.json|file.png>'.\n\
   • Use '-c [CHARACTER]' to start a chat with a specific character:\n\
     - By name: '-c alice' (looks in {cards_dir})\n\
     - By path: '-c ./alice.json' or '-c /path/to/alice.json'\n\
@@ -740,8 +740,9 @@ async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {
         }
         Some(Commands::Import { card, force }) => {
             match crate::character::import::import_card(&card, force) {
-                Ok(message) => {
-                    println!("{}", message);
+                Ok(card) => {
+                    let path = card.path.display();
+                    println!("✅ Imported character '{}' to {path}", card.name);
                     Ok(())
                 }
                 Err(e) => {

@@ -13,7 +13,9 @@ use crate::{
     core::{
         builtin_providers::load_builtin_providers,
         config::data::Config,
-        providers::{resolve_session, ProviderResolutionError, ResolveSessionError},
+        providers::{
+            resolve_session, ProviderAuthSource, ProviderResolutionError, ResolveSessionError,
+        },
     },
 };
 
@@ -85,28 +87,33 @@ pub async fn bootstrap_app(
         } else if has_env_openai {
             selected_provider = None;
         } else {
-            eprintln!(
-                "❌ No authentication configured and OPENAI_API_KEY environment variable not set\n\nPlease either:\n1. Run 'chabeau provider add' to set up authentication, or\n2. Set environment variables:\n   export OPENAI_API_KEY=\"your-api-key-here\"\n   export OPENAI_BASE_URL=\"https://api.openai.com/v1\"  # Optional"
-            );
-            std::process::exit(2);
+            // The list leads on to the form for adding one.
+            open_provider_picker = true;
         }
     } else if let Some(providers_with_tokens) = token_providers.as_ref() {
         let total_available = providers_with_tokens.len() + if has_env_openai { 1 } else { 0 };
         multiple_providers_available = total_available > 1;
     }
 
-    if !env_only
-        && selected_provider.is_none()
-        && !has_env_openai
-        && token_providers
-            .as_ref()
-            .map(|providers| providers.is_empty())
-            .unwrap_or(true)
-    {
-        eprintln!(
-            "❌ No authentication configured and OPENAI_API_KEY environment variable not set\n\nPlease either:\n1. Run 'chabeau provider add' to set up authentication, or\n2. Set environment variables:\n   export OPENAI_API_KEY=\"your-api-key-here\"\n   export OPENAI_BASE_URL=\"https://api.openai.com/v1\"  # Optional"
-        );
-        std::process::exit(2);
+    let mut resolved_session = None;
+    let mut missing_key = None;
+    if !env_only && !open_provider_picker {
+        match resolve_session(&auth_manager, &config, selected_provider.as_deref()) {
+            Ok(session) => resolved_session = Some(session),
+            Err(ResolveSessionError::Provider(err)) => {
+                let known = selected_provider.as_deref();
+                let known = known.and_then(|id| auth_manager.find_provider_metadata(id));
+                let Some(provider) = known else {
+                    exit_with_provider_resolution_error(&err);
+                };
+                missing_key = Some(provider.id);
+                open_provider_picker = true;
+            }
+            Err(ResolveSessionError::Source(err)) => {
+                eprintln!("❌ Error: {err}");
+                std::process::exit(1);
+            }
+        }
     }
 
     let mut character_service = Some(character_service);
@@ -120,26 +127,15 @@ pub async fn bootstrap_app(
             .expect("init app");
         app.picker.startup_requires_provider = true;
         app.picker.startup_multiple_providers_available = multiple_providers_available;
-        let job = app.provider_picker_job();
-        app.run_job_inline(job, Default::default());
+        app.picker.startup_edit_provider = missing_key;
+        // Otherwise, it opens after the sessions, if it's still needed.
+        if !resume {
+            let job = app.provider_picker_job();
+            app.run_job_inline(job, Default::default());
+        }
         app
     } else {
         let provider_override = selected_provider.clone();
-        let pre_resolved_session = if env_only {
-            None
-        } else {
-            match resolve_session(&auth_manager, &config, provider_override.as_deref()) {
-                Ok(session) => Some(session),
-                Err(ResolveSessionError::Provider(err)) => {
-                    exit_with_provider_resolution_error(&err);
-                }
-                Err(ResolveSessionError::Source(err)) => {
-                    eprintln!("❌ Error: {err}");
-                    std::process::exit(1);
-                }
-            }
-        };
-
         let service = character_service
             .take()
             .expect("character service should be available");
@@ -150,7 +146,7 @@ pub async fn bootstrap_app(
                 log_file: log.clone(),
                 provider: provider_override,
                 env_only,
-                pre_resolved_session,
+                pre_resolved_session: resolved_session,
                 character: character.clone(),
                 persona,
                 preset,
@@ -183,8 +179,8 @@ pub async fn bootstrap_app(
                     .unwrap_or(false);
             app.session.startup_env_only = env_only;
             if let Err(e) = app.open_model_picker().await {
-                app.conversation()
-                    .set_status(format!("Model picker error: {}", e));
+                app.fail_model_picker_request();
+                app.ask_for_model(&e.to_string());
             }
         }
 
@@ -208,6 +204,11 @@ pub async fn bootstrap_app(
     if resume {
         let open_picker = crate::commands::session_picker_job().run();
         open_picker(&mut app, Default::default());
+        // There may be no sessions to choose from.
+        if app.picker.startup_requires_provider && app.active_picker().is_none() {
+            let job = app.provider_picker_job();
+            app.run_job_inline(job, Default::default());
+        }
     }
 
     let app = Arc::new(Mutex::new(app));

@@ -79,6 +79,7 @@ pub(super) fn handle_picker_action(
             match app.current_picker_mode()? {
                 PickerMode::Provider => return app.edit_selected_provider(),
                 PickerMode::Mcp => return app.edit_selected_mcp_server(),
+                PickerMode::Tools => return app.edit_selected_tool(),
                 _ => app.edit_selected_entry(),
             }
             None
@@ -135,14 +136,13 @@ pub(super) fn handle_picker_action(
             if let Err(e) =
                 app.complete_model_picker_request(default_model_for_provider, models_response)
             {
-                input::set_status_message(app, format!("Model picker error: {}", e), ctx);
+                return report_missing_models(app, &e.to_string(), ctx);
             }
             None
         }
         PickerAction::ModelPickerLoadFailed { error } => {
             app.fail_model_picker_request();
-            input::set_status_message(app, format!("Model picker error: {}", error), ctx);
-            None
+            report_missing_models(app, &error, ctx)
         }
         PickerAction::ModelSelectionLoaded {
             model_id,
@@ -168,6 +168,13 @@ pub(super) fn handle_picker_action(
             None
         }
     }
+}
+
+fn report_missing_models(app: &mut App, error: &str, ctx: AppActionContext) -> Option<AppCommand> {
+    if !app.ask_for_model(error) {
+        input::set_status_message(app, format!("Model picker error: {error}"), ctx);
+    }
+    None
 }
 
 fn is_model_load_result(action: &PickerAction) -> bool {
@@ -544,13 +551,7 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) -> Option<AppComma
             if app.picker.startup_requires_model {
                 app.close_picker();
                 if app.picker.startup_multiple_providers_available {
-                    app.picker.startup_requires_model = false;
-                    app.picker.startup_requires_provider = true;
-                    app.session.provider_name.clear();
-                    app.session.provider_display_name = "(no provider selected)".to_string();
-                    app.session.api_key.clear();
-                    app.session.base_url.clear();
-                    return Some(app.provider_picker_job().into());
+                    return Some(app.return_to_providers().into());
                 } else {
                     app.request_exit();
                 }
@@ -603,7 +604,8 @@ fn handle_picker_escape(app: &mut App, ctx: AppActionContext) -> Option<AppComma
     None
 }
 
-fn handle_picker_apply_selection(
+/// Uses the selected entry, and makes it the default if that should be `persistent`.
+pub(crate) fn handle_picker_apply_selection(
     app: &mut App,
     persistent: bool,
     ctx: AppActionContext,
@@ -786,7 +788,7 @@ fn save_tools_selection(app: &App) -> BlockingJob {
     )
 }
 
-fn finish_model_selection(
+pub(crate) fn finish_model_selection(
     app: &mut App,
     id: &str,
     model_kind: ModelKind,

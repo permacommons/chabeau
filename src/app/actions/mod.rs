@@ -32,6 +32,7 @@ pub use queue::ActionQueue;
 pub(crate) use file_prompt::{dump_job, save_new_attachments};
 pub(crate) use input::{copy_text, set_status_message};
 pub use input::{CommandAction, ComposeAction, InputAction, InspectAction, StatusAction};
+pub(crate) use picker::{finish_model_selection, handle_picker_apply_selection};
 pub(crate) use streaming::{parse_resource_list_kind, ResourceListKind};
 
 use tokio::sync::mpsc;

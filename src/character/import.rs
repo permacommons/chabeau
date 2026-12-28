@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::character::loader::{get_cards_dir, load_card};
 
@@ -38,6 +38,13 @@ impl std::fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
+/// A card that was copied to the cards directory.
+#[derive(Debug)]
+pub struct ImportedCard {
+    pub name: String,
+    pub path: PathBuf,
+}
+
 /// Import a character card file into the configured cards directory.
 ///
 /// The cards directory defaults to the config location returned by [`get_cards_dir`]. Tests
@@ -51,12 +58,12 @@ impl std::error::Error for ImportError {}
 /// * `force_overwrite` - If true, overwrite existing files without prompting
 ///
 /// # Returns
-/// * `Ok(String)` - Success message with character name and destination path
+/// * `Ok(ImportedCard)` - The name of the character and the destination path
 /// * `Err(ImportError)` - Error if validation, file operations, or conflicts occur
 pub fn import_card<P: AsRef<Path>>(
     source_path: P,
     force_overwrite: bool,
-) -> Result<String, ImportError> {
+) -> Result<ImportedCard, ImportError> {
     let cards_dir = get_cards_dir();
     import_card_into(source_path.as_ref(), &cards_dir, force_overwrite)
 }
@@ -65,7 +72,7 @@ fn import_card_into(
     source_path: &Path,
     dest_dir: &Path,
     force_overwrite: bool,
-) -> Result<String, ImportError> {
+) -> Result<ImportedCard, ImportError> {
     // Validate the card first by loading it
     let card =
         load_card(source_path).map_err(|e| ImportError::ValidationFailed(format!("{}", e)))?;
@@ -92,12 +99,10 @@ fn import_card_into(
     fs::copy(source_path, &dest_path)
         .map_err(|e| ImportError::IoError(format!("Failed to copy file: {}", e)))?;
 
-    // Return success message
-    Ok(format!(
-        "✅ Imported character '{}' to {}",
-        card.data.name,
-        dest_path.display()
-    ))
+    Ok(ImportedCard {
+        name: card.data.name,
+        path: dest_path,
+    })
 }
 
 #[cfg(test)]
@@ -276,7 +281,7 @@ mod tests {
 
         let result = with_cards_dir(&cards_dir, || import_card(temp_file.path(), false))
             .expect("import should succeed");
-        assert!(result.contains("Test Import Character"));
+        assert_eq!(result.name, "Test Import Character");
 
         let imported_path = cards_dir.join(&original_filename);
         assert!(imported_path.exists());
@@ -291,8 +296,7 @@ mod tests {
 
         let message = with_cards_dir(&cards_dir, || import_card(temp_file.path(), false))
             .expect("import should succeed");
-        assert!(message.contains("✅"));
-        assert!(message.contains("Test Import Character"));
+        assert_eq!(message.name, "Test Import Character");
     }
 
     // Integration tests that test actual import scenarios
@@ -311,8 +315,7 @@ mod tests {
         // Verify the result
         assert!(result.is_ok());
         let message = result.unwrap();
-        assert!(message.contains("✅"));
-        assert!(message.contains("Test Import Character"));
+        assert_eq!(message.name, "Test Import Character");
 
         // Verify the file was actually copied
         let imported_path = cards_dir.join(temp_file.path().file_name().unwrap());
@@ -345,7 +348,7 @@ mod tests {
         }
 
         assert!(result3.is_ok());
-        assert!(result3.unwrap().contains("✅"));
+        assert!(result3.is_ok());
 
         // Temp directory will be automatically cleaned up when dropped
     }
@@ -362,8 +365,7 @@ mod tests {
         assert!(result.is_ok());
 
         let message = result.unwrap();
-        assert!(message.contains("✅"));
-        assert!(message.contains("Test Import Character"));
+        assert_eq!(message.name, "Test Import Character");
 
         // Verify the file was actually copied
         let imported_path = cards_dir.join(temp_file.path().file_name().unwrap());

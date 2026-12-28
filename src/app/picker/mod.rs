@@ -393,7 +393,7 @@ impl ActivePicker {
         self.data.search_filter()
     }
 
-    fn all_items(&self) -> &Vec<PickerItem> {
+    pub(crate) fn all_items(&self) -> &Vec<PickerItem> {
         self.data.all_items()
     }
 }
@@ -448,6 +448,9 @@ pub struct PickerController {
     pub startup_requires_provider: bool,
     pub startup_requires_model: bool,
     pub startup_multiple_providers_available: bool,
+    /// A provider that can only be used once the user has changed it, such as one without a
+    /// key.
+    pub startup_edit_provider: Option<String>,
 }
 
 impl PickerController {
@@ -461,6 +464,7 @@ impl PickerController {
             startup_requires_provider: false,
             startup_requires_model: false,
             startup_multiple_providers_available: false,
+            startup_edit_provider: None,
         }
     }
 

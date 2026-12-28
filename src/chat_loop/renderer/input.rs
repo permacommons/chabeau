@@ -342,10 +342,10 @@ fn attachment_warning(
 pub(super) fn input_title_base(app: &App, input_width: u16) -> Cow<'_, str> {
     if let Some(prompt) = app.ui.exit_prompt {
         Cow::Borrowed(exit_prompt_title(prompt, input_width))
-    } else if app.forms.is_open() {
-        Cow::Borrowed("Answer in the window (Esc=cancel • Ctrl+C=quit)")
     } else if is_composing(app) {
         Cow::Borrowed("Ctrl+X, then a key (Esc=Cancel)")
+    } else if app.forms.is_open() {
+        Cow::Borrowed("Answer in the window (Esc=cancel • Ctrl+C=quit)")
     } else if let Some(index) = app.ui.selected_edit_message_index() {
         let is_user = app.ui.messages.get(index).is_some_and(|it| it.is_user());
         let kind = if is_user { "user" } else { "assistant" };

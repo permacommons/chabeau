@@ -79,7 +79,7 @@ pub fn ui(f: &mut Frame, app: &mut App) {
         .flatten();
     let covered = compose_panel.map_or(0, |panel| transcript_area.bottom().saturating_sub(panel.y));
     render_transcript(f, app, transcript_area, available_height, covered);
-    if let Some(panel) = compose_panel {
+    if let Some(panel) = compose_panel.filter(|_| !app.forms.is_open()) {
         render_compose_panel(f, app, panel);
     }
     render_input(f, app, input_area);
@@ -103,6 +103,9 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     let modal_space = Rect::from((f.area().as_position(), chat_size));
     if let Some(form) = app.forms.current_mut() {
         render_form(f, modal_space, form, &app.ui.theme);
+        if let Some(panel) = compose_panel {
+            render_compose_panel(f, app, panel);
+        }
     } else if app.inspect_state().is_some() {
         render_inspect(f, app, modal_space);
     } else if let Some(picker) = app.picker_state() {

@@ -2247,6 +2247,77 @@ async fn open_forms_take_all_input_and_leave_the_draft_alone() {
 }
 
 #[tokio::test]
+async fn compose_commands_work_in_forms() {
+    use crate::ui::form::{Field, Form};
+    let mut flow = flow_with_draft("draft").await;
+    flow.update(|app| {
+        let form = Form::new("Alpha asks")
+            .field(Field::text("name", "Name", "Ada L."))
+            .field(Field::toggle("sure", "Sure", true));
+        app.forms.open(form, |app, outcome, _| {
+            app.ui.status = Some(format!("{outcome:?}"));
+            None
+        });
+    })
+    .await;
+    let field = |app: &App| app.edited_text().map(|text| text.text().to_string());
+
+    for (letter, status, text) in [
+        ('c', "Nothing selected", "Ada L."),
+        ('a', "Nothing selected", "Ada L."),
+        ('c', "Copied selection", "Ada L."),
+        ('v', "Copied selection", "Ada L.clip"),
+        ('a', "Copied selection", "Ada L.clip"),
+        ('x', "Cut selection", ""),
+        ('a', "No text to select", ""),
+        ('p', "Finish or cancel this first", ""),
+        ('l', "Copied reply", ""),
+    ] {
+        compose(&mut flow, letter, KeyModifiers::NONE).await;
+        assert_eq!(flow.status().await.as_deref(), Some(status), "{letter}");
+        assert_eq!(flow.read(field).await.as_deref(), Some(text), "{letter}");
+    }
+    assert_eq!(flow.input().await, "draft");
+
+    // What was cut is still there if the system clipboard can't be read.
+    assert!(flow.update(|app| app.paste_own_clipboard()).await);
+    assert_eq!(flow.read(field).await.as_deref(), Some("Ada L.clip"));
+
+    // Esc only cancels Ctrl+X, and the panel is drawn over the form.
+    flow.press_with(KeyCode::Char('x'), CTRL).await;
+    wait_for_compose_panel(&flow).await;
+    let screen = flow.render().await;
+    assert!(
+        screen.contains("a Select all") && screen.contains("Alpha asks"),
+        "{screen}"
+    );
+    flow.press(KeyCode::Esc).await;
+    assert!(flow.read(|app| app.forms.is_open()).await);
+
+    flow.press(KeyCode::Tab).await;
+    compose(&mut flow, 'v', KeyModifiers::NONE).await;
+    assert_eq!(flow.status().await.as_deref(), Some("Can't paste here"));
+    flow.press_with(KeyCode::Char('p'), CTRL).await;
+    assert!(flow.read(|app| app.active_picker().is_none()).await);
+}
+
+#[tokio::test]
+async fn compose_keys_meant_for_the_chat_do_not_reach_a_new_form() {
+    use crate::ui::form::{Field, Form};
+    let mut flow = KeyFlow::with_default_app();
+    flow.press_with(KeyCode::Char('x'), CTRL).await;
+    flow.update(|app| {
+        let form = Form::new("Alpha asks").field(Field::text("name", "Name", ""));
+        app.forms.open_unexpected(form, |_, _, _| None);
+    })
+    .await;
+    flow.press(KeyCode::Char('v')).await;
+    flow.update(|app| app.forms.skip_pause()).await;
+    let text = flow.read(|app| app.edited_text().unwrap().text().to_string());
+    assert_eq!(text.await, "");
+}
+
+#[tokio::test]
 async fn read_only_tools_have_a_key_of_their_own() {
     use crate::app::ui_state::ToolPromptRequest;
     use crate::mcp::tools::McpToolHint;

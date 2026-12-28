@@ -12,7 +12,7 @@ pub use render::render_form;
 
 use crate::core::text_wrapping::display_text;
 use crate::ui::input_edit::{input_edit_for_key, CursorMotion, InputEdit};
-use crate::ui::text_editor::Viewport;
+use crate::ui::text_editor::{TextEditor, Viewport};
 use crate::utils::text::sanitize_pasted_text;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -189,6 +189,30 @@ impl Form {
             self.follows_focus = true;
             field.paste(text);
         }
+    }
+
+    /// The text of the field with the focus, if it has any.
+    pub fn edited_text(&self) -> Option<&TextEditor> {
+        self.fields.get(self.focus)?.text_editor()
+    }
+
+    pub fn select_all(&mut self) {
+        self.follows_focus = true;
+        let field = self.fields.get_mut(self.focus);
+        if let Some(editor) = field.and_then(Field::text_editor_mut) {
+            editor.select_all();
+        }
+    }
+
+    /// Returns the selected text and drops the selection. Cutting also deletes the text.
+    pub fn take_selection(&mut self, cut: bool) -> Option<String> {
+        self.follows_focus = true;
+        let field = self.fields.get_mut(self.focus)?;
+        let text = field.text_editor_mut()?.take_selection(cut)?;
+        if cut {
+            field.problem = None;
+        }
+        Some(text)
     }
 
     /// Checks all values, and returns them if they are valid. Otherwise, the first field

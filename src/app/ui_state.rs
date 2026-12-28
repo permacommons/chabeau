@@ -235,8 +235,8 @@ pub struct UiState {
     stashed_drafts: Vec<StashedDraft>,
     /// The input holds a command from the palette that needs more text.
     completing_command: bool,
-    /// Text last copied or cut from the input.
-    input_clipboard: String,
+    /// Text last copied or cut from the input or a form.
+    pub(super) own_clipboard: String,
     /// When Ctrl+X was pressed, if the next key selects a command.
     pub compose_started: Option<Instant>,
     /// Files that placeholders in unsent text can refer to.
@@ -644,7 +644,7 @@ impl UiState {
             editing_assistant_message: false,
             stashed_drafts: Vec::new(),
             completing_command: false,
-            input_clipboard: String::new(),
+            own_clipboard: String::new(),
             compose_started: None,
             attached_status: None,
             retry_status: None,
@@ -692,36 +692,6 @@ impl UiState {
     /// Inserts text at the cursor as one undo step, replacing the selection.
     pub fn insert_input_text(&mut self, text: &str) {
         self.edit_input(|input| input.insert(text));
-    }
-
-    pub fn select_all_input(&mut self) {
-        self.edit_input(TextEditor::select_all);
-    }
-
-    /// Takes the selected text for pasting later and returns it. Copying drops the
-    /// selection, and cutting also deletes the text.
-    pub fn take_input_selection(&mut self, cut: bool) -> Option<String> {
-        let text = self.input.selected_text()?.to_string();
-        self.input_clipboard = text.clone();
-        self.edit_input(|input| {
-            if cut {
-                input.delete_selection();
-            } else {
-                input.clear_selection();
-            }
-        });
-        Some(text)
-    }
-
-    /// Inserts the text last copied or cut from the input. Returns whether there
-    /// was any.
-    pub fn paste_input_clipboard(&mut self) -> bool {
-        if self.input_clipboard.is_empty() {
-            return false;
-        }
-        let text = self.input_clipboard.clone();
-        self.insert_input_text(&text);
-        true
     }
 
     pub fn clear_input(&mut self) {

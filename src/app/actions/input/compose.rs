@@ -61,10 +61,10 @@ pub(super) fn handle_compose_action(
     }
 }
 
-/// Pastes what was last copied or cut in the input, as the system clipboard can't be read.
+/// Pastes what was last copied or cut in Chabeau, as the system clipboard can't be read.
 fn paste_own_copy(app: &mut App, error: String) {
-    let has_other_target = app.forms.is_open() || app.active_picker().is_some();
-    if has_other_target || !app.ui.paste_input_clipboard() {
+    let is_picker_on_top = app.active_picker().is_some() && !app.forms.is_open();
+    if is_picker_on_top || !app.paste_own_clipboard() {
         app.conversation().set_status(error);
     }
 }
@@ -140,8 +140,8 @@ mod tests {
         assert_eq!(app.ui.status.as_deref(), Some("no clipboard"));
 
         app.ui.set_input_text("text".to_string());
-        app.ui.select_all_input();
-        app.ui.take_input_selection(false);
+        app.select_all();
+        app.take_selection(false);
         paste_own_copy(&mut app, "no clipboard".to_string());
         assert_eq!(app.ui.get_input_text(), "texttext");
     }

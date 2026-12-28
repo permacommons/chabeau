@@ -4,7 +4,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::compose::{can_compose, ComposeCommand, COMPOSE_GROUPS};
+use super::compose::{is_chat_on_top, ComposeCommand, COMPOSE_GROUPS};
 use super::keybindings::{
     KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult, ModeAwareRegistry,
 };
@@ -442,7 +442,7 @@ pub async fn handle_palette_key(
     let run = app
         .update(|app| {
             if !is_open(app) {
-                let opens = !runs && can_compose(app);
+                let opens = !runs && is_chat_on_top(app);
                 if opens {
                     open(app);
                 }

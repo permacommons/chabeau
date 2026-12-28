@@ -830,7 +830,9 @@ with the values, or how else the user closed it.
 their outcome. `open` shows a form that the user asked for. `open_unexpected` is for forms
 that appear on their own: they wait behind other forms, and ignore keys until the user has
 paused typing, so that text meant for the chat doesn't answer them. While a form is open,
-`route_keyboard_event` sends it all keys except Ctrl+C, and pasted text goes to it as well.
+`route_keyboard_event` sends it all keys except Ctrl+C and Ctrl+X, and pasted text goes to it
+as well. Ctrl+X commands for text find it with `App::edited_text`, which is the focused field
+or the input.
 
 ## MCP slash commands and prompt invocation
 Slash command routing is defined in `src/commands/mod.rs` with MCP handlers

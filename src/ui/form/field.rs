@@ -357,9 +357,23 @@ impl Field {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        if let FieldKind::Text { input, .. } | FieldKind::Number { input, .. } = &mut self.kind {
+        if let Some(input) = self.text_editor_mut() {
             input.insert(&text_input(text));
             self.problem = None;
+        }
+    }
+
+    pub(super) fn text_editor(&self) -> Option<&TextEditor> {
+        match &self.kind {
+            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => Some(input),
+            _ => None,
+        }
+    }
+
+    pub(super) fn text_editor_mut(&mut self) -> Option<&mut TextEditor> {
+        match &mut self.kind {
+            FieldKind::Text { input, .. } | FieldKind::Number { input, .. } => Some(input),
+            _ => None,
         }
     }
 

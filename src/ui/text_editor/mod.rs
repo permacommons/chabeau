@@ -120,6 +120,17 @@ impl TextEditor {
         self.anchor = Some(0);
     }
 
+    /// Returns the selected text and drops the selection. Cutting also deletes the text.
+    pub fn take_selection(&mut self, cut: bool) -> Option<String> {
+        let text = self.selected_text()?.to_string();
+        if cut {
+            self.delete_selection();
+        } else {
+            self.clear_selection();
+        }
+        Some(text)
+    }
+
     /// Inserts a text at the cursor in place of the selection, as one undo step.
     pub fn insert(&mut self, text: &str) {
         if !text.is_empty() {

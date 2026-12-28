@@ -5,6 +5,7 @@
 
 use super::elicitation::page_warnings;
 use super::forms::FormId;
+use super::picker::PickerMode;
 use super::{ActivityKind, App, AppCommand, BlockingJob};
 use crate::core::config::data::McpServerConfig;
 use crate::core::oauth::SignIn;
@@ -19,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 pub struct McpSignIns {
     active: Option<Active>,
     last_id: u64,
+    /// The server that was just saved, to sign in to if it asks for that.
+    expected: Option<String>,
 }
 
 struct Active {
@@ -61,7 +64,32 @@ pub enum SignInUpdate {
     Finished(Result<(), String>),
 }
 
+impl McpSignIns {
+    /// Makes the next connection to this server lead to a sign-in if it needs one.
+    pub(super) fn expect(&mut self, server_id: &str) {
+        self.expected = Some(server_id.to_owned());
+    }
+}
+
 impl App {
+    /// Starts a sign-in if the user expects it and the server asked for it. Once they do
+    /// something else, a dialog would only be in the way.
+    pub(crate) fn sign_in_if_needed(&mut self, server_id: &str) -> Option<AppCommand> {
+        let expected = &mut self.mcp_sign_ins.expected;
+        expected.take_if(|id| id.eq_ignore_ascii_case(server_id))?;
+        let is_waiting =
+            self.current_picker_mode() == Some(PickerMode::Mcp) && !self.forms.is_open();
+        let server = self.mcp.server(server_id)?;
+        let auth = server.auth.as_ref()?;
+        if !is_waiting || server.connected || !auth.needs_sign_in() {
+            return None;
+        }
+        if self.session.startup_env_only {
+            return None;
+        }
+        self.start_mcp_sign_in(server_id)
+    }
+
     /// Signs in to a server, again if necessary. Its tokens stay in use until then.
     pub(crate) fn start_mcp_sign_in(&mut self, server_id: &str) -> Option<AppCommand> {
         let problem = match self.mcp.server(server_id) {
@@ -168,10 +196,12 @@ impl App {
         let form = Form::new(format!("Sign-in to {name} failed"))
             .warning(err)
             .shortcut('r', "try again")
+            .shortcut('e', "edit server")
             .submit_label(None)
             .cancel_label("close");
         self.forms.open(form, move |app, outcome, _| match outcome {
-            FormOutcome::Shortcut(_) => app.start_mcp_sign_in(&server_id),
+            FormOutcome::Shortcut('r') => app.start_mcp_sign_in(&server_id),
+            FormOutcome::Shortcut(_) => Some(super::mcp_forms::open_job(Some(server_id)).into()),
             _ => None,
         });
     }
@@ -432,6 +462,42 @@ mod tests {
         let again = press(&mut app, KeyCode::Char('r'));
         assert!(matches!(again, Some(AppCommand::SignInMcp { .. })));
         assert_eq!(app.forms.current().unwrap().title(), "Sign in to Alpha");
+    }
+
+    #[test]
+    fn servers_that_were_just_saved_may_ask_for_a_sign_in() {
+        use crate::app::actions::{apply_actions, AppActionEnvelope};
+        use crate::core::mcp_auth::McpTokenStore;
+        use crate::mcp::client::McpHttpAuth;
+        let connect = |app: &mut App, needs_sign_in: bool| {
+            let auth = McpHttpAuth::new("a", McpTokenStore::new_in_memory());
+            auth.set_needs_sign_in(needs_sign_in);
+            let mut server = app.mcp.server("a").unwrap().clone();
+            server.last_error = Some("refused".into());
+            server.auth = Some(auth);
+            let action = crate::app::StreamingAction::McpRefreshCompleted {
+                server: Some(Box::new(server)),
+                report: None,
+            };
+            let context = AppActionContext::default();
+            let action = action.into();
+            apply_actions(app, [AppActionEnvelope { action, context }]);
+            app.forms.is_open()
+        };
+
+        let mut app = app();
+        app.open_mcp_picker();
+        assert!(!connect(&mut app, true), "nobody expects it");
+        app.mcp_sign_ins.expect("a");
+        assert!(!connect(&mut app, false), "another problem");
+        assert!(!connect(&mut app, true), "only the first connection counts");
+        app.mcp_sign_ins.expect("a");
+        assert!(connect(&mut app, true));
+        press(&mut app, KeyCode::Esc);
+
+        app.mcp_sign_ins.expect("a");
+        app.close_picker();
+        assert!(!connect(&mut app, true), "the user went on");
     }
 
     #[test]

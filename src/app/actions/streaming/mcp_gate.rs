@@ -62,6 +62,9 @@ pub(super) fn handle_mcp_refresh_completed(
     }
     let Some(report) = report else {
         let server_id = server_id?;
+        if let Some(command) = app.sign_in_if_needed(&server_id) {
+            return Some(command);
+        }
         app.report_mcp_connection(&server_id);
         let warning = app
             .mcp

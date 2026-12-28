@@ -2781,7 +2781,6 @@ async fn mcp_servers_are_added_changed_and_deleted_in_their_list() {
     flow.type_text("https://form.example/mcp").await;
     flow.press(KeyCode::Enter).await;
     flow.press(KeyCode::Right).await;
-    flow.press(KeyCode::Right).await;
     flow.press(KeyCode::Enter).await;
     flow.type_text("first-token").await;
     assert!(!flow.render().await.contains("first-token"));

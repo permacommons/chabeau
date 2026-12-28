@@ -700,6 +700,8 @@ client, and wait for the browser. `chabeau mcp oauth add` reports them in the sh
 app, `src/chat_loop/executors/mcp_sign_in.rs` runs them in the background and sends
 `SignInUpdate`s to `src/app/mcp_sign_in.rs`, which keeps a dialog open until the end. Closing
 the dialog cancels the work. Stored tokens are only replaced once the new sign-in has worked.
+After a server has been saved in its form, a 401 (`McpHttpAuth::needs_sign_in`) starts the
+sign-in, if the list of servers is still open.
 If a server refuses a call for lack of permissions, `McpHttpAuth` remembers which ones it
 named, and the next sign-in asks for them.
 

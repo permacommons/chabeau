@@ -2,6 +2,7 @@
 
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::oauth::{refresh_oauth_grant, refresh_oauth_grant_if_needed};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use tokio::sync::Mutex;
 
@@ -16,6 +17,8 @@ struct SharedAuth {
     token: RwLock<Option<String>>,
     /// What the server asked for when it last refused something.
     missing_scope: RwLock<Option<String>>,
+    /// Whether the server refused the last request for lack of a valid token.
+    needs_sign_in: AtomicBool,
     /// Held during a renewal, since refresh tokens may only work once.
     renewal: Mutex<()>,
 }
@@ -27,6 +30,7 @@ impl McpHttpAuth {
             token_store,
             token: RwLock::new(None),
             missing_scope: RwLock::new(None),
+            needs_sign_in: AtomicBool::new(false),
             renewal: Mutex::new(()),
         }))
     }
@@ -50,6 +54,14 @@ impl McpHttpAuth {
     pub(crate) fn set_missing_scope(&self, scope: Option<String>) {
         let current = self.0.missing_scope.write();
         *current.unwrap_or_else(PoisonError::into_inner) = scope;
+    }
+
+    pub fn needs_sign_in(&self) -> bool {
+        self.0.needs_sign_in.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_needs_sign_in(&self, needs_sign_in: bool) {
+        self.0.needs_sign_in.store(needs_sign_in, Ordering::Relaxed);
     }
 
     /// Reads the stored token, which another process may have changed.
@@ -393,5 +405,7 @@ mod tests {
         for part in ["401", "invalid_grant", "/mcp alpha sign-in"] {
             assert!(error.contains(part), "{error}");
         }
+        let server = manager.server("alpha").unwrap();
+        assert!(server.auth.as_ref().unwrap().needs_sign_in());
     }
 }

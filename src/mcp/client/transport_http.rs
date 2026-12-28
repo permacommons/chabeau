@@ -603,6 +603,9 @@ async fn post(
     }
 
     let status = response.status();
+    if let Some(auth) = &endpoint.auth {
+        auth.set_needs_sign_in(status == reqwest::StatusCode::UNAUTHORIZED);
+    }
     if status == reqwest::StatusCode::FORBIDDEN
         && challenge.error.as_deref() == Some("insufficient_scope")
     {

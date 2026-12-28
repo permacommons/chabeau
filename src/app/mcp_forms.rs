@@ -22,7 +22,15 @@ use std::collections::HashMap;
 const WEB: &str = "web";
 const LOCAL: &str = "local";
 
-/// How Chabeau signs in to a server.
+/// What to do about the sign-in. Chabeau finds out if a server needs one, unless there is
+/// already something stored for it.
+const AUTOMATIC: &str = "auto";
+const TOKEN: &str = "token";
+const SIGNED_IN: &str = "signed-in";
+const AGAIN: &str = "again";
+const SIGN_OUT: &str = "sign-out";
+
+/// What is stored for signing in to a server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Access {
     None,
@@ -32,19 +40,13 @@ enum Access {
 }
 
 impl Access {
-    fn as_str(self) -> &'static str {
+    /// What the form shows if nothing should change.
+    fn choice(self) -> &'static str {
         match self {
-            Self::None => "none",
-            Self::Token => "token",
-            Self::Browser => "browser",
+            Self::None => AUTOMATIC,
+            Self::Token => TOKEN,
+            Self::Browser => SIGNED_IN,
         }
-    }
-
-    fn from_values(values: &Values) -> Self {
-        let choice = values.choice("access");
-        let all = [Self::Token, Self::Browser].into_iter();
-        let mut selected = all.filter(|access| Some(access.as_str()) == choice);
-        selected.next().unwrap_or(Self::None)
     }
 
     /// Reads the keyring.
@@ -103,7 +105,7 @@ impl Subject {
         if let Some(server) = &self.server {
             values = values_of(server);
         }
-        values.put_choice("access", self.access.as_str());
+        values.put_choice("access", self.access.choice());
         values
     }
 }
@@ -220,7 +222,8 @@ fn is_local(server: &McpServerConfig) -> bool {
     )
 }
 
-fn open_job(id: Option<String>) -> BlockingJob {
+/// Opens the form for this server, or for a new one.
+pub(super) fn open_job(id: Option<String>) -> BlockingJob {
     BlockingJob::new(
         "Loading MCP server",
         move || Subject::load(id),
@@ -278,11 +281,21 @@ fn add_fields(form: Form, subject: &Subject, values: &Values, known_tools: Vec<S
     let web = |field: Field| field.only_with("connection", &[WEB]);
     let local = |field: Field| field.only_with("connection", &[LOCAL]);
 
-    let access = choices(&[
-        ("none", "None"),
-        ("browser", "Browser"),
-        ("token", "Access token"),
-    ]);
+    let access: &[_] = match subject.access {
+        Access::Browser => &[
+            (SIGNED_IN, "Signed in"),
+            (AGAIN, "Sign in again"),
+            (SIGN_OUT, "Sign out"),
+            (TOKEN, "Access token"),
+        ],
+        Access::None | Access::Token => &[(AUTOMATIC, "Automatic"), (TOKEN, "Access token")],
+    };
+    let access_help = match subject.access {
+        Access::Browser => "You signed in with your browser. Sign in again to use another account.",
+        Access::None | Access::Token => {
+            "Automatic opens your browser after you save this, if the server wants you to sign in."
+        }
+    };
     let connection = values.choice("connection").unwrap_or(WEB);
     let mut form = form
         .field(
@@ -308,17 +321,17 @@ fn add_fields(form: Form, subject: &Subject, values: &Values, known_tools: Vec<S
         )
         .required(true)
         .format(Some(TextFormat::WebAddress))
-        .description("Often ends with /mcp, such as https://example.com/mcp.")))
+        .description(
+            "Often ends with /mcp, such as https://example.com/mcp.",
+        )))
         .field(web(Field::choice(
             "access",
             "Sign-in",
-            access,
-            Some(values.choice("access").unwrap_or("none")),
+            choices(access),
+            Some(values.choice("access").unwrap_or(subject.access.choice())),
         )
         .required(true)
-        .description(
-            "Browser opens the page for signing in after you save this. If you don't know what the server needs, choose None: Chabeau tells you if that's not enough.",
-        )))
+        .description(access_help)))
         .field(
             Field::secret(
                 "token",
@@ -327,20 +340,9 @@ fn add_fields(form: Form, subject: &Subject, values: &Values, known_tools: Vec<S
                 subject.access == Access::Token,
             )
             .required(true)
-            .only_with("access", &["token"])
+            .only_with("access", &[TOKEN])
             .description("Kept in the keyring of your system, not in the config file."),
         );
-    if subject.access == Access::Browser {
-        form = form.field(
-            Field::toggle(
-                "again",
-                "Sign in again",
-                values.toggle("again").unwrap_or(false),
-            )
-            .only_with("access", &["browser"])
-            .description("You are signed in. Sign in again to use another account."),
-        );
-    }
     form = form
         .field(local(
             Field::text("command", "Command", values.text("command"))
@@ -674,12 +676,19 @@ fn pair_lines(pairs: Option<&HashMap<String, String>>, separator: &str) -> Strin
     lines.join("\n")
 }
 
+/// Whether to sign in with the browser after saving.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrowserSignIn {
+    Never,
+    IfNeeded,
+    Now,
+}
+
 /// What happened to the access token.
 struct Saved {
     server: McpServerConfig,
     has_new_access: bool,
-    /// Whether the user has to sign in with the browser now.
-    needs_sign_in: bool,
+    sign_in: BrowserSignIn,
     /// Why the access couldn't be changed. The settings are saved then.
     problem: Option<String>,
 }
@@ -706,22 +715,23 @@ fn write(subject: &Subject, values: &Values, store: &McpTokenStore) -> Result<Sa
     })?;
 
     let is_elsewhere = old.is_some_and(|old| host_of(old) != host_of(&server));
-    let access = match Access::from_values(values) {
-        _ if is_local(&server) => Access::None,
-        access => access,
+    let choice = match values.choice("access") {
+        _ if is_local(&server) => SIGN_OUT,
+        choice => choice.unwrap_or(AUTOMATIC),
     };
-    let is_browser = access == Access::Browser;
-    let needs_sign_in = is_browser
-        && (subject.access != access || is_elsewhere || values.toggle("again") == Some(true));
+    let sign_in = match choice {
+        TOKEN | SIGN_OUT => BrowserSignIn::Never,
+        AGAIN => BrowserSignIn::Now,
+        _ => BrowserSignIn::IfNeeded,
+    };
     let is_outdated = match subject.access {
         Access::None => false,
         // These tokens are only meant for the server that they were made for.
-        Access::Browser => !is_browser || is_elsewhere,
-        // The token works until the user has signed in.
-        Access::Token => access == Access::None || (is_browser && is_elsewhere),
+        Access::Browser => is_elsewhere || sign_in == BrowserSignIn::Never,
+        Access::Token => choice != TOKEN,
     };
     let token = Some(values.secret("token")).filter(|text| !text.is_empty());
-    let token = token.filter(|_| access == Access::Token);
+    let token = token.filter(|_| choice == TOKEN);
     let change = || {
         if is_outdated {
             remove_access(store, &server.id)?;
@@ -735,7 +745,7 @@ fn write(subject: &Subject, values: &Values, store: &McpTokenStore) -> Result<Sa
     Ok(Saved {
         problem: changed.err().map(|error| error.to_string()),
         has_new_access: is_outdated || token.is_some(),
-        needs_sign_in,
+        sign_in,
         server,
     })
 }
@@ -782,7 +792,7 @@ fn apply(app: &mut App, saved: Saved) -> Option<AppCommand> {
     let Saved {
         server,
         has_new_access,
-        needs_sign_in,
+        sign_in,
         problem,
     } = saved;
     let (id, name) = (server.id.clone(), server.display_name.clone());
@@ -805,13 +815,16 @@ fn apply(app: &mut App, saved: Saved) -> Option<AppCommand> {
     }
     app.conversation()
         .set_status(format!("Saved MCP server: {name}"));
-    if needs_sign_in {
+    if sign_in == BrowserSignIn::Now {
         return app.start_mcp_sign_in(&id);
     }
     if is_connected {
         return None;
     }
     let command = app.connect_mcp_server(&id)?;
+    if sign_in == BrowserSignIn::IfNeeded {
+        app.mcp_sign_ins.expect(&id);
+    }
     app.conversation()
         .set_status(format!("Saved. Connecting to {name}…"));
     Some(command)
@@ -910,7 +923,7 @@ mod tests {
     fn tokens_stay_with_the_server_they_are_for() {
         let _config = crate::utils::test_utils::TestConfigEnv::new();
         let store = McpTokenStore::new_in_memory();
-        let write = |old: Option<McpServerConfig>, address: &str, access: Access, token: &str| {
+        let write = |old: Option<McpServerConfig>, address: &str, access: &str, token: &str| {
             let mut subject = Subject {
                 access: Access::None,
                 taken: Vec::new(),
@@ -922,59 +935,47 @@ mod tests {
             let mut values = subject.values();
             values.put_text("name", "A");
             values.put_text("address", address);
-            values.put_choice("access", access.as_str());
+            values.put_choice("access", access);
             if !token.is_empty() {
                 let secret = crate::ui::form::Secret(token.to_owned());
                 values.put("token", FieldValue::Secret(secret));
             }
             super::write(&subject, &values, &store).unwrap()
         };
+        let stored = || Access::load("a", &store);
+        let (one, two) = ("https://a.example/1", "https://a.example/2");
+        let elsewhere = "https://b.example/1";
 
-        let saved = write(None, "https://a.example/mcp", Access::Token, "secret");
+        let saved = write(None, one, TOKEN, "secret");
         assert!(saved.has_new_access && saved.problem.is_none());
+        assert_eq!(saved.sign_in, BrowserSignIn::Never);
         assert_eq!(store.get_token("a").unwrap().as_deref(), Some("secret"));
         // An empty field keeps the token.
-        let saved = write(Some(saved.server), "https://a.example/2", Access::Token, "");
+        let saved = write(Some(saved.server), two, TOKEN, "");
         assert!(!saved.has_new_access);
-        assert_eq!(Access::load("a", &store), Access::Token);
-        let saved = write(Some(saved.server), "https://a.example/2", Access::None, "");
+        assert_eq!(stored(), Access::Token);
+        let saved = write(Some(saved.server), two, AUTOMATIC, "");
         assert!(saved.has_new_access);
-        assert_eq!(Access::load("a", &store), Access::None);
+        assert_eq!(saved.sign_in, BrowserSignIn::IfNeeded);
+        assert_eq!(stored(), Access::None);
 
-        let grant = serde_json::from_str("{\"access_token\": \"b\"}").unwrap();
-        store.set_oauth_grant("a", &grant).unwrap();
-        let saved = write(
-            Some(saved.server),
-            "https://a.example/3",
-            Access::Browser,
-            "",
-        );
-        assert_eq!(Access::load("a", &store), Access::Browser);
-        assert!(!saved.needs_sign_in);
-        let saved = write(
-            Some(saved.server),
-            "https://b.example/3",
-            Access::Browser,
-            "",
-        );
-        assert_eq!(Access::load("a", &store), Access::None);
-        assert!(saved.needs_sign_in);
-
-        // Until the user has signed in, the token still works.
-        let saved = write(
-            Some(saved.server),
-            "https://b.example/3",
-            Access::Token,
-            "t",
-        );
-        let saved = write(
-            Some(saved.server),
-            "https://b.example/3",
-            Access::Browser,
-            "",
-        );
-        assert!(saved.needs_sign_in && !saved.has_new_access);
-        assert_eq!(Access::load("a", &store), Access::Token);
+        let sign_in = || {
+            let grant = serde_json::from_str("{\"access_token\": \"b\"}").unwrap();
+            store.set_oauth_grant("a", &grant).unwrap();
+        };
+        sign_in();
+        let saved = write(Some(saved.server), one, SIGNED_IN, "");
+        assert!(!saved.has_new_access);
+        let saved = write(Some(saved.server), one, AGAIN, "");
+        assert_eq!(saved.sign_in, BrowserSignIn::Now);
+        assert_eq!(stored(), Access::Browser, "until the new one has worked");
+        let saved = write(Some(saved.server), elsewhere, SIGNED_IN, "");
+        assert_eq!(saved.sign_in, BrowserSignIn::IfNeeded);
+        assert_eq!(stored(), Access::None);
+        sign_in();
+        let saved = write(Some(saved.server), elsewhere, SIGN_OUT, "");
+        assert_eq!(saved.sign_in, BrowserSignIn::Never);
+        assert_eq!(stored(), Access::None);
         assert_eq!(Config::load().unwrap().mcp_servers.len(), 1);
     }
 

@@ -113,7 +113,7 @@ async fn sign_in(
 async fn prepare(request: &SignInRequest, store: &McpTokenStore) -> Result<SignIn, String> {
     let discovery = discover_oauth(&request.server).await;
     let discovery = discovery.map_err(|err| err.to_string())?;
-    let discovery = discovery.ok_or("The server doesn't offer to sign in with the browser")?;
+    let discovery = discovery.ok_or("The server doesn't offer to sign in with the browser. It may need an access token, which you can enter in its settings")?;
     let previous = store.get_oauth_grant(&request.server.id);
     let previous = previous.map_err(|err| err.to_string())?;
     SignIn::new(discovery, previous.as_ref(), &request.scope, None, true).await

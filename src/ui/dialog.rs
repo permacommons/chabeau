@@ -312,7 +312,9 @@ mod tests {
                 contrast(color.expect("color"), background.expect("background"))
             };
             let surface = Some(theme.dialog.background);
-            assert!(contrast_on(text, theme.dialog.selection.bg) >= Some(3.5));
+            let selection = theme.dialog.selection;
+            assert!(contrast_on(selection.fg.or(text), selection.bg) >= Some(3.5));
+            assert!(contrast_on(Some(theme.dialog.accent), surface) >= Some(3.0));
             assert!(muted == text || contrast_on(muted, surface) >= Some(MIN_CONTRAST));
             for depth in [ColorDepth::Truecolor, ColorDepth::X256, ColorDepth::X16] {
                 let styles = quantize_theme_if_needed(theme.clone(), depth).dialog;

@@ -2314,7 +2314,7 @@ async fn palette_opens_from_every_focus_and_closes_again() {
         ] {
             flow.update(|app| app.ui.focus = focus).await;
             flow.press_with(KeyCode::Char('p'), CTRL).await;
-            assert_eq!(palette(&flow).await.1, "Load a session");
+            assert_eq!(palette(&flow).await.1, "Load session");
             let screen = flow.render().await;
             for expected in ["Commands", "Conversation", "/load", "Ctrl+R", "Enter Run"] {
                 assert!(screen.contains(expected), "{expected}: {screen}");
@@ -2354,10 +2354,10 @@ async fn palette_search_prefers_names_and_usable_commands() {
     }
 
     for (search, expected) in [
-        ("/model", "Switch the model"),
+        ("/model", "Switch model"),
         ("markdown", "Turn Markdown off"),
         ("yolo tools", "Run built-in tools without asking"),
-        ("retry", "Retry the last reply"),
+        ("retry", "Retry last reply"),
     ] {
         flow.press(KeyCode::Esc).await;
         flow.press_with(KeyCode::Char('p'), CTRL).await;
@@ -2405,7 +2405,7 @@ async fn palette_runs_commands_and_keeps_the_draft() {
 async fn palette_does_not_run_unavailable_commands() {
     let mut flow = KeyFlow::with_default_app();
     run_from_palette(&mut flow, "retry").await;
-    assert_eq!(palette(&flow).await.1, "Retry the last reply");
+    assert_eq!(palette(&flow).await.1, "Retry last reply");
     assert_eq!(flow.status().await.as_deref(), Some("No reply to retry"));
     assert!(flow.commands.is_empty());
 }

@@ -96,7 +96,7 @@ impl ComposeCommand {
             }
             Self::Copy | Self::Cut => (ui.input_selection().is_some(), "Nothing selected"),
             Self::Paste => (true, ""),
-            Self::SelectAll => (!ui.get_input_text().is_empty(), "The input is empty"),
+            Self::SelectAll => (!ui.get_input_text().is_empty(), "Input is empty"),
             Self::CopyReply => (ui.latest_reply().is_some(), "No reply to copy"),
             Self::CopyTranscript => (ui.messages.iter().any(is_exported), "Nothing to copy"),
             Self::CopyThinking => (!ui.thinking.text().is_empty(), "No thinking to copy"),

@@ -737,6 +737,11 @@ chabeau unset theme      # Revert to default detection
 
 When no explicit theme is set, Chabeau tries to infer a sensible default from your OS preference (e.g., macOS, Windows, GNOME). If no hint is available, it defaults to the dark theme.
 
+The built-in themes are:
+
+- **Dark:** Dark, Dracula, Solarized Dark, Amber (warm colors for the evening), Phosphor (green, like an old terminal) and High Contrast Dark
+- **Light:** Light, Paper, Solarized Light and High Contrast Light
+
 Custom themes belong in `config.toml` under `[[custom_themes]]`. See [src/builtins/themes.toml](src/builtins/themes.toml) for color references and [examples/config.toml.sample](examples/config.toml.sample) for structure.
 
 Themes can also set a `cursor_color` to change the terminal cursor via OSC 12 when the theme is applied.

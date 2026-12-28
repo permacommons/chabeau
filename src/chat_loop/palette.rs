@@ -159,29 +159,28 @@ fn add_conversation(all: &mut Entries) {
         .any(|message| message.is_assistant() && !message.is_empty_for_history());
 
     all.section = "Conversation";
-    all.slash("Load a session", "/load")
+    all.slash("Load session", "/load")
         .keywords("sessions open resume history delete");
-    all.slash("Save the session", "/save")
-        .keywords("store keep");
+    all.slash("Save session", "/save").keywords("store keep");
     all.slash("Show token usage and cost", "/usage")
         .keywords("price spending statistics");
-    all.ctrl("Retry the last reply", 'r')
+    all.ctrl("Retry last reply", 'r')
         .needs(has_reply || is_image_mode, "No reply to retry")
         .keywords("regenerate again redo");
-    all.fill("Refine the last reply…", "/refine ")
+    all.fill("Refine last reply…", "/refine ")
         .needs(has_reply, "No reply to refine")
         .keywords("change improve");
-    all.ctrl("Refine again with the same prompt", 'n')
+    all.ctrl("Refine again with same prompt", 'n')
         .needs(has_reply, "No reply to refine")
         .needs(
             app.session.last_refine_prompt.is_some(),
             "Nothing refined yet",
         )
         .keywords("repeat");
-    all.add("Stop the reply", "Esc", Run::Stop)
+    all.add("Stop reply", "Esc", Run::Stop)
         .needs(app.has_interruptible_activity(), "Nothing is running")
         .keywords("interrupt cancel abort");
-    all.slash("Clear the conversation", "/clear")
+    all.slash("Clear conversation", "/clear")
         .needs(!app.ui.messages.is_empty(), "Nothing to clear")
         .keywords("new chat reset start over");
     all.add("Save and quit", "Ctrl+D twice", Run::SaveAndQuit)
@@ -204,7 +203,7 @@ fn add_copy_and_select(all: &mut Entries) {
         .keywords("input clipboard");
     all.compose("Paste", ComposeCommand::Paste)
         .keywords("clipboard image insert");
-    all.compose("Select all text in the input", ComposeCommand::SelectAll)
+    all.compose("Select all text in input", ComposeCommand::SelectAll)
         .keywords("copy");
     all.ctrl("Select code blocks", 'b')
         .keywords("copy save snippet");
@@ -228,32 +227,32 @@ fn add_model_and_character(all: &mut Entries) {
     };
 
     all.section = "Model and character";
-    all.slash("Switch the model", "/model").keywords("llm pick");
-    all.slash("Switch the provider", "/provider")
+    all.slash("Switch model", "/model").keywords("llm pick");
+    all.slash("Switch provider", "/provider")
         .keywords("api pick");
-    all.slash("Set the reasoning effort", "/effort")
+    all.slash("Set reasoning effort", "/effort")
         .needs(has_effort, no_effort)
         .keywords("thinking level");
-    all.slash("Use the provider's default effort", "/effort default")
+    all.slash("Use provider's default effort", "/effort default")
         .needs(has_effort, no_effort)
         .needs(app.effort().is_some(), "Already the default")
         .keywords("reasoning thinking reset");
-    all.slash("Choose a character", "/character")
+    all.slash("Choose character", "/character")
         .keywords("card roleplay");
-    all.slash("Turn the character off", "/character off")
+    all.slash("Turn character off", "/character off")
         .needs(app.session.active_character.is_some(), "None is active")
         .keywords("card roleplay");
-    all.slash("Choose a persona", "/persona")
+    all.slash("Choose persona", "/persona")
         .keywords("roleplay name identity");
-    all.slash("Turn the persona off", "/persona off")
+    all.slash("Turn persona off", "/persona off")
         .needs(
             app.persona_manager.get_active_persona().is_some(),
             "None is active",
         )
         .keywords("roleplay name identity");
-    all.slash("Choose a preset", "/preset")
+    all.slash("Choose preset", "/preset")
         .keywords("instructions system prompt");
-    all.slash("Turn the preset off", "/preset off")
+    all.slash("Turn preset off", "/preset off")
         .needs(
             app.preset_manager.get_active_preset().is_some(),
             "None is active",
@@ -302,7 +301,7 @@ fn add_view(all: &mut Entries) {
         "code colors",
     );
     all.on_off(
-        turn_on_off("the thinking panel"),
+        turn_on_off("thinking panel"),
         "/thinking",
         app.ui.thinking.enabled,
         "show hide reasoning",
@@ -316,9 +315,9 @@ fn add_view(all: &mut Entries) {
     all.add(off, "F4", f4)
         .needs(compose_mode, "Already off")
         .keywords("enter new line multiline");
-    all.slash("Switch the theme", "/theme")
+    all.slash("Switch theme", "/theme")
         .keywords("colors dark light appearance");
-    all.ctrl("Clear the status message", 'l')
+    all.ctrl("Clear status message", 'l')
         .needs(app.ui.status.is_some(), "No status message");
     all.slash("Show help", "/help")
         .keywords("keys shortcuts keyboard commands");
@@ -331,9 +330,9 @@ fn add_files(all: &mut Entries) {
         .keywords("image pdf upload add");
     all.ctrl("Write in your editor", 't')
         .keywords("external open vim");
-    all.slash("Dump the conversation to a file", "/dump")
+    all.slash("Dump conversation to file", "/dump")
         .keywords("export write transcript");
-    all.fill("Log to a file…", "/log ")
+    all.fill("Log to file…", "/log ")
         .keywords("logging start record");
     for (label, needs_active) in [("Pause logging", true), ("Resume logging", false)] {
         let reason = if needs_active {
@@ -499,7 +498,7 @@ mod tests {
     fn every_slash_command_and_compose_command_is_listed() {
         let entries = entries(&create_test_app());
         for command in all_commands() {
-            // These do the same as "Copy last reply" and "Load a session".
+            // These do the same as "Copy last reply" and "Load session".
             if matches!(command.name, "copy" | "sessions") {
                 continue;
             }

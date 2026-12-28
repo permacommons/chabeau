@@ -143,6 +143,9 @@ mod tests {
         assert!(ids.contains(&"solarized-light".to_string()));
         assert!(ids.contains(&"high-contrast-dark".to_string()));
         assert!(ids.contains(&"paper".to_string()));
+        assert!(ids.contains(&"high-contrast-light".to_string()));
+        assert!(ids.contains(&"amber".to_string()));
+        assert!(ids.contains(&"phosphor".to_string()));
     }
 
     #[test]
@@ -161,5 +164,35 @@ mod tests {
         assert_eq!(spec.accent.as_deref(), Some("#4fc1ff"));
         assert_eq!(spec.dialog_border_style.as_deref(), Some("rounded"));
         assert_eq!(spec.dialog_backdrop, Some(55));
+    }
+
+    #[test]
+    fn high_contrast_light_is_easy_to_read_everywhere() {
+        use crate::ui::theme::Theme;
+        use crate::utils::color::contrast;
+
+        let spec = find_builtin_theme("high-contrast-light").expect("theme");
+        let theme = Theme::from_spec(&spec);
+        let messages = [
+            &theme.app_messages.info,
+            &theme.app_messages.warning,
+            &theme.app_messages.error,
+            &theme.app_messages.log,
+        ];
+        let texts = [
+            theme.user_text_style,
+            theme.assistant_text_style,
+            theme.system_text_style,
+            theme.input_text_style,
+            theme.dialog.accent_style(),
+            theme.dialog.muted,
+        ];
+        let texts = texts.into_iter().chain(messages.map(|it| it.text_style));
+        for text in texts {
+            let color = text.fg.expect("color");
+            for background in [theme.background_color, theme.dialog.background] {
+                assert!(contrast(color, background) >= Some(7.0), "{color:?}");
+            }
+        }
     }
 }

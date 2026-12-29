@@ -1,6 +1,6 @@
-# Benchmarks (Criterion 0.7)
+# Benchmarks
 
-This repository ships six benches:
+There are six benchmarks, written with [Criterion](https://docs.rs/criterion):
 
 - `input_layout` measures wrapping the text input, including long words and wide or multi-codepoint graphemes, and typing into short and long texts.
 - `render_cache` validates the cached prewrapped rendering path, prewrapping on its own, and inline image layout, cached redraw, and streaming updates.
@@ -9,61 +9,40 @@ This repository ships six benches:
 - `api_adapters` measures provider SSE framing and stream-event decoding.
 - `sixel` measures image-to-Sixel encoding for inline terminal image display.
 
-Run one with `cargo bench --features bench --bench syntax_highlight`. Use this scaffold to add your own when validating performance-sensitive changes.
+Run all of them with `cargo bench --features bench`, or a single one by its name:
 
-## Steps
-
-1) Ensure Criterion is available (already in `Cargo.toml`):
-
-```
-[dev-dependencies]
-criterion = "0.7"
+```bash
+cargo bench --features bench --bench syntax_highlight
 ```
 
-2) If you need to import internal modules (e.g., for UI/scroll perf): temporarily add a `src/lib.rs` that re-exports the modules you need, for example:
+Reports are written to `target/criterion/`; open `report/index.html` there.
 
-```
-// src/lib.rs (temporary for benches)
-pub mod api;
-pub mod auth;
-pub mod commands;
-pub mod core;
-pub mod ui;
-pub mod utils;
-```
+## Adding a benchmark
 
-3) Create a bench file under `benches/`, e.g., `benches/my_bench.rs`:
+1. Create a file such as `benches/my_bench.rs`. It can use all modules of the `chabeau` library:
 
-```
-use criterion::{criterion_group, criterion_main, Criterion};
+   ```rust
+   use chabeau::ui::theme::Theme;
+   use criterion::{criterion_group, criterion_main, Criterion};
 
-// Example: import internal items via the temporary lib target
-// use chabeau::ui::scroll::ScrollCalculator;
+   fn bench_example(c: &mut Criterion) {
+       c.bench_function("example", |b| b.iter(Theme::dark_default));
+   }
 
-fn bench_example(c: &mut Criterion) {
-    c.bench_function("example", |b| {
-        b.iter(|| {
-            // put benchmarked code here
-        })
-    });
-}
+   criterion_group!(benches, bench_example);
+   criterion_main!(benches);
+   ```
 
-criterion_group!(benches, bench_example);
-criterion_main!(benches);
-```
+2. Add it to `Cargo.toml`:
 
-4) Run benches (includes `render_cache`):
+   ```toml
+   [[bench]]
+   name = "my_bench"
+   harness = false
+   required-features = ["bench"]
+   ```
 
-```
-cargo bench --features bench
-```
+3. Add it to the list above if it is worth keeping.
 
-5) Reports are written under `target/criterion/` (open `report/index.html`).
-
-6) The library target (`src/lib.rs`) is checked in so benches can import internal modules.
-
-## Notes
-
-- Prefer small, focused benches that isolate the hot paths you changed.
-- Keep benches deterministic (avoid network or filesystem outside the workspace).
-- If benches are useful long-term, consider checking them in and updating README accordingly.
+Keep benchmarks small and focused on the code that you changed. They should give the same result
+each time, so avoid the network and files outside the repository.

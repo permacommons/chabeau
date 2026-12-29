@@ -43,11 +43,11 @@ Two official test tools for MCP are downloaded into `target/mcp` when they are f
 cargo check
 cargo fmt
 cargo test
-cargo clippy --all-targets --all-features
+cargo clippy --all-targets -- -D warnings
 ```
 
 ## CI and Release Workflows
-- `.github/workflows/ci.yml` runs build, test, and reproducibility checks on pushes and pull requests, plus:
+- `.github/workflows/ci.yml` runs on pushes and pull requests. Besides building, testing and checking that builds are reproducible, it has these jobs:
   - `lint`: `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, and a compile check of the Criterion benches, using the Rust version pinned in `LINT_RUST_TOOLCHAIN` so new lints in later releases cannot break unrelated PRs.
   - `msrv`: builds with the `rust-version` declared in `Cargo.toml`.
   - `windows-check`: cross-compiles a `cargo check` for `x86_64-pc-windows-gnu` with warnings denied, so Windows-only code and dependencies are verified on every PR.
@@ -61,8 +61,5 @@ cargo clippy --all-targets --all-features
 
 Performance is measured with optional Criterion benches (release mode):
 
-- The `render_cache` bench covers the cached prewrapped rendering path and prewrapping on its own.
-- Run: `cargo bench --features bench`
-- Reports live in `target/criterion/` (HTML under `report/index.html`).
-- To add new benches, create files under `benches/` (e.g., `benches/my_bench.rs`) and use Criterion’s `criterion_group!/criterion_main!`.
-- Benches import internal modules via `src/lib.rs` (e.g., `use chabeau::...`).
+- Run all of them with `cargo bench --features bench`.
+- See [benches/README.md](../benches/README.md) for what they cover and how to add one.

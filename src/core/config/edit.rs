@@ -405,7 +405,7 @@ mod tests {
             [
                 "-theme = \"dark\"",
                 "+theme = \"amber\"",
-                "-poe = \"gpt-5-chat\"",
+                "-poe = \"gpt-5\"",
                 "+poe = \"other\"",
                 "-enabled = true",
                 "+enabled = false",
@@ -581,7 +581,7 @@ mode = \"openai\"
             let others: Config = others.try_into().expect("config");
             let updated = change(&sample(), |config| *config = others);
             assert!(updated.starts_with("# Sample Chabeau configuration file.\n"));
-            assert!(updated.contains("# Optional built-in tools"), "{key}");
+            assert!(updated.contains("# Built-in tools, all off"), "{key}");
         }
     }
 }

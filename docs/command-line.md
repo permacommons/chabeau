@@ -27,7 +27,7 @@ chabeau resume                       # Pick a saved session to continue
 chabeau --session <session-id>       # Continue a certain saved session
 chabeau --disable-mcp                # Start without MCP servers
 chabeau --disable-tools              # Start without built-in tools
-chabeau --debug-mcp                  # Write verbose MCP logs to mcp.log
+chabeau --debug-mcp                  # Write details about MCP to mcp.log in the current folder
 ```
 
 `--attach` also works with `resume`, and can be repeated.
@@ -43,13 +43,15 @@ chabeau -c                           # List characters and where they are stored
 
 ## Single questions: `say`
 
-For quick, one-off questions without launching the full TUI, use the `say` command:
+`say` sends one question, prints the answer and exits:
 
 ```bash
 chabeau say "What is the capital of France?"
 ```
 
-This command sends a single-turn message to the configured model, streams the response directly to your terminal, and exits. It respects your markdown settings, emits OSC8 hyperlinks when your terminal supports them, and uses a monochrome theme for clean, readable output. Image responses are printed as descriptive `[Image ...]` captions instead of terminal graphics. Image-generation models are not supported in `say` mode yet.
+It uses your default provider and model. If you have several providers and no default, choose one
+with `-p`. The `-p` and `-m` options can be before or after the question. Tools and image models
+don't work with `say`.
 
 To ask about a file, attach it with `--attach` (or `-a`), once for each file:
 
@@ -57,15 +59,14 @@ To ask about a file, attach it with `--attach` (or `-a`), once for each file:
 chabeau say -a report.pdf -a chart.png "Do these agree?"
 ```
 
-See [Attaching Files](../README.md#attaching-files) for the supported types.
+See [Attaching files](guide.md#attaching-files) for the supported types.
 
-MCP and built-in tools are disabled in `chabeau say` mode.
+It also works with other programs. Without a question, `say` reads one from its input. If you
+redirect the answer, it is plain text without control characters:
 
-When you omit the prompt argument, `chabeau say` will read from piped or redirected stdin (trimming trailing whitespace) before showing the usage message, so `cat prompt.txt | chabeau say` works as expected.
-
-When stdout is redirected to a file or piped into another program, Chabeau automatically falls back to a plain-text streaming mode. This mode skips OSC8 hyperlinks and cursor control so captured output stays free of escape codes.
-
-If you have multiple providers configured but no default set, Chabeau will prompt you to specify a provider with the `-p` flag. The `-p` and other global flags can be placed before or after the prompt.
+```bash
+cat question.txt | chabeau say > answer.txt
+```
 
 ## Providers
 
@@ -90,45 +91,43 @@ export OPENAI_BASE_URL="https://api.openai.com/v1"  # Optional
 chabeau --env     # Force using env vars even if providers are configured
 ```
 
-Without `--env`, they are used only if no providers are configured. Their values can make
-their way into shell histories or other places they shouldn't, so using the keyring is
-generally advisable.
+Without `--env`, they are used only if no providers are configured. Prefer the keyring if you
+can, because keys that you type in a shell often end up in its history.
 
 ## Settings: `set` and `unset`
 
-`chabeau set` handles **scalar values and selection defaults** — anything that's a single value or a provider/model mapping. Run `chabeau set` with no arguments to print the current configuration and see which values are explicitly set versus inherited defaults.
+`chabeau set` changes a setting, and `chabeau unset` returns it to its default. Without anything
+else, `chabeau set` shows the current settings.
 
 ```bash
 chabeau set                                              # Show all settings
-chabeau set default-provider openai                      # Provider selection
-chabeau set theme dracula                                # Theme selection
-chabeau set default-model openai gpt-4o                  # Default model per provider
-chabeau set default-character openai gpt-4 hypatia       # Default character per provider/model
-chabeau set default-persona anthropic claude-3 developer  # Default persona per provider/model
-chabeau set default-preset openai gpt-4o short           # Default preset per provider/model
-chabeau set default-effort openai gpt-5 high             # Default reasoning effort per provider/model
-chabeau set markdown off                                 # Toggle markdown rendering
-chabeau set syntax off                                   # Toggle syntax highlighting
-chabeau set builtin-presets off                          # Toggle built-in presets
-chabeau set refine-prefix "REVISE:"                      # Custom refine trigger
-chabeau set refine-instructions "Custom instructions"    # Custom refine system prompt
-chabeau set mcp agpedia off                              # Enable/disable an MCP server
-chabeau set mcp agpedia yolo on                          # Toggle auto-approve for a server
+chabeau set default-provider openai                      # Default provider
+chabeau set theme dracula                                # Theme
+chabeau set default-model openai gpt-4o                  # Default model of a provider
+chabeau set default-character openai gpt-4 hypatia       # Default character for a model
+chabeau set default-persona anthropic claude-3 developer  # Default persona for a model
+chabeau set default-preset openai gpt-4o short           # Default preset for a model
+chabeau set default-effort openai gpt-5 high             # Default reasoning effort for a model
+chabeau set markdown off                                 # Formatted text
+chabeau set syntax off                                   # Highlighted code
+chabeau set builtin-presets off                          # Presets that come with Chabeau
+chabeau set thinking-panel on                            # Panel with the model's thinking
+chabeau set refine-prefix "REVISE:"                      # What marks a /refine request for the model
+chabeau set refine-instructions "Custom instructions"    # What the model is told about it
+chabeau set mcp agpedia off                              # Turn an MCP server on or off
+chabeau set mcp agpedia yolo on                          # Let its tools run without asking
 ```
-
-Every `set` key has a matching `unset` to clear the value:
 
 ```bash
 chabeau unset default-provider
-chabeau unset default-model openai                       # Provider-keyed: pass the provider
-chabeau unset default-character "openai gpt-4"           # Provider/model-keyed: quote both
-chabeau unset markdown                                   # Reverts to default (on)
-chabeau unset mcp agpedia                                # Reverts to default (on)
-chabeau unset mcp "agpedia yolo"                         # Reverts to default (off)
+chabeau unset default-model openai                       # Name the provider
+chabeau unset default-character "openai gpt-4"           # Name both, in quotes
+chabeau unset markdown                                   # Back to the default (on)
+chabeau unset mcp agpedia                                # Back to the default (on)
+chabeau unset mcp "agpedia yolo"                         # Back to the default (off)
 ```
 
-`chabeau set thinking-panel on` shows the [thinking panel](../README.md#thinking) when
-Chabeau starts. For settings with more than one value, see
+Settings that consist of several values, such as personas and themes, are explained in
 [Configuration](configuration.md).
 
 ## MCP servers
@@ -174,4 +173,4 @@ chabeau service remove brave
 | `CHABEAU_DATA_DIR` | Directory for saved sessions and the memory of tools |
 | `CHABEAU_COLOR` | `truecolor`, `256` or `16`, see [Color support](configuration.md#color-support) |
 | `CHABEAU_IMAGE_PROTOCOL` | How to show images, see [Images in the terminal](configuration.md#images-in-the-terminal) |
-| `EDITOR` | Editor to open with Ctrl+T, see [External editor](../README.md#external-editor) |
+| `EDITOR` | Editor to open with Ctrl+T, see [External editor](guide.md#external-editor) |

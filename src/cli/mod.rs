@@ -3,6 +3,7 @@
 //! This module handles parsing command-line arguments and executing the appropriate commands.
 
 pub mod character_list;
+mod closed_output;
 mod mcp;
 pub mod model_list;
 mod prompts;
@@ -396,6 +397,7 @@ pub enum McpOauthCommands {
 }
 
 pub fn main() -> Result<(), Box<dyn Error>> {
+    closed_output::exit_quietly_when_output_is_closed();
     tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(async_main())

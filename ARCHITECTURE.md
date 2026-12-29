@@ -189,6 +189,10 @@ flows lives in `src/utils/line_editor.rs`, with small required/optional/yes-no
 prompt helpers in `src/cli/prompts.rs`. `set` and `unset` look up a
 `SettingHandler` by key in the `SettingRegistry` under `src/cli/settings/`.
 
+When nothing reads the output any more, as in `chabeau --version | head -1`, the
+panic hook in `src/cli/closed_output.rs` ends the program without a message.
+`SIGPIPE` stays ignored, so that an MCP server that stops can't end the chat.
+
 ## Chat session bootstrap
 Interactive chat setup is handled by `src/chat_loop/setup.rs`.
 `bootstrap_app(...)` loads configuration, resolves auth through `AuthManager`,
@@ -1260,6 +1264,9 @@ Examples:
 - `src/chat_loop/event_loop_tests.rs`
 - `src/mcp/client/tests.rs`
 
+Tests in `tests/` run the finished program. Use them only for what can't be tested
+from inside, such as how it ends.
+
 Key-flow tests in `src/chat_loop/key_flow_tests.rs` drive the app the way
 the event loop does: keys go through `route_keyboard_event` with the full
 registry from `build_mode_aware_registry`, queued actions are applied until the
@@ -1412,6 +1419,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `tools_picker.rs` – Built-in `/tools` picker rendering: grouped rows, danger badges, detail pane, and footer
 - `cli/` – Command-line interface parsing and handling
   - `character_list.rs` – Character card listing functionality
+  - `closed_output.rs` – Quiet end when nothing reads the output any more
   - `mcp.rs` – `chabeau mcp` commands for servers, tokens, and OAuth grants
   - `mod.rs` – CLI argument parsing and command dispatching
   - `model_list.rs` – Model listing functionality

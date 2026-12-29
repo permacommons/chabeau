@@ -147,7 +147,7 @@ jobs:
         run: cargo check --locked --all-targets
 
   windows-check:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 15
 
     steps:
@@ -160,23 +160,15 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-windows-gnu-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-check-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-windows-gnu-
-
-      - name: Install MinGW cross toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64
-
-      - name: Add Windows target
-        run: rustup target add x86_64-pc-windows-gnu
+            ${{ runner.os }}-check-
 
       # Compiles cfg(windows) code (e.g. winreg) that the Linux jobs skip.
-      - name: Check Windows target
+      - name: Check Windows
         env:
           RUSTFLAGS: -D warnings
-        run: cargo check --locked --all-targets --target x86_64-pc-windows-gnu
+        run: cargo check --locked --all-targets
 
   audit:
     runs-on: ubuntu-latest

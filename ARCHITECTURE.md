@@ -355,7 +355,7 @@ nothing:
   directory. `CHABEAU_CONFIG_DIR` and `CHABEAU_DATA_DIR` values inherited from
   the shell are ignored.
 - `open_entry` in `src/core/keyring.rs`, the only place that opens keyring
-  entries, returns an empty in-memory credential.
+  entries, returns an empty in-memory credential. The key file isn't used.
 - `detect_preferred_appearance` in `src/ui/appearance.rs` gives no hint instead of
   asking the desktop, so the default theme is always dark.
 
@@ -1235,10 +1235,21 @@ performance-sensitive encoding is covered by a Criterion bench.
 | Search service keys | Keyring service `chabeau-service` | `src/core/services.rs` |
 | MCP tokens | Keyring service `chabeau-mcp` | `src/core/mcp_auth.rs` |
 | MCP OAuth grants | Keyring service `chabeau-mcp-oauth` | `src/core/mcp_auth.rs` |
+| All of these keys, without a keychain | `keys.cred` or `keys.json` in the data directory | `src/core/key_file.rs` |
 
 On Linux the config directory is `~/.config/chabeau` and the data directory is
 `~/.local/share/chabeau`; other platforms use their own standard locations. Both
 are resolved in `src/core/config/io.rs`. Session files never contain API keys.
+
+On Linux, `src/core/keyring.rs` uses a key file if no keychain is running, which D-Bus
+errors tell apart from a locked one. `systemd-creds --user` encrypts it, so that no
+password or service is needed. It can take two seconds to decrypt, so the contents are
+cached until the file changes. The service binds the file to the Secure Boot state (PCR 7)
+and offers no other choice. A file that has become unreadable is therefore set aside as
+`keys.cred.old` when the next key is saved. If encryption isn't possible, `keys.json`
+only exists after the user agreed to plain text. Forms and commands that save a key check
+the storage first (`src/app/key_storage.rs`, `ensure_key_storage` in
+`src/cli/prompts.rs`). A key found in the keychain takes precedence over the file.
 
 | Variable | Effect |
 | --- | --- |
@@ -1331,6 +1342,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `persona_tests.rs` – Persona command, picker, and persistence tests
   - `form_values.rs` – What forms for the config file have in common: values and choices
   - `mcp_sign_in.rs` – Dialogs for signing in to MCP servers with the browser
+  - `key_storage.rs` – Makes sure that there is a place for keys, and asks before using plain text
   - `mcp_details.rs` – Window with the state, tools, resources and prompts of an MCP server
   - `mcp_forms.rs` – List of MCP servers, and the form for adding, changing and deleting them
   - `picker/` – Picker state and controller behind all TUI selection dialogs
@@ -1485,7 +1497,8 @@ Paths are relative to `src/`. Every source file is listed.
     - `orchestrator.rs` – Cached config loader, mutation orchestrator, and test isolation
     - `tests.rs` – Configuration tests
   - `export.rs` – Conversation text and file writing for `/dump` and saved code blocks
-  - `keyring.rs` – Reads, writes and removes credentials (in memory in tests) and classifies access errors
+  - `key_file.rs` – File for credentials on computers without a keychain, encrypted if possible
+  - `keyring.rs` – Reads, writes and removes credentials in the keychain or key file (in memory in tests) and classifies access errors
   - `mcp_auth.rs` – Keyring-backed MCP token storage
   - `mcp_sampling.rs` – Conversion of MCP sampling requests and their results
   - `message.rs` – Message data structures

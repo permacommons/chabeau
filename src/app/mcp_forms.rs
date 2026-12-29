@@ -4,6 +4,7 @@
 //! connect again after a change that matters for the connection.
 
 use super::form_values::{choices, Values};
+use super::key_storage::with_key_storage;
 use super::picker::{is_special_entry, PickerMode};
 use super::{ActivityKind, App, AppCommand, BlockingJob};
 use crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID;
@@ -331,7 +332,9 @@ fn add_fields(form: Form, subject: &Subject, values: &Values, known_tools: Vec<S
             )
             .required(true)
             .only_with("access", &[TOKEN])
-            .description("Kept in the keyring of your system, not in the config file."),
+            .description(
+                "Kept in your keychain, or in a key file if there is none. Not in the config file.",
+            ),
         );
     form = form
         .field(local(
@@ -759,7 +762,9 @@ fn remove_access(store: &McpTokenStore, id: &str) -> Result<(), Box<dyn std::err
 
 fn save(subject: Subject, values: Values) -> BlockingJob {
     let job_input = (subject.clone(), values.clone());
-    BlockingJob::new(
+    let form = job_input.clone();
+    let has_token = values.choice("access") == Some(TOKEN) && !values.secret("token").is_empty();
+    let save = BlockingJob::new(
         "Saving MCP server",
         move || write(&job_input.0, &job_input.1, &McpTokenStore::new()),
         move |app, saved, _| match saved {
@@ -774,6 +779,13 @@ fn save(subject: Subject, values: Values) -> BlockingJob {
                 None
             }
         },
+    );
+    if !has_token {
+        return save;
+    }
+    with_key_storage(
+        |_| Some(save.into()),
+        |app, problem| open_form(app, form.0, form.1, Some(problem)),
     )
 }
 
@@ -806,7 +818,7 @@ fn apply(app: &mut App, saved: Saved) -> Option<AppCommand> {
     app.conversation()
         .set_status(format!("Saved MCP server: {name}"));
     if sign_in == BrowserSignIn::Now {
-        return app.start_mcp_sign_in(&id);
+        return Some(app.start_mcp_sign_in(&id).into());
     }
     if is_connected {
         return None;

@@ -55,6 +55,10 @@ libc = "0.2"
 [target.'cfg(not(windows))'.dependencies]
 shell-words = "1.1"
 
+# Tells a missing keychain from a locked one. `keyring` uses it too.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 

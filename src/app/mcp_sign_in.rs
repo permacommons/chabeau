@@ -5,6 +5,7 @@
 
 use super::elicitation::page_warnings;
 use super::forms::FormId;
+use super::key_storage::with_key_storage;
 use super::picker::PickerMode;
 use super::{ActivityKind, App, AppCommand, BlockingJob};
 use crate::core::config::data::McpServerConfig;
@@ -87,11 +88,19 @@ impl App {
         if self.session.startup_env_only {
             return None;
         }
-        self.start_mcp_sign_in(server_id)
+        Some(self.start_mcp_sign_in(server_id).into())
     }
 
     /// Signs in to a server, again if necessary. Its tokens stay in use until then.
-    pub(crate) fn start_mcp_sign_in(&mut self, server_id: &str) -> Option<AppCommand> {
+    pub(crate) fn start_mcp_sign_in(&self, server_id: &str) -> BlockingJob {
+        let server_id = server_id.to_owned();
+        with_key_storage(
+            move |app| app.begin_mcp_sign_in(&server_id),
+            |app, problem| app.conversation().set_status(problem),
+        )
+    }
+
+    fn begin_mcp_sign_in(&mut self, server_id: &str) -> Option<AppCommand> {
         let problem = match self.mcp.server(server_id) {
             None => format!("Unknown MCP server: {server_id}"),
             Some(server) if server.config.base_url.is_none() => {
@@ -200,7 +209,7 @@ impl App {
             .submit_label(None)
             .cancel_label("close");
         self.forms.open(form, move |app, outcome, _| match outcome {
-            FormOutcome::Shortcut('r') => app.start_mcp_sign_in(&server_id),
+            FormOutcome::Shortcut('r') => Some(app.start_mcp_sign_in(&server_id).into()),
             FormOutcome::Shortcut(_) => Some(super::mcp_forms::open_job(Some(server_id)).into()),
             _ => None,
         });
@@ -339,7 +348,7 @@ impl App {
             .field(Field::text("id", "Client ID", client_id).required(true).one_line())
             .field(
                 Field::secret("secret", "Client secret", "", false)
-                    .description("Only if you got one. It's kept in the keyring of your system."),
+                    .description("Only if you got one. It's kept with your keys."),
             )
             .field(
                 Field::number("port", "Port", Some(sign_in.port().into()))
@@ -402,7 +411,7 @@ mod tests {
     }
 
     fn start(app: &mut App) -> SignInRequest {
-        match app.start_mcp_sign_in("a") {
+        match app.begin_mcp_sign_in("a") {
             Some(AppCommand::SignInMcp { request, .. }) => *request,
             _ => panic!("expected a sign-in"),
         }
@@ -411,6 +420,14 @@ mod tests {
     fn press(app: &mut App, code: KeyCode) -> Option<AppCommand> {
         let key = KeyEvent::new(code, KeyModifiers::NONE);
         app.handle_form_key(&key, AppActionContext::default())
+    }
+
+    /// Runs the job that a command consists of, and returns what it leads to.
+    fn run(app: &mut App, command: Option<AppCommand>) -> Option<AppCommand> {
+        match command {
+            Some(AppCommand::Blocking(job)) => app.run_job_inline(job, AppActionContext::default()),
+            command => command,
+        }
     }
 
     fn waiting() -> SignInUpdate {
@@ -457,6 +474,7 @@ mod tests {
         let title = app.forms.current().unwrap().title();
         assert_eq!(title, "Sign-in to Alpha failed");
         let again = press(&mut app, KeyCode::Char('r'));
+        let again = run(&mut app, again);
         assert!(matches!(again, Some(AppCommand::SignInMcp { .. })));
         assert_eq!(app.forms.current().unwrap().title(), "Sign in to Alpha");
     }
@@ -477,7 +495,8 @@ mod tests {
             };
             let context = AppActionContext::default();
             let action = action.into();
-            apply_actions(app, [AppActionEnvelope { action, context }]);
+            let command = apply_actions(app, [AppActionEnvelope { action, context }]).pop();
+            run(app, command);
             app.forms.is_open()
         };
 
@@ -500,8 +519,8 @@ mod tests {
     fn some_servers_have_no_sign_in() {
         let mut app = app();
         app.session.startup_env_only = true;
-        assert!(app.start_mcp_sign_in("a").is_none());
-        assert!(app.start_mcp_sign_in("b").is_none());
+        assert!(app.begin_mcp_sign_in("a").is_none());
+        assert!(app.begin_mcp_sign_in("b").is_none());
         assert!(!app.forms.is_open());
     }
     #[test]

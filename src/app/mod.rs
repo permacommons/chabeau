@@ -26,6 +26,7 @@ mod form_values;
 pub mod forms;
 mod input_edit;
 pub mod inspect;
+mod key_storage;
 mod mcp_details;
 mod mcp_forms;
 pub mod mcp_sign_in;

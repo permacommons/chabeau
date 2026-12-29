@@ -11,7 +11,7 @@
 
 use crate::core::builtin_providers::load_builtin_providers;
 use crate::core::config::data::{Config, CustomProvider};
-use crate::core::keyring::{open_entry, KeyringAccessError, SharedKeyringAccessError};
+use crate::core::keyring::{self, SharedKeyringAccessError};
 use crate::core::providers::{
     resolve_session, ProviderAuthSource, ProviderMetadata, ProviderProtocol, ProviderSession,
     ResolveSessionError,
@@ -217,8 +217,7 @@ impl AuthManager {
         if !self.use_keyring {
             return Ok(());
         }
-        let entry = open_entry(KEYRING_SERVICE, provider_name)?;
-        entry.set_password(token)?;
+        keyring::write(KEYRING_SERVICE, provider_name, token)?;
         self.cache_lookup(provider_name, KeyringCacheEntry::Present(token.to_string()));
         Ok(())
     }
@@ -257,27 +256,17 @@ impl AuthManager {
                 KeyringCacheEntry::Error(err) => Err(Box::new(err)),
             };
         }
-        let entry = match open_entry(KEYRING_SERVICE, provider_name) {
-            Ok(entry) => entry,
-            Err(err) => {
-                let keyring_err = KeyringAccessError::from(err);
-                let shared_err = SharedKeyringAccessError::new(keyring_err);
-                self.cache_lookup(provider_name, KeyringCacheEntry::Error(shared_err.clone()));
-                return Err(Box::new(shared_err));
-            }
-        };
-        match entry.get_password() {
-            Ok(token) => {
+        match keyring::lookup(KEYRING_SERVICE, provider_name) {
+            Ok(Some(token)) => {
                 self.cache_lookup(provider_name, KeyringCacheEntry::Present(token.clone()));
                 Ok(Some(token))
             }
-            Err(keyring::Error::NoEntry) => {
+            Ok(None) => {
                 self.cache_lookup(provider_name, KeyringCacheEntry::Missing);
                 Ok(None)
             }
             Err(err) => {
-                let keyring_err = KeyringAccessError::from(err);
-                let shared_err = SharedKeyringAccessError::new(keyring_err);
+                let shared_err = SharedKeyringAccessError::new(err);
                 self.cache_lookup(provider_name, KeyringCacheEntry::Error(shared_err.clone()));
                 Err(Box::new(shared_err))
             }
@@ -341,18 +330,9 @@ impl AuthManager {
         if !self.use_keyring {
             return Ok(());
         }
-        let entry = open_entry(KEYRING_SERVICE, provider_name)?;
-        match entry.delete_credential() {
-            Ok(()) => {
-                self.cache_lookup(provider_name, KeyringCacheEntry::Missing);
-                Ok(())
-            }
-            Err(keyring::Error::NoEntry) => {
-                self.cache_lookup(provider_name, KeyringCacheEntry::Missing);
-                Ok(())
-            }
-            Err(e) => Err(Box::new(e)),
-        }
+        keyring::remove(KEYRING_SERVICE, provider_name)?;
+        self.cache_lookup(provider_name, KeyringCacheEntry::Missing);
+        Ok(())
     }
 
     pub fn get_all_providers_with_auth_status(&self) -> (Vec<ProviderAuthStatus>, Option<String>) {
@@ -431,15 +411,15 @@ pub(crate) fn clear_test_tokens() {
 #[cfg(test)]
 pub(crate) fn set_test_recoverable_keyring_error(provider_name: &str) {
     let backend_error = std::io::Error::other("mock backend unavailable");
-    let keyring_error = keyring::Error::NoStorageAccess(Box::new(backend_error));
+    let keyring_error = ::keyring::Error::NoStorageAccess(Box::new(backend_error));
     let mut cache = TOKEN_CACHE
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     cache.insert(
         provider_name.to_string(),
-        KeyringCacheEntry::Error(SharedKeyringAccessError::new(KeyringAccessError::from(
-            keyring_error,
-        ))),
+        KeyringCacheEntry::Error(SharedKeyringAccessError::new(
+            keyring::KeyringAccessError::from(keyring_error),
+        )),
     );
 }
 
@@ -496,14 +476,14 @@ mod tests {
 
     #[test]
     fn tests_do_not_share_stored_credentials() {
-        let first = open_entry(KEYRING_SERVICE, "isolation-check").expect("entry");
+        let first = keyring::open_entry(KEYRING_SERVICE, "isolation-check").expect("entry");
         first.set_password("secret").expect("store");
         assert_eq!(first.get_password().expect("stored"), "secret");
 
-        let second = open_entry(KEYRING_SERVICE, "isolation-check").expect("entry");
+        let second = keyring::open_entry(KEYRING_SERVICE, "isolation-check").expect("entry");
         assert!(matches!(
             second.get_password(),
-            Err(keyring::Error::NoEntry)
+            Err(::keyring::Error::NoEntry)
         ));
     }
 

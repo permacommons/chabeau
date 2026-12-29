@@ -4,7 +4,8 @@
 use std::error::Error;
 
 use super::prompts::{
-    prompt_bool_with_default, prompt_optional, prompt_optional_secret, prompt_required, valid_id,
+    ensure_key_storage, prompt_bool_with_default, prompt_optional, prompt_optional_secret,
+    prompt_required, valid_id,
 };
 use super::{McpCommands, McpOauthCommands, McpTokenCommands};
 use crate::auth::prompt_provider_token;
@@ -146,6 +147,7 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
             "No usable OAuth metadata detected. Add bearer token now",
             false,
         )? {
+            ensure_key_storage()?;
             let token =
                 prompt_provider_token(&server.display_name).map_err(|err| err.to_string())?;
             McpTokenStore::new().set_token(&server.id, &token)?;
@@ -253,6 +255,7 @@ fn handle_mcp_token(command: McpTokenCommands) -> Result<(), Box<dyn Error>> {
     match command {
         McpTokenCommands::Add { server } => {
             let server_config = resolve_mcp_server(&config, &server)?;
+            ensure_key_storage()?;
             let token = prompt_provider_token(&server_config.display_name)
                 .map_err(|err| err.to_string())?;
             store.set_token(&server_config.id, &token)?;
@@ -390,6 +393,7 @@ async fn add_oauth_grant_for_server(
             return Ok(());
         }
     }
+    ensure_key_storage()?;
     let scope = additional_scope.unwrap_or_default();
     let sign_in = SignIn::new(discovery, previous.as_ref(), scope, port, !advanced)
         .await

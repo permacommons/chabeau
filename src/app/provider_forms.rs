@@ -4,6 +4,7 @@
 //! only have a key to change.
 
 use super::form_values::{choices, Values};
+use super::key_storage::with_key_storage;
 use super::picker::{is_special_entry, PickerMode};
 use super::settings::ResolvedProvider;
 use super::{App, AppCommand, BlockingJob};
@@ -17,6 +18,7 @@ use crate::core::builtin_providers::{
 use crate::core::config::data::{Config, CustomProvider};
 use crate::core::ids::id_for_name;
 use crate::core::image_generation::ImageGenerationProtocol;
+use crate::core::keyring::known_problem;
 use crate::ui::form::{Choice, Field, FieldValue, Form, FormOutcome, TextFormat};
 use crate::utils::url::normalize_base_url;
 
@@ -247,6 +249,9 @@ fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<St
     }
 
     if is_welcome {
+        if let Some(problem) = known_problem().filter(|_| problem.is_none()) {
+            form = form.warning(&problem);
+        }
         form = form
             .text("Which provider do you want to use? You need an account there, and an API key from its website. You can add more later with /provider.")
             .cancel_label("quit");
@@ -275,7 +280,8 @@ fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<St
         _ => form = form.decline_label(action).decline_question(question),
     }
 
-    let key_help = "Kept in the keyring of your system, not in the config file.";
+    let key_help =
+        "Kept in your keychain, or in a key file if there is none. Not in the config file.";
     let key_help = match &subject {
         Subject::BuiltIn(_) => key_help.to_owned(),
         _ => format!("{key_help} If the provider needs none, such as a server on your computer, enter anything."),
@@ -615,7 +621,9 @@ fn save(subject: Subject, values: Values) -> BlockingJob {
     let changes = Changes::new(&subject, &values);
     let (id, name) = (changes.id.clone(), changes.name.clone());
     let is_new = matches!(subject, Subject::New { .. });
-    BlockingJob::new(
+    let has_key = changes.key.is_some();
+    let form = (subject.clone(), values.clone());
+    let save = BlockingJob::new(
         "Saving provider",
         move || changes.save(is_new),
         move |app, saved, _| match saved {
@@ -643,6 +651,13 @@ fn save(subject: Subject, values: Values) -> BlockingJob {
                 None
             }
         },
+    );
+    if !has_key {
+        return save;
+    }
+    with_key_storage(
+        |_| Some(save.into()),
+        |app, problem| open_form(app, form.0, form.1, Some(problem)),
     )
 }
 

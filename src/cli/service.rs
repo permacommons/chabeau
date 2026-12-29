@@ -2,6 +2,7 @@
 
 use std::error::Error;
 
+use super::prompts::ensure_key_storage;
 use crate::auth::prompt_service_token;
 use crate::cli::ServiceCommands;
 use crate::core::services::{
@@ -40,7 +41,7 @@ pub(super) fn handle_service_command(command: ServiceCommands) -> Result<(), Box
                     format!("configured (environment variable {var})")
                 } else {
                     match store.get_token(service.id) {
-                        Ok(Some(_)) => "configured (keyring)".to_string(),
+                        Ok(Some(_)) => "configured (stored key)".to_string(),
                         Ok(None) => {
                             format!(
                                 "not configured (set {} or run `chabeau service add {}`)",
@@ -71,6 +72,7 @@ pub(super) fn handle_service_command(command: ServiceCommands) -> Result<(), Box
                     "Note: environment variable {var} is set and takes precedence over stored keys."
                 );
             }
+            ensure_key_storage()?;
             let token =
                 prompt_service_token(service.display_name).map_err(|err| err.to_string())?;
             store.set_token(service.id, &token)?;

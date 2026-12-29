@@ -4,6 +4,7 @@ use std::error::Error;
 use std::io::{self, IsTerminal, Write};
 
 use crate::core::ids::is_id_char;
+use crate::core::keyring::{allow_plain_key_file, storage, Storage};
 use crate::utils::line_editor::{prompt_line_editor, LineEditorOptions, MaskMode};
 
 pub(super) fn prompt_required(prompt: &str) -> Result<String, Box<dyn Error>> {
@@ -56,6 +57,30 @@ pub(super) fn prompt_bool_with_default(label: &str, default: bool) -> Result<boo
             "y" | "yes" | "on" | "true" => return Ok(true),
             "n" | "no" | "off" | "false" => return Ok(false),
             _ => println!("Please enter yes or no."),
+        }
+    }
+}
+
+/// Makes sure that there is a place for a key before asking for it.
+pub(super) fn ensure_key_storage() -> Result<(), Box<dyn Error>> {
+    match storage() {
+        Storage::Keychain | Storage::KeyFile => Ok(()),
+        Storage::NewEncryptedFile(path) => {
+            println!(
+                "No keychain is running, so Chabeau keeps your keys in an encrypted file: {}",
+                path.display()
+            );
+            Ok(())
+        }
+        Storage::NeedsConsent(path) => {
+            println!(
+                "No keychain is running on this computer. Chabeau can keep your keys in a file that only you can read. It isn't encrypted: {}",
+                path.display()
+            );
+            if !io::stdin().is_terminal() || !prompt_bool_with_default("Store keys there", false)? {
+                return Err("There is no place to store the key.".into());
+            }
+            Ok(allow_plain_key_file()?)
         }
     }
 }

@@ -56,7 +56,7 @@ an error message says that a tool needs more permissions.
 - To use an access token instead, change **Sign-in** in the form. There you can also sign out.
 - If a server doesn't let Chabeau register itself, a form asks for the ID of an OAuth client that you registered, and for its secret if it has one. If the client only works with a fixed redirect URI, enter its port, such as `8123` for `http://127.0.0.1:8123/oauth/callback`.
 
-Tokens and secrets are kept in the keyring of your system.
+Tokens and secrets are [kept with your API keys](guide.md#where-your-keys-are-kept).
 
 ### Settings
 
@@ -165,8 +165,8 @@ With **View image** enabled, your chat model can look at images in the conversat
 The search uses Brave Search if you have entered a key, and otherwise Exa, which needs no key but
 limits how much you can search. `/tools` shows which one is in use.
 
-To enter or remove a key for Brave Search, press `F2` on **Web search** in `/tools`. It is kept in
-the keyring of your system. You can also set `BRAVE_SEARCH_API_KEY` or `BRAVE_API_KEY`, which take
+To enter or remove a key for Brave Search, press `F2` on **Web search** in `/tools`. It is
+[kept with your other keys](guide.md#where-your-keys-are-kept). You can also set `BRAVE_SEARCH_API_KEY` or `BRAVE_API_KEY`, which take
 precedence.
 
 ### Memory

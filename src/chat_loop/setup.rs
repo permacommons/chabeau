@@ -13,6 +13,8 @@ use crate::{
     core::{
         builtin_providers::load_builtin_providers,
         config::data::Config,
+        keyring::known_problem,
+        message::AppMessageKind,
         providers::{
             resolve_session, ProviderAuthSource, ProviderResolutionError, ResolveSessionError,
         },
@@ -209,6 +211,11 @@ pub async fn bootstrap_app(
             let job = app.provider_picker_job();
             app.run_job_inline(job, Default::default());
         }
+    }
+
+    if let Some(problem) = known_problem() {
+        app.conversation()
+            .add_app_message(AppMessageKind::Warning, problem);
     }
 
     let app = Arc::new(Mutex::new(app));

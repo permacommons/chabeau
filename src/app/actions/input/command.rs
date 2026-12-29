@@ -154,7 +154,7 @@ fn apply_command_result(
             streaming::handle_streaming_action(app, action, ctx)
         }
         CommandResult::RunMcpPrompt(request) => Some(AppCommand::RunMcpPrompt(request)),
-        CommandResult::SignInMcp { server_id } => app.start_mcp_sign_in(&server_id),
+        CommandResult::SignInMcp { server_id } => Some(app.start_mcp_sign_in(&server_id).into()),
         CommandResult::RefreshMcp { server_id } => Some(AppCommand::RefreshMcp { server_id }),
     }
 }

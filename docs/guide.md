@@ -13,6 +13,7 @@ This page explains what you can do in a chat. For a complete list of keys and co
 - [Usage](#usage)
 - [Characters, personas and presets](#characters-personas-and-presets)
 - [Saved chats](#saved-chats)
+- [Using Chabeau over SSH](#using-chabeau-over-ssh)
 - [Quitting](#quitting)
 - [Appearance](#appearance)
 
@@ -154,6 +155,17 @@ the image to create, and attached images are the ones to edit.
 If a provider is overloaded, limits how often you can send, or can't be reached, Chabeau tries
 again up to three times, as long as no part of the reply has arrived. `Esc` cancels this.
 
+### Where your keys are kept
+
+Chabeau keeps API keys, access tokens and sign-ins in the keychain of your system. If none is
+running, as on most Linux servers, it keeps them in a file in `~/.local/share/chabeau`:
+
+- **With systemd 256 or later**, `keys.cred` is encrypted. Only your user on this computer can decrypt it, so a stolen copy or backup is useless. Programs that you run and administrators can still read it. Reading it can take a few seconds when Chabeau starts.
+- **Otherwise**, `keys.json` isn't encrypted, but only you and administrators can read it. Chabeau asks before it creates this file.
+
+Changes to the firmware or its Secure Boot settings can make `keys.cred` unreadable. Chabeau tells
+you if that happens. Then enter your keys again.
+
 ### Reasoning effort
 
 `/effort` sets how much the current model reasons before it answers, for example `/effort high`.
@@ -246,6 +258,18 @@ Sessions saved in an older format can't be loaded. The list says how many there 
 call. That can include file contents, command output and any secrets in them. Your API keys are
 not included. Chats that you don't save are not written to disk, unless you turn on `/log` or
 export them with `/dump`.
+
+## Using Chabeau over SSH
+
+Chabeau works on a remote computer, too. A few things are different there:
+
+- **Keys** are often [kept in a file](#where-your-keys-are-kept), as servers rarely have a keychain.
+- **Copying** uses the clipboard of the remote computer, if it has one. Select text with the mouse to copy it with your terminal instead.
+- **Images** can't be pasted. Use `/attach` for files on the remote computer.
+- **Signing in to MCP servers** needs a browser on the remote computer. Use an access token if the server offers them.
+- **Colors** may be reduced. If so, set `CHABEAU_COLOR=truecolor` on the remote computer.
+
+To keep a chat going when the connection drops, start Chabeau in `tmux`. Images aren't shown there.
 
 ## Quitting
 

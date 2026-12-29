@@ -3,7 +3,9 @@
 
 use std::error::Error;
 
-use super::prompts::{prompt_bool_with_default, prompt_optional, prompt_required, valid_id};
+use super::prompts::{
+    ensure_key_storage, prompt_bool_with_default, prompt_optional, prompt_required, valid_id,
+};
 use super::{resolve_provider_id, ProviderCommands, ProviderTokenCommands};
 use crate::api::adapters::AdapterKind;
 use crate::auth::prompt_provider_token;
@@ -171,6 +173,7 @@ fn prompt_and_store_provider_token(
     provider_id: &str,
     display_name: &str,
 ) -> Result<(), Box<dyn Error>> {
+    ensure_key_storage()?;
     let token = prompt_provider_token(display_name).map_err(|err| err.to_string())?;
     auth_manager.store_token(provider_id, &token)?;
     println!("✅ Stored provider token for {display_name}");

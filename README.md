@@ -65,8 +65,8 @@ cargo install chabeau
 
 On Debian or Ubuntu, run `sudo apt install libdbus-1-dev pkg-config` first.
 
-Chabeau keeps your API keys in the keyring of your system. On Linux, this needs a service such
-as GNOME Keyring or KWallet, which most desktops include.
+Chabeau keeps your API keys in the keychain of your system. On Linux computers without one, such
+as most servers, it [keeps them in a file](docs/guide.md#where-your-keys-are-kept) instead.
 
 ## Get started
 

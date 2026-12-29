@@ -34,6 +34,7 @@ use crate::cli::settings::{SetContext, SettingRegistry};
 use crate::cli::theme_list::list_themes;
 use crate::core::builtin_providers::find_builtin_provider;
 use crate::core::config::data::Config;
+use crate::core::keyring::known_problem;
 use crate::core::persona::PersonaManager;
 use crate::core::user_attachments::LoadedFile;
 use tracing_subscriber::EnvFilter;
@@ -398,9 +399,13 @@ pub enum McpOauthCommands {
 
 pub fn main() -> Result<(), Box<dyn Error>> {
     closed_output::exit_quietly_when_output_is_closed();
-    tokio::runtime::Runtime::new()
+    let result = tokio::runtime::Runtime::new()
         .unwrap()
-        .block_on(async_main())
+        .block_on(async_main());
+    if let Some(problem) = known_problem() {
+        eprintln!("⚠️  {problem}");
+    }
+    result
 }
 
 /// Validate persona argument against available personas in config

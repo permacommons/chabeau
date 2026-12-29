@@ -325,6 +325,7 @@ dependencies = [
  "clap",
  "crc32fast",
  "criterion",
+ "dbus",
  "directories",
  "futures-util",
  "getrandom 0.4.4",

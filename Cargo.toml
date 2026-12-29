@@ -6,7 +6,6 @@ rust-version = "1.96"
 description = "A full-screen terminal chat interface that connects to various AI APIs for real-time conversations"
 license = "CC0-1.0"
 repository = "https://github.com/permacommons/chabeau"
-homepage = "https://github.com/permacommons/chabeau"
 readme = "README.md"
 keywords = ["chat", "ai", "terminal", "openai", "cli"]
 categories = ["command-line-utilities", "api-bindings"]
@@ -55,6 +54,10 @@ libc = "0.2"
 
 [target.'cfg(not(windows))'.dependencies]
 shell-words = "1.1"
+
+# Tells a missing keychain from a locked one. `keyring` uses it too.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

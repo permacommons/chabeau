@@ -29,6 +29,7 @@ pub mod ids;
 pub mod image;
 pub mod image_generation;
 pub mod input_support;
+mod key_file;
 pub mod keyring;
 pub mod mcp_auth;
 pub mod mcp_sampling;

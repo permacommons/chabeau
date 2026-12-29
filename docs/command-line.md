@@ -91,7 +91,7 @@ export OPENAI_BASE_URL="https://api.openai.com/v1"  # Optional
 chabeau --env     # Force using env vars even if providers are configured
 ```
 
-Without `--env`, they are used only if no providers are configured. Prefer the keyring if you
+Without `--env`, they are used only if no providers are configured. Prefer stored keys if you
 can, because keys that you type in a shell often end up in its history.
 
 ## Settings: `set` and `unset`

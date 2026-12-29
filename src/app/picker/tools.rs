@@ -19,7 +19,7 @@ pub(crate) fn web_search_behavior_summary() -> String {
             format!("Auto uses Brave Search (API key from {var}).")
         }
         Ok(Some(ServiceKeySource::Keyring)) => {
-            "Auto uses Brave Search (API key stored in the system keyring).".to_string()
+            "Auto uses Brave Search (stored API key).".to_string()
         }
         Ok(None) => "Auto uses Exa Search (free anonymous endpoint; no Brave API key configured)."
             .to_string(),

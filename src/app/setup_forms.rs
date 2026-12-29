@@ -1,6 +1,7 @@
 //! Small forms for setting up what isn't part of a list in the config file: the key for web
 //! searches, and character cards.
 
+use super::key_storage::with_key_storage;
 use super::picker::{web_search_behavior_summary, PickerMode};
 use super::{App, AppCommand, BlockingJob};
 use crate::app::form_values::Values;
@@ -76,7 +77,9 @@ fn open_search_form(app: &mut App, key: SearchKey, entered: &str, problem: Optio
     let form = form.field(
         Field::secret("key", "Brave Search API key", entered, key.is_stored)
             .required(true)
-            .description("Kept in the keyring of your system, not in the config file."),
+            .description(
+                "Kept in your keychain, or in a key file if there is none. Not in the config file.",
+            ),
     );
     app.forms.open(form, move |_, outcome, _| {
         let new_key = match outcome {
@@ -98,7 +101,9 @@ fn open_search_form(app: &mut App, key: SearchKey, entered: &str, problem: Optio
 /// Removes the stored key if there is no new one.
 fn save_search_key(old: SearchKey, new_key: Option<String>) -> BlockingJob {
     let entered = new_key.clone().unwrap_or_default();
-    BlockingJob::new(
+    let has_key = new_key.is_some();
+    let form = entered.clone();
+    let save = BlockingJob::new(
         "Saving key",
         move || {
             let store = search_keys();
@@ -128,6 +133,13 @@ fn save_search_key(old: SearchKey, new_key: Option<String>) -> BlockingJob {
             }
             None
         },
+    );
+    if !has_key {
+        return save;
+    }
+    with_key_storage(
+        |_| Some(save.into()),
+        move |app, problem| open_search_form(app, old, &form, Some(problem)),
     )
 }
 

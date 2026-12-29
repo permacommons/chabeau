@@ -2,8 +2,19 @@
 name: Rust build and test
 
 'on':
-  push:
   pull_request:
+  # The merge queue waits for the required `ci` job of this event.
+  merge_group:
+  # Fills the caches, which pull requests can only read from main.
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# A new push to a pull request replaces the checks of the previous one.
+# All other runs have a group of their own and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,6 +25,7 @@ env:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v7
@@ -42,6 +54,7 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7
@@ -79,6 +92,7 @@ jobs:
 
   msrv:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7
@@ -109,7 +123,9 @@ jobs:
         run: cargo +"$MSRV" check --all-targets --locked
 
   macos-check:
-    runs-on: macos-15
+    # GitHub often has no Apple Silicon machine free, so this uses Intel.
+    runs-on: macos-15-intel
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7
@@ -121,9 +137,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-check-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-check-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-check-
+            ${{ runner.os }}-${{ runner.arch }}-check-
 
       - name: Check macOS
         env:
@@ -132,6 +148,7 @@ jobs:
 
   windows-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7
@@ -163,6 +180,7 @@ jobs:
 
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7
@@ -177,6 +195,7 @@ jobs:
 
   reproducible-builds:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7

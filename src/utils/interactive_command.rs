@@ -290,7 +290,7 @@ fn run_pty_command(
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::ioctl(slave, libc::TIOCSCTTY, 0) < 0 {
+            if libc::ioctl(slave, libc::TIOCSCTTY as _, 0) < 0 {
                 return Err(io::Error::last_os_error());
             }
             for fd in 0..=2 {

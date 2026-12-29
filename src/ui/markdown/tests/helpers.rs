@@ -6,10 +6,10 @@ pub fn render_markdown_for_test(
     theme: &crate::ui::theme::Theme,
     syntax_enabled: bool,
     width: Option<usize>,
-) -> crate::ui::markdown::RenderedMessage {
+) -> crate::ui::markdown::RenderedMessageDetails {
     let cfg = MessageRenderConfig::markdown(true, syntax_enabled)
         .with_terminal_width(width, crate::ui::layout::TableOverflowPolicy::WrapCells);
-    render_message_with_config(message, theme, cfg).into_rendered()
+    render_message_with_config(message, theme, cfg)
 }
 
 pub fn line_texts(lines: &[ratatui::text::Line<'static>]) -> Vec<String> {

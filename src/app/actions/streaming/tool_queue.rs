@@ -12,9 +12,7 @@ use crate::app::ui_state::{ToolPromptRequest, UiFocus};
 use crate::core::builtin_tools;
 use crate::core::image::ImageAttachment;
 use crate::core::tool_call::ToolCallRequest;
-use crate::core::tool_history::{
-    summarize_arguments, ToolFailureKind, ToolResultRecord, ToolResultStatus,
-};
+use crate::core::tool_history::{ToolFailureKind, ToolResultRecord, ToolResultStatus};
 use crate::mcp::permissions::ToolPermissionDecision;
 use crate::mcp::tools::McpToolHint;
 use crate::ui::tool_calls::question_text;
@@ -124,21 +122,9 @@ pub(super) fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option
     let server_name = resolve_server_label(app, &request.server_id);
 
     let hint = tool_hint(app, &request);
-    let args_summary = summarize_arguments(&request.raw_arguments);
     let server_id = request.server_id.clone();
     let tool_name = request.tool_name.clone();
     let raw_arguments = request.raw_arguments.clone();
-    let batch_index = request
-        .tool_call_id
-        .as_ref()
-        .and_then(|id| {
-            app.session
-                .tool_pipeline
-                .tool_call_records
-                .iter()
-                .position(|record| record.id.as_str() == id.as_str())
-        })
-        .unwrap_or(0);
     let display_name = if request.server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         let label = builtin_tools::find_spec_by_model_name(&tool_name)
             .map(|spec| spec.label)
@@ -164,9 +150,7 @@ pub(super) fn advance_tool_queue(app: &mut App, ctx: AppActionContext) -> Option
         server_name,
         tool_name,
         display_name: Some(display_name),
-        args_summary,
         raw_arguments,
-        batch_index,
         hint,
     });
     app.scroll_to_latest(ctx.term_width, ctx.term_height);

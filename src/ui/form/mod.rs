@@ -190,6 +190,7 @@ impl Form {
         self
     }
 
+    #[cfg(test)]
     pub fn title(&self) -> &str {
         &self.title
     }

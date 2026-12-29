@@ -22,6 +22,7 @@ struct QuantizedImage {
 /// Decode a supported inline image and encode it as a Sixel sequence sized for
 /// a terminal cell rectangle. The output uses a transparent Sixel background
 /// and a per-image 6x6x6 color palette.
+#[cfg(any(test, feature = "bench"))]
 pub fn encode_image_to_sixel(image_bytes: &[u8], cols: u16, rows: u16) -> Result<String, String> {
     encode_image_to_sixel_region(image_bytes, cols, rows, 0, 0, cols, rows)
 }
@@ -30,6 +31,7 @@ pub fn encode_image_to_sixel(image_bytes: &[u8], cols: u16, rows: u16) -> Result
 /// `full_rows` cells, cropped by `crop_left`/`crop_top` cells and scaled to
 /// `visible_cols` by `visible_rows`.
 #[allow(clippy::too_many_arguments)]
+#[cfg(any(test, feature = "bench"))]
 pub fn encode_image_to_sixel_region(
     image_bytes: &[u8],
     full_cols: u16,

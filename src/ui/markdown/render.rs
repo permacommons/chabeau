@@ -20,6 +20,7 @@ use unicode_width::UnicodeWidthStr;
 
 type RenderedLinesWithMetadata = (Vec<Line<'static>>, Vec<Vec<SpanKind>>);
 
+#[cfg(test)]
 pub fn render_message_markdown_details_with_policy_and_user_name(
     msg: &Message,
     theme: &Theme,
@@ -1177,8 +1178,7 @@ pub fn build_markdown_display_lines(
     let mut lines = Vec::new();
     for msg in messages {
         let rendered =
-            render_message_with_config(msg, theme, MessageRenderConfig::markdown(true, true))
-                .into_rendered();
+            render_message_with_config(msg, theme, MessageRenderConfig::markdown(true, true));
         lines.extend(rendered.lines);
     }
     lines

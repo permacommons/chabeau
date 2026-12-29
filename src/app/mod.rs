@@ -51,7 +51,7 @@ mod tests;
 mod ui_helpers;
 pub mod unsaved;
 
-pub use crate::ui::input_edit::{CursorMotion, InputEdit};
+pub use crate::ui::input_edit::InputEdit;
 #[cfg(test)]
 pub use actions::apply_actions;
 pub use actions::{
@@ -60,7 +60,7 @@ pub use actions::{
     InspectAction, PickerAction, StatusAction, StreamingAction,
 };
 pub use blocking::BlockingJob;
-pub use inspect::{InspectController, InspectMode, InspectState, ToolInspectKind, ToolInspectView};
+pub use inspect::{InspectController, InspectMode, ToolInspectKind, ToolInspectView};
 #[cfg(test)]
 pub use picker::PickerData;
 // This module intentionally re-exports the high-level picker enums commonly used

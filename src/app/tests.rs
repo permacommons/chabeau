@@ -783,7 +783,7 @@ fn scroll_index_into_view_reuses_cached_layout() {
     let height = 8u16;
     let lines_ptr = app.get_prewrapped_lines_cached(width).as_ptr();
     let metadata_ptr = app.get_prewrapped_span_metadata_cached(width) as *const _;
-    let spans = app.get_prewrapped_message_spans_cached(width).clone();
+    let spans = app.ui.get_prewrapped_message_spans_cached(width).clone();
 
     app.conversation().scroll_index_into_view(3, width, height);
 

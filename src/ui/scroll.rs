@@ -284,7 +284,6 @@ impl ScrollCalculator {
     /// Build display lines for all messages (tests only)
     #[cfg(test)]
     pub fn build_display_lines(messages: &VecDeque<Message>) -> Vec<Line<'static>> {
-        // Backwards-compatible default theme
         let theme = Theme::dark_default();
         Self::build_display_lines_with_theme(messages, &theme)
     }
@@ -299,6 +298,7 @@ impl ScrollCalculator {
     }
 
     /// Build display lines using theme, flags, and terminal width for table balancing
+    #[cfg(any(test, feature = "bench"))]
     pub fn build_display_lines_with_theme_and_flags_and_width(
         messages: &VecDeque<Message>,
         theme: &Theme,
@@ -306,7 +306,7 @@ impl ScrollCalculator {
         syntax_enabled: bool,
         terminal_width: Option<usize>,
     ) -> Vec<Line<'static>> {
-        Self::build_display_lines_with_theme_and_flags_and_width_and_inline_images(
+        Self::build_layout_with_theme_and_flags_and_width_and_inline_images(
             messages,
             theme,
             markdown_enabled,
@@ -314,27 +314,10 @@ impl ScrollCalculator {
             terminal_width,
             false,
         )
-    }
-
-    pub fn build_display_lines_with_theme_and_flags_and_width_and_inline_images(
-        messages: &VecDeque<Message>,
-        theme: &Theme,
-        markdown_enabled: bool,
-        syntax_enabled: bool,
-        terminal_width: Option<usize>,
-        inline_images: bool,
-    ) -> Vec<Line<'static>> {
-        Self::build_layout_with_theme_and_flags_and_width_and_inline_images(
-            messages,
-            theme,
-            markdown_enabled,
-            syntax_enabled,
-            terminal_width,
-            inline_images,
-        )
         .lines
     }
 
+    #[cfg(any(test, feature = "bench"))]
     pub fn build_layout_with_theme_and_flags_and_width_and_inline_images(
         messages: &VecDeque<Message>,
         theme: &Theme,
@@ -382,14 +365,7 @@ impl ScrollCalculator {
                 .zip(line.spans.iter())
                 .any(|(kind, span)| !kind.is_prefix() && !span.content.trim().is_empty());
             if include_empty || has_content {
-                Self::apply_selection_highlight(
-                    line,
-                    highlight_style,
-                    width,
-                    include_empty,
-                    Some(kinds),
-                    theme,
-                );
+                Self::apply_selection_highlight(line, highlight_style, width, include_empty, theme);
             }
         }
     }
@@ -470,7 +446,6 @@ impl ScrollCalculator {
         highlight: Style,
         width: Option<usize>,
         include_empty: bool,
-        _kinds: Option<&[SpanKind]>,
         theme: &Theme,
     ) {
         use crate::utils::color::ColorDepth;
@@ -908,8 +883,7 @@ mod tests {
                 Some(terminal_width as usize),
                 crate::ui::layout::TableOverflowPolicy::WrapCells,
             );
-        let rendered = crate::ui::markdown::render_message_with_config(&messages[0], &theme, cfg)
-            .into_rendered();
+        let rendered = crate::ui::markdown::render_message_with_config(&messages[0], &theme, cfg);
         let rendered_line_count = rendered.lines.len();
 
         // Key assertion: line counts should match since both use the same width constraint

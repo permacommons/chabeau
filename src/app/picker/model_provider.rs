@@ -261,11 +261,6 @@ impl PickerController {
         self.provider_model_transition_state = None;
     }
 
-    pub fn complete_provider_model_transition(&mut self) {
-        self.in_provider_model_transition = false;
-        self.provider_model_transition_state = None;
-    }
-
     /// Lists the providers that have a stored key, and an entry for a new one. Reads the config file and the
     /// keyring.
     pub(crate) fn load_provider_items() -> Result<Vec<PickerItem>, String> {

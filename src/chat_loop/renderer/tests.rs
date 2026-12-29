@@ -349,9 +349,7 @@ fn tool_questions_fit_in_narrow_terminals() {
         server_name: "Alpha".into(),
         tool_name: "search_everything".into(),
         display_name: None,
-        args_summary: String::new(),
         raw_arguments: String::new(),
-        batch_index: 0,
         hint: Some(crate::mcp::tools::McpToolHint::ReadOnly),
     });
     let text = screen(&mut app, 80, 12);

@@ -212,8 +212,8 @@ fn message_labels(message: &Message) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{CursorMotion, InputEdit};
     use crate::core::message::TranscriptRole;
+    use crate::ui::input_edit::{CursorMotion, InputEdit};
     use crate::ui::theme::Theme;
     use crate::utils::test_utils::test_png_attachment;
 

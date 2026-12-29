@@ -546,27 +546,6 @@ mod tests {
     }
 
     #[test]
-    fn test_load_hypatia_json() {
-        let hypatia_path = "examples/hypatia.json";
-        if std::path::Path::new(hypatia_path).exists() {
-            let result = load_json_card(hypatia_path);
-            assert!(
-                result.is_ok(),
-                "Failed to load hypatia.json: {:?}",
-                result.err()
-            );
-
-            let card = result.unwrap();
-            assert_eq!(card.spec, "chara_card_v2");
-            assert_eq!(card.data.name, "Hypatia of Alexandria");
-            assert!(!card.data.description.is_empty());
-            assert!(!card.data.first_mes.is_empty());
-            assert_eq!(card.data.creator, Some("Chabeau Examples".to_string()));
-            assert!(card.data.tags.is_some());
-        }
-    }
-
-    #[test]
     fn test_load_simple_test_card() {
         let card_json = create_simple_test_card_json();
         let temp_file = write_json_to_tempfile(&card_json);
@@ -718,65 +697,11 @@ mod tests {
     }
 
     #[test]
-    fn test_load_hypatia_png() {
-        // Test with PNG file if it exists
-        let hypatia_path = "examples/hypatia.png";
-        if std::path::Path::new(hypatia_path).exists() {
-            let result = load_png_card(hypatia_path);
-            assert!(
-                result.is_ok(),
-                "Failed to load hypatia.png: {:?}",
-                result.err()
-            );
-
-            let card = result.unwrap();
-            assert_eq!(card.spec, "chara_card_v2");
-            assert_eq!(card.data.name, "Hypatia of Alexandria");
-            assert!(!card.data.description.is_empty());
-            assert!(!card.data.first_mes.is_empty());
-        }
-    }
-
-    #[test]
-    fn test_load_spec_v2_png_cards() {
-        // Test with the spec v2 PNG files if it exists
-        let test_cards = ["examples/hypatia.png"];
-
-        for card_path in &test_cards {
-            if std::path::Path::new(card_path).exists() {
-                let result = load_png_card(card_path);
-                assert!(
-                    result.is_ok(),
-                    "Failed to load {}: {:?}",
-                    card_path,
-                    result.err()
-                );
-
-                let card = result.unwrap();
-                assert_eq!(card.spec, "chara_card_v2");
-                assert!(!card.data.name.is_empty());
-                println!("Successfully loaded: {} ({})", card_path, card.data.name);
-            }
-        }
-    }
-
-    #[test]
-    fn test_png_and_json_equivalence() {
-        // If both exist, they should have the same data
-        let json_path = "examples/hypatia.json";
-        let png_path = "examples/hypatia.png";
-
-        if std::path::Path::new(json_path).exists() && std::path::Path::new(png_path).exists() {
-            let json_card = load_json_card(json_path).unwrap();
-            let png_card = load_png_card(png_path).unwrap();
-
-            assert_eq!(json_card.spec, png_card.spec);
-            assert_eq!(json_card.data.name, png_card.data.name);
-            assert_eq!(json_card.data.description, png_card.data.description);
-            assert_eq!(json_card.data.personality, png_card.data.personality);
-            assert_eq!(json_card.data.scenario, png_card.data.scenario);
-            assert_eq!(json_card.data.first_mes, png_card.data.first_mes);
-        }
+    fn example_cards_have_the_same_content_as_json_and_png() {
+        let card = load_card("examples/hypatia.json").unwrap();
+        assert_eq!(card.data.name, "Hypatia of Alexandria");
+        assert_eq!(card.data.creator.as_deref(), Some("Chabeau Examples"));
+        assert_eq!(load_card("examples/hypatia.png").unwrap(), card);
     }
 
     #[test]
@@ -874,19 +799,6 @@ mod tests {
 
         let card = result.unwrap();
         assert_eq!(card.data.name, "Simple Test Character");
-    }
-
-    #[test]
-    fn test_load_card_png() {
-        // Test loading a PNG card through the load_card function
-        let test_path = "examples/hypatia.png";
-        if std::path::Path::new(test_path).exists() {
-            let result = load_card(test_path);
-            assert!(result.is_ok());
-
-            let card = result.unwrap();
-            assert_eq!(card.data.name, "Hypatia of Alexandria");
-        }
     }
 
     #[test]

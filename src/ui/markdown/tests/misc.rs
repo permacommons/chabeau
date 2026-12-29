@@ -230,10 +230,6 @@ fn test_extremely_narrow_terminal_no_truncation() {
 
     // In extreme cases, we accept horizontal scrolling over truncation
     // So some lines might exceed the 20 char limit
-    println!("Narrow terminal output:");
-    for (i, line) in lines.iter().enumerate() {
-        println!("{}: '{}' ({})", i, line, line.len());
-    }
 }
 
 #[test]
@@ -250,26 +246,6 @@ fn emphasis_with_standalone_paren() {
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
     let lines = line_texts(&rendered.lines);
-
-    eprintln!("\n=== DEBUG emphasis_with_standalone_paren ===");
-    for (i, line_obj) in rendered.lines.iter().enumerate() {
-        let line_str: String = line_obj.to_string();
-        eprintln!(
-            "Line {}: '{}' (width={})",
-            i,
-            line_str,
-            line_str.chars().count()
-        );
-        for (j, span) in line_obj.spans.iter().enumerate() {
-            eprintln!(
-                "    Span {}: content='{}' width={}",
-                j,
-                span.content,
-                span.content.width()
-            );
-        }
-    }
-    eprintln!("=== END DEBUG ===\n");
 
     // The ) has a space before it, so it "stands alone" and can wrap by itself
     // We should NOT backtrack and merge fundamentally_x with )

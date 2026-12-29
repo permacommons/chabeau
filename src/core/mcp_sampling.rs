@@ -1,23 +1,10 @@
 use crate::api::ChatMessage;
 use crate::core::image::ImageAttachment;
-use crate::utils::text::truncate_chars;
 use rust_mcp_schema::{
     CreateMessageContent, CreateMessageRequest, CreateMessageRequestParams, ImageContent,
     MessageMeta, Role, SamplingMessageContent, SamplingMessageContentBlock, TextContent,
 };
 use std::time::Duration;
-
-pub fn summarize_sampling_request(request: &CreateMessageRequest) -> String {
-    let message_count = request.params.messages.len();
-    let max_tokens = request.params.max_tokens;
-    let system_prompt = request
-        .params
-        .system_prompt
-        .as_ref()
-        .map(|prompt| format!("system prompt: {}", summarize_prompt(prompt)))
-        .unwrap_or_else(|| "system prompt: none".to_string());
-    format!("messages: {message_count}, maxTokens: {max_tokens}, {system_prompt}")
-}
 
 pub fn serialize_sampling_params(request: &CreateMessageRequest) -> String {
     serde_json::to_string(&request.params).unwrap_or_else(|_| "{}".to_string())
@@ -154,10 +141,6 @@ fn sampling_block_to_text(block: &SamplingMessageContentBlock) -> Result<String,
         SamplingMessageContentBlock::TextContent(TextContent { text, .. }) => Ok(text.clone()),
         _ => Err("Sampling content blocks must be text-only for this client.".to_string()),
     }
-}
-
-fn summarize_prompt(prompt: &str) -> String {
-    truncate_chars(prompt.trim(), 48)
 }
 
 #[cfg(test)]

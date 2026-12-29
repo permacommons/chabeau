@@ -34,6 +34,7 @@ pub struct OscImage {
     pub crop_top: u16,
 }
 
+#[cfg(test)]
 impl OscImage {
     pub fn is_cropped(&self) -> bool {
         self.crop_left > 0

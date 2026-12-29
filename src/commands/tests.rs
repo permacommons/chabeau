@@ -520,35 +520,15 @@ fn provider_command_with_same_id_reuses_session() {
 fn theme_picker_supports_filtering() {
     let mut app = create_test_app();
     app.open_theme_picker();
-
-    // Should store all themes for filtering
-    assert!(app
-        .theme_picker_state()
-        .map(|state| !state.all_items.is_empty())
-        .unwrap_or(false));
-
-    // Should start with empty filter
-    assert!(app
-        .theme_picker_state()
-        .map(|state| state.search_filter.is_empty())
-        .unwrap_or(true));
-
-    // Add a filter and verify filtering works
-    if let Some(state) = app.theme_picker_state_mut() {
-        state.search_filter.push_str("dark");
-    }
+    let state = app.theme_picker_state_mut().unwrap();
+    assert!(state.search_filter.is_empty());
+    let total = state.all_items.len();
+    state.search_filter.push_str("dark");
     app.filter_themes();
 
-    if let Some(picker) = app.picker_state() {
-        // Should have filtered results
-        let total = app
-            .theme_picker_state()
-            .map(|state| state.all_items.len())
-            .unwrap_or(0);
-        assert!(picker.items.len() <= total);
-        // Title should show filter status
-        assert_eq!(picker.title, "Themes: dark · A-Z");
-    }
+    let picker = app.picker_state().unwrap();
+    assert!(!picker.items.is_empty() && picker.items.len() < total);
+    assert_eq!(picker.title, "Themes: dark · A-Z");
 }
 
 #[test]
@@ -556,55 +536,29 @@ fn picker_supports_home_end_navigation_and_metadata() {
     let mut app = create_test_app();
     app.open_theme_picker();
 
-    if let Some(picker) = app.picker_state_mut() {
-        // Test Home key (move to start)
-        picker.selected = picker.items.len() - 1; // Move to last
-        picker.move_to_start();
-        assert_eq!(picker.selected, 0);
-
-        // Test End key (move to end)
-        picker.move_to_end();
-        assert_eq!(picker.selected, picker.items.len() - 1);
-
-        // Test metadata is available
-        let metadata = picker.get_selected_metadata();
-        assert!(metadata.is_some());
-
-        // Test sort mode cycling
-        let original_sort = picker.sort_mode.clone();
-        picker.cycle_sort_mode();
-        assert_ne!(picker.sort_mode, original_sort);
-
-        // Test items have metadata
-        assert!(picker.items.iter().any(|item| item.metadata.is_some()));
-    }
+    let picker = app.picker_state_mut().unwrap();
+    picker.move_to_end();
+    assert_eq!(picker.selected, picker.items.len() - 1);
+    assert!(picker.get_selected_metadata().is_some());
+    picker.move_to_start();
+    assert_eq!(picker.selected, 0);
+    assert!(picker.get_selected_metadata().is_some());
 }
 
 #[test]
 fn theme_picker_shows_a_z_sort_indicators() {
     let mut app = create_test_app();
-
-    // Open theme picker - should default to A-Z (Name mode)
     app.open_theme_picker();
+    let picker = app.picker_state_mut().unwrap();
+    assert_eq!(picker.sort_mode, crate::ui::picker::SortMode::Name);
+    assert_eq!(picker.title, "Themes · A-Z");
 
-    if let Some(picker) = app.picker_state() {
-        // Should default to Name mode (A-Z)
-        assert_eq!(picker.sort_mode, crate::ui::picker::SortMode::Name);
-        assert_eq!(picker.title, "Themes · A-Z");
-    }
-
-    // Cycle to Z-A mode
-    if let Some(picker) = app.picker_state_mut() {
-        picker.cycle_sort_mode();
-    }
+    picker.cycle_sort_mode();
     app.sort_picker_items();
     app.update_picker_title();
-
-    if let Some(picker) = app.picker_state() {
-        // Should now be in Date mode (Z-A for themes)
-        assert_eq!(picker.sort_mode, crate::ui::picker::SortMode::Date);
-        assert_eq!(picker.title, "Themes · Z-A");
-    }
+    let picker = app.picker_state().unwrap();
+    assert_eq!(picker.sort_mode, crate::ui::picker::SortMode::Date);
+    assert_eq!(picker.title, "Themes · Z-A");
 }
 
 #[test]

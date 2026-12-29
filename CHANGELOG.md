@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.8.0
+
+### Before you upgrade
+- **Changed keys:** `Ctrl+P` now opens the command palette, and `Ctrl+X` waits for a second key. To select messages, use `Alt+Up`, or `Ctrl+X` and then `p` (yours) or `r` (replies).
+- **Lists:** `j` and `k` now search like all other letters. Move with the arrow keys.
+- **Quitting:** if a chat isn't saved, `Ctrl+D` asks whether to save it, and `Ctrl+C` must be pressed twice.
+- **Cards folder:** `CHABEAU_CARDS_DIR` no longer works. Use `CHABEAU_CONFIG_DIR`; cards are in its `cards` folder.
+- **OpenAI and Anthropic** are now used through their own current APIs. To use OpenAI with Chat Completions, add it as a custom provider.
+- Building from source needs Rust 1.96.
+
+### Added
+- **Setup inside the app:** add and change providers, MCP servers, characters, personas and presets without the command line.
+- **Command palette:** `Ctrl+P` finds every command and setting.
+- **Saved chats:** `/save`, `/sessions` and `chabeau resume`. Started by Mara van der Laan.
+- **Attachments:** images, PDFs, audio, video and text files with `/attach`, `--attach` or `Ctrl+V`.
+- **Images:** shown in the chat in terminals that support it. Create and edit them with OpenAI, OpenRouter and Venice AI.
+- **Built-in tools** for files, shell commands, web pages, web search, other models, images and memory. All are off at first.
+- **Reasoning:** `/thinking` shows what the model thinks, and `/effort` sets how much it reasons.
+- **Usage:** `/usage` shows tokens, context size and, if known, costs.
+- **Google Gemini** as a built-in provider.
+- **MCP:** version 2026-07-28, sign-in inside the app, questions from servers, progress of tool calls, and instructions from servers.
+- **Themes:** Amber, Phosphor and High Contrast Light. Your own themes can also set the look of dialogs and the colors of Markdown.
+- **Copying:** `/copy` for the last reply, and `Ctrl+X` commands for the whole chat and the thinking.
+- **`native-tls`**, an optional build feature that uses the certificates of your system. By Tobias Schmidl.
+
+### Changed
+- Tool calls are shown as compact, aligned lines.
+- The input has selection with `Shift`, undo word by word, and more editing keys. Unsent text is kept while you edit an earlier message.
+- Requests are repeated after temporary errors, and prompts are cached to save costs.
+- MCP tools can take as long as they need, instead of 60 seconds. You can set a limit for each server.
+- `/mcp` opens a list of servers instead of printing text into the chat.
+- Comments and layout in `config.toml` are kept when settings change.
+- Long chats are drawn faster.
+- New user guide and shorter README.
+
+### Fixed
+- All Anthropic models are listed, not only the newest 20.
+- MCP sign-ins that expire during a chat are renewed, and signing in is protected better against misleading servers.
+- MCP tools with the same name on several servers no longer get mixed up.
+- Personas with `name` instead of `display_name`, as the README showed, no longer keep the settings from loading.
+- Copying with the mouse leaves no trailing spaces, and some emoji leave no stray characters.
+- The terminal is restored after a crash.
+
 ## 0.7.3
 
 ### Changed

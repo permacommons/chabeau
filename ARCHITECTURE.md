@@ -152,6 +152,7 @@ Each entry lists the places to touch, in order. Paths are relative to `src/`.
 | Provider wire protocol | `ProviderAdapter` in `api/adapters.rs` | Add an `AdapterKind` variant and a recorded stream in `api/fixtures/` |
 | Image protocol | `ImageGenerationProtocol` in `core/image_generation.rs` | Set `image_protocol` in `builtins/models.toml` |
 | Theme or preset | `builtins/themes.toml` or `builtins/presets.toml` | Nothing else |
+| Scene in the trailer | `../trailer/takes.js` | Add it to `film.js` or `loop.js`, see `../trailer/README.md` |
 
 Conventions that are easy to miss:
 

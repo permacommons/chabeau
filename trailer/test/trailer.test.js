@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { findWaits, planScene, takeTime } from '../lib/plan.js';
+import { TerminalState } from '../lib/terminal.js';
+import { phraseStart } from '../lib/voice.js';
+
+const voice = {
+  duration: 3,
+  words: [{ text: 'With', start: 0 }, { text: 'built', start: 0.5 }, { text: 'in', start: 0.8 }, { text: 'tools', start: 1 }],
+};
+
+test('phrases are found across words and punctuation', () => {
+  assert.equal(phraseStart(voice.words, 'built-in tools'), 0.5);
+  assert.throws(() => phraseStart(voice.words, 'other'), /not in the narration/);
+});
+
+test('steps start at phrases, and the picture stands still in between', () => {
+  const take = { marks: { start: 1, sent: 3, end: 5 } };
+  const plan = planScene({ take: 'x', lead: 1, cut: [{ to: 'sent', seconds: 1 }, { to: 'end', at: 'tools' }] }, take, voice, []);
+  assert.equal(takeTime(plan, 0), 1);
+  assert.equal(takeTime(plan, 0.5), 2);
+  assert.equal(takeTime(plan, 1.5), 3);
+  assert.equal(takeTime(plan, 3), 4);
+  assert.equal(takeTime(plan, 9), 5);
+});
+
+test('waits are shortened', () => {
+  const take = { marks: { start: 0, end: 10.6 } };
+  const plan = planScene({ take: 'x', cut: [{ to: 'end', seconds: 2 }] }, take, undefined, [[0, 10]]);
+  // 0.4 s of waiting and 0.6 s of output, in 2 s
+  assert.ok(Math.abs(takeTime(plan, 0.8) - 10) < 1e-9);
+  assert.ok(Math.abs(takeTime(plan, 2) - 10.6) < 1e-9);
+});
+
+test('a moving progress indicator is a wait, but new text is not', async () => {
+  const events = [[0, 'Hello'], [1, '\x1b[2;1H┌ Message ◑ ─┐'], [2, '\x1b[2;1H┌ Message ● ─┐'], [3, '\x1b[1;1HWorld']];
+  assert.deepEqual(await findWaits({ size: { columns: 20, rows: 3 }, events }), [[0, 3]]);
+});
+
+test('images are uploaded, placed and deleted, even if a command is split', async () => {
+  const terminal = new TerminalState({ columns: 20, rows: 5 });
+  const data = Buffer.from('picture').toString('base64');
+  const output = `\x1b_Ga=t,f=100,i=7,q=2,m=1;${data.slice(0, 4)}\x1b\\\x1b_Gq=2,m=0;${data.slice(4)}\x1b\\` +
+    '\x1b[3;5H\x1b_Ga=p,i=7,p=1,c=8,r=2,C=1,q=2\x1b\\after';
+  for (const character of output) await terminal.write(character);
+  assert.equal(terminal.images.get('7').toString(), 'picture');
+  const { column, row, columns, rows } = terminal.placements.get('7/1');
+  assert.deepEqual([column, row, columns, rows], [4, 2, 8, 2]);
+  assert.match(terminal.text(), /^ {4}after$/m);
+  await terminal.write('\x1b_Ga=d,d=i,i=7,p=1,q=2\x1b\\');
+  assert.equal(terminal.placements.size, 0);
+  assert.equal(terminal.images.size, 1);
+});

@@ -387,6 +387,11 @@ async fn route_keyboard_event(
 /// Completes a path or a command, or else moves the focus.
 async fn handle_tab(app: &AppHandle, dispatcher: &AppActionDispatcher) -> KeyResult {
     app.update(|app| {
+        // The draft is hidden behind the question then.
+        if app.ui.tool_prompt().is_some() {
+            app.ui.toggle_focus();
+            return KeyResult::Handled;
+        }
         if crate::commands::path_argument(app).is_some() {
             dispatcher
                 .dispatch_input_many([ComposeAction::CompletePath], AppActionContext::default());

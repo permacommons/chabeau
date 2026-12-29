@@ -46,9 +46,8 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
     let details = details.map(|details| details.lines(width, &theme));
     if let Some(inspect_state) = app.inspect_state_mut() {
         let lines = details.unwrap_or_else(|| {
-            let content = &inspect_state.content;
-            let wrapped = TextWrapper::wrap_text(content, &WrapConfig::new(width));
-            wrapped.split('\n').map(|it| it.to_owned().into()).collect()
+            let lines = inspect_state.content.split('\n');
+            lines.flat_map(|line| wrap_indented(line, width)).collect()
         });
         let max_scroll = lines.len().saturating_sub(body_area.height.max(1).into());
         let max_scroll = max_scroll.min(u16::MAX.into()) as u16;
@@ -63,6 +62,16 @@ pub(super) fn render_inspect(f: &mut Frame, app: &mut App, modal_space: Rect) {
             .scroll((inspect_state.scroll_offset, 0));
         f.render_widget(paragraph, body_area);
     }
+}
+
+/// Wraps a line so that all of it is as far in as its start.
+fn wrap_indented(line: &str, width: usize) -> Vec<Line<'static>> {
+    let text = line.trim_start_matches(' ');
+    let indent = (line.len() - text.len()).min(width / 2);
+    let wrapped = TextWrapper::wrap_text(text, &WrapConfig::new(width - indent));
+    let indent = " ".repeat(indent);
+    let lines = wrapped.split('\n');
+    lines.map(|it| format!("{indent}{it}").into()).collect()
 }
 
 /// What Space does to a server.

@@ -867,7 +867,10 @@ then runs them one by one, so what happens to one call must not move the others:
 - Arguments that need more space are shown when asking for permission. The question takes
   the place of the draft in the input area. `UiState::tool_questions` holds the questions
   of all calls that will need one, and the area has the height of the longest until the
-  last one is answered, up to a third of the screen.
+  last one is answered, up to a third of the screen. A longer question gets the focus, so
+  that the keys for moving scroll it (`UiState::scrollable_question`).
+- The question and the inspector show arguments with the line breaks of their text
+  (`src/utils/readable_json.rs`). The original JSON is one key away in the inspector.
 
 ## Forms
 `src/ui/form/` is a general form: notes, fields of several types with defaults and checks,
@@ -1610,5 +1613,6 @@ Paths are relative to `src/`. Every source file is listed.
   - `mod.rs` – Utility module declarations
   - `terminal_handoff.rs` – Shared guard that suspends and restores the TUI around external programs
   - `test_utils.rs` – Test app, environment guard, mock HTTP, and image helpers
+  - `readable_json.rs` – JSON as indented text for people, without quotes and escapes
   - `text.rs` – Whitespace collapsing and truncation for summaries and labels
   - `url.rs` – URL parsing and normalization helpers

@@ -2370,6 +2370,63 @@ async fn read_only_tools_have_a_key_of_their_own() {
     }
 }
 
+#[tokio::test]
+async fn long_questions_scroll_until_the_focus_moves() {
+    use crate::app::ui_state::ToolPromptRequest;
+    let mut flow = KeyFlow::new(create_test_app());
+    let ask = |command: String| {
+        move |app: &mut App| {
+            app.ui.set_terminal_size(Size::new(80, 24));
+            app.ui.set_input_text("/he".into());
+            app.ui.start_tool_prompt(ToolPromptRequest {
+                server_id: "alpha".into(),
+                server_name: "Alpha".into(),
+                tool_name: crate::core::builtin_tools::EXECUTE_COMMAND_TOOL.into(),
+                display_name: None,
+                raw_arguments: serde_json::json!({ "command": command }).to_string(),
+                hint: None,
+            });
+        }
+    };
+    flow.update(ask("ls".into())).await;
+    assert!(flow.read(|app| app.ui.is_transcript_focused()).await);
+
+    let lines: Vec<_> = (1..=20).map(|it| format!("step{it}.")).collect();
+    flow.update(ask(lines.join("\n"))).await;
+    let screen = flow.render().await;
+    assert!(screen.contains("› step1."), "{screen}");
+    assert!(screen.contains("… 13 more lines, ↓ to scroll"), "{screen}");
+    assert!(!screen.contains("step8."), "{screen}");
+
+    for (key, first, last) in [
+        (KeyCode::Down, 2, 8),
+        (KeyCode::PageDown, 9, 15),
+        (KeyCode::Up, 8, 14),
+        (KeyCode::End, 13, 20),
+        (KeyCode::Down, 13, 20),
+        (KeyCode::Up, 12, 18),
+        (KeyCode::Home, 1, 7),
+    ] {
+        assert_eq!(flow.press(key).await, KeyResult::Handled);
+        let screen = flow.render().await;
+        let shows = |step: usize| screen.contains(&format!("step{step}."));
+        assert!(shows(first) && !shows(first - 1), "{key:?}: {screen}");
+        assert!(shows(last) && !shows(last + 1), "{key:?}: {screen}");
+        assert_eq!(screen.contains("more lines"), last < 20, "{key:?}");
+    }
+
+    // The keys go to the chat then.
+    flow.press(KeyCode::Tab).await;
+    flow.press(KeyCode::Down).await;
+    let screen = flow.render().await;
+    assert!(screen.contains("· step1."), "{screen}");
+    assert!(
+        screen.contains("more lines, Tab and ↓ to scroll"),
+        "{screen}"
+    );
+    assert_eq!(flow.input().await, "/he");
+}
+
 /// The names of the commands in the palette, and the selected one.
 async fn palette(flow: &KeyFlow) -> (Vec<String>, String) {
     flow.read(|app| {

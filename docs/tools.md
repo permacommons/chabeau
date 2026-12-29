@@ -16,8 +16,11 @@ Chabeau asks you before it runs a tool. To let tools run without asking, use
 `/yolo <server-id> on` for an MCP server, or `/yolo tools on` for all built-in tools. This also
 applies to future sessions. `off` turns it off again.
 
-`Ctrl+O` shows what was sent to each tool and what came back. In that window, `s` saves images and
-other files that the tool returned.
+If a question is too long for its area, scroll it with `↑`/`↓` or `PageUp`/`PageDown`. Press `Tab`
+first to scroll the chat instead.
+
+`Ctrl+O` shows what was sent to each tool and what came back. In that window, `d` switches
+to the original JSON and back, and `s` saves images and other files that the tool returned.
 
 Tool calls can take as long as they need. Press `Esc` to interrupt one.
 

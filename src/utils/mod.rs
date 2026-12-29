@@ -7,6 +7,7 @@ pub mod input;
 pub mod interactive_command;
 pub mod line_editor;
 pub mod logging;
+pub mod readable_json;
 pub mod terminal_handoff;
 #[cfg(test)]
 pub mod test_utils;

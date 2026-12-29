@@ -4,11 +4,12 @@
 use std::error::Error;
 
 use super::prompts::{
-    prompt_bool_with_default, prompt_optional, prompt_optional_secret, prompt_required,
+    prompt_bool_with_default, prompt_optional, prompt_optional_secret, prompt_required, valid_id,
 };
 use super::{McpCommands, McpOauthCommands, McpTokenCommands};
 use crate::auth::prompt_provider_token;
 use crate::core::config::data::{Config, McpServerConfig};
+use crate::core::ids::id_for_name;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::oauth::{
     discover_oauth, revoke_grant, store_grant, OAuthClient, OAuthDiscovery, SignIn,
@@ -72,12 +73,14 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
         );
     }
     let display_name = prompt_required("Display name: ")?;
-    let suggested_id = crate::core::config::data::suggest_provider_id(&display_name);
+    let servers = config.mcp_servers.iter();
+    let taken: Vec<_> = servers.map(|server| server.id.to_lowercase()).collect();
+    let suggested_id = id_for_name(&display_name, "server", &taken);
     let id_input = prompt_optional(&format!("Server id [{suggested_id}]: "))?;
     let server_id = if id_input.is_empty() {
         suggested_id
     } else {
-        validate_mcp_server_id(&id_input)?
+        valid_id("Server", &id_input)?
     };
 
     if config.get_mcp_server(&server_id).is_some() {
@@ -485,16 +488,6 @@ async fn remove_oauth_grant_for_server(server: &McpServerConfig) -> Result<(), B
     let _ = store.remove_token(&server.id)?;
     println!("✅ Removed OAuth grant for {}", server.display_name);
     Ok(())
-}
-
-fn validate_mcp_server_id(input: &str) -> Result<String, Box<dyn Error>> {
-    if !input
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
-    {
-        return Err("Server id must contain only letters, numbers, '-' or '_'.".into());
-    }
-    Ok(input.to_ascii_lowercase())
 }
 
 fn prompt_transport(current: Option<&str>) -> Result<&'static str, Box<dyn Error>> {

@@ -3,7 +3,7 @@
 //! Settings go to the config file and API keys to the system keyring. Built-in providers
 //! only have a key to change.
 
-use super::form_values::{choices, id_for_name, Values};
+use super::form_values::{choices, Values};
 use super::picker::{is_special_entry, PickerMode};
 use super::settings::ResolvedProvider;
 use super::{App, AppCommand, BlockingJob};
@@ -15,6 +15,7 @@ use crate::core::builtin_providers::{
     find_builtin_provider, load_builtin_providers, BuiltinProvider,
 };
 use crate::core::config::data::{Config, CustomProvider};
+use crate::core::ids::id_for_name;
 use crate::core::image_generation::ImageGenerationProtocol;
 use crate::ui::form::{Choice, Field, FieldValue, Form, FormOutcome, TextFormat};
 use crate::utils::url::normalize_base_url;

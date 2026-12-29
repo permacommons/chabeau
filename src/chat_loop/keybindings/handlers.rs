@@ -567,46 +567,13 @@ impl KeyHandler for CtrlJHandler {
     }
 }
 
-/// Handler for Enter key (submit message)
+/// Handler for Enter, with or without Alt
 pub struct EnterHandler {
     pub stream_service: Arc<ChatStreamService>,
 }
 
 #[async_trait::async_trait]
 impl KeyHandler for EnterHandler {
-    async fn handle(
-        &self,
-        app: &AppHandle,
-        dispatcher: &AppActionDispatcher,
-        key: &KeyEvent,
-        term_width: u16,
-        term_height: u16,
-    ) -> KeyResult {
-        match handle_enter_key(
-            dispatcher,
-            app,
-            key,
-            term_width,
-            term_height,
-            &self.stream_service,
-        )
-        .await
-        {
-            Ok(Some(KeyLoopAction::Break)) => KeyResult::Exit,
-            Ok(Some(KeyLoopAction::Continue)) => KeyResult::Continue,
-            Ok(None) => KeyResult::Handled,
-            Err(_) => KeyResult::NotHandled,
-        }
-    }
-}
-
-/// Handler for Alt+Enter key (context-dependent behavior)
-pub struct AltEnterHandler {
-    pub stream_service: Arc<ChatStreamService>,
-}
-
-#[async_trait::async_trait]
-impl KeyHandler for AltEnterHandler {
     async fn handle(
         &self,
         app: &AppHandle,

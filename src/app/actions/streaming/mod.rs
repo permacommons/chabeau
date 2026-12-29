@@ -300,7 +300,7 @@ fn is_mcp_yolo_enabled(app: &App, server_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn resolve_server_label(app: &App, server_id: &str) -> String {
+pub(super) fn resolve_server_label(app: &App, server_id: &str) -> String {
     if server_id == builtin_tools::BUILTIN_TOOLS_SERVER_ID {
         return "Built-in tools".to_string();
     }

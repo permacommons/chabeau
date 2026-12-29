@@ -5,6 +5,7 @@
 use super::picker::{is_special_entry, PickerMode, NEW_ENTRY_ID};
 use super::{App, AppCommand, BlockingJob};
 use crate::core::config::data::{Config, Persona, Preset};
+use crate::core::ids::id_for_name;
 use crate::core::persona::PersonaManager;
 use crate::core::preset::PresetManager;
 use crate::core::shared_selection::{put_item, remove_item, ManagedItem};
@@ -275,7 +276,7 @@ impl Editable for Persona {
         let [display_name, bio, id] = texts(values, ["name", "bio", "id"]);
         Self {
             id: if id.is_empty() {
-                id_for_name(&display_name, taken)
+                persona_id(&display_name, taken)
             } else {
                 id
             },
@@ -420,38 +421,10 @@ fn texts<const N: usize>(values: Vec<(String, FieldValue)>, ids: [&str; N]) -> [
     })
 }
 
-/// Makes an ID such as `ada-lovelace` or `ada-lovelace-2`.
-fn id_for_name(name: &str, taken: &[String]) -> String {
-    if name.is_empty() {
-        return String::new();
-    }
-    let words = name.split(|c: char| !c.is_alphanumeric());
-    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-    let id = words.join("-").to_lowercase();
-    let id = if id.is_empty() { "persona" } else { &id };
-    let numbered = (2..).map(|number| format!("{id}-{number}"));
-    std::iter::once(id.to_owned())
-        .chain(numbered)
-        .find(|id| !taken.contains(id))
-        .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids_are_made_from_names() {
-        let taken = ["ada".to_owned(), "ada-2".to_owned(), OFF.to_owned()];
-        for (name, id) in [
-            ("Ada Lovelace", "ada-lovelace"),
-            (" Dr. Ada (42) ", "dr-ada-42"),
-            ("Ada", "ada-3"),
-            ("Off", "off-2"),
-            ("Zoë", "zoë"),
-            ("☃", "persona"),
-        ] {
-            assert_eq!(id_for_name(name, &taken), id);
-        }
+/// Makes an ID such as `ada-lovelace`, if there is a name.
+fn persona_id(name: &str, taken: &[String]) -> String {
+    match name {
+        "" => String::new(),
+        name => id_for_name(name, "persona", taken),
     }
 }

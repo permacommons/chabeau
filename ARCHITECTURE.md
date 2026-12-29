@@ -1320,7 +1320,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `inspect.rs` – Inspect panel state (title, content, scroll, mode, decode flag)
   - `mod.rs` – `App` struct, initialization, and module exports
   - `persona_tests.rs` – Persona command, picker, and persistence tests
-  - `form_values.rs` – What forms for the config file have in common: values, choices and new IDs
+  - `form_values.rs` – What forms for the config file have in common: values and choices
   - `mcp_sign_in.rs` – Dialogs for signing in to MCP servers with the browser
   - `mcp_details.rs` – Window with the state, tools, resources and prompts of an MCP server
   - `mcp_forms.rs` – List of MCP servers, and the form for adding, changing and deleting them
@@ -1458,6 +1458,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `memory.rs` – Atomic global key/value memory store
     - `tests.rs` – Tool specification and execution tests
   - `chat_stream.rs` – Shared streaming service that feeds responses to the app, UI, and loggers
+  - `ids.rs` – The rules for IDs of providers, MCP servers and personas
   - `image.rs` – Image attachment model, PNG/JPEG/WebP inspection, RGBA decoding/PNG encoding, scaling, data-URI parsing, and MCP image extraction helpers
   - `image_generation.rs` – Image generation and editing protocols, request parameters, and OpenAI transport/response decoding
   - `image_generation/openrouter.rs` – Image requests to OpenRouter
@@ -1530,6 +1531,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `tests.rs` – Form tests
   - `help.rs` – Help text rendering
   - `key_bar.rs` – Bottom edge of frames: the keys that fit, and messages
+  - `highlight.rs` – Highlight of selected messages and code blocks, also for 16-color terminals
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
   - `image_graphics.rs` – Inline image placement state and Kitty/Sixel output
   - `image_prepare.rs` – Background preparation and caching of Kitty and Sixel image payloads

@@ -1,6 +1,7 @@
 //! Fields of a form, and the checks of their values.
 
 use super::{one_line, CursorMotion, InputEdit};
+use crate::core::ids::is_id_char;
 use crate::core::text_wrapping::display_text;
 use crate::ui::key_bar::Key;
 use crate::ui::text_editor::{TextEditor, Viewport};
@@ -56,7 +57,7 @@ pub enum TextFormat {
     DateTime,
     /// The name of something in commands.
     Id,
-    /// An ID that only has characters that are safe everywhere.
+    /// An ID without punctuation or capital letters.
     PlainId,
     /// Where to find something on the web.
     WebAddress,
@@ -70,7 +71,7 @@ impl TextFormat {
             Self::Date => "A date, such as 2026-12-31",
             Self::DateTime => "A date and time, such as 2026-12-31T18:30:00Z",
             Self::Id => "An ID without spaces",
-            Self::PlainId => "An ID with only a-z, 0-9, - and _",
+            Self::PlainId => "An ID with only lowercase letters, numbers, - and _",
             Self::WebAddress => "An address that starts with https:// or http://",
         }
     }
@@ -90,10 +91,7 @@ impl TextFormat {
             }
             Self::DateTime => chrono::DateTime::parse_from_rfc3339(text).is_ok(),
             Self::Id => !text.contains(char::is_whitespace),
-            Self::PlainId => {
-                let is_plain = |c| matches!(c, 'a'..='z' | '0'..='9' | '-' | '_');
-                text.chars().all(is_plain)
-            }
+            Self::PlainId => text.chars().all(is_id_char) && text == text.to_lowercase(),
             Self::WebAddress => {
                 let is_web = |url: reqwest::Url| matches!(url.scheme(), "https" | "http");
                 Self::Uri.accepts(text) && reqwest::Url::parse(text).is_ok_and(is_web)

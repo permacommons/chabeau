@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-use super::prompts::{prompt_bool_with_default, prompt_optional, prompt_required};
+use super::prompts::{prompt_bool_with_default, prompt_optional, prompt_required, valid_id};
 use super::{resolve_provider_id, ProviderCommands, ProviderTokenCommands};
 use crate::api::adapters::AdapterKind;
 use crate::auth::prompt_provider_token;
@@ -11,6 +11,7 @@ use crate::auth::AuthManager;
 use crate::cli::provider_list::list_providers;
 use crate::core::builtin_providers::{find_builtin_provider, load_builtin_providers};
 use crate::core::config::data::{Config, CustomProvider};
+use crate::core::ids::id_for_name;
 use crate::utils::url::normalize_base_url;
 
 #[derive(Clone)]
@@ -105,16 +106,6 @@ fn prompt_provider_api_protocol(default: AdapterKind) -> Result<AdapterKind, Box
         .find(|(name, _)| input.eq_ignore_ascii_case(name))
         .map(|(_, kind)| *kind)
         .ok_or_else(|| format!("API protocol must be one of: {}.", names.join(", ")).into())
-}
-
-fn validate_provider_id(input: &str) -> Result<String, Box<dyn Error>> {
-    if !input
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
-    {
-        return Err("Provider id must contain only letters, numbers, '-' or '_'.".into());
-    }
-    Ok(input.to_ascii_lowercase())
 }
 
 enum ProviderAddMode {
@@ -275,12 +266,16 @@ fn add_custom_provider_interactive(
     let provider_id = if let Some(provider_id) = seeded_provider_id {
         provider_id
     } else {
-        let suggested_id = crate::core::config::data::suggest_provider_id(&display_name);
+        let built_in = load_builtin_providers().into_iter().map(|it| it.id);
+        let custom = config.custom_providers.iter().map(|it| it.id.clone());
+        let known = built_in.chain(custom);
+        let taken: Vec<_> = known.map(|id| id.to_lowercase()).collect();
+        let suggested_id = id_for_name(&display_name, "provider", &taken);
         let id_input = prompt_optional(&format!("Provider id [{suggested_id}]: "))?;
         if id_input.is_empty() {
             suggested_id
         } else {
-            validate_provider_id(&id_input)?
+            valid_id("Provider", &id_input)?
         }
     };
 
@@ -316,7 +311,7 @@ fn handle_provider_add(provider: Option<String>, advanced: bool) -> Result<(), B
             println!("Recognized built-in provider: {display_name} ({provider_id}).");
             return add_builtin_provider_token(&provider_id, &display_name);
         }
-        let provider_id = validate_provider_id(&input)?;
+        let provider_id = valid_id("Provider", &input)?;
         println!(
             "'{input}' is not a built-in provider. Treating it as a new custom provider id: {provider_id}"
         );

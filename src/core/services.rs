@@ -5,7 +5,7 @@
 
 use std::error::Error;
 
-use crate::core::keyring::{open_entry, KeyringAccessError};
+use crate::core::keyring;
 
 const SERVICE_KEYRING_SERVICE: &str = "chabeau-service";
 
@@ -60,34 +60,21 @@ impl ServiceTokenStore {
         if !self.use_keyring {
             return Ok(None);
         }
-        let entry = open_entry(SERVICE_KEYRING_SERVICE, service_id)?;
-        match entry.get_password() {
-            Ok(token) => Ok(Some(token)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(err) => Err(Box::new(KeyringAccessError::from(err))),
-        }
+        Ok(keyring::read(SERVICE_KEYRING_SERVICE, service_id)?)
     }
 
     pub fn set_token(&self, service_id: &str, token: &str) -> Result<(), Box<dyn Error>> {
         if !self.use_keyring {
             return Ok(());
         }
-        let entry = open_entry(SERVICE_KEYRING_SERVICE, service_id)?;
-        entry
-            .set_password(token)
-            .map_err(|err| Box::new(KeyringAccessError::from(err)) as Box<dyn Error>)
+        Ok(keyring::write(SERVICE_KEYRING_SERVICE, service_id, token)?)
     }
 
     pub fn remove_token(&self, service_id: &str) -> Result<bool, Box<dyn Error>> {
         if !self.use_keyring {
             return Ok(false);
         }
-        let entry = open_entry(SERVICE_KEYRING_SERVICE, service_id)?;
-        match entry.delete_credential() {
-            Ok(()) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
-            Err(err) => Err(Box::new(KeyringAccessError::from(err))),
-        }
+        Ok(keyring::remove(SERVICE_KEYRING_SERVICE, service_id)?)
     }
 }
 

@@ -1,5 +1,7 @@
 use super::{App, AppActionContext, AppCommand};
 use crate::api::neutral::FinishReason;
+use crate::api::ChatMessage;
+use crate::app::conversation::ConversationController;
 use crate::core::chat_stream::StreamParams;
 use crate::core::image::ImageAttachment;
 use crate::core::message::AppMessageKind;
@@ -146,38 +148,13 @@ pub(super) fn prepare_stream_params_for_message(
 }
 
 fn prepare_retry_stream(app: &mut App, ctx: AppActionContext) -> Option<AppCommand> {
-    let now = Instant::now();
-    if now.duration_since(app.last_retry_time()).as_millis() < 200 {
+    if app.last_retry_time().elapsed().as_millis() < 200 {
         return None;
     }
 
-    if ctx.term_width == 0 || ctx.term_height == 0 {
-        return None;
-    }
-
-    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
-    let maybe_params = {
-        let mut conversation = app.conversation();
-        conversation
-            .prepare_retry(available_height, ctx.term_width)
-            .map(|api_messages| {
-                let (cancel_token, stream_id) = conversation.start_new_stream();
-                (api_messages, cancel_token, stream_id)
-            })
-    };
-
-    if let Some((api_messages, cancel_token, stream_id)) = maybe_params {
-        app.usage_log.start_turn();
-        app.update_last_retry_time(now);
-        app.ui.focus_transcript();
-        Some(AppCommand::SpawnStream(app.build_stream_params(
-            api_messages,
-            cancel_token,
-            stream_id,
-        )))
-    } else {
-        None
-    }
+    stream_again(app, ctx, |conversation, height, width| {
+        conversation.prepare_retry(height, width)
+    })
 }
 
 fn prepare_refine_stream(
@@ -185,33 +162,30 @@ fn prepare_refine_stream(
     prompt: String,
     ctx: AppActionContext,
 ) -> Option<AppCommand> {
+    stream_again(app, ctx, |conversation, height, width| {
+        conversation.prepare_refine(prompt, height, width, false)
+    })
+}
+
+/// Replaces the last answer. `prepare` gets the height and width of the transcript.
+fn stream_again(
+    app: &mut App,
+    ctx: AppActionContext,
+    prepare: impl FnOnce(&mut ConversationController<'_>, u16, u16) -> Option<Vec<ChatMessage>>,
+) -> Option<AppCommand> {
     if ctx.term_width == 0 || ctx.term_height == 0 {
         return None;
     }
 
-    let available_height = app.transcript_height(ctx.term_width, ctx.term_height);
-    let maybe_params = {
-        let mut conversation = app.conversation();
-        conversation
-            .prepare_refine(prompt, available_height, ctx.term_width, false)
-            .map(|api_messages| {
-                let (cancel_token, stream_id) = conversation.start_new_stream();
-                (api_messages, cancel_token, stream_id)
-            })
-    };
-
-    if let Some((api_messages, cancel_token, stream_id)) = maybe_params {
-        app.usage_log.start_turn();
-        app.update_last_retry_time(Instant::now());
-        app.ui.focus_transcript();
-        Some(AppCommand::SpawnStream(app.build_stream_params(
-            api_messages,
-            cancel_token,
-            stream_id,
-        )))
-    } else {
-        None
-    }
+    let height = app.transcript_height(ctx.term_width, ctx.term_height);
+    let mut conversation = app.conversation();
+    let api_messages = prepare(&mut conversation, height, ctx.term_width)?;
+    let (cancel_token, stream_id) = conversation.start_new_stream();
+    app.usage_log.start_turn();
+    app.update_last_retry_time(Instant::now());
+    app.ui.focus_transcript();
+    let params = app.build_stream_params(api_messages, cancel_token, stream_id);
+    Some(AppCommand::SpawnStream(params))
 }
 
 #[cfg(test)]

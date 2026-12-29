@@ -3,13 +3,14 @@
 //! Settings go to the config file and access tokens to the system keyring. Servers
 //! connect again after a change that matters for the connection.
 
-use super::form_values::{choices, id_for_name, Values};
+use super::form_values::{choices, Values};
 use super::picker::{is_special_entry, PickerMode};
 use super::{ActivityKind, App, AppCommand, BlockingJob};
 use crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID;
 use crate::core::config::data::{
     Config, McpServerConfig, McpToolPayloadRetention, DEFAULT_MCP_TOOL_PAYLOAD_WINDOW,
 };
+use crate::core::ids::id_for_name;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::oauth::revoke_grant;
 use crate::mcp::client::{McpServerState, McpTransportKind};

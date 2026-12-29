@@ -18,6 +18,7 @@
 
 use super::{App, AppActionContext, AppCommand, InspectAction};
 use crate::app::actions::input::status::set_status_message;
+use crate::app::actions::streaming::resolve_server_label;
 use crate::app::picker::build_inspect_text;
 use crate::app::{InspectMode, ToolInspectKind, ToolInspectView};
 use crate::core::attachments::{Attachment, SavedAttachments};
@@ -341,7 +342,7 @@ fn tool_call_inspect_copy_data(app: &App) -> Option<ToolInspectCopyData> {
             ToolInspectView::Request => {
                 let args_text = record
                     .raw_arguments
-                    .map(|raw| format_tool_arguments_for_inspect(raw, state.decoded))
+                    .map(|raw| format_tool_payload_for_inspect(raw, state.decoded))
                     .unwrap_or_default();
                 (ToolInspectCopyKind::Request, args_text)
             }
@@ -355,7 +356,7 @@ fn tool_call_inspect_copy_data(app: &App) -> Option<ToolInspectCopyData> {
             .or_else(|| snapshot.pending.last().copied())?;
         (
             ToolInspectCopyKind::Request,
-            format_tool_arguments_for_inspect(&request.raw_arguments, state.decoded),
+            format_tool_payload_for_inspect(&request.raw_arguments, state.decoded),
         )
     };
 
@@ -470,7 +471,7 @@ fn build_tool_request_content(call: &CompletedCall<'_>, decoded: bool) -> String
 
     let args_text = call
         .raw_arguments
-        .map(|raw| format_tool_arguments_for_inspect(raw, decoded))
+        .map(|raw| format_tool_payload_for_inspect(raw, decoded))
         .unwrap_or_default();
     if args_text.trim().is_empty() {
         if call.raw_arguments.is_some() {
@@ -516,7 +517,7 @@ fn build_tool_pending_content(request: &ToolCallRequest, app: &App, decoded: boo
     }
     lines.push(String::new());
     lines.push(arguments_label(decoded));
-    let args_text = format_tool_arguments_for_inspect(&request.raw_arguments, decoded);
+    let args_text = format_tool_payload_for_inspect(&request.raw_arguments, decoded);
     if args_text.trim().is_empty() {
         lines.push("  (none)".to_string());
     } else {
@@ -525,25 +526,6 @@ fn build_tool_pending_content(request: &ToolCallRequest, app: &App, decoded: boo
         }
     }
     build_inspect_text(lines)
-}
-
-fn resolve_server_label(app: &App, server_id: &str) -> String {
-    if server_id == crate::core::builtin_tools::BUILTIN_TOOLS_SERVER_ID {
-        return "Built-in tools".to_string();
-    }
-    if server_id.eq_ignore_ascii_case(crate::mcp::MCP_SESSION_MEMORY_SERVER_ID) {
-        return "Instant recall".to_string();
-    }
-    app.mcp
-        .server(server_id)
-        .map(|server| {
-            if server.config.display_name.trim().is_empty() {
-                server.config.id.clone()
-            } else {
-                server.config.display_name.clone()
-            }
-        })
-        .unwrap_or_else(|| server_id.to_string())
 }
 
 fn result_label(decoded: bool) -> String {
@@ -566,26 +548,6 @@ const NESTED_JSON_MAX_DEPTH: usize = 4;
 
 fn format_tool_payload_for_inspect(payload: &str, decoded: bool) -> String {
     let trimmed = payload.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-
-    match serde_json::from_str::<serde_json::Value>(trimmed) {
-        Ok(value) => {
-            let value = if decoded {
-                let (decoded_value, _) = decode_nested_json_value(value, NESTED_JSON_MAX_DEPTH);
-                decoded_value
-            } else {
-                value
-            };
-            serde_json::to_string_pretty(&value).unwrap_or_else(|_| trimmed.to_string())
-        }
-        Err(_) => trimmed.to_string(),
-    }
-}
-
-fn format_tool_arguments_for_inspect(raw_arguments: &str, decoded: bool) -> String {
-    let trimmed = raw_arguments.trim();
     if trimmed.is_empty() {
         return String::new();
     }

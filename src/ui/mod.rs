@@ -3,7 +3,8 @@
 //! Key submodules include:
 //! - [`markdown`], [`layout`], [`scroll`], and [`span`]: turning messages into
 //!   wrapped lines.
-//! - [`theme`], [`appearance`], and [`builtin_themes`]: color/style policy.
+//! - [`theme`], [`appearance`], [`builtin_themes`], and [`highlight`]: color/style
+//!   policy.
 //! - [`image`], [`sixel`], and [`osc_backend`]: inline images and hyperlinks.
 //! - [`dialog`]: the look that all dialogs share. [`key_bar`]: the keys and messages at
 //!   the bottom of every frame.
@@ -19,6 +20,7 @@ pub(crate) mod detail_modal;
 pub mod dialog;
 pub mod form;
 pub mod help;
+pub mod highlight;
 pub mod image;
 pub mod image_graphics;
 pub(crate) mod image_prepare;

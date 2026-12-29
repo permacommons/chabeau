@@ -84,10 +84,23 @@ pub(super) fn choices(labels: &[(&str, &str)]) -> Vec<Choice> {
 /// Makes an ID such as `my-server` or `my-server-2`. Names without any usable characters
 /// lead to `fallback`.
 pub(super) fn id_for_name(name: &str, fallback: &str, taken: &[String]) -> String {
-    let name = name.to_ascii_lowercase();
-    let words = name.split(|c: char| !c.is_ascii_alphanumeric());
+    unused_id(name, char::is_ascii_alphanumeric, fallback, taken)
+}
+
+/// Like [`id_for_name`], but keeps letters such as `ë`.
+pub(super) fn unicode_id_for_name(name: &str, fallback: &str, taken: &[String]) -> String {
+    unused_id(name, |c| c.is_alphanumeric(), fallback, taken)
+}
+
+fn unused_id(
+    name: &str,
+    is_usable: impl Fn(&char) -> bool,
+    fallback: &str,
+    taken: &[String],
+) -> String {
+    let words = name.split(|c: char| !is_usable(&c));
     let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-    let id = words.join("-");
+    let id = words.join("-").to_lowercase();
     let id = if id.is_empty() { fallback } else { &id };
     let numbered = (2..).map(|number| format!("{id}-{number}"));
     std::iter::once(id.to_owned())
@@ -111,5 +124,7 @@ mod tests {
         ] {
             assert_eq!(id_for_name(name, "provider", &taken), id);
         }
+        assert_eq!(id_for_name("Zoë", "provider", &[]), "zo");
+        assert_eq!(unicode_id_for_name("Zoë", "persona", &[]), "zoë");
     }
 }

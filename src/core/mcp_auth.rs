@@ -1,4 +1,4 @@
-use crate::core::keyring::{open_entry, KeyringAccessError};
+use crate::core::keyring;
 use crate::core::oauth::ClientAuthMethod;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -77,11 +77,7 @@ impl McpTokenStore {
             let key = (service.to_string(), server_id.to_string());
             return Ok(memory.lock().unwrap().get(&key).cloned());
         }
-        match open_entry(service, server_id)?.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(err) => Err(Box::new(KeyringAccessError::from(err))),
-        }
+        Ok(keyring::read(service, server_id)?)
     }
 
     fn set(&self, service: &str, server_id: &str, value: &str) -> Result<(), Box<dyn Error>> {
@@ -93,9 +89,7 @@ impl McpTokenStore {
             memory.lock().unwrap().insert(key, value.to_string());
             return Ok(());
         }
-        open_entry(service, server_id)?
-            .set_password(value)
-            .map_err(|err| Box::new(KeyringAccessError::from(err)) as Box<dyn Error>)
+        Ok(keyring::write(service, server_id, value)?)
     }
 
     fn remove(&self, service: &str, server_id: &str) -> Result<bool, Box<dyn Error>> {
@@ -106,11 +100,7 @@ impl McpTokenStore {
             let key = (service.to_string(), server_id.to_string());
             return Ok(memory.lock().unwrap().remove(&key).is_some());
         }
-        match open_entry(service, server_id)?.delete_credential() {
-            Ok(()) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
-            Err(err) => Err(Box::new(KeyringAccessError::from(err))),
-        }
+        Ok(keyring::remove(service, server_id)?)
     }
 
     pub fn get_token(&self, server_id: &str) -> Result<Option<String>, Box<dyn Error>> {

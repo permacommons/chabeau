@@ -58,3 +58,12 @@ pub(super) fn prompt_bool_with_default(label: &str, default: bool) -> Result<boo
         }
     }
 }
+
+/// Checks an ID that was typed in. `kind` starts the error message.
+pub(super) fn valid_id(kind: &str, input: &str) -> Result<String, Box<dyn Error>> {
+    let is_allowed = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if !input.chars().all(is_allowed) {
+        return Err(format!("{kind} id must contain only letters, numbers, '-' or '_'.").into());
+    }
+    Ok(input.to_ascii_lowercase())
+}

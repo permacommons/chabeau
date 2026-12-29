@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-use super::prompts::{prompt_bool_with_default, prompt_optional, prompt_required};
+use super::prompts::{prompt_bool_with_default, prompt_optional, prompt_required, valid_id};
 use super::{resolve_provider_id, ProviderCommands, ProviderTokenCommands};
 use crate::api::adapters::AdapterKind;
 use crate::auth::prompt_provider_token;
@@ -105,16 +105,6 @@ fn prompt_provider_api_protocol(default: AdapterKind) -> Result<AdapterKind, Box
         .find(|(name, _)| input.eq_ignore_ascii_case(name))
         .map(|(_, kind)| *kind)
         .ok_or_else(|| format!("API protocol must be one of: {}.", names.join(", ")).into())
-}
-
-fn validate_provider_id(input: &str) -> Result<String, Box<dyn Error>> {
-    if !input
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
-    {
-        return Err("Provider id must contain only letters, numbers, '-' or '_'.".into());
-    }
-    Ok(input.to_ascii_lowercase())
 }
 
 enum ProviderAddMode {
@@ -280,7 +270,7 @@ fn add_custom_provider_interactive(
         if id_input.is_empty() {
             suggested_id
         } else {
-            validate_provider_id(&id_input)?
+            valid_id("Provider", &id_input)?
         }
     };
 
@@ -316,7 +306,7 @@ fn handle_provider_add(provider: Option<String>, advanced: bool) -> Result<(), B
             println!("Recognized built-in provider: {display_name} ({provider_id}).");
             return add_builtin_provider_token(&provider_id, &display_name);
         }
-        let provider_id = validate_provider_id(&input)?;
+        let provider_id = valid_id("Provider", &input)?;
         println!(
             "'{input}' is not a built-in provider. Treating it as a new custom provider id: {provider_id}"
         );

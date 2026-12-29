@@ -63,6 +63,26 @@ where
     )
 }
 
+/// Makes sure that a persona or preset exists.
+fn known_id(kind: &'static str, id: String, known: Vec<&str>) -> Result<String, SettingError> {
+    if known.contains(&id.as_str()) {
+        return Ok(id);
+    }
+    let name = kind.to_lowercase();
+    let hint = if known.is_empty() {
+        format!(
+            "Create one with /{name} in the chat, or in the [[{name}s]] section of config.toml."
+        )
+    } else {
+        format!("Available {name}s: {}", known.join(", "))
+    };
+    Err(SettingError::UnknownItem {
+        kind,
+        input: id,
+        hint: Some(hint),
+    })
+}
+
 /// Handler for the `default-character` setting.
 pub struct DefaultCharacterHandler;
 
@@ -130,33 +150,13 @@ impl SettingHandler for DefaultPersonaHandler {
             "To set a default persona, specify provider, model, and persona:",
             "chabeau set default-persona anthropic claude-3-5-sonnet friendly",
             |ctx, persona_id| {
-                let persona_manager = PersonaManager::load_personas(ctx.config)
+                let manager = PersonaManager::load_personas(ctx.config)
                     .map_err(|e| SettingError::ConfigError(e.to_string()))?;
-
-                if persona_manager.find_persona_by_id(&persona_id).is_none() {
-                    let available: Vec<_> = persona_manager
-                        .list_personas()
-                        .iter()
-                        .map(|p| p.id.as_str())
-                        .collect();
-
-                    let hint = if available.is_empty() {
-                        Some(
-                            "Create one with /persona in the chat, or in the [[personas]] section of config.toml."
-                                .into(),
-                        )
-                    } else {
-                        Some(format!("Available personas: {}", available.join(", ")))
-                    };
-
-                    return Err(SettingError::UnknownItem {
-                        kind: "Persona",
-                        input: persona_id,
-                        hint,
-                    });
-                }
-
-                Ok(persona_id)
+                let ids = manager
+                    .list_personas()
+                    .iter()
+                    .map(|persona| persona.id.as_str());
+                known_id("Persona", persona_id, ids.collect())
             },
             |config, provider, model, persona_id| {
                 config.set_default_persona(provider, model, persona_id);
@@ -250,33 +250,13 @@ impl SettingHandler for DefaultPresetHandler {
             "To set a default preset, specify provider, model, and preset:",
             "chabeau set default-preset openai gpt-4o short",
             |ctx, preset_id| {
-                let preset_manager = PresetManager::load_presets(ctx.config)
+                let manager = PresetManager::load_presets(ctx.config)
                     .map_err(|e| SettingError::ConfigError(e.to_string()))?;
-
-                if preset_manager.find_preset_by_id(&preset_id).is_none() {
-                    let available: Vec<_> = preset_manager
-                        .list_presets()
-                        .iter()
-                        .map(|p| p.id.as_str())
-                        .collect();
-
-                    let hint = if available.is_empty() {
-                        Some(
-                            "Create one with /preset in the chat, or in the [[presets]] section of config.toml."
-                                .into(),
-                        )
-                    } else {
-                        Some(format!("Available presets: {}", available.join(", ")))
-                    };
-
-                    return Err(SettingError::UnknownItem {
-                        kind: "Preset",
-                        input: preset_id,
-                        hint,
-                    });
-                }
-
-                Ok(preset_id)
+                let ids = manager
+                    .list_presets()
+                    .iter()
+                    .map(|preset| preset.id.as_str());
+                known_id("Preset", preset_id, ids.collect())
             },
             |config, provider, model, preset_id| {
                 config.set_default_preset(provider, model, preset_id);

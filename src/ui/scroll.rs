@@ -1,13 +1,10 @@
 use crate::core::message::Message;
+use crate::ui::highlight::SelectionHighlight;
 #[cfg(test)]
 use crate::ui::markdown::build_markdown_display_lines;
 use crate::ui::span::SpanKind;
 use crate::ui::theme::Theme;
-use ratatui::{
-    style::{Color, Modifier, Style},
-    text::Line,
-    text::Span,
-};
+use ratatui::{style::Style, text::Line, text::Span};
 use std::collections::VecDeque;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -353,7 +350,7 @@ impl ScrollCalculator {
         let Some(span) = message_spans.get(sel) else {
             return;
         };
-        let highlight_style = theme.selection_highlight_style;
+        let highlight = SelectionHighlight::new(theme);
         for (index, (line, kinds)) in lines.iter_mut().zip(span_metadata).enumerate() {
             let offset = (first_line + index).checked_sub(span.start);
             let Some(offset) = offset.filter(|offset| *offset < span.len) else {
@@ -365,7 +362,8 @@ impl ScrollCalculator {
                 .zip(line.spans.iter())
                 .any(|(kind, span)| !kind.is_prefix() && !span.content.trim().is_empty());
             if include_empty || has_content {
-                Self::apply_selection_highlight(line, highlight_style, width, include_empty, theme);
+                highlight.mark(&mut line.spans);
+                highlight.fill(line, width.unwrap_or_default());
             }
         }
     }
@@ -437,65 +435,6 @@ impl ScrollCalculator {
             inline_images,
         );
         lines.len().saturating_sub(usize::from(available_height))
-    }
-}
-
-impl ScrollCalculator {
-    fn apply_selection_highlight(
-        line: &mut Line<'static>,
-        highlight: Style,
-        width: Option<usize>,
-        include_empty: bool,
-        theme: &Theme,
-    ) {
-        use crate::utils::color::ColorDepth;
-
-        let depth = crate::utils::color::detect_color_depth();
-        let using_16_color = depth == ColorDepth::X16;
-        let mut highlight_style = highlight;
-
-        if using_16_color {
-            highlight_style = Style::default().add_modifier(Modifier::REVERSED);
-        }
-
-        let mut has_content = false;
-        let mut fallback_fg = theme
-            .assistant_text_style
-            .fg
-            .or(theme.user_text_style.fg)
-            .unwrap_or(Color::White);
-
-        for span in &mut line.spans {
-            if using_16_color {
-                let base_fg = span.style.fg.unwrap_or(fallback_fg);
-                fallback_fg = base_fg;
-                span.style = Style::default().fg(base_fg);
-            }
-            span.style = span.style.patch(highlight_style);
-            if !span.content.trim().is_empty() {
-                has_content = true;
-            }
-        }
-
-        if !has_content && !include_empty {
-            return;
-        }
-
-        if let Some(target_width) = width {
-            if line.spans.is_empty() {
-                if include_empty && target_width > 0 {
-                    let padding = " ".repeat(target_width);
-                    *line = Line::from(Span::styled(padding, highlight_style));
-                }
-                return;
-            }
-
-            let current_width = line.width();
-            if current_width < target_width {
-                let padding = " ".repeat(target_width - current_width);
-                line.spans.push(Span::styled(padding, highlight_style));
-            }
-        }
     }
 }
 

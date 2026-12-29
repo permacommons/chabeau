@@ -4,7 +4,7 @@
 use std::error::Error;
 
 use super::prompts::{
-    prompt_bool_with_default, prompt_optional, prompt_optional_secret, prompt_required,
+    prompt_bool_with_default, prompt_optional, prompt_optional_secret, prompt_required, valid_id,
 };
 use super::{McpCommands, McpOauthCommands, McpTokenCommands};
 use crate::auth::prompt_provider_token;
@@ -77,7 +77,7 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
     let server_id = if id_input.is_empty() {
         suggested_id
     } else {
-        validate_mcp_server_id(&id_input)?
+        valid_id("Server", &id_input)?
     };
 
     if config.get_mcp_server(&server_id).is_some() {
@@ -485,16 +485,6 @@ async fn remove_oauth_grant_for_server(server: &McpServerConfig) -> Result<(), B
     let _ = store.remove_token(&server.id)?;
     println!("✅ Removed OAuth grant for {}", server.display_name);
     Ok(())
-}
-
-fn validate_mcp_server_id(input: &str) -> Result<String, Box<dyn Error>> {
-    if !input
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
-    {
-        return Err("Server id must contain only letters, numbers, '-' or '_'.".into());
-    }
-    Ok(input.to_ascii_lowercase())
 }
 
 fn prompt_transport(current: Option<&str>) -> Result<&'static str, Box<dyn Error>> {

@@ -5,6 +5,7 @@ use crate::app::App;
 use crate::chat_loop::title::build_main_title;
 use crate::core::message::TranscriptRole;
 use crate::core::tool_history::ToolEntry;
+use crate::ui::highlight::SelectionHighlight;
 use crate::ui::osc_state::{compute_render_state, set_render_state, OscRenderState};
 use crate::ui::scroll::ScrollCalculator;
 use crate::ui::span::SpanKind;
@@ -158,69 +159,25 @@ fn show_running_calls(app: &App, lines: &mut [Line<'static>], first_line: usize,
     }
 }
 
-/// Applies highlighting to spans belonging to a specific code block.
-///
-/// Modifies the style of all spans that are part of the specified
-/// code block using the theme's selection highlight style. Extends each
-/// line to the full terminal width with padding to create a block highlight
-/// effect. On 16-color terminals, falls back to reverse-video with preserved
-/// foreground colors.
-///
-/// # Arguments
-///
-/// * `lines` - Mutable reference to rendered lines
-/// * `metadata` - Span metadata parallel to lines
-/// * `block_index` - Zero-based index of the block to highlight
-/// * `theme` - Theme containing selection highlight style
-/// * `terminal_width` - Terminal width for padding lines to create block effect
+/// Highlights a code block over the full width.
 fn apply_code_block_highlight(
-    lines: &mut [ratatui::text::Line],
-    metadata: &[Vec<crate::ui::span::SpanKind>],
+    lines: &mut [Line],
+    metadata: &[Vec<SpanKind>],
     block_index: usize,
     theme: &crate::ui::theme::Theme,
     terminal_width: usize,
 ) {
-    use crate::utils::color::ColorDepth;
-    use ratatui::style::{Color, Modifier};
-
-    let depth = crate::utils::color::detect_color_depth();
-    let using_16_color = depth == ColorDepth::X16;
-    let mut highlight_style = theme.selection_highlight_style;
-
-    if using_16_color {
-        highlight_style = Style::default().add_modifier(Modifier::REVERSED);
-    }
-
-    for (line, line_meta) in lines.iter_mut().zip(metadata.iter()) {
-        let mut fallback_fg = theme
-            .assistant_text_style
-            .fg
-            .or(theme.user_text_style.fg)
-            .unwrap_or(Color::White);
-
-        let mut line_belongs_to_block = false;
-
-        for (span, kind) in line.spans.iter_mut().zip(line_meta.iter()) {
-            if let Some(meta) = kind.code_block_meta() {
-                if meta.block_index() == block_index {
-                    line_belongs_to_block = true;
-                    if using_16_color {
-                        let base_fg = span.style.fg.unwrap_or(fallback_fg);
-                        fallback_fg = base_fg;
-                        span.style = Style::default().fg(base_fg);
-                    }
-                    span.style = span.style.patch(highlight_style);
-                }
-            }
+    let highlight = SelectionHighlight::new(theme);
+    for (line, kinds) in lines.iter_mut().zip(metadata) {
+        let is_selected = |kind: &SpanKind| {
+            let meta = kind.code_block_meta();
+            meta.is_some_and(|meta| meta.block_index() == block_index)
+        };
+        if !kinds.iter().any(is_selected) {
+            continue;
         }
-
-        // Extend line to full width with padding to create block highlight effect
-        if line_belongs_to_block && terminal_width > 0 {
-            let current_width = line.width();
-            if current_width < terminal_width {
-                let padding = " ".repeat(terminal_width - current_width);
-                line.spans.push(Span::styled(padding, highlight_style));
-            }
-        }
+        let spans = line.spans.iter_mut().zip(kinds);
+        highlight.mark(spans.filter_map(|(span, kind)| is_selected(kind).then_some(span)));
+        highlight.fill(line, terminal_width);
     }
 }

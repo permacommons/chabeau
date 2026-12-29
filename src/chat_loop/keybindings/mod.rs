@@ -185,7 +185,7 @@ pub fn build_mode_aware_registry(
         .register_for_context(
             KeyContext::Typing,
             KeyPattern::with_modifiers(KeyCode::Enter, KeyModifiers::ALT),
-            Box::new(AltEnterHandler {
+            Box::new(EnterHandler {
                 stream_service: stream_service.clone(),
             }),
         )
@@ -200,7 +200,7 @@ pub fn build_mode_aware_registry(
         .register_for_context(
             KeyContext::FilePrompt,
             KeyPattern::with_modifiers(KeyCode::Enter, KeyModifiers::ALT),
-            Box::new(AltEnterHandler {
+            Box::new(EnterHandler {
                 stream_service: stream_service.clone(),
             }),
         )
@@ -214,7 +214,7 @@ pub fn build_mode_aware_registry(
         .register_for_context(
             KeyContext::InPlaceEdit,
             KeyPattern::with_modifiers(KeyCode::Enter, KeyModifiers::ALT),
-            Box::new(AltEnterHandler {
+            Box::new(EnterHandler {
                 stream_service: stream_service.clone(),
             }),
         )

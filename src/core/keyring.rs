@@ -18,6 +18,30 @@ pub(crate) fn open_entry(_service: &str, _name: &str) -> keyring::Result<keyring
     )))
 }
 
+/// Reads a credential, if there is one.
+pub(crate) fn read(service: &str, name: &str) -> Result<Option<String>, KeyringAccessError> {
+    found(open_entry(service, name).and_then(|entry| entry.get_password()))
+}
+
+pub(crate) fn write(service: &str, name: &str, value: &str) -> Result<(), KeyringAccessError> {
+    open_entry(service, name)?.set_password(value)?;
+    Ok(())
+}
+
+/// Removes a credential and tells if there was one.
+pub(crate) fn remove(service: &str, name: &str) -> Result<bool, KeyringAccessError> {
+    let removed = open_entry(service, name).and_then(|entry| entry.delete_credential());
+    Ok(found(removed)?.is_some())
+}
+
+fn found<T>(result: keyring::Result<T>) -> Result<Option<T>, KeyringAccessError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
 /// Describes failures when attempting to access the system keyring.
 ///
 /// Recoverable errors indicate that the credential backend was

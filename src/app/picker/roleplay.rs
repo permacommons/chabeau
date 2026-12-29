@@ -59,15 +59,11 @@ impl PickerController {
         if session_context.active_character.is_some() {
             items.insert(
                 0,
-                PickerItem {
-                    id: TURN_OFF_CHARACTER_ID.to_string(),
-                    label: "[Turn off character mode]".to_string(),
-                    metadata: Some("Disable character and return to normal mode".to_string()),
-                    inspect_metadata: Some(
-                        "Disable character and return to normal mode".to_string(),
-                    ),
-                    sort_key: None,
-                },
+                fixed_entry(
+                    TURN_OFF_CHARACTER_ID,
+                    "[Turn off character mode]",
+                    "Disable character and return to normal mode",
+                ),
             );
         }
 
@@ -76,20 +72,17 @@ impl PickerController {
             "Add a character from a JSON or PNG file",
         ));
 
-        let selected = active_character_id
-            .as_deref()
-            .and_then(|active_id| items.iter().position(|item| item.id == active_id))
-            .unwrap_or(0);
-        let picker_state = PickerState::new("Characters", items.clone(), selected);
-        let session = ActivePicker {
-            state: picker_state,
-            data: PickerData::Character(CharacterPickerState {
-                search_filter: String::new(),
-                all_items: items,
-            }),
-        };
-
-        self.start_active_picker(session, active_character_id);
+        self.open_list(
+            "Characters",
+            items,
+            active_character_id,
+            |search_filter, all_items| {
+                PickerData::Character(CharacterPickerState {
+                    search_filter,
+                    all_items,
+                })
+            },
+        );
 
         Ok(())
     }
@@ -162,36 +155,27 @@ impl PickerController {
         if persona_manager.get_active_persona().is_some() {
             items.insert(
                 0,
-                PickerItem {
-                    id: TURN_OFF_PERSONA_ID.to_string(),
-                    label: "[Turn off persona]".to_string(),
-                    metadata: Some(
-                        "Deactivate current persona and return to normal mode".to_string(),
-                    ),
-                    inspect_metadata: Some(
-                        "Deactivate current persona and return to normal mode".to_string(),
-                    ),
-                    sort_key: None,
-                },
+                fixed_entry(
+                    TURN_OFF_PERSONA_ID,
+                    "[Turn off persona]",
+                    "Deactivate current persona and return to normal mode",
+                ),
             );
         }
 
         items.push(new_entry("[New persona]", "Create a persona"));
 
-        let selected = active_persona_id
-            .as_deref()
-            .and_then(|active_id| items.iter().position(|item| item.id == active_id))
-            .unwrap_or(0);
-        let picker_state = PickerState::new("Personas", items.clone(), selected);
-        let session = ActivePicker {
-            state: picker_state,
-            data: PickerData::Persona(PersonaPickerState {
-                search_filter: String::new(),
-                all_items: items,
-            }),
-        };
-
-        self.start_active_picker(session, active_persona_id);
+        self.open_list(
+            "Personas",
+            items,
+            active_persona_id,
+            |search_filter, all_items| {
+                PickerData::Persona(PersonaPickerState {
+                    search_filter,
+                    all_items,
+                })
+            },
+        );
 
         Ok(())
     }
@@ -269,34 +253,49 @@ impl PickerController {
         if preset_manager.get_active_preset().is_some() {
             items.insert(
                 0,
-                PickerItem {
-                    id: TURN_OFF_PRESET_ID.to_string(),
-                    label: "[Turn off preset]".to_string(),
-                    metadata: Some("Deactivate current preset".to_string()),
-                    inspect_metadata: Some("Deactivate current preset".to_string()),
-                    sort_key: None,
-                },
+                fixed_entry(
+                    TURN_OFF_PRESET_ID,
+                    "[Turn off preset]",
+                    "Deactivate current preset",
+                ),
             );
         }
 
         items.push(new_entry("[New preset]", "Create a preset"));
 
-        let selected = active_preset_id
+        self.open_list(
+            "Presets",
+            items,
+            active_preset_id,
+            |search_filter, all_items| {
+                PickerData::Preset(PresetPickerState {
+                    search_filter,
+                    all_items,
+                })
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Opens a list with the active item selected. `data` gets the empty search text and
+    /// the items.
+    fn open_list(
+        &mut self,
+        title: &str,
+        items: Vec<PickerItem>,
+        active_id: Option<String>,
+        data: impl FnOnce(String, Vec<PickerItem>) -> PickerData,
+    ) {
+        let selected = active_id
             .as_deref()
             .and_then(|active_id| items.iter().position(|item| item.id == active_id))
             .unwrap_or(0);
-        let picker_state = PickerState::new("Presets", items.clone(), selected);
-        let session = ActivePicker {
-            state: picker_state,
-            data: PickerData::Preset(PresetPickerState {
-                search_filter: String::new(),
-                all_items: items,
-            }),
+        let picker = ActivePicker {
+            state: PickerState::new(title, items.clone(), selected),
+            data: data(String::new(), items),
         };
-
-        self.start_active_picker(session, active_preset_id);
-
-        Ok(())
+        self.start_active_picker(picker, active_id);
     }
 
     pub fn filter_presets(&mut self) {
@@ -305,8 +304,13 @@ impl PickerController {
 }
 
 pub(super) fn new_entry(label: &str, description: &str) -> PickerItem {
+    fixed_entry(NEW_ENTRY_ID, label, description)
+}
+
+/// An entry that does something else than choosing an item.
+fn fixed_entry(id: &str, label: &str, description: &str) -> PickerItem {
     PickerItem {
-        id: NEW_ENTRY_ID.to_string(),
+        id: id.to_string(),
         label: label.to_string(),
         metadata: Some(description.to_string()),
         inspect_metadata: Some(description.to_string()),

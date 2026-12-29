@@ -1530,6 +1530,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `tests.rs` – Form tests
   - `help.rs` – Help text rendering
   - `key_bar.rs` – Bottom edge of frames: the keys that fit, and messages
+  - `highlight.rs` – Highlight of selected messages and code blocks, also for 16-color terminals
   - `image.rs` – Inline image layout, fallback captions, and Kitty/Sixel capability detection helpers
   - `image_graphics.rs` – Inline image placement state and Kitty/Sixel output
   - `image_prepare.rs` – Background preparation and caching of Kitty and Sixel image payloads

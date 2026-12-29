@@ -11,6 +11,7 @@ use crate::api::models::fetch_models_for_provider;
 use crate::api::ModelsResponse;
 use crate::character::{CharacterCard, CharacterService};
 use crate::core::config::data::Config;
+use crate::core::config::ConfigChange;
 use crate::core::image_generation::ImageGenerationProtocol;
 use crate::ui::picker::PickerState;
 use reqwest::Client;
@@ -431,35 +432,15 @@ impl App {
                         .unwrap_or_else(|| "Unknown".to_string());
                     self.ui.update_user_display_name(persona_name.clone());
 
-                    if set_as_default {
-                        // Set as default for current provider/model
-                        let provider = self.session.provider_name.clone();
-                        let model = self.session.model.clone();
-
-                        let change = self.persona_manager.set_default_for_provider_model(
-                            &provider,
-                            &model,
+                    let change = set_as_default.then(|| {
+                        self.persona_manager.set_default_for_provider_model(
+                            &self.session.provider_name,
+                            &self.session.model,
                             &persona_id,
-                        );
-                        let job = BlockingJob::save_config(change, move |app, saved, _| {
-                            let status = match saved {
-                                Ok(()) => format!(
-                                    "Persona activated: {} (saved as default for {}:{})",
-                                    persona_name, provider, model
-                                ),
-                                Err(e) => format!(
-                                    "Persona activated: {} (failed to save as default: {})",
-                                    persona_name, e
-                                ),
-                            };
-                            app.conversation().set_status(status);
-                            None
-                        });
-                        command = Some(job.into());
-                    } else {
-                        self.conversation()
-                            .set_status(format!("Persona activated: {}", persona_name));
-                    }
+                        )
+                    });
+                    command =
+                        self.report_choice(format!("Persona activated: {persona_name}"), change);
                 }
                 Err(e) => {
                     self.conversation()
@@ -469,6 +450,28 @@ impl App {
         }
         self.close_picker();
         command
+    }
+
+    /// Shows what was chosen, after saving it as the default if there is a `change`.
+    fn report_choice(
+        &mut self,
+        status: String,
+        change: Option<ConfigChange>,
+    ) -> Option<AppCommand> {
+        let Some(change) = change else {
+            self.conversation().set_status(status);
+            return None;
+        };
+        let scope = format!("{}:{}", self.session.provider_name, self.session.model);
+        let job = BlockingJob::save_config(change, move |app, saved, _| {
+            let saved = match saved {
+                Ok(()) => format!("saved as default for {scope}"),
+                Err(err) => format!("failed to save as default: {err}"),
+            };
+            app.conversation().set_status(format!("{status} ({saved})"));
+            None
+        });
+        Some(job.into())
     }
 
     pub fn turn_off_character(&mut self) {
@@ -522,31 +525,14 @@ impl App {
 
             match self.preset_manager.set_active_preset(&preset_id) {
                 Ok(()) => {
-                    if set_as_default {
-                        let provider = self.session.provider_name.clone();
-                        let model = self.session.model.clone();
-                        let change = self
-                            .preset_manager
-                            .set_default_for_provider_model(&provider, &model, &preset_id);
-                        let job = BlockingJob::save_config(change, move |app, saved, _| {
-                            let status = match saved {
-                                Ok(()) => format!(
-                                    "Preset activated: {} (saved as default for {}:{})",
-                                    preset_id, provider, model
-                                ),
-                                Err(e) => format!(
-                                    "Preset activated: {} (failed to save as default: {})",
-                                    preset_id, e
-                                ),
-                            };
-                            app.conversation().set_status(status);
-                            None
-                        });
-                        command = Some(job.into());
-                    } else {
-                        self.conversation()
-                            .set_status(format!("Preset activated: {}", preset_id));
-                    }
+                    let change = set_as_default.then(|| {
+                        self.preset_manager.set_default_for_provider_model(
+                            &self.session.provider_name,
+                            &self.session.model,
+                            &preset_id,
+                        )
+                    });
+                    command = self.report_choice(format!("Preset activated: {preset_id}"), change);
                 }
                 Err(e) => {
                     self.conversation()

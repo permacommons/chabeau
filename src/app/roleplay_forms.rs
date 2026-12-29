@@ -2,6 +2,7 @@
 //!
 //! They change the config file, and the managers in [`App`] are then loaded from it.
 
+use super::form_values::unicode_id_for_name;
 use super::picker::{is_special_entry, PickerMode, NEW_ENTRY_ID};
 use super::{App, AppCommand, BlockingJob};
 use crate::core::config::data::{Config, Persona, Preset};
@@ -275,7 +276,7 @@ impl Editable for Persona {
         let [display_name, bio, id] = texts(values, ["name", "bio", "id"]);
         Self {
             id: if id.is_empty() {
-                id_for_name(&display_name, taken)
+                persona_id(&display_name, taken)
             } else {
                 id
             },
@@ -420,20 +421,12 @@ fn texts<const N: usize>(values: Vec<(String, FieldValue)>, ids: [&str; N]) -> [
     })
 }
 
-/// Makes an ID such as `ada-lovelace` or `ada-lovelace-2`.
-fn id_for_name(name: &str, taken: &[String]) -> String {
-    if name.is_empty() {
-        return String::new();
+/// Makes an ID such as `ada-lovelace`, if there is a name.
+fn persona_id(name: &str, taken: &[String]) -> String {
+    match name {
+        "" => String::new(),
+        name => unicode_id_for_name(name, "persona", taken),
     }
-    let words = name.split(|c: char| !c.is_alphanumeric());
-    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-    let id = words.join("-").to_lowercase();
-    let id = if id.is_empty() { "persona" } else { &id };
-    let numbered = (2..).map(|number| format!("{id}-{number}"));
-    std::iter::once(id.to_owned())
-        .chain(numbered)
-        .find(|id| !taken.contains(id))
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -451,7 +444,7 @@ mod tests {
             ("Zoë", "zoë"),
             ("☃", "persona"),
         ] {
-            assert_eq!(id_for_name(name, &taken), id);
+            assert_eq!(persona_id(name, &taken), id);
         }
     }
 }

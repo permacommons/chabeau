@@ -101,6 +101,7 @@ impl SpanKind {
 
     /// Returns true if this span is part of a code block.
     #[inline]
+    #[cfg(test)]
     pub fn is_code_block(&self) -> bool {
         matches!(self, SpanKind::CodeBlock(_))
     }
@@ -125,6 +126,7 @@ impl SpanKind {
     }
 
     #[inline]
+    #[cfg(test)]
     pub fn is_image(&self) -> bool {
         matches!(self, SpanKind::Image(_))
     }
@@ -187,6 +189,7 @@ impl ImageMeta {
         self.info.content_hash
     }
 
+    #[cfg(test)]
     pub fn pixel_dimensions(&self) -> (u32, u32) {
         (self.info.width, self.info.height)
     }

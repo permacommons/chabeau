@@ -7,7 +7,6 @@ mod integration_tests {
     use crate::app::conversation::ConversationController;
     use crate::app::session::load_character_for_session;
     use crate::character::card::{CharacterCard, CharacterData};
-    use crate::character::import::{import_card, ImportError};
     use crate::character::test_helpers::helpers::{create_temp_cards_dir, create_test_character};
     use crate::core::config::data::Config;
     use crate::utils::test_utils::{create_test_app, TestEnvVarGuard};
@@ -271,38 +270,5 @@ mod integration_tests {
         assert_eq!(api_messages.len(), 2);
         assert_eq!(api_messages[0].role, Role::System);
         assert_eq!(api_messages[1].role, Role::User);
-    }
-
-    #[test]
-    fn test_import_overwrite_protection() {
-        // Test that import prevents overwriting without force flag
-
-        let (temp_dir, cards_dir) = create_temp_cards_dir();
-
-        // Create initial card
-        let char1 = create_test_character("OverwriteTest", "Version 1");
-        let card1_json = serde_json::to_string(&char1).unwrap();
-        let card_path = cards_dir.join("overwrite.json");
-        fs::write(&card_path, card1_json).unwrap();
-
-        // Try to import a different card with same filename
-        let char2 = create_test_character("OverwriteTest", "Version 2");
-        let temp_card_path = temp_dir.path().join("overwrite.json");
-        fs::write(&temp_card_path, serde_json::to_string(&char2).unwrap()).unwrap();
-
-        let result = {
-            let mut env_guard = TestEnvVarGuard::new();
-            env_guard.set_var("CHABEAU_CONFIG_DIR", temp_dir.path().as_os_str());
-
-            // Import without force should fail and keep existing file intact
-            let result = import_card(&temp_card_path, false);
-            drop(env_guard);
-            result
-        };
-        assert!(matches!(result, Err(ImportError::AlreadyExists(_))));
-
-        // Verify original content is preserved
-        let content = fs::read_to_string(&card_path).unwrap();
-        assert!(content.contains("Version 1"));
     }
 }

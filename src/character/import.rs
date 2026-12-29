@@ -140,46 +140,6 @@ mod tests {
     }
 
     #[test]
-    fn test_import_valid_card() {
-        // Create a temporary card file with .json extension
-        let temp_file = create_valid_card_file();
-
-        // Verify the card loads correctly (this validates the card structure)
-        let result = load_card(temp_file.path());
-        assert!(
-            result.is_ok(),
-            "Card should load successfully: {:?}",
-            result.err()
-        );
-
-        let card = result.unwrap();
-        assert_eq!(card.data.name, "Test Import Character");
-    }
-
-    #[test]
-    fn test_import_invalid_card() {
-        let temp_dir = TempDir::new().unwrap();
-        let cards_dir = temp_dir.path().join("cards");
-
-        let result = with_cards_dir(&cards_dir, || {
-            // Create an invalid card file
-            let mut temp_file = NamedTempFile::new().unwrap();
-            temp_file.write_all(b"{ invalid json }").unwrap();
-            temp_file.flush().unwrap();
-
-            import_card(temp_file.path(), false)
-        });
-        assert!(result.is_err());
-
-        match result.unwrap_err() {
-            ImportError::ValidationFailed(msg) => {
-                assert!(msg.contains("Invalid JSON") || msg.contains("expected"));
-            }
-            _ => panic!("Expected ValidationFailed error"),
-        }
-    }
-
-    #[test]
     fn test_import_error_display() {
         let error = ImportError::ValidationFailed("Test error".to_string());
         assert_eq!(format!("{}", error), "Card validation failed: Test error");
@@ -233,148 +193,37 @@ mod tests {
     }
 
     #[test]
-    fn test_import_card_creates_directory() {
+    fn cards_are_copied_and_replaced_only_if_asked_to() {
         let temp_dir = TempDir::new().unwrap();
         let cards_dir = temp_dir.path().join("cards");
-        // Verify directory doesn't exist yet
-        assert!(!cards_dir.exists());
+        let card_file = create_valid_card_file();
+        let copy = cards_dir.join(card_file.path().file_name().unwrap());
 
-        let temp_file = create_valid_card_file();
+        let card = with_cards_dir(&cards_dir, || import_card(card_file.path(), false)).unwrap();
+        assert_eq!(card.name, "Test Import Character");
+        assert_eq!(card.path, copy);
+        let content = std::fs::read(card_file.path()).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), content);
 
-        // The import will create the directory if needed
-        let result = with_cards_dir(&cards_dir, || import_card(temp_file.path(), false));
-        assert!(result.is_ok());
+        std::fs::write(&copy, "mine").unwrap();
+        let refused = with_cards_dir(&cards_dir, || import_card(card_file.path(), false));
+        assert!(matches!(refused, Err(ImportError::AlreadyExists(_))));
+        assert_eq!(std::fs::read(&copy).unwrap(), b"mine");
 
-        // Verify the cards directory was created
-        assert!(cards_dir.exists());
+        with_cards_dir(&cards_dir, || import_card(card_file.path(), true)).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), content);
     }
 
     #[test]
-    fn test_import_card_validation_before_copy() {
+    fn invalid_cards_are_not_copied() {
         let temp_dir = TempDir::new().unwrap();
         let cards_dir = temp_dir.path().join("cards");
-        // Verify that validation happens before any file operations
-        // Create an invalid card
-        let mut temp_file = NamedTempFile::with_suffix(".json").unwrap();
-        temp_file.write_all(b"{ invalid json }").unwrap();
-        temp_file.flush().unwrap();
+        let mut card_file = NamedTempFile::with_suffix(".json").unwrap();
+        card_file.write_all(b"{ invalid json }").unwrap();
 
-        let result = with_cards_dir(&cards_dir, || import_card(temp_file.path(), false));
-        assert!(result.is_err());
-
-        // Should fail with validation error, not IO error
-        match result.unwrap_err() {
-            ImportError::ValidationFailed(_) => {
-                // Expected
-            }
-            other => panic!("Expected ValidationFailed, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn test_import_card_preserves_filename() {
-        let temp_dir = TempDir::new().unwrap();
-        let cards_dir = temp_dir.path().join("cards");
-        // Verify that the imported card keeps its original filename
-        let temp_file = create_valid_card_file();
-        let original_filename = temp_file.path().file_name().unwrap().to_owned();
-
-        let result = with_cards_dir(&cards_dir, || import_card(temp_file.path(), false))
-            .expect("import should succeed");
-        assert_eq!(result.name, "Test Import Character");
-
-        let imported_path = cards_dir.join(&original_filename);
-        assert!(imported_path.exists());
-    }
-
-    #[test]
-    fn test_import_card_success_message_format() {
-        let temp_dir = TempDir::new().unwrap();
-        let cards_dir = temp_dir.path().join("cards");
-        // Test that success messages contain the character name
-        let temp_file = create_valid_card_file();
-
-        let message = with_cards_dir(&cards_dir, || import_card(temp_file.path(), false))
-            .expect("import should succeed");
-        assert_eq!(message.name, "Test Import Character");
-    }
-
-    // Integration tests that test actual import scenarios
-    // These tests use temporary directories to avoid affecting production
-
-    #[test]
-    fn test_import_and_verify_in_temp_dir() {
-        let temp_dir = TempDir::new().unwrap();
-        let cards_dir = temp_dir.path().join("cards");
-        // Create a temporary source file
-        let temp_file = create_valid_card_file();
-
-        // Import the card to temp directory
-        let result = with_cards_dir(&cards_dir, || import_card(temp_file.path(), false));
-
-        // Verify the result
-        assert!(result.is_ok());
-        let message = result.unwrap();
-        assert_eq!(message.name, "Test Import Character");
-
-        // Verify the file was actually copied
-        let imported_path = cards_dir.join(temp_file.path().file_name().unwrap());
-        assert!(imported_path.exists());
-
-        // Temp directory will be automatically cleaned up when dropped
-    }
-
-    #[test]
-    fn test_import_overwrite_protection() {
-        let temp_dir = TempDir::new().unwrap();
-        let cards_dir = temp_dir.path().join("cards");
-        // Create a temporary source file
-        let temp_file = create_valid_card_file();
-
-        let (result1, result2, result3) = with_cards_dir(&cards_dir, || {
-            let first = import_card(temp_file.path(), false);
-            let second = import_card(temp_file.path(), false);
-            let third = import_card(temp_file.path(), true);
-            (first, second, third)
-        });
-        assert!(result1.is_ok());
-
-        assert!(result2.is_err());
-        match result2.unwrap_err() {
-            ImportError::AlreadyExists(_) => {
-                // Expected behavior
-            }
-            other => panic!("Expected AlreadyExists error, got {:?}", other),
-        }
-
-        assert!(result3.is_ok());
-        assert!(result3.is_ok());
-
-        // Temp directory will be automatically cleaned up when dropped
-    }
-
-    #[test]
-    fn test_import_with_force_flag() {
-        let temp_dir = TempDir::new().unwrap();
-        let cards_dir = temp_dir.path().join("cards");
-        // Create a temporary source file
-        let temp_file = create_valid_card_file();
-
-        // Import with force should always succeed (even if file exists)
-        let result = with_cards_dir(&cards_dir, || import_card(temp_file.path(), true));
-        assert!(result.is_ok());
-
-        let message = result.unwrap();
-        assert_eq!(message.name, "Test Import Character");
-
-        // Verify the file was actually copied
-        let imported_path = cards_dir.join(temp_file.path().file_name().unwrap());
-        assert!(imported_path.exists());
-
-        // Import again with force - should still succeed
-        let result2 = with_cards_dir(&cards_dir, || import_card(temp_file.path(), true));
-        assert!(result2.is_ok());
-
-        // Temp directory will be automatically cleaned up when dropped
+        let result = with_cards_dir(&cards_dir, || import_card(card_file.path(), false));
+        assert!(matches!(result, Err(ImportError::ValidationFailed(_))));
+        let copy = cards_dir.join(card_file.path().file_name().unwrap());
+        assert!(!copy.exists());
     }
 }

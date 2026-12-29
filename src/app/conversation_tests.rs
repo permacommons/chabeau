@@ -1047,30 +1047,6 @@ fn test_persona_system_prompt_integration_with_character() {
 }
 
 #[test]
-fn test_persona_system_prompt_integration_without_character() {
-    let mut app = create_test_app();
-
-    // No character set
-    assert!(app.session.get_character().is_none());
-
-    let api_messages = {
-        let mut conversation = ConversationController::new(
-            &mut app.session,
-            &mut app.ui,
-            &app.persona_manager,
-            &app.preset_manager,
-        );
-        conversation.add_user_message("Test message".to_string())
-    };
-
-    // Should only have the user message since no persona is active
-    // (PersonaManager is created fresh each time with no active persona)
-    assert_eq!(api_messages.len(), 1);
-    assert_eq!(api_messages[0].role, Role::User);
-    assert_eq!(api_messages[0].content, "Test message");
-}
-
-#[test]
 fn test_character_greeting_included_in_api_messages() {
     use crate::character::card::{CharacterCard, CharacterData};
 

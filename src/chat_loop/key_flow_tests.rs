@@ -2356,9 +2356,7 @@ async fn read_only_tools_have_a_key_of_their_own() {
                 server_name: "Alpha".into(),
                 tool_name: "read".into(),
                 display_name: Some("Allow Alpha to run read?".into()),
-                args_summary: String::new(),
                 raw_arguments: String::new(),
-                batch_index: 0,
                 hint,
             })
         })
@@ -3135,4 +3133,96 @@ async fn the_key_for_web_searches_is_set_and_removed_in_the_tools_list() {
     env.set_var("BRAVE_API_KEY", "from-env");
     flow.press(KeyCode::F(2)).await;
     assert!(flow.render().await.contains("BRAVE_API_KEY is used"));
+}
+
+#[tokio::test]
+async fn ctrl_n_repeats_the_last_refinement_if_there_is_one() {
+    let mut flow = flow_with_two_turns().await;
+    flow.press_with(KeyCode::Char('n'), CTRL).await;
+    let status = flow.status().await;
+    assert_eq!(
+        status.as_deref(),
+        Some("No refine prompt yet (/refine <prompt>).")
+    );
+
+    flow.update(|app| app.session.last_refine_prompt = Some("Shorter".into()))
+        .await;
+    flow.press_with(KeyCode::Char('n'), CTRL).await;
+    assert_eq!(flow.commands, ["SpawnStream"]);
+
+    let mut flow = KeyFlow::with_default_app();
+    flow.update(|app| app.session.last_refine_prompt = Some("Shorter".into()))
+        .await;
+    flow.press_with(KeyCode::Char('n'), CTRL).await;
+    let status = flow.status().await;
+    assert_eq!(status.as_deref(), Some("No previous message to refine."));
+}
+
+#[tokio::test]
+async fn arrow_keys_scroll_the_focused_transcript_sideways() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.update(|app| app.ui.set_input_text("hi".into())).await;
+    flow.press(KeyCode::Right).await;
+    let state = |app: &App| (app.ui.input().cursor(), app.ui.horizontal_scroll_offset);
+    assert_eq!(flow.read(state).await, (2, 1));
+}
+
+#[tokio::test]
+async fn ctrl_l_clears_the_status_and_f4_toggles_compose_mode() {
+    let mut flow = KeyFlow::with_default_app();
+    flow.update(|app| app.conversation().set_status("Busy"))
+        .await;
+    flow.press_with(KeyCode::Char('l'), CTRL).await;
+    assert_eq!(flow.status().await, None);
+
+    for is_on in [true, false] {
+        flow.press(KeyCode::F(4)).await;
+        assert_eq!(flow.read(|app| app.ui.compose_mode).await, is_on);
+    }
+}
+
+#[tokio::test]
+async fn esc_ends_prompts_edits_and_requests() {
+    let mut flow = flow_with_two_turns().await;
+    flow.update(|app| {
+        app.ui
+            .start_file_prompt_save_block("snippet.rs".into(), "fn main() {}".into())
+    })
+    .await;
+    flow.press(KeyCode::Esc).await;
+    assert!(flow.read(|app| app.ui.file_prompt().is_none()).await);
+    assert_eq!(flow.input().await, "");
+
+    flow.update(|app| {
+        app.ui.start_in_place_edit(0);
+        app.ui.set_input_text("editing".into());
+    })
+    .await;
+    flow.press(KeyCode::Esc).await;
+    assert!(
+        flow.read(|app| app.ui.in_place_edit_index().is_none())
+            .await
+    );
+    assert_eq!(flow.input().await, "");
+
+    let start_stream = |app: &mut App| {
+        app.conversation().start_new_stream();
+    };
+    let start_mcp = |app: &mut App| {
+        app.begin_mcp_operation();
+    };
+    for start in [start_stream as fn(&mut App), start_mcp] {
+        flow.update(|app| {
+            start(app);
+            assert!(app.has_interruptible_activity());
+        })
+        .await;
+        flow.press(KeyCode::Esc).await;
+        flow.read(|app| {
+            assert!(!app.has_interruptible_activity() && !app.ui.is_streaming);
+            assert!(app.session.stream_cancel_token.is_none());
+            assert!(app.ui.stream_interrupted);
+        })
+        .await;
+    }
 }

@@ -9,7 +9,6 @@ use crate::ui::span::SpanKind;
 use crate::utils::test_utils::SAMPLE_HYPERTEXT_PARAGRAPH;
 use ratatui::style::Modifier;
 use ratatui::text::Span;
-use unicode_width::UnicodeWidthStr;
 
 #[test]
 fn shared_renderer_with_metadata_matches_details_wrapper() {
@@ -267,22 +266,6 @@ fn inline_code_ending_at_width() {
     let lines = line_texts(&rendered.lines);
 
     // Debug: print all lines and their details
-    eprintln!("\n=== DEBUG inline_code_ending_at_width ===");
-    for (i, line_obj) in rendered.lines.iter().enumerate() {
-        let line_str: String = line_obj.to_string();
-        eprintln!("Line {}: '{}'", i, line_str);
-        eprintln!("  Spans: {}", line_obj.spans.len());
-        for (j, span) in line_obj.spans.iter().enumerate() {
-            eprintln!(
-                "    Span {}: content='{}' width={}",
-                j,
-                span.content,
-                span.content.width()
-            );
-        }
-    }
-    eprintln!("=== END DEBUG ===\n");
-
     let today_line = lines
         .iter()
         .find(|l| l.contains("today"))
@@ -377,29 +360,10 @@ fn emphasis_with_paren_inside_at_width() {
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
     let lines = line_texts(&rendered.lines);
 
-    eprintln!("\n=== DEBUG emphasis_with_paren_inside_at_width (paren INSIDE) ===");
-    for (i, line_obj) in rendered.lines.iter().enumerate() {
-        let line_str: String = line_obj.to_string();
-        eprintln!("Line {}: '{}'", i, line_str);
-        for (j, span) in line_obj.spans.iter().enumerate() {
-            eprintln!(
-                "    Span {}: content='{}' width={}",
-                j,
-                span.content,
-                span.content.width()
-            );
-        }
-    }
-    eprintln!("=== END DEBUG ===\n");
-
-    if lines.len() > 1 {
-        let second_line = &lines[1];
-        assert!(
-            !second_line.starts_with(" useful"),
-            "Should not have ' useful' at start of wrapped line. Found: '{}'",
-            second_line
-        );
-    }
+    assert_eq!(
+        lines,
+        ["Space exploration is (fundamentally)", "useful.", ""]
+    );
 }
 
 #[test]
@@ -418,26 +382,6 @@ fn emphasis_with_paren_outside_one_past_width() {
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
     let lines = line_texts(&rendered.lines);
 
-    eprintln!("\n=== DEBUG emphasis_with_paren_outside_one_past_width ===");
-    for (i, line_obj) in rendered.lines.iter().enumerate() {
-        let line_str: String = line_obj.to_string();
-        eprintln!(
-            "Line {}: '{}' (width={})",
-            i,
-            line_str,
-            line_str.chars().count()
-        );
-        for (j, span) in line_obj.spans.iter().enumerate() {
-            eprintln!(
-                "    Span {}: content='{}' width={}",
-                j,
-                span.content,
-                span.content.width()
-            );
-        }
-    }
-    eprintln!("=== END DEBUG ===\n");
-
     // With backtracking, the styled word wraps with punctuation and space preserved
     assert_eq!(lines[0], "Space exploration is ");
     assert_eq!(lines[1], "fundamentally_x) useful.");
@@ -455,29 +399,10 @@ fn code_with_closing_paren_at_width() {
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
     let lines = line_texts(&rendered.lines);
 
-    eprintln!("\n=== DEBUG code_with_closing_paren_at_width ===");
-    for (i, line_obj) in rendered.lines.iter().enumerate() {
-        let line_str: String = line_obj.to_string();
-        eprintln!("Line {}: '{}'", i, line_str);
-        for (j, span) in line_obj.spans.iter().enumerate() {
-            eprintln!(
-                "    Span {}: content='{}' width={}",
-                j,
-                span.content,
-                span.content.width()
-            );
-        }
-    }
-    eprintln!("=== END DEBUG ===\n");
-
-    if lines.len() > 1 {
-        let second_line = &lines[1];
-        assert!(
-            !second_line.starts_with(") today"),
-            "Should not have ') today' at start of wrapped line. Found: '{}'",
-            second_line
-        );
-    }
+    assert_eq!(
+        lines,
+        ["The function is very_important_func)", "today.", ""]
+    );
 }
 
 #[test]
@@ -493,26 +418,6 @@ fn emphasis_with_multiple_adjacent_punctuation() {
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(37));
     let lines = line_texts(&rendered.lines);
-
-    eprintln!("\n=== DEBUG emphasis_with_multiple_adjacent_punctuation ===");
-    for (i, line_obj) in rendered.lines.iter().enumerate() {
-        let line_str: String = line_obj.to_string();
-        eprintln!(
-            "Line {}: '{}' (width={})",
-            i,
-            line_str,
-            line_str.chars().count()
-        );
-        for (j, span) in line_obj.spans.iter().enumerate() {
-            eprintln!(
-                "    Span {}: content='{}' width={}",
-                j,
-                span.content,
-                span.content.width()
-            );
-        }
-    }
-    eprintln!("=== END DEBUG ===\n");
 
     // First ) fits (34 + 1 = 35 < 37), so it gets extracted
     // But we should extract ALL adjacent punctuation, not just one
@@ -533,19 +438,6 @@ fn emphasis_preserves_style_during_backtracking() {
     );
 
     let rendered = render_markdown_for_test(&message, &theme, false, Some(36));
-
-    eprintln!("\n=== DEBUG emphasis_preserves_style_during_backtracking ===");
-    for (i, line_obj) in rendered.lines.iter().enumerate() {
-        let line_str: String = line_obj.to_string();
-        eprintln!("Line {}: '{}'", i, line_str);
-        for (j, span) in line_obj.spans.iter().enumerate() {
-            eprintln!(
-                "    Span {}: content='{}' style={:?}",
-                j, span.content, span.style
-            );
-        }
-    }
-    eprintln!("=== END DEBUG ===\n");
 
     // Line 1 should have "fundamentally_x" with italic styling
     let line1_spans = &rendered.lines[1].spans;

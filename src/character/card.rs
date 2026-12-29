@@ -127,31 +127,6 @@ mod tests {
     }
 
     #[test]
-    fn test_character_card_structure() {
-        let card = create_test_card();
-        assert_eq!(card.spec, "chara_card_v2");
-        assert_eq!(card.spec_version, "2.0");
-        assert_eq!(card.data.name, "Alice");
-    }
-
-    #[test]
-    fn test_optional_fields() {
-        let mut card = create_test_card();
-        card.data.creator_notes = Some("Test notes".to_string());
-        card.data.alternate_greetings =
-            Some(vec!["Hi there!".to_string(), "Greetings!".to_string()]);
-        card.data.tags = Some(vec!["helpful".to_string(), "friendly".to_string()]);
-        card.data.creator = Some("Test Creator".to_string());
-        card.data.character_version = Some("1.0".to_string());
-
-        assert_eq!(card.data.creator_notes, Some("Test notes".to_string()));
-        assert_eq!(card.data.alternate_greetings.as_ref().unwrap().len(), 2);
-        assert_eq!(card.data.tags.as_ref().unwrap().len(), 2);
-        assert_eq!(card.data.creator, Some("Test Creator".to_string()));
-        assert_eq!(card.data.character_version, Some("1.0".to_string()));
-    }
-
-    #[test]
     fn test_serialization_deserialization() {
         let card = create_test_card();
         let json = serde_json::to_string(&card).unwrap();

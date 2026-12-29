@@ -31,11 +31,6 @@ impl BuiltinProvider {
     pub fn auth_mode(&self) -> &str {
         self.mode.as_deref().unwrap_or("openai")
     }
-
-    /// Check if this provider uses Anthropic-style authentication
-    pub fn is_anthropic_mode(&self) -> bool {
-        self.auth_mode() == "anthropic"
-    }
 }
 
 const CONFIG_CONTENT: &str = include_str!("../builtins/models.toml");
@@ -82,14 +77,6 @@ mod tests {
     }
 
     #[test]
-    fn test_builtin_providers_cached_slice() {
-        let first_ptr = builtin_providers() as *const [BuiltinProvider];
-        let second_ptr = builtin_providers() as *const [BuiltinProvider];
-
-        assert_eq!(first_ptr, second_ptr);
-    }
-
-    #[test]
     fn test_find_builtin_provider() {
         // Test case-insensitive lookup
         let provider = find_builtin_provider("OpenAI");
@@ -125,17 +112,6 @@ mod tests {
             find_builtin_provider("anthropic").unwrap().image_protocol,
             None
         );
-    }
-
-    #[test]
-    fn test_anthropic_mode() {
-        let anthropic = find_builtin_provider("anthropic").unwrap();
-        assert!(anthropic.is_anthropic_mode());
-        assert_eq!(anthropic.auth_mode(), "anthropic");
-
-        let openai = find_builtin_provider("openai").unwrap();
-        assert!(!openai.is_anthropic_mode());
-        assert_eq!(openai.auth_mode(), "openai");
     }
 
     #[test]

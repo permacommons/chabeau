@@ -158,15 +158,6 @@ impl TextWrapper {
 
         builder.finish()
     }
-
-    /// Calculate cursor position within wrapped text
-    pub fn calculate_cursor_position_in_wrapped_text(
-        text: &str,
-        cursor_position: usize,
-        config: &WrapConfig,
-    ) -> (usize, usize) {
-        Self::cursor_layout(text, config).coordinates_for_position(cursor_position)
-    }
 }
 
 /// Text as drawn on screen, with tabs expanded to match their layout width.
@@ -344,6 +335,10 @@ mod tests {
     use super::*;
     use unicode_width::UnicodeWidthStr;
 
+    fn cursor_position(text: &str, cursor: usize, config: &WrapConfig) -> (usize, usize) {
+        TextWrapper::cursor_layout(text, config).coordinates_for_position(cursor)
+    }
+
     #[test]
     fn test_basic_wrapping() {
         let config = WrapConfig::new(10);
@@ -435,8 +430,7 @@ mod tests {
         ];
 
         for (cursor, expected) in expectations {
-            let (line, col) =
-                TextWrapper::calculate_cursor_position_in_wrapped_text(text, cursor, &config);
+            let (line, col) = cursor_position(text, cursor, &config);
             assert_eq!((line, col), expected);
         }
     }
@@ -446,12 +440,10 @@ mod tests {
         let config = WrapConfig::new(5);
         let text = "hello world";
         let space_index = text.chars().position(|c| c == ' ').unwrap();
-        let before_space =
-            TextWrapper::calculate_cursor_position_in_wrapped_text(text, space_index, &config);
+        let before_space = cursor_position(text, space_index, &config);
         assert_eq!(before_space, (0, 5));
 
-        let after_space =
-            TextWrapper::calculate_cursor_position_in_wrapped_text(text, space_index + 1, &config);
+        let after_space = cursor_position(text, space_index + 1, &config);
 
         // After consuming the separator the cursor lands at the start of the next visual line.
         assert_eq!(after_space, (1, 0));
@@ -463,20 +455,19 @@ mod tests {
         let config = WrapConfig::new(6);
         let text = "ab   cd ef\nxyz";
         // Position after 'ab   ' (5 chars). Ensure mapping is within width and non-negative.
-        let (l1, c1) = TextWrapper::calculate_cursor_position_in_wrapped_text(text, 5, &config);
+        let (l1, c1) = cursor_position(text, 5, &config);
         assert!(c1 <= 6, "col should be within width, got {}", c1);
         assert!(l1 <= 2, "line should be within expected range, got {}", l1);
 
         // Position 8 (crossing the first wrap boundary possibly before 'ef')
-        let (l2, c2) = TextWrapper::calculate_cursor_position_in_wrapped_text(text, 8, &config);
+        let (l2, c2) = cursor_position(text, 8, &config);
         // Just assert mapping is within reasonable bounds (not panicking) and col < width
         assert!(c2 <= 6, "col should be within width, got {}", c2);
         assert!(l2 <= 2, "line should be within expected range, got {}", l2);
 
         // After newline into 'xyz'
         let pos_xyz = text.find('x').unwrap();
-        let (l3, c3) =
-            TextWrapper::calculate_cursor_position_in_wrapped_text(text, pos_xyz, &config);
+        let (l3, c3) = cursor_position(text, pos_xyz, &config);
         assert!(
             l3 >= 1,
             "cursor should move to next visual line after newline"

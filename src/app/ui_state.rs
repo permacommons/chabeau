@@ -94,9 +94,6 @@ pub struct ToolPrompt {
     pub server_name: String,
     pub tool_name: String,
     pub display_name: Option<String>,
-    pub args_summary: String,
-    pub raw_arguments: String,
-    pub batch_index: usize,
     pub hint: Option<McpToolHint>,
     /// What the tool would do, as shown in place of the input.
     pub question: String,
@@ -109,9 +106,7 @@ pub struct ToolPromptRequest {
     pub server_name: String,
     pub tool_name: String,
     pub display_name: Option<String>,
-    pub args_summary: String,
     pub raw_arguments: String,
-    pub batch_index: usize,
     pub hint: Option<McpToolHint>,
 }
 
@@ -315,6 +310,7 @@ impl UiState {
         self.focus == UiFocus::Input
     }
 
+    #[cfg(test)]
     pub fn is_transcript_focused(&self) -> bool {
         self.focus == UiFocus::Transcript
     }
@@ -466,6 +462,7 @@ impl UiState {
     }
 
     /// Enters edit-select mode for the requested transcript role, if available.
+    #[cfg(test)]
     pub fn enter_edit_select_mode(&mut self, target: EditSelectTarget) {
         if let Some(index) = self.last_selectable_message(target) {
             self.select_message(target, index);
@@ -885,9 +882,6 @@ impl UiState {
             server_name: request.server_name,
             tool_name: request.tool_name,
             display_name: request.display_name,
-            args_summary: request.args_summary,
-            raw_arguments: request.raw_arguments,
-            batch_index: request.batch_index,
             hint: request.hint,
             question,
         }));

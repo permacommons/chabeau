@@ -1,9 +1,7 @@
 use super::{is_mcp_yolo_enabled, resolve_server_label, App, AppActionContext, AppCommand};
 use crate::app::session::McpSamplingRequest;
 use crate::app::ui_state::ToolPromptRequest;
-use crate::core::mcp_sampling::{
-    build_sampling_messages, serialize_sampling_params, summarize_sampling_request,
-};
+use crate::core::mcp_sampling::{build_sampling_messages, serialize_sampling_params};
 use crate::mcp::message::ServerRequest;
 use crate::mcp::permissions::ToolPermissionDecision;
 use rust_mcp_schema::schema_utils::ServerJsonrpcRequest;
@@ -201,7 +199,6 @@ fn advance_sampling_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCom
     }
 
     let server_name = resolve_server_label(app, &request.server_id);
-    let args_summary = summarize_sampling_request(&request.request);
     let raw_arguments = serialize_sampling_params(&request.request);
     debug!(
         server_id = %request.server_id,
@@ -218,9 +215,7 @@ fn advance_sampling_queue(app: &mut App, ctx: AppActionContext) -> Option<AppCom
         server_name,
         tool_name: crate::mcp::MCP_SAMPLING_TOOL.to_string(),
         display_name: Some(display_name),
-        args_summary,
         raw_arguments,
-        batch_index: 0,
         hint: None,
     });
     None

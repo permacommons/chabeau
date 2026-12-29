@@ -10,7 +10,7 @@ pub(crate) use handlers::attach::{
 };
 pub(crate) use handlers::mcp::toggle_mcp_server;
 pub(crate) use handlers::session::{load_session_job, save_session_job, session_picker_job};
-pub use registry::{all_commands, matching_commands, CommandInvocation};
+pub use registry::{all_commands, matching_commands};
 
 use crate::api::neutral::Effort;
 use crate::app::{App, BlockingJob};

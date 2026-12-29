@@ -163,25 +163,6 @@ fn cursor_color_payload(color: Color) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::runtime::Runtime;
-
-    #[test]
-    fn setup_terminal_enables_raw_mode() {
-        // We cannot reliably assert raw mode toggling without a real terminal, but we can
-        // ensure the helper returns an error-free result and produces a terminal handle.
-        // The session guard restores the original terminal state when dropped.
-        //
-        // Note: running this test inside headless CI environments may fail because crossterm
-        // cannot switch the terminal backend. To keep the suite stable, we only assert that
-        // the helper constructs the data structures when it succeeds.
-        if let Ok((terminal, session_guard)) = setup_terminal(None) {
-            let runtime = Runtime::new().expect("runtime");
-            runtime.block_on(async {
-                let _ = restore_terminal(&terminal).await;
-            });
-            session_guard.disarm();
-        }
-    }
 
     #[test]
     fn restore_terminal_state_writes_all_cleanup_sequences() {
@@ -244,13 +225,6 @@ mod tests {
     #[test]
     fn queues_cursor_color_sequence() {
         let mut buf: Vec<u8> = Vec::new();
-        queue_cursor_color(&mut buf, Color::Rgb(0x12, 0x34, 0x56)).expect("write");
-        assert_eq!(buf, b"\x1b]12;#123456\x1b\\");
-    }
-
-    #[test]
-    fn apply_cursor_color_writes_sequence() {
-        let mut buf = Vec::new();
         queue_cursor_color(&mut buf, Color::Rgb(0x12, 0x34, 0x56)).expect("write");
         assert_eq!(buf, b"\x1b]12;#123456\x1b\\");
     }

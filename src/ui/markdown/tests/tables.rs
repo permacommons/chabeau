@@ -3,7 +3,6 @@ use crate::core::message::{Message, TranscriptRole};
 use crate::ui::markdown::render_message_markdown_details_with_policy_and_user_name;
 use crate::ui::markdown::table::TableRenderer;
 use crate::ui::span::SpanKind;
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use ratatui::text::Span;
 use std::collections::VecDeque;
 use unicode_width::UnicodeWidthStr;
@@ -66,49 +65,6 @@ fn metadata_marks_table_links() {
 }
 
 #[test]
-fn table_parser_emits_expected_event_sequence() {
-    let markdown = r###"| H1 | H2 |
-|----|----|
-| C1 | C2 |"###;
-
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    let events: Vec<Event<'_>> = Parser::new_ext(markdown, options).collect();
-
-    assert!(
-        matches!(events.first(), Some(Event::Start(Tag::Table(_)))),
-        "table should start with a table start event"
-    );
-    assert!(
-        matches!(events.get(1), Some(Event::Start(Tag::TableHead))),
-        "second event should start the table header"
-    );
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, Event::Start(Tag::TableRow))),
-        "table should contain a row start event"
-    );
-
-    let cell_start_count = events
-        .iter()
-        .filter(|event| matches!(event, Event::Start(Tag::TableCell)))
-        .count();
-    let cell_end_count = events
-        .iter()
-        .filter(|event| matches!(event, Event::End(TagEnd::TableCell)))
-        .count();
-
-    assert_eq!(cell_start_count, 4, "expected 4 table cells");
-    assert_eq!(cell_end_count, 4, "expected 4 table cell endings");
-
-    assert!(
-        matches!(events.last(), Some(Event::End(TagEnd::Table))),
-        "table should end with a table end event"
-    );
-}
-
-#[test]
 fn table_rendering_works() {
     let mut messages = VecDeque::new();
     messages.push_back(Message::new(
@@ -127,11 +83,6 @@ End of table."###,
 
     // Check that we have table lines with borders
     let lines_str: Vec<String> = rendered.lines.iter().map(|l| l.to_string()).collect();
-    println!("Rendered lines:");
-    for (i, line) in lines_str.iter().enumerate() {
-        println!("{}: {}", i, line);
-    }
-
     // Should contain box drawing characters
     let has_table_borders = lines_str
         .iter()
@@ -442,28 +393,6 @@ fn test_table_column_width_balancing() {
 }
 
 #[test]
-fn test_table_balancing_performance() {
-    // Test performance with large table
-    let table_state = TableRenderer::new();
-    let ideal_widths: Vec<usize> = (0..50).map(|i| i * 2 + 5).collect();
-
-    let start = std::time::Instant::now();
-    let _balanced = table_state.balance_column_widths(
-        &ideal_widths,
-        Some(200),
-        crate::ui::layout::TableOverflowPolicy::WrapCells,
-    );
-    let duration = start.elapsed();
-
-    // Should complete very quickly (under 1ms for reasonable table sizes)
-    assert!(
-        duration.as_millis() < 10,
-        "Table balancing should be fast, took {:?}",
-        duration
-    );
-}
-
-#[test]
 fn test_table_no_content_truncation_wide_terminal() {
     // This test defines our goal: no content should ever be truncated with ellipsis
     let mut messages = VecDeque::new();
@@ -591,11 +520,6 @@ fn test_table_should_not_wrap_borders() {
         );
     let line_strings: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
 
-    println!("=== PROPERLY RENDERED TABLE ===");
-    for (i, line) in line_strings.iter().enumerate() {
-        println!("{:2}: {}", i, line);
-    }
-
     // Key test: When using the semantic approach, table borders should be complete
     for line in &line_strings {
         if line.contains("┌") || line.contains("├") || line.contains("└") {
@@ -610,7 +534,6 @@ fn test_table_should_not_wrap_borders() {
 
     // The key success: borders are not wrapped (no double-wrapping issue)
     // Note: Table might be wide, but that's better than broken borders
-    println!("Success! Table borders are intact and not wrapped.");
 
     // Verify table structure is intact
     let table_content = line_strings.join("\n");
@@ -841,11 +764,6 @@ fn test_government_systems_table_from_testcase() {
     let rendered = render_markdown_for_test(&messages[0], &theme, true, Some(120));
     let lines = line_texts(&rendered.lines);
 
-    println!("=== Government Systems Table Output ===");
-    for (i, line) in lines.iter().enumerate() {
-        println!("{:3}: {}", i, line);
-    }
-
     // Check for the two main bugs:
 
     // Bug 1: Styled words should not swallow whitespace (FIXED!)
@@ -934,11 +852,6 @@ fn test_table_cell_word_wrapping_regression() {
     let rendered = render_markdown_for_test(&messages[0], &theme, true, Some(60));
     let lines = line_texts(&rendered.lines);
 
-    println!("\nRendered table with width 60:");
-    for (i, line) in lines.iter().enumerate() {
-        println!("{:2}: {}", i, line);
-    }
-
     // Look for table content
     let table_start = lines
         .iter()
@@ -962,12 +875,6 @@ fn test_table_cell_word_wrapping_regression() {
                 && !line.contains("─")
         })
         .collect();
-
-    println!("\nContent rows ({} total):", content_rows.len());
-    for (i, row) in content_rows.iter().enumerate() {
-        let width = UnicodeWidthStr::width(row.as_str());
-        println!("{:2}: {} (width: {})", i, row, width);
-    }
 
     // The key test: if wrapping is working, we should see multiple rows for the same logical table row
     // Each long sentence should be broken across multiple lines

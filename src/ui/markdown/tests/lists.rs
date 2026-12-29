@@ -478,13 +478,6 @@ fn complex_nested_lists_with_long_text_preserve_blank_lines() {
     let rendered = render_markdown_for_test(&message, &theme, false, Some(80));
     let lines = line_texts(&rendered.lines);
 
-    // Debug: print all lines
-    eprintln!("\n=== RENDERED OUTPUT ===");
-    for (i, line) in lines.iter().enumerate() {
-        eprintln!("{:3}: '{}'", i, line);
-    }
-    eprintln!("=== END OUTPUT ===\n");
-
     // Find key elements
     let heading_idx = lines
         .iter()

@@ -819,9 +819,7 @@ mod tests {
                 server_name: "Alpha MCP".to_string(),
                 tool_name: "pending_tool".to_string(),
                 display_name: None,
-                args_summary: "q=pending".to_string(),
                 raw_arguments: "{\"q\":\"pending\"}".to_string(),
-                batch_index: 0,
                 hint: None,
             });
 

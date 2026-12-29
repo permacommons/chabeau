@@ -86,6 +86,7 @@ impl App {
         self.picker.state_mut()
     }
 
+    #[cfg(test)]
     pub fn theme_picker_state(&self) -> Option<&ThemePickerState> {
         self.picker.active().and_then(ActivePicker::theme_state)
     }
@@ -104,10 +105,6 @@ impl App {
         self.picker
             .active_mut()
             .and_then(ActivePicker::model_state_mut)
-    }
-
-    pub fn provider_picker_state(&self) -> Option<&ProviderPickerState> {
-        self.picker.active().and_then(ActivePicker::provider_state)
     }
 
     pub fn provider_picker_state_mut(&mut self) -> Option<&mut ProviderPickerState> {
@@ -290,11 +287,6 @@ impl App {
     /// Revert provider to the one before opening picker (on cancel)
     pub fn revert_provider_preview(&mut self) {
         self.picker.revert_provider_preview(&mut self.session);
-    }
-
-    /// Clear provider->model transition state when model is successfully selected
-    pub fn complete_provider_model_transition(&mut self) {
-        self.picker.complete_provider_model_transition();
     }
 
     /// Opens a character picker with the available character cards.
@@ -572,21 +564,11 @@ impl App {
         self.picker.filter_presets();
     }
 
-    /// Get character picker state accessor
-    pub fn character_picker_state(&self) -> Option<&CharacterPickerState> {
-        self.picker.active().and_then(ActivePicker::character_state)
-    }
-
     /// Get mutable character picker state accessor
     pub fn character_picker_state_mut(&mut self) -> Option<&mut CharacterPickerState> {
         self.picker
             .active_mut()
             .and_then(ActivePicker::character_state_mut)
-    }
-
-    /// Get persona picker state accessor
-    pub fn persona_picker_state(&self) -> Option<&PersonaPickerState> {
-        self.picker.active().and_then(ActivePicker::persona_state)
     }
 
     /// Get mutable persona picker state accessor
@@ -596,20 +578,11 @@ impl App {
             .and_then(ActivePicker::persona_state_mut)
     }
 
-    /// Get preset picker state accessor
-    pub fn preset_picker_state(&self) -> Option<&PresetPickerState> {
-        self.picker.active().and_then(ActivePicker::preset_state)
-    }
-
     /// Get mutable preset picker state accessor
     pub fn preset_picker_state_mut(&mut self) -> Option<&mut PresetPickerState> {
         self.picker
             .active_mut()
             .and_then(ActivePicker::preset_state_mut)
-    }
-
-    pub fn effort_picker_state(&self) -> Option<&EffortPickerState> {
-        self.picker.active().and_then(ActivePicker::effort_state)
     }
 
     pub fn effort_picker_state_mut(&mut self) -> Option<&mut EffortPickerState> {

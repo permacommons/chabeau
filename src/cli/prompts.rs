@@ -3,6 +3,7 @@
 use std::error::Error;
 use std::io::{self, IsTerminal, Write};
 
+use crate::core::ids::is_id_char;
 use crate::utils::line_editor::{prompt_line_editor, LineEditorOptions, MaskMode};
 
 pub(super) fn prompt_required(prompt: &str) -> Result<String, Box<dyn Error>> {
@@ -61,9 +62,21 @@ pub(super) fn prompt_bool_with_default(label: &str, default: bool) -> Result<boo
 
 /// Checks an ID that was typed in. `kind` starts the error message.
 pub(super) fn valid_id(kind: &str, input: &str) -> Result<String, Box<dyn Error>> {
-    let is_allowed = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    if !input.chars().all(is_allowed) {
+    if !input.chars().all(is_id_char) {
         return Err(format!("{kind} id must contain only letters, numbers, '-' or '_'.").into());
     }
-    Ok(input.to_ascii_lowercase())
+    Ok(input.to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_ids_may_have_letters_of_all_languages() {
+        assert_eq!(valid_id("Provider", "Zoë-AI_2").unwrap(), "zoë-ai_2");
+        for id in ["zoë ai", "a.b", "a/b"] {
+            assert!(valid_id("Provider", id).is_err(), "{id}");
+        }
+    }
 }

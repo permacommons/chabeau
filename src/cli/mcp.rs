@@ -9,6 +9,7 @@ use super::prompts::{
 use super::{McpCommands, McpOauthCommands, McpTokenCommands};
 use crate::auth::prompt_provider_token;
 use crate::core::config::data::{Config, McpServerConfig};
+use crate::core::ids::id_for_name;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::oauth::{
     discover_oauth, revoke_grant, store_grant, OAuthClient, OAuthDiscovery, SignIn,
@@ -72,7 +73,9 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
         );
     }
     let display_name = prompt_required("Display name: ")?;
-    let suggested_id = crate::core::config::data::suggest_provider_id(&display_name);
+    let servers = config.mcp_servers.iter();
+    let taken: Vec<_> = servers.map(|server| server.id.to_lowercase()).collect();
+    let suggested_id = id_for_name(&display_name, "server", &taken);
     let id_input = prompt_optional(&format!("Server id [{suggested_id}]: "))?;
     let server_id = if id_input.is_empty() {
         suggested_id

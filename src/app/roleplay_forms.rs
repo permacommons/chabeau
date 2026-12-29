@@ -2,10 +2,10 @@
 //!
 //! They change the config file, and the managers in [`App`] are then loaded from it.
 
-use super::form_values::unicode_id_for_name;
 use super::picker::{is_special_entry, PickerMode, NEW_ENTRY_ID};
 use super::{App, AppCommand, BlockingJob};
 use crate::core::config::data::{Config, Persona, Preset};
+use crate::core::ids::id_for_name;
 use crate::core::persona::PersonaManager;
 use crate::core::preset::PresetManager;
 use crate::core::shared_selection::{put_item, remove_item, ManagedItem};
@@ -425,26 +425,6 @@ fn texts<const N: usize>(values: Vec<(String, FieldValue)>, ids: [&str; N]) -> [
 fn persona_id(name: &str, taken: &[String]) -> String {
     match name {
         "" => String::new(),
-        name => unicode_id_for_name(name, "persona", taken),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids_are_made_from_names() {
-        let taken = ["ada".to_owned(), "ada-2".to_owned(), OFF.to_owned()];
-        for (name, id) in [
-            ("Ada Lovelace", "ada-lovelace"),
-            (" Dr. Ada (42) ", "dr-ada-42"),
-            ("Ada", "ada-3"),
-            ("Off", "off-2"),
-            ("Zoë", "zoë"),
-            ("☃", "persona"),
-        ] {
-            assert_eq!(persona_id(name, &taken), id);
-        }
+        name => id_for_name(name, "persona", taken),
     }
 }

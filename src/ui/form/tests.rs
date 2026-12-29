@@ -138,6 +138,7 @@ fn formats_and_limits_are_checked() {
             "2024-02-29",
         ),
         (TextFormat::PlainId, "my-server_2", "My server"),
+        (TextFormat::PlainId, "zoë-日本", "Zoë"),
         (
             TextFormat::WebAddress,
             "http://localhost:1234/v1",

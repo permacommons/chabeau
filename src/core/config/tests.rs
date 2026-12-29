@@ -1,4 +1,3 @@
-use super::data::suggest_provider_id;
 use super::data::CacheSettings;
 use super::data::{
     path_display, Config, CustomProvider, CustomTheme, McpServerConfig, McpToolPayloadRetention,
@@ -207,19 +206,6 @@ fn test_custom_provider_management() {
     assert!(config.get_custom_provider("myapi").is_none());
     assert!(config.get_custom_provider("MYAPI").is_none());
     assert_eq!(config.list_custom_providers().len(), 0);
-}
-
-#[test]
-fn test_suggest_provider_id() {
-    assert_eq!(suggest_provider_id("OpenAI GPT"), "openaigpt");
-    assert_eq!(suggest_provider_id("My Custom API 123"), "mycustomapi123");
-    assert_eq!(
-        suggest_provider_id("Test-Provider_Name!"),
-        "testprovidername"
-    );
-    assert_eq!(suggest_provider_id("   Spaces   "), "spaces");
-    assert_eq!(suggest_provider_id("123Numbers456"), "123numbers456");
-    assert_eq!(suggest_provider_id(""), "");
 }
 
 #[test]

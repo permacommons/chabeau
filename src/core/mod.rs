@@ -25,6 +25,7 @@ pub mod builtin_tools;
 pub mod chat_stream;
 pub mod config;
 pub mod export;
+pub mod ids;
 pub mod image;
 pub mod image_generation;
 pub mod input_support;

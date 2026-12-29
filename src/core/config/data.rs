@@ -480,13 +480,3 @@ impl CustomProvider {
         }
     }
 }
-
-/// Generate a suggested ID from a display name
-/// Converts to lowercase and keeps only alphanumeric characters
-pub fn suggest_provider_id(display_name: &str) -> String {
-    display_name
-        .to_lowercase()
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect()
-}

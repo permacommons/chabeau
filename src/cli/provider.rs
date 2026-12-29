@@ -11,6 +11,7 @@ use crate::auth::AuthManager;
 use crate::cli::provider_list::list_providers;
 use crate::core::builtin_providers::{find_builtin_provider, load_builtin_providers};
 use crate::core::config::data::{Config, CustomProvider};
+use crate::core::ids::id_for_name;
 use crate::utils::url::normalize_base_url;
 
 #[derive(Clone)]
@@ -265,7 +266,11 @@ fn add_custom_provider_interactive(
     let provider_id = if let Some(provider_id) = seeded_provider_id {
         provider_id
     } else {
-        let suggested_id = crate::core::config::data::suggest_provider_id(&display_name);
+        let built_in = load_builtin_providers().into_iter().map(|it| it.id);
+        let custom = config.custom_providers.iter().map(|it| it.id.clone());
+        let known = built_in.chain(custom);
+        let taken: Vec<_> = known.map(|id| id.to_lowercase()).collect();
+        let suggested_id = id_for_name(&display_name, "provider", &taken);
         let id_input = prompt_optional(&format!("Provider id [{suggested_id}]: "))?;
         if id_input.is_empty() {
             suggested_id

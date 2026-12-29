@@ -354,7 +354,7 @@ fn tool_questions_fit_in_narrow_terminals() {
     });
     let text = screen(&mut app, 80, 12);
     assert!(text.contains("Allow search_everything on Alpha?"), "{text}");
-    assert!(text.contains("  No arguments "), "{text}");
+    assert!(text.contains("· No arguments "), "{text}");
     let keys = "A once  S session  R all read-only  D deny  B block  Ctrl+O inspect";
     assert!(text.contains(keys), "{text}");
     let text = screen(&mut app, 60, 12);

@@ -18,13 +18,13 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+X, then a key: Run a command such as copying the last reply (see below)
 - Ctrl+B: Select code blocks (copy `c`, save `s`)
 - Ctrl+L: Clear status message
-- Ctrl+O: Inspect tool calls/results (Esc=Close, Tab=Toggle request/response, D=Decode, C=Copy payload, S=Save attachments)
+- Ctrl+O: Inspect tool calls/results (Esc=Close, Tab=Toggle request/response, D=Show raw or decoded, C=Copy payload, S=Save attachments)
 - Tab: Switch between transcript, thinking panel (if it is open and has text) and input. `›` marks the active area, `·` the others. If the input starts with `/`, complete commands and file names instead
 - Shift+Tab: Switch in the opposite direction
 - Ctrl+T: Open in external editor (requires `$EDITOR` to be set)
 - In forms, such as questions from MCP servers: Tab/↑/↓=Move, ←/→=Choose, Space=Toggle, Ctrl+S=Send, Ctrl+D=Decline, Ctrl+T=Open text in external editor, Esc=Cancel (asks if there are changes). Text fields have the same editing keys as the input. Enter goes on to the next field
 - Esc: Interrupt streaming / cancel modes (commands that write to the chat, such as `/help`, also interrupt)
-- Arrow keys: Move within the focused area; Up/Down scroll when the transcript or thinking panel is focused
+- Arrow keys: Move within the focused area; Up/Down scroll when the transcript, the thinking panel or a long question about a tool is focused
 - PageUp/PageDown: Move one page in the focused area
 - Home/End: Jump to the top/bottom of the transcript or thinking panel, or to the start/end of the line in the input
 

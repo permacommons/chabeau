@@ -28,7 +28,7 @@ use crate::core::attachments::Attachment;
 use crate::core::config::data::Config;
 use crate::core::image::ImageAttachment;
 use crate::core::message::{AppMessageKind, Message, TranscriptRole};
-use crate::core::text_wrapping::{TextWrapper, WrapConfig};
+use crate::core::text_wrapping::{TextWrapper, WrapConfig, WrappedCursorLayout};
 use crate::core::user_attachments::UserAttachment;
 use crate::mcp::tools::McpToolHint;
 use crate::ui::span::SpanKind;
@@ -97,6 +97,53 @@ pub struct ToolPrompt {
     pub hint: Option<McpToolHint>,
     /// What the tool would do, as shown in place of the input.
     pub question: String,
+    /// The first line that is shown.
+    scroll: usize,
+    /// How many lines fit in the input area.
+    height: usize,
+    /// The lines of the question, for the width that they were made for.
+    layout: (usize, WrappedCursorLayout),
+}
+
+impl ToolPrompt {
+    /// Fits the question into an area, and returns its lines and the first one to show.
+    pub fn fit(&mut self, width: usize, height: usize) -> (&WrappedCursorLayout, usize) {
+        if self.layout.0 != width {
+            let layout = TextWrapper::cursor_layout(&self.question, &WrapConfig::new(width));
+            self.layout = (width, layout);
+        }
+        self.height = height;
+        self.scroll = self.scroll.min(self.max_scroll());
+        (&self.layout.1, self.scroll)
+    }
+
+    pub fn can_scroll(&self) -> bool {
+        self.max_scroll() > 0
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.layout.1.line_count().saturating_sub(self.height)
+    }
+
+    pub fn scroll_by(&mut self, lines: isize) {
+        self.scroll = self
+            .scroll
+            .saturating_add_signed(lines)
+            .min(self.max_scroll());
+    }
+
+    /// Scrolls by the lines that are shown above the note that there are more.
+    pub fn scroll_by_page(&mut self, pages: isize) {
+        self.scroll_by(pages * self.height.saturating_sub(1).max(1) as isize);
+    }
+
+    pub fn scroll_to_start(&mut self) {
+        self.scroll = 0;
+    }
+
+    pub fn scroll_to_end(&mut self) {
+        self.scroll = self.max_scroll();
+    }
 }
 
 /// Serializable MCP tool permission request captured from stream actions.
@@ -769,11 +816,18 @@ impl UiState {
     }
 
     pub fn calculate_input_area_height(&self, width: u16) -> u16 {
+        /// More than what fits in the space for questions. Counting the lines of longer ones
+        /// would slow down drawing.
+        const MAX_CHARS: usize = 8_000;
         let asked = self.tool_prompt().map(|prompt| &prompt.question);
         let questions = self.tool_questions.iter().chain(asked);
         let text_width = Self::input_text_width(width);
         let question_height = questions
-            .map(|text| TextWrapper::count_wrapped_lines(text, &WrapConfig::new(text_width)))
+            .map(|text| {
+                let end = text.char_indices().nth(MAX_CHARS);
+                let start = end.map_or(text.as_str(), |(end, _)| &text[..end]);
+                TextWrapper::count_wrapped_lines(start, &WrapConfig::new(text_width))
+            })
             .max()
             .unwrap_or(0)
             .min(usize::from(self.terminal_size.height / 3).max(1))
@@ -829,6 +883,20 @@ impl UiState {
         }
     }
 
+    pub fn tool_prompt_mut(&mut self) -> Option<&mut ToolPrompt> {
+        match &mut self.mode {
+            UiMode::ToolPrompt(prompt) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    /// The question about a tool, if the keys for moving scroll it.
+    pub fn scrollable_question(&mut self) -> Option<&mut ToolPrompt> {
+        let is_focused = self.is_input_focused();
+        self.tool_prompt_mut()
+            .filter(|prompt| is_focused && prompt.can_scroll())
+    }
+
     pub fn start_file_prompt_dump(&mut self, filename: String) {
         self.focus_input();
         self.set_mode(UiMode::FilePrompt(FilePrompt {
@@ -875,6 +943,8 @@ impl UiState {
 
     pub fn start_tool_prompt(&mut self, request: ToolPromptRequest) {
         let question = question_text(&request.tool_name, &request.raw_arguments);
+        let width = Self::input_text_width(self.terminal_size.width);
+        let layout = TextWrapper::cursor_layout(&question, &WrapConfig::new(width));
         self.focus_transcript();
         self.pulse_start = Instant::now();
         self.set_mode(UiMode::ToolPrompt(ToolPrompt {
@@ -884,7 +954,17 @@ impl UiState {
             display_name: request.display_name,
             hint: request.hint,
             question,
+            scroll: 0,
+            height: 0,
+            layout: (width, layout),
         }));
+        let height = self.calculate_input_area_height(self.terminal_size.width);
+        if let Some(prompt) = self.tool_prompt_mut() {
+            prompt.height = height.into();
+            if prompt.can_scroll() {
+                self.focus_input();
+            }
+        }
     }
 
     /// Ends the question, and with it the space for those that were to follow.

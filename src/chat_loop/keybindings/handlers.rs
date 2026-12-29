@@ -307,7 +307,8 @@ fn is_plain(key: &KeyEvent) -> bool {
 // ============================================================================
 
 /// Whether navigation keys belong to the input rather than the transcript. A tool
-/// prompt has no text to edit, so there they always scroll.
+/// prompt has no text to edit, so there they always scroll: the question if it has the
+/// focus and is too long, or else the transcript.
 async fn input_takes_navigation(app: &AppHandle) -> bool {
     app.read(|app| app.ui.is_input_focused() && app.ui.tool_prompt().is_none())
         .await
@@ -359,6 +360,25 @@ impl KeyHandler for NavigationHandler {
                 _ => return KeyResult::NotHandled,
             };
             app.update(|app| scroll(&mut app.ui.thinking)).await;
+            return KeyResult::Handled;
+        }
+
+        let scrolls_question = app
+            .update(|app| {
+                let Some(prompt) = app.ui.scrollable_question() else {
+                    return false;
+                };
+                match key.code {
+                    KeyCode::Home => prompt.scroll_to_start(),
+                    KeyCode::End => prompt.scroll_to_end(),
+                    KeyCode::PageUp => prompt.scroll_by_page(-1),
+                    KeyCode::PageDown => prompt.scroll_by_page(1),
+                    _ => return false,
+                }
+                true
+            })
+            .await;
+        if scrolls_question {
             return KeyResult::Handled;
         }
 
@@ -449,6 +469,23 @@ impl KeyHandler for ArrowKeyHandler {
                 KeyCode::Down => app.update(|app| app.ui.thinking.scroll_by(1)).await,
                 _ => {}
             }
+            return KeyResult::Handled;
+        }
+
+        let scrolls_question = app
+            .update(|app| {
+                let Some(prompt) = app.ui.scrollable_question() else {
+                    return false;
+                };
+                match key.code {
+                    KeyCode::Up => prompt.scroll_by(-1),
+                    KeyCode::Down => prompt.scroll_by(1),
+                    _ => {}
+                }
+                true
+            })
+            .await;
+        if scrolls_question {
             return KeyResult::Handled;
         }
 

@@ -13,6 +13,7 @@ use crate::core::tool_history::{
 };
 use crate::ui::span::SpanKind;
 use crate::ui::theme::Theme;
+use crate::utils::readable_json::readable_json;
 use crate::utils::text::{collapse_whitespace, count_noun, plain_text, truncate_to_width};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
@@ -24,7 +25,6 @@ use unicode_width::UnicodeWidthStr;
 /// Arguments that say the most about what a built-in tool does.
 const MAIN_ARGUMENTS: [&str; 5] = ["path", "command", "url", "query", "prompt"];
 /// Longer texts are only shown in part, which also keeps drawing them quick.
-const MAX_QUESTION_CHARS: usize = 8_000;
 const MAX_LINE_CHARS: usize = 1_000;
 /// Space for the name. Longer ones only push the rest of their own line.
 const NAME_WIDTH: usize = 18;
@@ -306,27 +306,18 @@ pub fn question_text(tool: &str, raw: &str) -> String {
     let text = match sorted_arguments(tool, raw) {
         Some(arguments) if arguments.is_empty() => "No arguments".to_owned(),
         Some(arguments) => {
-            let parts = arguments.iter().map(|(name, value, is_main)| {
-                let value = value_text(value);
-                if *is_main {
-                    value
-                } else if value.contains('\n') {
-                    format!("{name}:\n{value}")
-                } else {
-                    format!("{name}: {value}")
-                }
-            });
+            let parts = arguments
+                .iter()
+                .map(|(name, value, is_main)| match is_main {
+                    true => value_text(value),
+                    false => readable_json(&serde_json::json!({ name: value })),
+                });
             parts.collect::<Vec<_>>().join("\n")
         }
         None if raw.trim().is_empty() => "No arguments".to_owned(),
         None => raw.to_owned(),
     };
-    let text = plain_text(&text);
-    match text.char_indices().nth(MAX_QUESTION_CHARS) {
-        // Always more than what fits on the screen, so it is marked as incomplete.
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text,
-    }
+    plain_text(&text)
 }
 
 /// What came back: short results as they are, and the size of others.
@@ -641,7 +632,7 @@ mod tests {
         );
         assert_eq!(
             question_text("sum", r#"{"a": 2, "b": "x\ny"}"#),
-            "a: 2\nb:\nx\ny"
+            "a: 2\nb:\n  x\n  y"
         );
         assert_eq!(question_text("sum", "{}"), "No arguments");
         assert_eq!(question_text("sum", "{broken"), "{broken");

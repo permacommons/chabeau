@@ -6,12 +6,11 @@ use crate::app::{App, ExitPrompt};
 use crate::chat_loop::compose::is_composing;
 use crate::core::attachments::Attachment;
 use crate::core::message::AppMessageKind;
-use crate::core::text_wrapping::{display_text, TextWrapper, WrapConfig};
+use crate::core::text_wrapping::display_text;
 use crate::mcp::progress::Progress;
 use crate::mcp::tools::McpToolHint;
 use crate::ui::key_bar::{Key, KeyBar, Message};
 use crate::ui::text_editor::EditorStyles;
-use crate::ui::theme::Theme;
 use crate::utils::text::truncate_to_width;
 use ratatui::{
     layout::Rect,
@@ -82,18 +81,6 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
     let inner = input_block.inner(area);
     f.render_widget(input_block, area);
 
-    if let Some(prompt) = app.ui.tool_prompt() {
-        let width = UiState::input_text_width(input_area.width);
-        let text = question_lines(&prompt.question, width, inner.height, &app.ui.theme);
-        let area = Rect {
-            x: inner.x + 2.min(inner.width),
-            width: inner.width.saturating_sub(2),
-            ..inner
-        };
-        f.render_widget(Paragraph::new(text), area);
-        return;
-    }
-
     // Reserve a column for the focus indicator and render it
     let mut text_area = inner;
     let mut consumed_columns = 0;
@@ -140,6 +127,13 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
         text_area.width = text_area.width.saturating_sub(consumed_columns);
     }
 
+    if app.ui.tool_prompt().is_some() {
+        let width = UiState::input_text_width(input_area.width);
+        let lines = question_lines(app, width, text_area.height);
+        f.render_widget(Paragraph::new(lines), text_area);
+        return;
+    }
+
     // Render wrapped input text with a one-column right margin
     // Wrap one character earlier to avoid cursor touching the border
     let available_width = text_area.width.saturating_sub(1);
@@ -182,24 +176,36 @@ pub(super) fn render_input(f: &mut Frame, app: &mut App, input_area: Rect) {
     }
 }
 
-/// The start of a question, with a note if there is more.
-fn question_lines(text: &str, width: usize, height: u16, theme: &Theme) -> Vec<Line<'static>> {
-    let layout = TextWrapper::cursor_layout(text, &WrapConfig::new(width));
+/// The part of a question that fits, with a note if there is more below.
+fn question_lines(app: &mut App, width: usize, height: u16) -> Vec<Line<'static>> {
+    let is_focused = app.ui.is_input_focused();
+    let theme = app.ui.theme.clone();
+    let Some(prompt) = app.ui.tool_prompt_mut() else {
+        return Vec::new();
+    };
     let height = usize::from(height);
-    let mut lines: Vec<_> = layout
+    let (layout, scroll) = prompt.fit(width, height);
+    let ranges: Vec<_> = layout
         .lines()
         .iter()
+        .skip(scroll)
         .take(height)
-        .map(|line| {
-            Line::styled(
-                display_text(&text[line.range.clone()]),
-                theme.input_text_style,
-            )
-        })
+        .map(|line| line.range.clone())
         .collect();
-    let hidden = layout.line_count().saturating_sub(height);
+    let hidden = layout.line_count().saturating_sub(scroll + height);
+    let text = &prompt.question;
+    let mut lines: Vec<_> = ranges
+        .into_iter()
+        .map(|range| Line::styled(display_text(&text[range]), theme.input_text_style))
+        .collect();
     if hidden > 0 {
-        let note = format!("… {} more lines, Ctrl+O shows all", hidden + 1);
+        let how = if is_focused {
+            "↓ to scroll"
+        } else {
+            "Tab and ↓ to scroll"
+        };
+        // The note takes the place of a line.
+        let note = format!("… {} more lines, {how}", hidden + 1);
         let style = theme.app_message_style(AppMessageKind::Warning).text_style;
         lines.pop();
         lines.push(Line::styled(truncate_to_width(&note, width), style));

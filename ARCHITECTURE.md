@@ -21,9 +21,12 @@
   - [Streaming pipeline](#streaming-pipeline)
 - **Tools and MCP**
   - [Tool-calling and MCP execution pipeline](#tool-calling-and-mcp-execution-pipeline)
+  - [Tool history](#tool-history)
   - [Built-in tools subsystem](#built-in-tools-subsystem)
   - [MCP configuration and authentication](#mcp-configuration-and-authentication)
   - [MCP client subsystem](#mcp-client-subsystem)
+  - [Titles and keys of frames](#titles-and-keys-of-frames)
+  - [Tool calls on the screen](#tool-calls-on-the-screen)
   - [Forms](#forms)
   - [MCP slash commands and prompt invocation](#mcp-slash-commands-and-prompt-invocation)
   - [Tool inspection and decode workflow](#tool-inspection-and-decode-workflow)
@@ -164,8 +167,9 @@ Conventions that are easy to miss:
 - Do image decoding and scaling off the event loop.
 - Pass the inline-image flag to both layout and scroll calculations, or their heights
   will disagree.
-- User-facing behavior is documented in `README.md`, with details in `docs/`. Performance-sensitive changes
-  get a Criterion bench (see `benches/README.md`).
+- User-facing behavior is documented in `docs/guide.md` and the other pages in `docs/`.
+  `README.md` is a short introduction. Performance-sensitive changes get a Criterion bench
+  (see `benches/README.md`).
 
 ## Runtime entry points and CLI flow
 Execution starts in `src/main.rs`, then calls into `cli::main()`.
@@ -397,6 +401,12 @@ stateless (`store: false`) and carry the whole conversation. Tools are sent with
 without it. Of the built-in providers, only OpenAI uses this protocol. An
 OpenAI-compatible server set with `OPENAI_BASE_URL` gets Chat Completions.
 
+Adapters must emit `Completed` when provider-native completion metadata arrives;
+the transport also closes a stream cleanly at EOF, so protocols do not need an
+OpenAI-style `[DONE]` sentinel. Provider-specific events that do not mutate the
+conversation remain typed status, reasoning, or usage events until the
+consumer decides how to expose them.
+
 ### Reasoning effort
 `ChatRequest::effort` is sent as `reasoning_effort` (Chat Completions),
 `reasoning.effort` (Responses) or `output_config.effort` (Messages), and left out
@@ -432,9 +442,17 @@ tools and image list.
 Gemini streams tool calls whole and without an `index`, so `OpenAiCalls` tells calls apart
 by their ids, or by their names if those are missing too.
 
-`StreamDecoder::starts_reasoning` finds where each stretch of reasoning begins. The transport then sends `StreamMessage::Thinking`, and the
-activity indicator is labeled `[thinking]` until the next text, image or tool call.
+`StreamDecoder::starts_reasoning` finds where each stretch of reasoning begins. The
+transport then sends `StreamMessage::Thinking`, and the activity indicator is labeled
+`[thinking]` until the next text, image or tool call.
 Providers that don't stream any sign of reasoning get the plain indicator.
+
+Replay covers the current turn only. It stays in memory
+(`ToolPipelineState`, `StreamContinuation`) and is dropped at the next user message, or
+if the provider connection or model changes. It is not saved or available through
+`chabeau_instant_recall`. Anthropic, Mistral and Cerebras recommend or support keeping it
+for later turns too. For signed reasoning, that would need every earlier part of the
+conversation to stay the same, but the image list moves with each user message.
 
 ### Thinking panel
 The text of the reasoning arrives as `StreamMessage::ThinkingText` and is kept in
@@ -454,20 +472,6 @@ The rest of the UI treats the space left by the panel as the size of the termina
 `UiState::last_term_size` excludes the panel, and the main loop updates it before each
 frame. Use `current_terminal_size` where the real size matters. The input keeps the full
 width, which `UiState::input_width` works out from the width of the chat.
-
-
-Limitation: replay covers the current turn only. It stays in memory
-(`ToolPipelineState`, `StreamContinuation`) and is dropped at the next user message, or
-if the provider connection or model changes. It is not saved or available through
-`chabeau_instant_recall`. Anthropic, Mistral and Cerebras recommend or support keeping it
-for later turns too. For signed reasoning, that would need every earlier part of the
-conversation to stay the same, but the image list moves with each user message.
-
-Adapters must emit `Completed` when provider-native completion metadata arrives;
-the transport also closes a stream cleanly at EOF, so protocols do not need an
-OpenAI-style `[DONE]` sentinel. Provider-specific events that do not mutate the
-conversation remain typed status, reasoning, or usage events until the
-consumer decides how to expose them.
 
 ### Output limits, caching and usage
 Requests normally carry no output limit. For protocols that require one
@@ -535,8 +539,7 @@ can refer to, and the text alone decides which of them are sent:
 way undo, drafts, queued messages and the external editor need no special handling.
 Files given with `--attach` are put into the input the same way. If a session is loaded
 afterwards, `UiState::renumber_attachments` resolves labels that it already uses.
-the text editor keeps the cursor out of the labels, so they can only be deleted
-whole.
+The text editor keeps the cursor out of the labels, so they can only be deleted whole.
 
 Terminals don't pass on pasted images, so Ctrl+V reads the clipboard itself, in a
 blocking job (`ComposeAction::PasteClipboard`). An empty bracketed paste, which some
@@ -821,10 +824,9 @@ whose changes aren't reported. `McpClientManager::reload_expired_lists` runs whe
 sends a message and reloads those that are too old, at most once a minute. The message goes
 out with the old list, and nothing waits for the new one.
 
-Transport primitives are shared through `src/mcp/transport/`:
-
-- `streamable_http.rs`
-- `mod.rs`
+`src/mcp/transport/` has the interface that both transports share, and reads the event streams
+of HTTP servers. The connections themselves are in `client/transport_http.rs` and
+`client/transport_stdio.rs`.
 
 Permission memory lives in `src/mcp/permissions.rs`.
 
@@ -854,8 +856,8 @@ then runs them one by one, so what happens to one call must not move the others:
 
 - Every call is one line that never wraps (`src/ui/tool_calls.rs`). It has fixed columns
   for the tool, its main argument and the result, which is filled in later. Fitting the
-  columns to the longest name would move the others when more calls follow. The message with the result takes no space of its own, except for images,
-  which come after the list.
+  columns to the longest name would move the others when more calls follow. The message
+  with the result takes no space of its own, except for images, which come after the list.
 - The layout, which is cached, only knows calls that are done or were cancelled. The
   renderer draws over the lines of queued and running calls (`show_running_calls`).
 - Arguments that need more space are shown when asking for permission. The question takes
@@ -1399,6 +1401,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `session_picker.rs` – Saved-session picker rendering: rows with age, excerpt pane, and footer
   - `setup.rs` – App state bootstrapping, provider/model setup, and startup picker flows
   - `renderer/` – Terminal interface rendering
+    - `compose.rs` – Panel with the keys after Ctrl+X
     - `input.rs` – Input area with its title, keys, activity and status
     - `mod.rs` – Layout of the screen, thinking panel, and which window is on top
     - `overlays.rs` – Inspect window and plain picker
@@ -1412,7 +1415,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `mcp.rs` – `chabeau mcp` commands for servers, tokens, and OAuth grants
   - `mod.rs` – CLI argument parsing and command dispatching
   - `model_list.rs` – Model listing functionality
-  - `prompts.rs` – Interactive line prompts shared by the provider and MCP commands
+  - `prompts.rs` – Interactive line prompts shared by the provider and MCP commands, and the check of typed IDs
   - `provider.rs` – `chabeau provider` commands for providers and their tokens
   - `provider_list.rs` – Provider listing functionality
   - `say.rs` – TUI-less `say` command for streaming single-turn chat output
@@ -1420,7 +1423,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `settings/` – Trait-based `set`/`unset` handler registry
     - `error.rs` – Settings error type and exit codes
     - `handlers/` – Handlers grouped by the shape of the setting
-      - `boolean.rs` – On/off settings (markdown, syntax, built-in presets)
+      - `boolean.rs` – On/off settings (Markdown, syntax, thinking panel, built-in presets)
       - `mcp.rs` – MCP server settings
       - `mod.rs` – Handler module declarations
       - `provider_keyed.rs` – Settings stored per provider (default model)
@@ -1474,9 +1477,9 @@ Paths are relative to `src/`. Every source file is listed.
     - `orchestrator.rs` – Cached config loader, mutation orchestrator, and test isolation
     - `tests.rs` – Configuration tests
   - `export.rs` – Conversation text and file writing for `/dump` and saved code blocks
-  - `keyring.rs` – Opens keyring entries (in-memory in tests) and classifies access errors
+  - `keyring.rs` – Reads, writes and removes credentials (in memory in tests) and classifies access errors
   - `mcp_auth.rs` – Keyring-backed MCP token storage
-  - `mcp_sampling.rs` – MCP sampling request conversion and summarization helpers
+  - `mcp_sampling.rs` – Conversion of MCP sampling requests and their results
   - `message.rs` – Message data structures
   - `model_info.rs` – What Chabeau finds out from providers about their models
   - `mod.rs` – Core module declarations and shared constants
@@ -1506,13 +1509,14 @@ Paths are relative to `src/`. Every source file is listed.
     - `input.rs` – Input that servers ask for while they handle a request, and time limits
     - `operations.rs` – MCP `execute_*` entry points and shared request flow helpers
     - `protocol.rs` – MCP response parsing and protocol-version helpers
+    - `request.rs` – Requests in the form that the server's version of the protocol requires
     - `tests.rs` – Client manager and transport tests
+    - `tool_headers.rs` – Tool arguments that a server also wants to see in HTTP headers
     - `transport_http.rs` – Streamable HTTP session lifecycle, request exchange interface, and event listener helpers
     - `transport_stdio.rs` – Stdio transport client lifecycle, request dispatch, and server I/O readers
   - `events.rs` – Requests and list changes that servers report on their own
   - `transport/` – MCP transport implementations and shared interfaces
     - `mod.rs` – Shared transport enums and list-fetch helpers
-    - `stdio.rs` – Stdio transport list adapters
     - `streamable_http.rs` – Reads the events of SSE streams, with IDs and pauses for reconnecting
   - `mod.rs` – MCP module exports and tool name constants
   - `progress.rs` – Progress of tool calls, as servers report it

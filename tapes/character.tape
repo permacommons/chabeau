@@ -19,7 +19,7 @@ Source lib/wait-turn.tape
 Sleep 2
 Enter
 
-Type "You can define a persona (name/bio) for yourself in config.toml."
+Type "You can define a persona (name/bio) for yourself."
 Source lib/del-input.tape
 
 Type "/character"

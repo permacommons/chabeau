@@ -18,15 +18,18 @@ For `[[mcp_servers]]` and `[builtin_tools]`, see [Tools](tools.md).
 
 - Linux: `~/.config/chabeau/config.toml`
 - macOS: `~/Library/Application Support/org.permacommons.chabeau/config.toml`
+- Windows: `%APPDATA%\permacommons\chabeau\config\config.toml`
 
-Copy [examples/config.toml.sample](../examples/config.toml.sample) there for a starting
-point. To use another directory, which then also holds your character cards, set
-`CHABEAU_CONFIG_DIR`.
+To start with an example, copy
+[examples/config.toml.sample](../examples/config.toml.sample) there. To use another directory,
+set `CHABEAU_CONFIG_DIR`. Your character cards are in the folder `cards` next to the file.
 
-Both the CLI and TUI run mutations through the same configuration orchestrator. Chabeau caches the parsed file based on its last-modified timestamp, skipping redundant reloads when nothing has changed, and persists updates atomically so a failed write never clobbers your existing `config.toml`. Only the settings that changed are written, so your comments, the layout and any keys that Chabeau doesn't know stay as they are.
+When you change a setting in Chabeau, it only writes that setting, so your comments and the
+layout stay as they are. If you edit the file while Chabeau is running, restart it to be sure
+that all changes apply.
 
-A few things can only be set in this file, such as custom themes, `venice_safe_mode` and
-`fetch_user_agent`.
+A few things can only be set in this file, such as custom themes, `venice_safe_mode`,
+`fetch_user_agent` and some [provider settings](#providers).
 
 ## Providers
 
@@ -56,25 +59,9 @@ well. If you edit the file, add the key with
 `chabeau provider token add openrouter-responses`. In the same way, you can use OpenAI
 (`https://api.openai.com/v1`) with `openai-chat-completions` if a model doesn't support the Responses API.
 
-OpenAI, OpenRouter, and Venice AI support image generation through their
-`image_protocol` settings: `openai-images`, `openrouter-images`, and `venice`.
-Open `/model` to see both chat and image models (image models are marked
-`[image]`). OpenAI image models are recognized by model ID (`gpt-image*`,
-`chatgpt-image*`, `dall-e*`), OpenRouter models use their advertised output
-modalities, and Venice models use the provider's model type. Selecting an image
-model switches the input into image mode automatically; entering a description
-generates an image through the provider's Images API (`POST /images/generations`
-for OpenAI, `POST /images` for OpenRouter, or `POST /image/generate` for Venice)
-and displays it inline. Selecting a chat model switches back to normal chat.
-Changing `/model` or `/provider` cancels an in-flight image generation. The
-selected image-model kind is remembered when saved as a default or stored in a
-session. Custom providers can opt into the same protocols with
-`image_protocol` in `config.toml`.
-
-Use `/provider`, `chabeau provider add -a` or `chabeau provider edit <id>` to choose both
-settings interactively. Custom providers default to `openai` authentication
-and `openai-chat-completions` when the settings are omitted. For a native
-Messages gateway, the config looks like this:
+Custom providers use `openai` authentication and `openai-chat-completions` unless you choose
+something else, in the form or with `chabeau provider add -a`. For a server with Anthropic's
+protocol, the entry looks like this:
 
 ```toml
 [[custom_providers]]
@@ -85,11 +72,27 @@ auth_mode = "anthropic"
 api_protocol = "anthropic-messages"
 ```
 
+### Image generation
+
+OpenAI, OpenRouter and Venice AI can create images. If a custom provider offers the same API as
+one of them, set its `image_protocol` to `openai-images`, `openrouter-images` or `venice`.
+
+Chabeau marks image models with `[image]` in `/model`. It recognizes those of OpenAI by their
+names (`gpt-image*`, `chatgpt-image*`, `dall-e*`). OpenRouter and Venice AI report which models
+create images.
+
+### Limits
+
 Chabeau doesn't limit the length of responses. The Messages protocol requires a
 limit, so Chabeau looks up the model's maximum, or uses 64,000 tokens if the
 provider doesn't report it. If a custom provider needs a different limit, set
 `max_output_tokens` in its `[[custom_providers]]` entry. A warning appears when a
 response is cut off by a limit, or stopped by a refusal or content filter.
+
+Many providers report the size of the context in their model list, but not all do. For a
+custom provider, you can set `max_context_tokens` in its `[[custom_providers]]` entry.
+
+### Prompt caching
 
 Chabeau asks for prompt caching where it is not automatic: with Anthropic, and for
 Claude and some Qwen models on OpenRouter. This makes longer chats cheaper, although the first
@@ -113,11 +116,10 @@ Other gateways only get these fields if you turn them on, as they may reject the
 models also cache less in chats with images if you use OpenRouter with
 `openai-responses`, so prefer `openai-chat-completions` there.
 
-Many providers report the size of the context in their model list, but not all do. For a
-custom provider, you can set `max_context_tokens` in its `[[custom_providers]]` entry.
+### Older names
 
-Existing configs can still use `mode` and `adapter`. Chabeau writes the new
-names when it saves the config.
+The older names `mode` (for `auth_mode`) and `adapter` (for `api_protocol`) still work. Chabeau
+replaces them when it changes the provider.
 
 ## Personas
 
@@ -135,10 +137,10 @@ bio = "Sam is a computer science student learning about AI and machine learning.
 [[personas]]
 id = "casual"
 display_name = "Jordan"
-# bio is optional - persona will just change the display name
+# Without a bio, the persona only changes your name
 ```
 
-Assign defaults per provider/model from the CLI or in `config.toml`:
+Set the default for a model with `Alt+Enter` in `/persona`, on the command line, or in the file:
 
 ```bash
 chabeau set default-persona openai gpt-4o developer
@@ -171,11 +173,11 @@ pre = """
 """
 ```
 
-- `pre` text is wrapped in blank lines and prepended to the very first system message.
-- `post` text is wrapped in blank lines and appended to the final system message. If no system message exists at either position, Chabeau creates one automatically.
-- Presets support the same `{{user}}` and `{{char}}` substitutions as personas and character cards.
+- `pre` is added at the start of the first system message.
+- `post` is added at the end of the last system message.
+- `{{user}}` and `{{char}}` stand for the names of your persona and the character.
 
-Assign defaults per provider/model from the CLI or in `config.toml`:
+Set the default for a model with `Alt+Enter` in `/preset`, on the command line, or in the file:
 
 ```bash
 chabeau set default-preset openai gpt-4o focus
@@ -191,13 +193,14 @@ preset with the same ID as one of them, yours is used instead.
 
 ## Themes
 
-Custom themes belong in `config.toml` under `[[custom_themes]]`. See [src/builtins/themes.toml](../src/builtins/themes.toml) for color references and [examples/config.toml.sample](../examples/config.toml.sample) for structure.
+Add your own themes under `[[custom_themes]]`. The
+[sample file](../examples/config.toml.sample) has a complete example, and the
+[built-in themes](../src/builtins/themes.toml) show all keys in use. Select your theme with
+`/theme`.
 
-Themes can also set a `cursor_color` to change the terminal cursor via OSC 12 when the theme is applied.
-
-Input uses a steady bar cursor inside the chat box so the insertion point stays easy to see while typing.
-
-App messages—Chabeau’s own informational banners, warnings, and errors—use dedicated theme knobs so they’re easy to distinguish from assistant replies. Customize them with the `app_info_*`, `app_warning_*`, and `app_error_*` keys in your theme to control the prefix text, prefix styling, and message styling independently.
+- `cursor_color` sets the color of the cursor, if your terminal allows it.
+- Messages from Chabeau itself have their own keys, which start with `app_info_`, `app_warning_`, `app_error_` and `app_log_`. For each, you can set the symbol in front (`app_info_prefix`), its style (`app_info_prefix_style`) and the style of the text (`app_info_text`).
+- The `md_*` keys, such as `md_h1`, `md_link` and `md_codeblock_bg`, set the colors of Markdown.
 
 Dialogs, such as the model list, the command palette and forms, have their own look. Without the following keys, it is derived from the theme's other colors:
 
@@ -213,22 +216,36 @@ Dialogs, such as the model list, the command palette and forms, have their own l
 
 The chat keeps its colors while you choose a theme with `/theme`. Gradients and fading need at least 256 colors; with 16 colors, the border has one color and the chat is dimmed instead.
 
-The `md_*` keys, such as `md_h1`, `md_link` and `md_codeblock_bg`, set the colors of Markdown.
-
 ## Color support
 
-Chabeau detects terminal color depth and adapts themes accordingly:
+Chabeau finds out how many colors your terminal supports, and uses the nearest ones it has:
 
-- Truecolor: if `COLORTERM` contains `truecolor` or `24bit`, Chabeau uses 24-bit RGB.
-- 256 colors: if `TERM` contains `256color`, RGB colors are quantized to the xterm-256 palette.
-- ANSI 16: otherwise, colors map to the nearest 16 ANSI colors.
+- **All colors**, if `COLORTERM` contains `truecolor` or `24bit`
+- **256 colors**, if `TERM` contains `256color`
+- **16 colors** otherwise
 
-Force a mode when needed with `CHABEAU_COLOR=truecolor|256|16`.
+If that is wrong, set `CHABEAU_COLOR` to `truecolor`, `256` or `16`.
 
 ## Images in the terminal
 
-When markdown is enabled, image ALT text is rendered as an OSC hyperlink pointing to the underlying image URL so you can open assets directly from the transcript. Base64 Markdown data URI images (`data:image/png`, `data:image/jpeg`, or `data:image/webp`) are rendered inline on Kitty-compatible and Sixel-capable terminals; on other terminals, or for unsupported/malformed formats, Chabeau shows a descriptive caption instead.
+Chabeau can show images from models, tools and Markdown text in these terminals:
 
-Model responses and MCP tool results that include images are shown inline under the same rules. Inline previews support PNG, JPEG, and WebP images up to 16 MiB and 16384 pixels per side, with very tall images capped to a placeholder height; unsupported formats (such as GIF or SVG), excessive payloads, and terminals without inline graphics fall back to descriptive text. Multiple images can be shown in one transcript, and partially scrolled images are clipped to the visible transcript area so they stay aligned while scrolling. Previews are decoded and prepared off the UI thread, so the transcript appears immediately and images fill in progressively without blocking typing or navigation. Images returned by tools are shown inline without being resent as base64 text in later model requests. Chabeau picks Kitty graphics over Sixel when both are advertised, and `CHABEAU_IMAGE_PROTOCOL=kitty|sixel|off` can force or disable inline graphics. Use `chabeau say` for scripted output without terminal graphics.
+- Kitty, Ghostty, WezTerm and Konsole
+- Terminals that support Sixel, such as foot, mlterm, Contour and iTerm2
 
-When an image model is active, the input title changes to “Image description” and the main title marks the model with `Image`. The description is sent to the image endpoint along with any images you attached to it, for models that edit images; sizing, quality, variants, and other image options are only available to [chat models](tools.md#image-options). Ctrl+R retries the last image description with the current image model, replacing the previous image response. MCP tools, `/refine`, and character/persona/preset injection remain inactive in image mode. Generated images are stored in the transcript as normal image messages, so they scroll, save/load in sessions, and dump as `[Image]`. While a reply is selected (Ctrl+X, then `r`), pressing `s` saves the selected assistant turn's image(s), including images attached to tool results in that turn, to `chabeau-image-YYYY-MM-DD-HHMMSS.png` (using numbered suffixes for multiple images), with the normal filename/overwrite prompt on conflict. Saved sessions keep image bytes as files under the session's `images/` directory rather than embedding base64 in `session.json`.
+Other terminals show a description instead. This also applies inside tmux and GNU Screen. If
+Chabeau gets it wrong, set `CHABEAU_IMAGE_PROTOCOL` to `kitty`, `sixel` or `off`.
+
+- PNG, JPEG and WebP images can be shown, up to 16 MiB and 16,384 pixels per side.
+- Images that a reply only links to are not loaded. Their description is a link that you can open.
+- To save the images of a message, select it with `Alt+Up` and press `s`.
+
+### Image mode
+
+If you choose an image model, the title of the input changes to "Image description".
+`Ctrl+R` creates the last image again. If you choose another model or provider, an image that is
+still being created is cancelled.
+
+Characters, personas, presets, tools and `/refine` have no effect in this mode. For options such
+as size and quality, ask a chat model with the **Run prompt** tool instead, see
+[Image options](tools.md#image-options).

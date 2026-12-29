@@ -9,10 +9,11 @@ Type "What's your favorite food?"
 Enter
 Source lib/wait-turn.tape
 
-Type "We can select and edit the assistant's response with Ctrl+X."
+Type "We can select and edit the assistant's response with Ctrl+X, then R."
 Source lib/del-input.tape
 
 Ctrl+X
+Type "r"
 Sleep 1
 Enter
 PageUp

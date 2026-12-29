@@ -6,7 +6,7 @@ This repository contains Chabeau, an open source (CC-0) chatbot TUI for remote A
 - Ensure new functionality does not introduce usability, security or accessibility regressions.
 - Add unit tests opportunistically.
 - Update docs as needed after you've completed the main objective:
-  - Put user-facing behavior and usage guidance in `README.md`. Keep it short and about what to do inside the app. Details go in `docs/`: `command-line.md` for commands and options, `configuration.md` for `config.toml`, `tools.md` for MCP and built-in tools.
+  - Put user-facing behavior and usage guidance in `README.md`. Keep it short and about what to do inside the app. Details go in `docs/`: `guide.md` for chatting and keys, `command-line.md` for commands and options, `configuration.md` for `config.toml`, `tools.md` for MCP and built-in tools.
   - Put architecture notes, internal module responsibilities, design rationale, and source file-tree updates in `ARCHITECTURE.md`.
 - Always run `cargo test`, `cargo check`, `cargo fmt` and `cargo clippy` after you've completed the main objective.
 - Feel free to suggest changes to WISHLIST.md after all these steps have been completed. Thanks for making Chabeau better!
@@ -30,5 +30,5 @@ This repository contains Chabeau, an open source (CC-0) chatbot TUI for remote A
 
 ## Performance validations
 - When you implement performance-sensitive features (rendering, scrolling, parsing, streaming), validate with Criterion benchmarks in addition to unit tests.
-- See `benches/README.md` for a quick scaffold on adding benches locally (and how to export internal modules temporarily via `src/lib.rs`).
+- See `benches/README.md` for what the benches cover and how to add one.
 - Prefer deterministic unit tests for performance properties (cache reuse, bounded work). Avoid wall-clock thresholds in `cargo test`; use `cargo bench` to quantify improvements and regressions.

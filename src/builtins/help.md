@@ -8,10 +8,10 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 
 - Enter: Send message
 - Alt+Enter or Ctrl+J: New line in input
-- F4: Toggle compose mode (Enter=new line, Alt+Enter=send)
+- F4: Toggle compose mode, in which Enter starts a new line and Alt+Enter sends
 - Ctrl+R: Retry last response
 - Ctrl+N: Re-run the most recent `/refine` prompt
-- Ctrl+D: Exit when input is empty (prints transcript), offering to save an unsaved conversation (press it again to save); otherwise [Del]
+- Ctrl+D: With an empty input, exit and print the transcript. If the conversation is unsaved, Chabeau asks first (press it again to save). With text, delete the next character
 - Ctrl+C: Exit without saving (no transcript); press twice if the conversation is unsaved
 - Ctrl+P: Open the command palette: type to search all commands and settings, Enter=Run, Esc or Ctrl+P=Close
 - Alt+Up/Down: Select a message, yours or a reply, and step through them
@@ -19,14 +19,14 @@ Find a bug? Let us know: https://github.com/permacommons/chabeau/issues
 - Ctrl+B: Select code blocks (copy `c`, save `s`)
 - Ctrl+L: Clear status message
 - Ctrl+O: Inspect tool calls/results (Esc=Close, Tab=Toggle request/response, D=Decode, C=Copy payload, S=Save attachments)
-- Tab: Switch focus between transcript, thinking panel (if it is open) and input (`›` marks the active area, `·` the inactive) unless the current input starts with `/`, in which case it autocompletes slash commands and `/attach` file names. Tab stays on the transcript while you're in message-select (Alt+Up, or Ctrl+X, then `p` or `r`) or block-select (Ctrl+B) mode until you exit or finish selecting.
-- Shift+Tab: Switch focus in the opposite direction
+- Tab: Switch between transcript, thinking panel (if it is open and has text) and input. `›` marks the active area, `·` the others. If the input starts with `/`, complete commands and file names instead
+- Shift+Tab: Switch in the opposite direction
 - Ctrl+T: Open in external editor (requires `$EDITOR` to be set)
-- In forms, such as questions from MCP servers: Tab/↑/↓=Move, ←/→=Choose, Space=Toggle, Ctrl+S=Send, Ctrl+D=Decline, Ctrl+T=Open text in external editor, Esc=Cancel (asks if there are changes). Text fields have the same editing keys as the input, and ↑/↓ move within a longer text first. Enter goes on to the next field, also in compose mode
+- In forms, such as questions from MCP servers: Tab/↑/↓=Move, ←/→=Choose, Space=Toggle, Ctrl+S=Send, Ctrl+D=Decline, Ctrl+T=Open text in external editor, Esc=Cancel (asks if there are changes). Text fields have the same editing keys as the input. Enter goes on to the next field
 - Esc: Interrupt streaming / cancel modes (commands that write to the chat, such as `/help`, also interrupt)
 - Arrow keys: Move within the focused area; Up/Down scroll when the transcript or thinking panel is focused
 - PageUp/PageDown: Move one page in the focused area
-- Home/End: Jump to top/bottom of history, or to the start/end of the line in the input
+- Home/End: Jump to the top/bottom of the transcript or thinking panel, or to the start/end of the line in the input
 
 ## Commands After Ctrl+X
 
@@ -57,7 +57,7 @@ While selecting, `p`, `r` and `m` alone go to the one before, and from the first
 
 Some terminals keep certain combinations for themselves, or send Ctrl+Backspace as a plain Backspace. Alt+Backspace and Ctrl+W work in most of them.
 
-## Picker Navigation
+## Lists
 
 Windows show their most important keys at the bottom. These work as well where they apply:
 
@@ -65,18 +65,16 @@ Windows show their most important keys at the bottom. These work as well where t
 - Enter: Apply selection (session only; saves `/tools` choices)
 - Alt+Enter or Ctrl+J: Apply selection and save to config
 - Del: Remove the default from the selected entry, or delete the selected session
-- Type to search, Backspace to change the search
+- Type or paste: Search the list
 - F2: Edit the selected provider, MCP server, persona or preset, or the key for web searches in `/tools`. In the form, Ctrl+D deletes it
-- Ctrl+O: Inspect full details (Esc=Back to picker)
-- Esc: Cancel picker
-- ↑/↓: Navigate options
-- Home/End: Jump to first/last option
-- F6: Toggle sort mode
-- Type or paste: Filter options
+- Ctrl+O: Inspect full details (Esc=Back to the list)
+- Esc: Close the list
+- ↑/↓: Move
+- Home/End: Jump to the first/last entry
+- F6: Change the order
 
 ## Tips
 
-- Not all terminals support clickable hyperlinks. Even if yours does, you may need to hold a modifier key like [Ctrl] while clicking.
+- Not all terminals support clickable links. If yours does, you may need to hold a key such as Ctrl while clicking.
 - Use `/log` to start logging from where you are.
 - `/dump` creates a one-off snapshot of the _entire_ conversation so far.
-- Use Ctrl+B to copy (`c`) or save (`s`) code blocks.

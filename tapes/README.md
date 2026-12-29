@@ -1,4 +1,4 @@
-## VHS tapes
+# VHS tapes
 
 These are scripts for [VHS](https://github.com/charmbracelet/vhs), a CLI
 video recording utility.
@@ -7,7 +7,7 @@ Each script showcases a Chabeau core feature. They should be regularly
 re-run, both as an implicit integration test, and to reflect updates in the
 UI.
 
-The lib/ directory contains reusable scirpt blocks, nothing fancy.
+The lib/ directory contains reusable script blocks, nothing fancy.
 
 For MCP-focused recordings, run `./mcp.sh mcp.tape` (or another tape path)
 from this directory. Use `./mcp.sh --no-prompt mcp.tape` to skip the final

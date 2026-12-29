@@ -1,60 +1,53 @@
 # Sample Chabeau configuration file.
-# Copy this to your platform's config directory to customize defaults:
+# You can set most of this inside Chabeau instead. Copy the file to:
 #   Linux:   ~/.config/chabeau/config.toml
 #   macOS:   ~/Library/Application Support/org.permacommons.chabeau/config.toml
-#   Windows: %APPDATA%/chabeau/config.toml
+#   Windows: %APPDATA%\permacommons\chabeau\config\config.toml
 
 # Select which provider Chabeau starts with.
-# Use `chabeau set default-provider <provider>` to update this interactively.
+# In the app: `/provider`, then Alt+Enter on the provider.
 default_provider = "poe"
 
-# Enable or disable rich text rendering features.
-# These options also toggle when you run `/markdown` or `/syntax` in the TUI.
+# Formatted text and highlighted code. In the app: `/markdown` and `/syntax`.
 markdown = true
 syntax = true
 
 # Choose a theme. Built-in options: dark, light, dracula, amber, phosphor, paper,
 # solarized-dark, solarized-light, high-contrast-dark, high-contrast-light.
-# Use `/theme` (Alt+Enter to persist) or `chabeau set theme <theme-id>`.
+# In the app: `/theme`, then Alt+Enter on the theme.
 theme = "dark"
 
-# Uncomment to hide built-in presets that ship with Chabeau.
+# Uncomment to hide the presets that come with Chabeau.
 # builtin_presets = false
 
-# Persist default models per provider.
-# Set them with: `chabeau set default-model <provider> <model>`
+# The default model of each provider. In the app: `/model`, then Alt+Enter on the model.
 [default_models]
-poe = "gpt-5-chat"
-anthropic = "claude-sonnet-4-5-20250929"
+poe = "gpt-5"
+anthropic = "claude-sonnet-5-6"
 
-# Configure default characters by provider and model.
-# Values refer to filenames in your cards directory without extensions
-# (e.g., hypatia for hypatia.json or hypatia.png).
+# Default characters by provider and model. Use the name of the file in the folder `cards`
+# without its extension, such as hypatia for hypatia.json or hypatia.png.
 [default_characters]
   [default_characters.poe]
-  "gpt-5-chat" = "hypatia"
+  "gpt-5" = "hypatia"
 
-# Configure default personas by provider and model.
-# Values refer to persona IDs defined in the [[personas]] section below.
+# Default personas by provider and model. Use the IDs from the [[personas]] entries below.
 [default_personas]
   [default_personas.poe]
-  "gpt-5-chat" = "developer"
+  "gpt-5" = "developer"
 
-# Configure default presets by provider and model.
-# Values refer to preset IDs defined in the [[presets]] section below.
+# Default presets by provider and model. Use the IDs from the [[presets]] entries below.
 [default_presets]
   [default_presets.poe]
-  "gpt-5-chat" = "focus"
+  "gpt-5" = "focus"
 
-# Configure default reasoning effort by provider and model.
+# Default reasoning effort by provider and model.
 # Levels: none, minimal, low, medium, high, xhigh, max (depends on the model)
 # [default_efforts.openrouter]
 # "openai/gpt-5" = "high"
 
-# Register custom providers, each in its own
-# [[custom_providers]] block.
-#
-# These appear alongside built-ins when you run `/provider` or `chabeau -p`.
+# Your own providers, each in its own [[custom_providers]] entry. In the app: `/provider`, then
+# "[New provider]", which also stores the API key.
 [[custom_providers]]
 id = "myproxy"
 display_name = "My Proxy"
@@ -63,19 +56,11 @@ base_url = "https://api.example.com/v1"
 # api_protocol = "openai-chat-completions"  # or "openai-responses" / "anthropic-messages"
 # image_protocol = "openai-images"  # or "openrouter-images" / "venice"
 # max_output_tokens = 8192  # only if the provider needs a specific limit
+# max_context_tokens = 128000  # if the provider doesn't report it
 
-# Configure MCP servers for MCP-over-HTTP access.
-#
-# Tokens are stored in the system keyring under each server id.
-# The preferred way to configure MCP servres is via OAuth,
-# which is done automatically if you add an MCP server via
-#
-# 	chabeau mcp add
-#
-# For servers that require a bearer token, you can set it with:
-#
-#	chabeau mcp token <server-id>
-#
+# MCP servers with a web address. In the app: `/mcp`, then "[New MCP server]". This also signs
+# you in or stores an access token, which you can't put into this file. If you edit the file, use
+# `/mcp <server-id> sign-in` or `chabeau mcp token add <server-id>` for that.
 [[mcp_servers]]
 id = "local-mcp"
 display_name = "Local MCP"
@@ -83,26 +68,26 @@ base_url = "http://localhost:3333"
 transport = "streamable-http"
 enabled = true
 allowed_tools = ["weather.lookup", "time.now"]
-# headers = { SOME_SERVICE_API_KEY = "your-key" } # Optional custom HTTP headers (advanced mode in CLI)
-# yolo = true  # Skip permission prompts for this server (use with care).
+# headers = { SOME_SERVICE_API_KEY = "your-key" } # Additional request headers
+# yolo = true  # Run its tools without asking (use with care)
 # protocol_version = "2024-11-05" # To require a certain version instead of detecting it
-# tool_payloads = "turn" # Retention of raw tool payloads: turn | window | all
-# tool_payload_window = 5 # When set to "window", retain payloads for n turns
+# tool_payloads = "turn" # Which tool results to send in full: turn | window | all
+# tool_payload_window = 5 # With "window", how many of the latest results
+# tool_timeout = 60 # End tool calls after this many seconds without progress
+# instructions = false # Leave out what the server tells the model about its use
 
-# Configure MCP servers that launch over stdio.
+# MCP servers that are programs on your computer.
 [[mcp_servers]]
 id = "local-stdio"
 display_name = "Local MCP (stdio)"
 transport = "stdio"
 command = "mcp-server"
 args = ["--mode", "stdio"]
-# env = { MCP_SERVER_TOKEN = "local-dev" } # Passed to the MCP server process (not the client).
+# env = { MCP_SERVER_TOKEN = "local-dev" } # Environment variables for the program
 enabled = true
 # yolo = false
 
-# Add custom themes, each in its own [[custom_themes]] block.
-#
-# Select them with `/theme` in the app.
+# Your own themes, each in its own [[custom_themes]] entry. Select them with `/theme`.
 [[custom_themes]]
 id = "midnight"
 display_name = "Midnight"
@@ -112,7 +97,7 @@ user_text = "#9cdcfe"
 assistant_text = "#ce9178"
 selection_highlight = "#264f78"
 input_border = "#3a3d41"
-# Optional: customize app messages emitted by Chabeau itself
+# Optional: messages from Chabeau itself
 app_info_prefix = "ℹ️  "
 app_info_prefix_style = "#4fc1ff"
 app_info_text = "#9cdcfe"
@@ -134,8 +119,7 @@ dialog_backdrop = 55             # How much the chat behind fades, in percent
 md_h1 = "#4fc1ff,bold"
 md_codeblock_bg = "#0d1220"
 
-# Define personas to represent different user identities in conversations.
-# Use `/persona` in the TUI or `--persona <id>` on the CLI to activate.
+# Personas say who you are. Choose, add and change them with `/persona`.
 [[personas]]
 id = "developer"
 display_name = "Alex"
@@ -149,10 +133,9 @@ bio = "Sam is a computer science student learning about AI and machine learning.
 [[personas]]
 id = "casual"
 display_name = "Jordan"
-# bio is optional - persona will just change the display name
+# Without a bio, the persona only changes your name
 
-# Define presets for reusable system instructions.
-# Use `/preset` in the TUI or `--preset <id>` on the CLI to activate.
+# Presets are instructions that you can reuse. Choose, add and change them with `/preset`.
 [[presets]]
 id = "focus"
 pre = """
@@ -178,7 +161,7 @@ Be concise and to the point. Avoid unnecessary elaboration.
 """
 # post is optional
 
-# Optional built-in tools (all off by default). Configure in the TUI with /tools.
+# Built-in tools, all off by default. In the app: `/tools`.
 # [builtin_tools]
 # enabled = ["read_file", "memory_read"]
 # yolo = false

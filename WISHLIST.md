@@ -19,6 +19,4 @@ Items are removed when completed.
 ### Low priority
 
 - Centralize help text — [OPEN]
-  - Create a small `ui/help.rs` with canonical key-hint strings used by CLI long_about, `/help`, and renderer titles — [OPEN]
-- Picker OSC8 state handling — [OPEN]
-  - Investigate replacing the temporary clone used to strip link modifiers with a render-time style mask so we reuse the cached transcript buffer and toggle hyperlink styling without allocating new `Line` vectors when pickers open/close.
+  - Use the same descriptions of keys in `/help`, the command palette and the window frames — [OPEN]

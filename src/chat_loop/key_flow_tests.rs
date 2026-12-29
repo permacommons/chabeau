@@ -3090,3 +3090,49 @@ async fn character_cards_are_imported_in_their_list() {
     flow.press(KeyCode::Enter).await;
     assert!(!flow.read(|app| app.forms.is_open()).await);
 }
+
+#[tokio::test]
+async fn the_key_for_web_searches_is_set_and_removed_in_the_tools_list() {
+    let _config = crate::utils::test_utils::TestConfigEnv::new();
+    let mut env = crate::utils::test_utils::TestEnvVarGuard::new();
+    env.remove_var("BRAVE_SEARCH_API_KEY");
+    env.remove_var("BRAVE_API_KEY");
+    let mut flow = KeyFlow::with_default_app();
+    flow.update(|app| {
+        app.open_tools_picker();
+        app.picker.select("fetch_url");
+    })
+    .await;
+
+    flow.press(KeyCode::F(2)).await;
+    assert!(!flow.read(|app| app.forms.is_open()).await, "no settings");
+    flow.update(|app| app.picker.select("web_search")).await;
+    assert!(flow.render().await.contains("F2 search key"));
+
+    flow.press(KeyCode::F(2)).await;
+    flow.press(KeyCode::Enter).await;
+    assert!(flow.read(|app| app.forms.is_open()).await, "needs a key");
+    flow.type_text("my-search-key").await;
+    assert!(!flow.render().await.contains("my-search-key"));
+    flow.press(KeyCode::Enter).await;
+    let status = flow.status().await;
+    assert_eq!(status.as_deref(), Some("Saved key for Brave Search"));
+    assert_eq!(
+        flow.read(|app| app.current_picker_mode()).await,
+        Some(crate::app::PickerMode::Tools)
+    );
+
+    // A stored key stays, unless its removal is confirmed.
+    flow.update(|app| app.open_search_form_with_stored_key())
+        .await;
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    assert!(flow.render().await.contains("Remove the stored API key?"));
+    assert!(flow.read(|app| app.forms.is_open()).await);
+    flow.press_with(KeyCode::Char('d'), CTRL).await;
+    let status = flow.status().await;
+    assert_eq!(status.as_deref(), Some("Removed key for Brave Search"));
+
+    env.set_var("BRAVE_API_KEY", "from-env");
+    flow.press(KeyCode::F(2)).await;
+    assert!(flow.render().await.contains("BRAVE_API_KEY is used"));
+}

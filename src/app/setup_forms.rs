@@ -182,3 +182,15 @@ fn import(values: Values) -> BlockingJob {
         },
     )
 }
+
+/// Tests never store keys, so that a stored one has to be made up.
+#[cfg(test)]
+impl App {
+    pub(crate) fn open_search_form_with_stored_key(&mut self) {
+        let key = SearchKey {
+            is_stored: true,
+            variable: None,
+        };
+        open_search_form(self, key, "", None);
+    }
+}

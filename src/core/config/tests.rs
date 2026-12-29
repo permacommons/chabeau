@@ -336,7 +336,6 @@ fn test_custom_theme_save_load() {
         input_border: Some("green".to_string()),
         input_title: Some("gray".to_string()),
         input_text: Some("white".to_string()),
-        input_cursor_modifiers: Some("reversed".to_string()),
         ..Default::default()
     });
     cfg.save_to_path(&config_path).expect("save failed");
@@ -1022,4 +1021,17 @@ fn limits_and_caching_come_from_custom_providers() {
     };
     assert_eq!(config.provider_cache_settings("gateway"), caching);
     assert_eq!(config.provider_cache_settings("openai"), Default::default());
+}
+
+#[test]
+fn themes_with_unknown_settings_still_load() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    let theme =
+        "[[custom_themes]]\nid = \"mine\"\ndisplay_name = \"Mine\"\ninput_text = \"white\"\n";
+    std::fs::write(&path, format!("{theme}no_such_setting = \"reversed\"\n")).unwrap();
+
+    let config = Config::load_from_path(&path).unwrap();
+    let theme = config.get_custom_theme("mine").unwrap();
+    assert_eq!(theme.input_text.as_deref(), Some("white"));
 }

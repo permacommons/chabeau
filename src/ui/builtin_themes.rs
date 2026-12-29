@@ -29,7 +29,6 @@ pub struct ThemeSpec {
     pub input_border: Option<String>,
     pub input_title: Option<String>,
     pub input_text: Option<String>,
-    pub input_cursor_modifiers: Option<String>,
     // Markdown extensions (all optional)
     pub md_h1: Option<String>,
     pub md_h2: Option<String>,
@@ -103,7 +102,6 @@ pub fn theme_spec_from_custom(ct: &CustomTheme) -> ThemeSpec {
         input_border: ct.input_border.clone(),
         input_title: ct.input_title.clone(),
         input_text: ct.input_text.clone(),
-        input_cursor_modifiers: ct.input_cursor_modifiers.clone(),
         md_h1: ct.md_h1.clone(),
         md_h2: ct.md_h2.clone(),
         md_h3: ct.md_h3.clone(),

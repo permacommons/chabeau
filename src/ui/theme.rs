@@ -78,8 +78,6 @@ pub struct Theme {
 
     // Input area
     pub input_text_style: Style,
-    pub input_cursor_style: Style,
-    pub input_cursor_line_style: Style,
     pub input_cursor_color: Option<Color>,
 
     // Markdown styles (optional overrides with sensible fallbacks)
@@ -126,8 +124,6 @@ impl Theme {
             input_title_style: Style::default().fg(Color::Gray),
 
             input_text_style: Style::default().fg(Color::White),
-            input_cursor_style: Style::default().add_modifier(Modifier::REVERSED),
-            input_cursor_line_style: Style::default(),
             input_cursor_color: Some(Self::default_cursor_color_for_bg(Color::Black)),
             md_h1: None,
             md_h2: None,
@@ -198,8 +194,6 @@ impl Theme {
             input_title_style: Style::default().fg(Color::DarkGray),
 
             input_text_style: Style::default().fg(Color::Black),
-            input_cursor_style: Style::default().add_modifier(Modifier::REVERSED),
-            input_cursor_line_style: Style::default(),
             input_cursor_color: Some(Self::default_cursor_color_for_bg(Color::White)),
             md_h1: None,
             md_h2: None,
@@ -270,8 +264,6 @@ impl Theme {
             input_title_style: Style::default().fg(Color::LightMagenta),
 
             input_text_style: Style::default().fg(Color::White),
-            input_cursor_style: Style::default().add_modifier(Modifier::REVERSED),
-            input_cursor_line_style: Style::default(),
             input_cursor_color: Some(Self::default_cursor_color_for_bg(Color::Black)),
             md_h1: None,
             md_h2: None,
@@ -343,8 +335,6 @@ impl Theme {
             input_border_style: Style::default(),
             input_title_style: Style::default(),
             input_text_style: Style::default(),
-            input_cursor_style: Style::default().add_modifier(Modifier::REVERSED),
-            input_cursor_line_style: Style::default(),
             input_cursor_color: Some(Self::default_cursor_color_for_bg(Color::Reset)),
             md_h1: Some(Style::default().add_modifier(Modifier::BOLD)),
             md_h2: Some(Style::default().add_modifier(Modifier::BOLD)),
@@ -549,22 +539,6 @@ impl Theme {
             input_title_style: parse_style(&spec.input_title),
 
             input_text_style: parse_style(&spec.input_text),
-            input_cursor_style: {
-                let mut s = Style::default();
-                if let Some(ref mods) = spec.input_cursor_modifiers {
-                    for tok in mods.split(',').map(|t| t.trim()) {
-                        match tok.to_ascii_lowercase().as_str() {
-                            "bold" => s = s.add_modifier(Modifier::BOLD),
-                            "reversed" => s = s.add_modifier(Modifier::REVERSED),
-                            "italic" => s = s.add_modifier(Modifier::ITALIC),
-                            "underline" | "underlined" => s = s.add_modifier(Modifier::UNDERLINED),
-                            _ => {}
-                        }
-                    }
-                }
-                s
-            },
-            input_cursor_line_style: Style::default(),
             input_cursor_color: cursor_color,
             md_h1: spec.md_h1.as_ref().map(|s| parse_style(&Some(s.clone()))),
             md_h2: spec.md_h2.as_ref().map(|s| parse_style(&Some(s.clone()))),
@@ -787,8 +761,6 @@ pub fn quantize_theme_if_needed(mut theme: Theme, depth: ColorDepth) -> Theme {
     theme.input_title_style = quantize_style(theme.input_title_style, depth);
 
     theme.input_text_style = quantize_style(theme.input_text_style, depth);
-    theme.input_cursor_style = quantize_style(theme.input_cursor_style, depth);
-    theme.input_cursor_line_style = quantize_style(theme.input_cursor_line_style, depth);
     theme.input_cursor_color = theme
         .input_cursor_color
         .map(|color| quantize_color(color, depth));

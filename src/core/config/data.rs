@@ -89,7 +89,6 @@ pub struct CustomTheme {
     pub input_border: Option<String>,
     pub input_title: Option<String>,
     pub input_text: Option<String>,
-    pub input_cursor_modifiers: Option<String>,
     pub md_h1: Option<String>,
     pub md_h2: Option<String>,
     pub md_h3: Option<String>,

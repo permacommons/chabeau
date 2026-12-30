@@ -5,6 +5,7 @@ use crate::app::{App, BlockingJob};
 use crate::commands::registry::CommandInvocation;
 use crate::commands::CommandResult;
 use crate::core::user_attachments::LoadedFile;
+use crate::utils::path::expand_home;
 use std::path::{is_separator, Path, PathBuf};
 
 const USAGE_ATTACH: &str = "Usage: /attach <file> [<file>...]";
@@ -108,17 +109,6 @@ fn split_args(args: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(paths)
-}
-
-fn expand_home(path: &str) -> PathBuf {
-    let home = || directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
-    match path.strip_prefix('~') {
-        Some("") => home().unwrap_or_else(|| path.into()),
-        Some(rest) if rest.starts_with(is_separator) => home()
-            .map(|home| home.join(rest.trim_start_matches(is_separator)))
-            .unwrap_or_else(|| path.into()),
-        _ => path.into(),
-    }
 }
 
 /// The part of the input that names files for `/attach`, if the cursor is at its

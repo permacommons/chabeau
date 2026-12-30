@@ -172,10 +172,10 @@ fn validation_rejects_unknown_arguments_and_respects_permission_scopes() {
     let default = Config::default();
     let read = find_spec_by_model_name(READ_FILE_TOOL).expect("read spec");
     assert!(validate_arguments(read, &json!({"path": "a.txt"}), &default).is_ok());
-    assert!(validate_arguments(read, &json!({"path": "a.txt", "head": 2}), &default).is_ok());
+    assert!(validate_arguments(read, &json!({"path": "a.txt", "end_line": 2}), &default).is_ok());
     assert!(validate_arguments(
         read,
-        &json!({"path": "a.txt", "head": 2, "tail": 2}),
+        &json!({"path": "a.txt", "end_line": 2, "tail": 2}),
         &default
     )
     .is_err());

@@ -7,6 +7,7 @@ pub mod input;
 pub mod interactive_command;
 pub mod line_editor;
 pub mod logging;
+pub(crate) mod path;
 pub mod readable_json;
 pub mod terminal_handoff;
 #[cfg(test)]

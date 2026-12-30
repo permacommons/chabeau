@@ -6,6 +6,7 @@
 
 mod memory;
 mod operations;
+mod read_file;
 
 use std::sync::LazyLock;
 
@@ -88,9 +89,9 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             name: READ_FILE_TOOL,
             label: "Read file",
             group: "Files",
-            summary: "Read a local text file, optionally limited with head or tail lines.",
+            summary: "Read a local text file, or some of its lines.",
             warning: None,
-            description: "Read a text file from the local filesystem. Use `head` or `tail` to limit the number of returned lines.",
+            description: "Read a text file from the local filesystem. Prefer this to shell commands such as cat, head, tail or sed. Set `start_line` and `end_line` to read a part, for example around a search result, or `tail` to read the end. Files can have any size. If the requested lines don't fit into one result, it says where to continue.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -98,18 +99,21 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Path to the file to read (relative paths resolve from the session working directory)."
+                        "description": "Path to the file to read (relative paths resolve from the session working directory, and `~` is the home directory)."
                     },
-                    "head": {
+                    "start_line": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": 10000,
-                        "description": "Return only the first N lines."
+                        "description": "First line to return, counting from 1."
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Last line to return."
                     },
                     "tail": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": 10000,
                         "description": "Return only the last N lines."
                     }
                 }
@@ -130,7 +134,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Path to the file to write or edit."
+                        "description": "Path to the file to write or edit (`~` is the home directory)."
                     },
                     "mode": {
                         "type": "string",
@@ -592,10 +596,12 @@ pub fn validate_arguments(
         return Err(errors.join("; "));
     }
     if spec.id == "read_file"
-        && arguments.get("head").is_some_and(|value| !value.is_null())
         && arguments.get("tail").is_some_and(|value| !value.is_null())
+        && ["start_line", "end_line"]
+            .iter()
+            .any(|name| arguments.get(*name).is_some_and(|value| !value.is_null()))
     {
-        return Err("Specify either head or tail, not both.".to_string());
+        return Err(read_file::TAIL_WITH_RANGE.to_string());
     }
     if spec.id == "write_text" {
         validate_write_text_arguments(arguments)?;
@@ -795,7 +801,7 @@ pub async fn execute_tool(
     };
     let arguments = request.arguments.clone().unwrap_or_default();
     let result = match spec.id {
-        "read_file" => operations::read_file(&arguments).await,
+        "read_file" => read_file::read_file(&arguments).await,
         "write_text" => operations::write_text(&arguments).await,
         "execute_command" => operations::execute_command(&arguments).await,
         "fetch_url" => operations::fetch_url(context, &arguments).await,

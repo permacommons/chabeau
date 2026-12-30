@@ -22,10 +22,10 @@ use crate::core::image_generation::{
 use crate::core::model_info::ModelTarget;
 use crate::core::tool_call::ToolCallOutput;
 use crate::core::usage::RequestKind;
+use crate::utils::path::expand_home;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
 use tokio_util::sync::CancellationToken;
 
-const READ_DEFAULT_LINES: usize = 200;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_FETCH_READ_BYTES: usize = 128 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -55,14 +55,17 @@ const MAX_MODEL_DESCRIPTION_CHARS: usize = 100;
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(300);
 
-fn require_string<'a>(arguments: &'a Map<String, Value>, name: &str) -> Result<&'a str, String> {
+pub(super) fn require_string<'a>(
+    arguments: &'a Map<String, Value>,
+    name: &str,
+) -> Result<&'a str, String> {
     arguments
         .get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("Tool requires string argument '{name}'."))
 }
 
-fn optional_positive_u64(
+pub(super) fn optional_positive_u64(
     arguments: &Map<String, Value>,
     name: &str,
 ) -> Result<Option<u64>, String> {
@@ -86,74 +89,18 @@ fn optional_u64(arguments: &Map<String, Value>, name: &str) -> Result<Option<u64
     }
 }
 
-fn resolve_path(raw: &str) -> Result<PathBuf, String> {
+pub(super) fn resolve_path(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("Path cannot be empty.".to_string());
     }
-    let path = PathBuf::from(trimmed);
+    let path = expand_home(trimmed);
     if path.is_absolute() {
         return Ok(path);
     }
     let cwd = std::env::current_dir()
         .map_err(|err| format!("Unable to determine working directory: {err}"))?;
     Ok(cwd.join(path))
-}
-
-pub(crate) async fn read_file(arguments: &Map<String, Value>) -> Result<String, String> {
-    let raw_path = require_string(arguments, "path")?;
-    let head = optional_positive_u64(arguments, "head")?.map(|value| value as usize);
-    let tail = optional_positive_u64(arguments, "tail")?.map(|value| value as usize);
-    if head.is_some() && tail.is_some() {
-        return Err("Specify either head or tail, not both.".to_string());
-    }
-    let path = resolve_path(raw_path)?;
-    let metadata = tokio::fs::metadata(&path)
-        .await
-        .map_err(|err| format!("Failed to read file metadata for {}: {err}", path.display()))?;
-    if !metadata.is_file() {
-        return Err(format!("Not a regular file: {}", path.display()));
-    }
-    if metadata.len() > MAX_FILE_BYTES {
-        return Err(format!(
-            "File is too large ({} bytes; maximum {}).",
-            metadata.len(),
-            MAX_FILE_BYTES
-        ));
-    }
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|err| format!("Failed to read {}: {err}", path.display()))?;
-    if bytes.contains(&0) {
-        return Err(format!("Refusing to read binary file: {}", path.display()));
-    }
-    let content = String::from_utf8(bytes)
-        .map_err(|_| format!("File is not valid UTF-8 text: {}", path.display()))?;
-    let lines: Vec<&str> = content.lines().collect();
-    if lines.is_empty() {
-        return Ok(format!("File: {}\n(empty)", path.display()));
-    }
-    let total = lines.len();
-    let (start, end) = if let Some(count) = head {
-        (0, count.min(total))
-    } else if let Some(count) = tail {
-        let start = total.saturating_sub(count);
-        (start, total)
-    } else {
-        (0, READ_DEFAULT_LINES.min(total))
-    };
-    let mut output = format!(
-        "File: {}\nLines {}-{} of {}\n\n",
-        path.display(),
-        start + 1,
-        end,
-        total
-    );
-    for line in &lines[start..end] {
-        output.push_str(line);
-        output.push('\n');
-    }
-    Ok(truncate_output(&output, MAX_TOOL_OUTPUT_BYTES))
 }
 
 async fn write_file_atomic(
@@ -1547,29 +1494,15 @@ mod tests {
         value.as_object().cloned().unwrap_or_default()
     }
 
-    #[tokio::test]
-    async fn read_file_supports_head_tail_and_rejects_both() {
-        let dir = TempDir::new().expect("tempdir");
-        let file = dir.path().join("sample.txt");
-        std::fs::write(&file, "one\ntwo\nthree\nfour\n").expect("write");
-
-        let head = read_file(&args(json!({"path": file, "head": 2})))
-            .await
-            .expect("head");
-        assert!(head.contains("Lines 1-2 of 4"));
-        assert!(head.contains("one\ntwo"));
-        assert!(!head.contains("three"));
-
-        let tail = read_file(&args(json!({"path": file, "tail": 2})))
-            .await
-            .expect("tail");
-        assert!(tail.contains("Lines 3-4 of 4"));
-        assert!(tail.contains("three\nfour"));
-
-        let both = read_file(&args(json!({"path": file, "head": 2, "tail": 2})))
-            .await
-            .unwrap_err();
-        assert!(both.contains("either head or tail"));
+    #[test]
+    fn paths_can_start_at_the_home_directory() {
+        let home = directories::BaseDirs::new()
+            .unwrap()
+            .home_dir()
+            .to_path_buf();
+        assert_eq!(resolve_path("~/a/b.txt").unwrap(), home.join("a/b.txt"));
+        assert_eq!(resolve_path("~").unwrap(), home);
+        assert!(resolve_path("~other/a").unwrap().ends_with("~other/a"));
     }
 
     #[tokio::test]

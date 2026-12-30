@@ -1485,7 +1485,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `builtin_oauth.rs` – Built-in OAuth callback assets and helpers
   - `builtin_presets.rs` – Built-in preset loader
   - `builtin_providers.rs` – Built-in provider configuration (loads from `builtins/models.toml`)
-  - `builtin_tools/` – In-process built-in toolbox specifications, operations, and global key/value memory
+  - `builtin_tools/` – In-process built-in toolbox specifications, operations, reading files line by line, and global key/value memory
     - `mod.rs` – Tool specs, dynamic permission-scoped schemas, validation, dispatch, and preamble helper
     - `operations.rs` – File, shell, URL, search, model/provider, nested-prompt, and image-viewing tool implementations
     - `memory.rs` – Atomic global key/value memory store
@@ -1618,6 +1618,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `line_editor.rs` – Shared single-line terminal editor for interactive CLI/auth prompts
   - `logging.rs` – Conversation log with a background writer thread
   - `mod.rs` – Utility module declarations
+  - `path.rs` – The home directory in paths that users and models write
   - `terminal_handoff.rs` – Shared guard that suspends and restores the TUI around external programs
   - `test_utils.rs` – Test app, environment guard, mock HTTP, and image helpers
   - `readable_json.rs` – JSON as indented text for people, without quotes and escapes

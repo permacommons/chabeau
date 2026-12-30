@@ -752,12 +752,13 @@ fn close_session_picker(app: &mut App) -> Option<AppCommand> {
 
 fn save_tools_selection(app: &App) -> BlockingJob {
     let enabled = app.picker.selected_tool_ids();
-    let (cross_provider_access, allow_interactive_commands) =
+    let (cross_provider_access, allow_interactive_commands, allow_local_addresses) =
         app.picker.selected_permission_scopes();
     let apply = move |config: &mut Config| {
         config.builtin_tools.enabled = enabled;
         config.builtin_tools.cross_provider_access = cross_provider_access;
         config.builtin_tools.allow_interactive_commands = allow_interactive_commands;
+        config.builtin_tools.allow_local_addresses = allow_local_addresses;
     };
     let save = apply.clone();
     BlockingJob::save_config(
@@ -772,16 +773,21 @@ fn save_tools_selection(app: &App) -> BlockingJob {
             } else {
                 "config.toml not saved"
             };
-            input::set_status_message(
-                app,
-                format!(
-                    "Built-in tools: {} enabled • cross-provider: {} • interactive commands: {} ({persist_note})",
-                    app.config.builtin_tools.enabled.len(),
-                    if cross_provider_access { "on" } else { "off" },
-                    if allow_interactive_commands { "on" } else { "off" },
-                ),
-                ctx,
+            let mut message = format!(
+                "Built-in tools: {} enabled",
+                app.config.builtin_tools.enabled.len()
             );
+            let scopes = [
+                ("cross-provider access", cross_provider_access),
+                ("interactive commands", allow_interactive_commands),
+                ("local addresses", allow_local_addresses),
+            ];
+            let allowed = scopes.iter().filter(|(_, allowed)| *allowed);
+            let allowed: Vec<_> = allowed.map(|(name, _)| *name).collect();
+            if !allowed.is_empty() {
+                message.push_str(&format!(" • allowed: {}", allowed.join(", ")));
+            }
+            input::set_status_message(app, format!("{message} ({persist_note})"), ctx);
             app.close_picker();
             None
         },

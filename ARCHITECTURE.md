@@ -656,12 +656,17 @@ shares the MCP tool-call pipeline while avoiding MCP transport/protocol work:
   cancelled call stops everything it started. It is over when the shell is, even if a
   background program still has the output open; the output is read on then, as the program
   would fail otherwise.
+- `local_address.rs` – keeps `builtin_fetch_url` from opening local addresses, unless
+  `allow_local_addresses` is set. It checks the URL, each redirect, and in the resolver of the
+  client also what a name stands for, so that it can't change between check and connection.
+  If a proxy is in use, the proxy resolves names, and only literal addresses and `localhost`
+  are refused.
 - `memory.rs` – atomic global key/value JSON store (`memory.json` in the
   data directory) with key/value size limits.
 
 Configuration lives in `Config::builtin_tools` (`BuiltinToolsConfig` with
 `enabled` tool ids, global `yolo`, `cross_provider_access`,
-`allow_interactive_commands`, and `fetch_user_agent`). Permission scopes gate and reshape tool schemas
+`allow_interactive_commands`, `allow_local_addresses`, and `fetch_user_agent`). Permission scopes gate and reshape tool schemas
 dynamically: cross-provider access exposes `resource`/`provider` on
 `builtin_models` and optional `provider` on `builtin_run_prompt`; interactive
 commands expose the `interactive` argument on `builtin_execute_command`. `/tools`
@@ -1495,6 +1500,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `builtin_providers.rs` – Built-in provider configuration (loads from `builtins/models.toml`)
   - `builtin_tools/` – In-process built-in toolbox specifications, operations, reading files line by line, and global key/value memory
     - `mod.rs` – Tool specs, dynamic permission-scoped schemas, validation, dispatch, and preamble helper
+    - `local_address.rs` – Client for Fetch URL that only opens public addresses
     - `operations.rs` – File, shell, URL, search, model/provider, nested-prompt, and image-viewing tool implementations
     - `memory.rs` – Atomic global key/value memory store
     - `tests.rs` – Tool specification and execution tests

@@ -5,6 +5,7 @@
 //! caching, resources, and prompts.
 
 mod command;
+mod local_address;
 mod memory;
 mod operations;
 mod read_file;
@@ -34,6 +35,7 @@ pub const MEMORY_WRITE_TOOL: &str = "builtin_memory_write";
 
 pub const PERMISSION_CROSS_PROVIDER_ID: &str = "__permission_cross_provider__";
 pub const PERMISSION_INTERACTIVE_COMMANDS_ID: &str = "__permission_interactive_commands__";
+pub const PERMISSION_LOCAL_ADDRESSES_ID: &str = "__permission_local_addresses__";
 
 pub(crate) const MAX_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
 
@@ -516,6 +518,10 @@ pub fn description_for_config(spec: &BuiltinToolSpec, config: &Config) -> String
     match spec.id {
         "execute_command" if config.builtin_tools.allow_interactive_commands => format!(
             "{} Set interactive=true for commands that need a terminal (such as sudo or ssh); this hands the terminal to the command and uses the normal tool permission policy.",
+            spec.description
+        ),
+        "fetch_url" if !config.builtin_tools.allow_local_addresses => format!(
+            "{} Addresses on the user's computer or local network are refused.",
             spec.description
         ),
         "models" if config.builtin_tools.cross_provider_access => {

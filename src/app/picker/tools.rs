@@ -7,6 +7,7 @@ use super::{
 };
 use crate::core::builtin_tools::{
     self, PERMISSION_CROSS_PROVIDER_ID, PERMISSION_INTERACTIVE_COMMANDS_ID,
+    PERMISSION_LOCAL_ADDRESSES_ID,
 };
 use crate::core::config::data::Config;
 use crate::core::services::ServiceKeySource;
@@ -47,6 +48,13 @@ fn interactive_commands_inspect(enabled: bool) -> String {
     )
 }
 
+fn local_addresses_inspect(enabled: bool) -> String {
+    format!(
+        "Permission scope: Allow local addresses\n\nCurrent setting: {}\n\nAffects:\n- builtin_fetch_url: can open addresses on this computer and its local network, such as a development server, a router or other devices. Normal tool approval/YOLO rules apply.\n\nWhen off, these addresses are refused, and so are redirects to them.",
+        if enabled { "enabled" } else { "disabled" }
+    )
+}
+
 impl PickerController {
     pub fn open_tools_picker(&mut self, config: &Config, web_search_behavior: String) {
         let enabled: HashSet<String> =
@@ -80,6 +88,19 @@ impl PickerController {
             sort_key: Some("Permission scopes".to_string()),
         });
 
+        items.push(PickerItem {
+            id: PERMISSION_LOCAL_ADDRESSES_ID.to_string(),
+            label: "Allow local addresses".to_string(),
+            metadata: Some(
+                "Permission scope • Allow opening addresses on this computer and its network."
+                    .to_string(),
+            ),
+            inspect_metadata: Some(local_addresses_inspect(
+                config.builtin_tools.allow_local_addresses,
+            )),
+            sort_key: Some("Permission scopes".to_string()),
+        });
+
         for spec in builtin_tools::tool_specs() {
             let metadata = match spec.warning {
                 Some(warning) => format!("{} • {} • {}", spec.group, warning, spec.summary),
@@ -104,6 +125,8 @@ impl PickerController {
                 enabled,
                 cross_provider_access: config.builtin_tools.cross_provider_access,
                 allow_interactive_commands: config.builtin_tools.allow_interactive_commands,
+                allow_local_addresses: config.builtin_tools.allow_local_addresses,
+                original_allow_local_addresses: config.builtin_tools.allow_local_addresses,
                 original_cross_provider_access: config.builtin_tools.cross_provider_access,
                 original_allow_interactive_commands: config
                     .builtin_tools
@@ -138,6 +161,10 @@ impl PickerController {
                         state.allow_interactive_commands,
                     ))
                 }
+                PERMISSION_LOCAL_ADDRESSES_ID => {
+                    state.allow_local_addresses = !state.allow_local_addresses;
+                    Some(local_addresses_inspect(state.allow_local_addresses))
+                }
                 _ => {
                     if state.enabled.contains(&selected) {
                         state.enabled.remove(&selected);
@@ -169,15 +196,16 @@ impl PickerController {
         builtin_tools::canonical_enabled_ids(&enabled)
     }
 
-    pub fn selected_permission_scopes(&self) -> (bool, bool) {
+    pub fn selected_permission_scopes(&self) -> (bool, bool, bool) {
         self.active()
             .and_then(|session| session.data.tools_state())
             .map(|state| {
                 (
                     state.cross_provider_access,
                     state.allow_interactive_commands,
+                    state.allow_local_addresses,
                 )
             })
-            .unwrap_or((false, false))
+            .unwrap_or_default()
     }
 }

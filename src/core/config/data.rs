@@ -163,6 +163,9 @@ pub struct BuiltinToolsConfig {
     pub cross_provider_access: bool,
     #[serde(default)]
     pub allow_interactive_commands: bool,
+    /// Lets Fetch URL open addresses on this computer and its network.
+    #[serde(default)]
+    pub allow_local_addresses: bool,
     /// User-Agent for fetching URLs, in place of the one that names Chabeau.
     /// If empty, none is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]

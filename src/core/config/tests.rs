@@ -984,6 +984,7 @@ fn builtin_tools_default_to_disabled_and_round_trip() {
     assert!(!config.builtin_tools.yolo);
     assert!(!config.builtin_tools.cross_provider_access);
     assert!(!config.builtin_tools.allow_interactive_commands);
+    assert!(!config.builtin_tools.allow_local_addresses);
 
     let parsed: Config = toml::from_str(
         r#"
@@ -992,6 +993,7 @@ fn builtin_tools_default_to_disabled_and_round_trip() {
             yolo = true
             cross_provider_access = true
             allow_interactive_commands = true
+            allow_local_addresses = true
         "#,
     )
     .expect("parse builtin tools config");
@@ -1013,6 +1015,7 @@ fn builtin_tools_default_to_disabled_and_round_trip() {
     assert!(loaded.builtin_tools.yolo);
     assert!(loaded.builtin_tools.cross_provider_access);
     assert!(loaded.builtin_tools.allow_interactive_commands);
+    assert!(loaded.builtin_tools.allow_local_addresses);
 }
 
 #[test]

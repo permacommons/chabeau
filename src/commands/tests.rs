@@ -2110,6 +2110,7 @@ fn tools_command_opens_picker_and_picker_saves_selection() {
             "read_file",
             crate::core::builtin_tools::PERMISSION_CROSS_PROVIDER_ID,
             crate::core::builtin_tools::PERMISSION_INTERACTIVE_COMMANDS_ID,
+            crate::core::builtin_tools::PERMISSION_LOCAL_ADDRESSES_ID,
         ] {
             let index = app
                 .picker_state()
@@ -2143,12 +2144,14 @@ fn tools_command_opens_picker_and_picker_saves_selection() {
         assert_eq!(app.config.builtin_tools.enabled, vec!["read_file"]);
         assert!(app.config.builtin_tools.cross_provider_access);
         assert!(app.config.builtin_tools.allow_interactive_commands);
+        assert!(app.config.builtin_tools.allow_local_addresses);
         assert!(app.active_picker().is_none());
 
         let saved = Config::load_from_path(&config_path).expect("saved config");
         assert_eq!(saved.builtin_tools.enabled, vec!["read_file"]);
         assert!(saved.builtin_tools.cross_provider_access);
         assert!(saved.builtin_tools.allow_interactive_commands);
+        assert!(saved.builtin_tools.allow_local_addresses);
     });
 }
 

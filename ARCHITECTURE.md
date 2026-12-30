@@ -1268,9 +1268,12 @@ On Linux, `src/core/keyring.rs` uses a key file if no keychain is running, which
 errors tell apart from a locked one. `systemd-creds --user` encrypts it, so that no
 password or service is needed. It can take two seconds to decrypt, so the contents are
 cached until the file changes. The service binds the file to the Secure Boot state (PCR 7)
-and offers no other choice. A file that has become unreadable is therefore set aside as
-`keys.cred.old` when the next key is saved. If encryption isn't possible, `keys.json`
-only exists after the user agreed to plain text. Forms and commands that save a key check
+and offers no other choice, so a file can become unreadable for good. A failure can also be
+temporary, and the two look the same. Reading is therefore tried again after 30 seconds, and
+before each change. Nothing replaces an unreadable file until the user agrees; it is kept as
+`keys.cred.old` then, or with a number if there is one already. If a new file can't be
+decrypted either, the service is at fault, and the old file stays in place. If encryption isn't possible,
+`keys.json` only exists after the user agreed to plain text. Forms and commands that save a key check
 the storage first (`src/app/key_storage.rs`, `ensure_key_storage` in
 `src/cli/prompts.rs`). A key found in the keychain takes precedence over the file.
 

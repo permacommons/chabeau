@@ -4,7 +4,7 @@ use std::error::Error;
 use std::io::{self, IsTerminal, Write};
 
 use crate::core::ids::is_id_char;
-use crate::core::keyring::{allow_plain_key_file, storage, Storage};
+use crate::core::keyring::{allow_plain_key_file, start_new_key_file, storage, Storage};
 use crate::utils::line_editor::{prompt_line_editor, LineEditorOptions, MaskMode};
 
 pub(super) fn prompt_required(prompt: &str) -> Result<String, Box<dyn Error>> {
@@ -81,6 +81,16 @@ pub(super) fn ensure_key_storage() -> Result<(), Box<dyn Error>> {
                 return Err("There is no place to store the key.".into());
             }
             Ok(allow_plain_key_file()?)
+        }
+        Storage::Unreadable(path, error) => {
+            println!(
+                "Chabeau can't read the file with your keys: {}\n{error}\nThis can be temporary. To keep your keys, try again later, or after a restart of the computer. If you start a new file, Chabeau won't use the keys in the old one any more. It stays there as a backup.",
+                path.display()
+            );
+            if !io::stdin().is_terminal() || !prompt_bool_with_default("Start a new file", false)? {
+                return Err("The file with your keys can't be read.".into());
+            }
+            Ok(start_new_key_file()?)
         }
     }
 }

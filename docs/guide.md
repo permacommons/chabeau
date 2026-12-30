@@ -163,8 +163,10 @@ running, as on most Linux servers, it keeps them in a file in `~/.local/share/ch
 - **With systemd 256 or later**, `keys.cred` is encrypted. Only your user on this computer can decrypt it, so a stolen copy or backup is useless. Programs that you run and administrators can still read it. Reading it can take a few seconds when Chabeau starts.
 - **Otherwise**, `keys.json` isn't encrypted, but only you and administrators can read it. Chabeau asks before it creates this file.
 
-Changes to the firmware or its Secure Boot settings can make `keys.cred` unreadable. Chabeau tells
-you if that happens. Then enter your keys again.
+Sometimes `keys.cred` can't be read. Chabeau tells you if that happens. It can be temporary, so
+try again later, or restart the computer. Changes to the firmware or its Secure Boot settings can
+make the file unreadable for good. Then enter a key again: Chabeau asks whether to start a new
+file, and keeps the old one as a backup.
 
 ### Reasoning effort
 

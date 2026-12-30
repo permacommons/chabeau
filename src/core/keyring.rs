@@ -45,6 +45,9 @@ pub enum Storage {
     NewEncryptedFile(PathBuf),
     /// Keys can only be kept in this file, in plain text, if the user agrees.
     NeedsConsent(PathBuf),
+    /// This file can't be read, for this reason. A new one can take its place if the user
+    /// agrees.
+    Unreadable(PathBuf, String),
 }
 
 /// Finds out where keys can be kept. This can take a second.
@@ -56,7 +59,11 @@ pub fn storage() -> Storage {
     match key_file() {
         Some(file) if !is_running => {
             if file.exists() {
-                Storage::KeyFile
+                match file.check() {
+                    Err(KeyFileError::Unreadable(path, error)) => Storage::Unreadable(path, error),
+                    // Saving the key reports any other problem.
+                    _ => Storage::KeyFile,
+                }
             } else if file.can_encrypt() {
                 Storage::NewEncryptedFile(file.encrypted_path())
             } else {
@@ -76,6 +83,13 @@ pub fn known_problem() -> Option<String> {
 pub fn allow_plain_key_file() -> Result<(), String> {
     key_file().map_or(Ok(()), |file| {
         file.allow_plain().map_err(|error| error.to_string())
+    })
+}
+
+/// Starts a new file for keys, and keeps the unreadable one as a backup.
+pub fn start_new_key_file() -> Result<(), String> {
+    key_file().map_or(Ok(()), |file| {
+        file.start_over().map_err(|error| error.to_string())
     })
 }
 

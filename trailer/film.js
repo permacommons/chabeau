@@ -73,19 +73,20 @@ export default {
       take: 'character',
       say: 'Character cards give the model a personality and a background. [0.8] Chabeau reads the widely used version two ' +
         'format. [0.6] This is Hypatia, the astronomer of Alexandria. [1] A persona tells the model who you are. [0.8] ' +
-        'Here, you are Maya, who runs a stargazing club.',
+        'Here, you are Calliope, the muse of epic poetry.',
+      lexicon: { Calliope: 'K AH0 L AY1 AH0 P IY0' },
       cut: [
         { to: 'list', at: 0.6, seconds: 2.2 },
         { to: 'greeting', at: 'Chabeau reads', seconds: 2.6 },
         { to: 'personas', at: 'A persona tells', seconds: 1.8 },
-        { to: 'persona', at: 'you are Maya', seconds: 2.4 },
+        { to: 'persona', at: 'you are Calliope', seconds: 2.4 },
         { to: 'sent', speed: 1.3 },
         { to: 'replied', seconds: 2.4 },
       ],
-      hold: 4.5,
+      hold: 6.5,
       camera: [
         { at: 2.4, look: [18, 3, 76, 18] }, { at: 'Chabeau reads', look: null },
-        { at: 'the model who', look: [18, 3, 76, 18] }, { at: 'you are Maya', look: null },
+        { at: 'the model who', look: [18, 3, 76, 18] }, { at: 'you are Calliope', look: null },
       ],
       captions: [
         { at: 0.4, title: 'Chat with a character', keys: ['/character'] },

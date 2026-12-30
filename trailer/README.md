@@ -62,7 +62,7 @@ Everything is written to `target/trailer`.
 
 The voice comes from [Fish Audio](https://fish.audio). Set `FISH_API_KEY`, or name a file with the
 key: `--key-file path`. This is only needed when the text or voice has changed. `narrator` in
-`film.js` has the voice, and how to pronounce names, in [Arpabet](https://en.wikipedia.org/wiki/ARPABET).
+`film.js` has the voice, and how to pronounce names (or `lexicon` in a scene), in [Arpabet](https://en.wikipedia.org/wiki/ARPABET).
 
 Use designed voices, not imitations of real people, and name the service in the last scene.
 

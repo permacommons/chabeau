@@ -90,9 +90,8 @@ export const takes = {
   character: {
     model: MODEL,
     cards: ['examples/hypatia.json', 'examples/darwin.json'],
-    config: '[[personas]]\nid = "maya"\ndisplay_name = "Maya"\nbio = "Maya runs the stargazing club of a small town. ' +
-      'It meets on Fridays, and has twelve members and one small telescope."\n' +
-      '[[personas]]\nid = "sam"\ndisplay_name = "Sam"\nbio = "Sam is ten years old and wants to know everything about space."',
+    config: '[[personas]]\nid = "calliope"\ndisplay_name = "Calliope"\n' +
+      'bio = "Calliope is the muse of epic poetry. She sees a story in every star."',
     async run(chat) {
       chat.mark('start');
       await chat.type('/character');
@@ -108,12 +107,12 @@ export const takes = {
       await chat.key('Enter');
       await chat.pause(1);
       chat.mark('personas');
-      await chat.type('maya');
+      await chat.type('calli');
       await chat.pause(0.6);
       await chat.key('Enter');
       await chat.pause(1.2);
       chat.mark('persona');
-      await chat.ask('What should I show my club first? Keep it short.', 'Hello Hypatia');
+      await chat.ask('Which constellation deserves an epic, and how would it begin? Keep it short.', 'Hello Hypatia');
       chat.mark('sent');
       await chat.reply();
       chat.mark('replied');

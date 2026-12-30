@@ -64,7 +64,9 @@ async function preparePlans(name, { eliza, 'key-file': keyFile }) {
   // One after the other, as Fish Audio limits parallel requests
   for (const scene of edit.scenes) {
     const take = scene.take && load(scene.take);
-    const voice = scene.say && await narrate(scene.say, { ...edit.narrator, key, folder: join(OUTPUT, 'voice') });
+    const voice = scene.say && await narrate(scene.say, {
+      ...edit.narrator, lexicon: { ...edit.narrator.lexicon, ...scene.lexicon }, key, folder: join(OUTPUT, 'voice'),
+    });
     let picture = scene.card && join(REPO, 'chabeau-mascot-small.png');
     if (scene.card?.pictureFrom) {
       picture = join(OUTPUT, `${scene.card.pictureFrom}.png`);

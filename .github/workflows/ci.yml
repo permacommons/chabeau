@@ -123,8 +123,9 @@ jobs:
         run: cargo +"$MSRV" check --all-targets --locked
 
   macos-check:
-    # GitHub cancels jobs that get no Mac within 15 minutes. On a pull request, they can be
-    # started again. In the merge queue and on main, they would mark the commit as failed.
+    # GitHub often has no Mac free. The job then waits, sometimes for over an hour, or is
+    # cancelled. On a pull request, it can be started again. In the merge queue and on main,
+    # it would hold up the merge or mark the commit as failed.
     # A skipped job counts as passed where it is required. The nightly build covers main.
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     # Apple Silicon machines are even harder to get than Intel ones.

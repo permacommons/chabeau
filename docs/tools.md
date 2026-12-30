@@ -92,7 +92,7 @@ arguments, unless you give them right away, such as `/weather:forecast city="New
 - Servers can mark tools as read-only or destructive. Chabeau shows this when it asks you. For a read-only tool, `R` allows all tools that this server marks as read-only for the rest of the session, except those you blocked. Chabeau can't check whether the server tells the truth.
 - If several servers have a tool with the same name, the model sees each one with the server's ID in front, such as `docs_search`.
 - If a server reports that its tools changed, Chabeau loads the new list. The provider can't reuse its prompt cache for the next request then.
-- If something doesn't work, start `chabeau --debug-mcp`. It writes details to `mcp.log` in the current folder.
+- If something doesn't work, start `chabeau --debug-mcp`. It writes details to `mcp.log` in the current folder, which only you can read. Look through it before you share it.
 
 ## Built-in tools
 

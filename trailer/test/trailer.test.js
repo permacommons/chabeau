@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { findWaits, planScene, takeTime } from '../lib/plan.js';
+import { removeWhite } from '../lib/picture.js';
 import { TerminalState } from '../lib/terminal.js';
-import { phraseStart } from '../lib/voice.js';
+import { addPauses, phraseStart, SAMPLE_RATE, splitPauses } from '../lib/voice.js';
 
 const voice = {
   duration: 3,
@@ -26,10 +27,10 @@ test('steps start at phrases, and the picture stands still in between', () => {
 
 test('waits are shortened', () => {
   const take = { marks: { start: 0, end: 10.6 } };
-  const plan = planScene({ take: 'x', cut: [{ to: 'end', seconds: 2 }] }, take, undefined, [[0, 10]]);
-  // 0.4 s of waiting and 0.6 s of output, in 2 s
-  assert.ok(Math.abs(takeTime(plan, 0.8) - 10) < 1e-9);
-  assert.ok(Math.abs(takeTime(plan, 2) - 10.6) < 1e-9);
+  const plan = planScene({ take: 'x', cut: [{ to: 'end', seconds: 2.6 }] }, take, undefined, [[0, 10]]);
+  // 0.7 s of waiting and 0.6 s of output, in 2.6 s
+  assert.ok(Math.abs(takeTime(plan, 1.4) - 10) < 1e-9);
+  assert.ok(Math.abs(takeTime(plan, 2.6) - 10.6) < 1e-9);
 });
 
 test('a moving progress indicator is a wait, but new text is not', async () => {
@@ -50,4 +51,34 @@ test('images are uploaded, placed and deleted, even if a command is split', asyn
   await terminal.write('\x1b_Ga=d,d=i,i=7,p=1,q=2\x1b\\');
   assert.equal(terminal.placements.size, 0);
   assert.equal(terminal.images.size, 1);
+});
+
+test('narration can have pauses', () => {
+  const { text, pauses } = splitPauses('Go, [1.5] stop.');
+  assert.equal(text, 'Go, stop.');
+  const words = [{ text: 'Go', start: 0, end: 1 }, { text: 'stop', start: 2, end: 3 }];
+  const { samples, words: moved } = addPauses({ samples: Buffer.alloc(3 * SAMPLE_RATE * 2, 1), words }, pauses);
+  assert.equal(samples.length, 4.5 * SAMPLE_RATE * 2);
+  assert.deepEqual([samples[SAMPLE_RATE * 2], samples[SAMPLE_RATE * 4], samples[SAMPLE_RATE * 8]], [1, 0, 1]);
+  assert.deepEqual(moved.map(({ start }) => start), [0, 3.5]);
+  assert.throws(() => addPauses({ samples, words }, [{ letters: 3, seconds: 1 }]), /not between two words/);
+});
+
+test('steps can play at a speed', () => {
+  const take = { marks: { start: 0, end: 10.7 } };
+  const { duration } = planScene({ take: 'x', hold: 0, cut: [{ to: 'end', speed: 2 }] }, take, undefined, [[0, 10]]);
+  assert.ok(Math.abs(duration - 0.7) < 1e-9);
+});
+
+test('a white background is removed, but not a highlight', () => {
+  const [width, height] = [40, 40];
+  const data = new Uint8ClampedArray(width * height * 4).fill(255);
+  const paint = (from, to, color) => {
+    for (let y = from; y < to; y += 1) for (let x = from; x < to; x += 1) data.set([...color, 255], (y * width + x) * 4);
+  };
+  paint(10, 30, [10, 20, 40]);
+  paint(20, 21, [255, 255, 255]);
+  removeWhite({ data, width, height });
+  const alpha = (x, y) => data[(y * width + x) * 4 + 3];
+  assert.deepEqual([alpha(0, 0), alpha(20, 20), alpha(15, 15)], [0, 255, 255]);
 });

@@ -14,12 +14,12 @@ const ease = (value) => { const t = clamp(value); return t < 0.5 ? 4 * t ** 3 : 
 const mix = (from, to, share) => from + (to - from) * share;
 
 /** Yields the pixels of each frame, or of `only` one. */
-export async function* frames(plan, take, { layout, mascot, only }) {
+export async function* frames(plan, take, { layout, picture: pictureFile, only }) {
   const { width, height, fps } = layout;
   const canvas = createCanvas(width, height);
   const context = canvas.getContext('2d');
   const backdrop = drawBackdrop(layout);
-  const picture = plan.card === undefined ? undefined : await loadImage(mascot);
+  const picture = plan.card === undefined ? undefined : await loadImage(pictureFile);
   const terminal = take && new TerminalState(take.size);
   const painter = take && new TerminalPainter(terminal);
   const surroundings = { canvas: createCanvas(width, height), look: null };
@@ -232,7 +232,7 @@ function drawCard(context, card, picture, clock, curtain, { width, height }) {
   context.textAlign = 'center';
   context.textBaseline = 'alphabetic';
   const appear = (delay) => ease((clock - delay) / 0.7) * (card.stays ? 1 : ease(curtain));
-  const size = 330 * unit;
+  const size = (card.pictureSize ?? 330) * unit;
   const pictureWidth = (picture.width / picture.height) * size;
   context.globalAlpha = appear(0);
   context.drawImage(picture, (width - pictureWidth) / 2, card.top * unit + (1 - appear(0)) * 24 * unit, pictureWidth, size);

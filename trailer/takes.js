@@ -22,7 +22,7 @@ function telescopeLog() {
 
 /** Whether a command only searches the log: a pipe of harmless programs, without other files */
 function isSearchOfLog(command) {
-  const programs = command.replace(/ 2>\/dev\/null/g, '').replace(/'[^'$`]*'|"[^"$`]*"/g, 'TEXT').split(/\||\n/);
+  const programs = command.replace(/ 2>\/dev\/null/g, '').replace(' ./telescope.log', ' telescope.log').replace(/'[^'$`]*'|"[^"$`]*"/g, 'TEXT').split(/\||\n/);
   return command.includes('telescope.log') && programs.every((program) => /^\s*(grep|head|tail|sort|uniq|wc)( [\w.+-]+)*\s*$/.test(program));
 }
 
@@ -47,8 +47,8 @@ export const takes = {
     model: MODEL,
     async run(chat) {
       chat.mark('start');
-      await chat.ask('Compare the four largest moons of Jupiter in a small table, with an emoji for each. Then ' +
-        'plot their distances in under ten lines of Python. No other text.', '|');
+      await chat.ask('Make a table of Jupiter’s four largest mo[no|on]s, with emoji. Then plot their distances in ' +
+        'a few lines of Python. No other text.', '|');
       chat.mark('sent');
       await chat.reply();
       chat.mark('replied');
@@ -67,7 +67,7 @@ export const takes = {
     model: MODEL,
     async run(chat) {
       chat.mark('start');
-      await chat.ask('Write three sentences to invite the town to our stargazing evening, Friday at nine, behind the library.', '!');
+      await chat.ask('Invite the town to our stargazing evening, Friday at nine, behind the libr[ay|ary]. Three sentences.', '!');
       chat.mark('sent');
       await chat.reply();
       chat.mark('replied');
@@ -101,7 +101,7 @@ export const takes = {
       await chat.key('Enter');
       await chat.pause(1.2);
       chat.mark('greeting');
-      await chat.ask('In three sentences: do the planets really move in circles?', 'Hello Hypatia');
+      await chat.ask('Do the planets really move in circles? Keep it short.', 'Hello Hypatia');
       chat.mark('sent');
       await chat.reply();
       chat.mark('replied');
@@ -116,7 +116,7 @@ export const takes = {
     config: '[builtin_tools]\nenabled = ["execute_command", "read_file"]',
     async run(chat) {
       chat.mark('start');
-      await chat.ask('Use grep once to get the warnings and errors in telescope.log, here in this folder. What went wrong, in two sentences?',
+      await chat.ask('Use grep once to find warnings and errors in ./telescope.log. What went wrong, in two sentences?',
         'call builtin_execute_command {"command": "grep -vc INFO telescope.log\\ngrep -v INFO telescope.log | head -n 20"}');
       chat.mark('sent');
       await chat.allow(isSearchOfLog);
@@ -137,22 +137,40 @@ export const takes = {
     model: MODEL,
     config: '[builtin_tools]\nenabled = ["run_prompt"]',
     async run(chat) {
-      const picture = async (name) => {
-        await chat.allow((call) => call.includes(chat.isEliza ? 'eliza' : IMAGE_MODEL));
-        chat.mark(`allowed ${name}`);
-        await chat.reply(180);
-        await chat.pause(1);
-        chat.mark(`shown ${name}`);
-      };
       chat.mark('start');
-      await chat.ask(`Use ${IMAGE_MODEL} to paint a friendly blue robot with a red beret, looking through a telescope at Jupiter. Wide format.`,
-        'call builtin_run_prompt {"model": "gpt-image-eliza", "prompt": "a robot 1536x864"}');
-      chat.mark('sent 1');
-      await picture(1);
-      await chat.ask('Now turn that into a woodcut print.',
-        'call builtin_run_prompt {"model": "gpt-image-eliza", "prompt": "a woodcut 1536x864"}');
-      chat.mark('sent 2');
-      await picture(2);
+      await chat.ask(`Use ${IMAGE_MODEL} to paint a small observatory under the Milky Way, in 16:9. Then just say “Done.”`,
+        'call builtin_run_prompt {"model": "gpt-image-eliza", "prompt": "an observatory 1536x864"}');
+      chat.mark('sent');
+      await chat.allow((call) => call.includes(chat.isEliza ? 'eliza' : IMAGE_MODEL));
+      chat.mark('allowed');
+      await chat.reply(180);
+      await chat.pause(1);
+      chat.mark('shown');
+    },
+  },
+
+  // The result is also the picture in the last scene of the videos
+  paste: {
+    model: MODEL,
+    clipboard: 'chabeau-mascot-small.png',
+    async run(chat) {
+      await chat.paste('/model');
+      await chat.key('Enter');
+      await chat.pause(3);
+      await chat.paste(chat.isEliza ? 'gpt-image' : IMAGE_MODEL);
+      await chat.pause(0.5);
+      await chat.key('Enter');
+      await chat.waitFor('Image description', 'image mode', 10);
+      chat.mark('start');
+      await chat.key('Ctrl+V');
+      await chat.waitFor('[Image #1]', 'pasted image');
+      await chat.pause(1.2);
+      chat.mark('pasted');
+      await chat.ask('Give him a thumbs-up instead of the wave. Keep the rest, on plain white.', 'Thumbs up');
+      chat.mark('sent');
+      await chat.reply(180);
+      await chat.pause(1.5);
+      chat.mark('shown');
     },
   },
 
@@ -161,7 +179,7 @@ export const takes = {
     thinking: true,
     async run(chat) {
       chat.mark('start');
-      await chat.ask('If I could drive to Jupiter at 100 km/h, when would I arrive? Two sentences.', 'think I like Jupiter');
+      await chat.ask('Jupiter is 588 million km away at its closest. How long is the drive at 100 km/h? One sentence.', 'think I like Jupiter');
       chat.mark('sent');
       await chat.reply(180);
       chat.mark('replied');
@@ -189,7 +207,7 @@ export const takes = {
       chat.mark('themes');
       for (let theme = 1; theme < 10; theme += 1) {
         await chat.key('Down');
-        await chat.pause(0.6);
+        await chat.pause(0.8);
         chat.mark(`theme ${theme}`);
       }
     },

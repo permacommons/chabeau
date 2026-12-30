@@ -4,7 +4,7 @@ export default {
   file: 'chabeau-trailer.mp4',
   layout: { width: 1920, height: 1080, fps: 60, captionHeight: 150, captionSize: 34, window: { scale: 1, top: 54 } },
   narrator: {
-    voice: '8abfa9ebd4c24a3399b68c3cdac8c7b5', // Freya, a designed voice by Fish Audio
+    voice: 'fa4c9eb3dccc4806b382b40d61c6b10a', // Sawyer, an official voice of Fish Audio
     lexicon: { Chabeau: 'SH AE0 B OW1', Hypatia: 'HH AY0 P EY1 SH AH0' },
   },
   scenes: [
@@ -22,26 +22,29 @@ export default {
     {
       take: 'models',
       say: 'It works with OpenAI, Anthropic, Google Gemini, OpenRouter, and many other providers, or with a model on ' +
-        'your own computer. To switch models, type to search, and press Enter.',
+        'your own computer. [0.8] To switch models, type to search, [1] and press Enter.',
       cut: [
-        { to: 'list', at: 0.6, seconds: 2.4 },
-        { to: 'found', at: 'To switch models', seconds: 1.6 },
+        { to: 'list', at: 0.8, seconds: 3 },
+        { to: 'found', at: 'To switch models', seconds: 2.4 },
         { to: 'end', at: 'press Enter' },
       ],
-      camera: [{ at: 2.2, look: [18, 3, 76, 18] }, { at: 'press Enter', look: null, seconds: 1.2 }],
+      hold: 1.5,
+      camera: [{ at: 3, look: [18, 3, 76, 18] }, { at: 'press Enter', look: null, seconds: 1.2 }],
       captions: [{ at: 0.4, title: 'Many providers, one interface', keys: ['/model'] }],
     },
     {
       take: 'rich',
-      say: 'Replies are formatted as they arrive, with tables, links and highlighted code. Control B selects a code ' +
-        'block, so you can copy it, or save it to a file.',
+      lead: 5.5,
+      say: 'Replies are formatted as they arrive, with tables, links and highlighted code. [2] Control B selects a code ' +
+        'block, [0.6] so you can copy it, or save it to a file.',
       cut: [
-        { to: 'sent', seconds: 2.2 },
-        { to: 'select', seconds: 3.7 },
+        { to: 'sent', at: 0.4, speed: 1.6 },
+        { to: 'select', seconds: 4.5 },
         { to: 'selected', at: 'Control B' },
         { to: 'end', at: 'copy it' },
       ],
-      camera: [{ at: 2.4, look: [0, 0, 82, 22] }, { at: 'Control B', look: null }],
+      hold: 2.5,
+      camera: [{ at: 9.8, look: [0, 4, 70, 18] }, { at: 'Control B', look: null }],
       captions: [
         { at: 0.4, title: 'Tables, code and emoji' },
         { at: 'Control B', title: 'Select a code block', keys: ['Ctrl+B'] },
@@ -49,48 +52,53 @@ export default {
     },
     {
       take: 'refine',
-      say: 'When a reply is almost right, you don’t have to start over. Refine rewrites it the way you ask. ' +
-        'And Control N applies the same instruction again.',
+      lead: 7,
+      say: 'When a reply is almost right, you don’t have to start over. [0.4] Refine rewrites it the way you ask. ' +
+        '[4] And Control N applies the same instruction again.',
       cut: [
-        { to: 'sent', seconds: 1.8 },
-        { to: 'refine', seconds: 1.1 },
-        { to: 'refining', at: 'start over', seconds: 1.6 },
-        { to: 'again', seconds: 1.8 },
-        { to: 'refined again', at: 'Control N', seconds: 2.2 },
+        { to: 'sent', at: 0.4, speed: 1.6 },
+        { to: 'refine', seconds: 1.4 },
+        { to: 'refining', at: 'start over', seconds: 2.8 },
+        { to: 'again', seconds: 2 },
+        { to: 'refined again', at: 'Control N', seconds: 2.4 },
       ],
-      hold: 1.8,
+      hold: 3.5,
       captions: [
-        { at: 0.4, title: 'Change the last reply', keys: ['/refine'] },
+        { at: 0.4, title: 'Write a message' },
+        { at: 'start over', title: 'Change the last reply', keys: ['/refine'] },
         { at: 'Control N', title: 'And again', keys: ['Ctrl+N'] },
       ],
     },
     {
       take: 'character',
-      say: 'Character cards give the model a personality and a background. Chabeau reads the widely used version two ' +
-        'format. This is Hypatia, the astronomer of Alexandria.',
+      say: 'Character cards give the model a personality and a background. [0.8] Chabeau reads the widely used version two ' +
+        'format. [0.6] This is Hypatia, the astronomer of Alexandria.',
       cut: [
-        { to: 'list', at: 0.4, seconds: 1.5 },
-        { to: 'greeting', at: 'Chabeau reads', seconds: 2 },
-        { to: 'sent', at: 'This is', seconds: 1.8 },
+        { to: 'list', at: 0.6, seconds: 2.2 },
+        { to: 'greeting', at: 'Chabeau reads', seconds: 2.6 },
+        { to: 'sent', at: 'the astronomer', speed: 1.3 },
         { to: 'replied', seconds: 2.4 },
       ],
-      hold: 1.6,
-      camera: [{ at: 1.6, look: [18, 3, 76, 18] }, { at: 'widely used', look: null }],
+      hold: 4,
+      camera: [{ at: 2.4, look: [18, 3, 76, 18] }, { at: 'Chabeau reads', look: null }],
       captions: [{ at: 0.4, title: 'Chat with a character', keys: ['/character'] }],
     },
     {
       take: 'tools',
-      say: 'With built-in tools, a model can read files, run commands, and search the web. They are off at first, and ' +
-        'by default, Chabeau asks you before it runs one. Afterwards, you can inspect what was sent, and what came back. ' +
-        'MCP servers add more tools.',
+      lead: 0.8,
+      say: 'With built-in tools, a model can read files, run commands, and search the web. [0.8] They are off at first, and ' +
+        'by default, Chabeau asks you before it runs one. [3.5] Afterwards, you can inspect what was sent, and what came ' +
+        'back. [2] MCP servers add more tools.',
       cut: [
-        { to: 'sent', at: 0.4, seconds: 2.6 },
-        { to: 'allowed', at: 'and by default', seconds: 2.8 },
-        { to: 'inspect', seconds: 1.2 },
+        { to: 'sent', at: 0.6, speed: 1.5 },
+        { to: 'asked', at: 'by default', seconds: 1 },
+        { to: 'allowed', at: 'before it runs one', seconds: 2.4 },
+        { to: 'inspect', seconds: 1.4 },
         { to: 'inspected', at: 'you can inspect' },
         { to: 'end', at: 'MCP servers' },
       ],
-      hold: 1.4,
+      hold: 1.6,
+      camera: [{ at: 'inspect what', look: [10, 5, 92, 21] }, { at: 'MCP servers', look: null }],
       captions: [
         { at: 0.4, title: 'Let the model look things up', keys: ['/tools'] },
         { at: 'by default', title: 'You decide what may run' },
@@ -99,64 +107,81 @@ export default {
       ],
     },
     {
-      take: 'images',
-      say: 'A chat model can also ask an image model for a picture. In terminals that support graphics, it appears right ' +
-        'in the conversation. And you can keep editing it with words.',
-      cut: [
-        { to: 'sent 1', seconds: 2.4 },
-        { to: 'allowed 1', seconds: 1.8 },
-        { to: 'shown 1', seconds: 1.4 },
-        { to: 'sent 2', at: 'And you can', seconds: 1.4 },
-        { to: 'allowed 2', seconds: 1.4 },
-        { to: 'shown 2', seconds: 1.2 },
-      ],
-      hold: 2.4,
-      camera: [{ at: 'In terminals', look: [0, 1, 74, 24] }],
-      captions: [
-        { at: 0.4, title: 'Create images in the chat' },
-        { at: 'And you can', title: 'And edit them' },
-      ],
-    },
-    {
       take: 'thinking',
-      say: 'If a model reasons before it answers, you can follow along in a side panel.',
-      cut: [{ to: 'sent', seconds: 1.4 }, { to: 'replied', seconds: 3.4 }],
-      hold: 1.5,
-      captions: [{ at: 0.3, title: 'Read what the model thinks', keys: ['/thinking'] }],
+      lead: 4,
+      say: 'If a model reasons before it answers, [0.4] you can follow along in a side panel.',
+      cut: [{ to: 'sent', at: 0.4, speed: 1.6 }, { to: 'replied', seconds: 4.5 }],
+      hold: 4,
+      camera: [{ at: 'follow along', look: [66, 0, 46, 14] }, { at: 12.5, look: null }],
+      captions: [{ at: 0.4, title: 'Read what the model thinks', keys: ['/thinking'] }],
     },
     {
       take: 'sessions',
-      say: 'Save a chat, and continue it another day. Chabeau also shows how many tokens you used, and, if the provider ' +
+      say: 'Save a chat, and continue it another day. [2] Chabeau also shows how many tokens you used, and, if the provider ' +
         'reports it, what they cost.',
       cut: [
-        { to: 'list', at: 0, seconds: 1.4 },
-        { to: 'loaded', seconds: 2 },
-        { to: 'usage', at: 'Chabeau also', seconds: 1.4 },
+        { to: 'list', at: 0.4, seconds: 1.8 },
+        { to: 'loaded', seconds: 2.6 },
+        { to: 'usage', at: 'Chabeau also', seconds: 1.6 },
       ],
       hold: 1,
-      camera: [{ at: 'how many', look: [10, 5, 92, 21] }],
+      tail: 2,
+      camera: [{ at: 'many tokens', look: [10, 5, 92, 21] }],
       captions: [
-        { at: 0.3, title: 'Save and continue', keys: ['/save', '/sessions'] },
+        { at: 0.4, title: 'Save and continue', keys: ['/save', '/sessions'] },
         { at: 'Chabeau also', title: 'Tokens and costs', keys: ['/usage'] },
       ],
     },
     {
       take: 'themes',
-      say: 'Control P finds every command. There are ten themes to choose from, and you can also make your own.',
+      say: 'Control P finds every command. [1.5] There are ten themes to choose from, and you can also make your own.',
       cut: [
         { to: 'palette', at: 'Control P' },
-        { to: 'themes', at: 'There are', seconds: 1.5 },
-        { to: 'theme 9', seconds: 5 },
+        { to: 'themes', at: 'There are', seconds: 2.2 },
+        { to: 'theme 9', seconds: 7.5 },
       ],
-      hold: 1,
+      hold: 1.2,
       captions: [
         { at: 0.3, title: 'Find any command', keys: ['Ctrl+P'] },
         { at: 'There are', title: 'Ten themes', keys: ['/theme'] },
       ],
     },
     {
+      take: 'images',
+      lead: 1.2,
+      say: 'A chat model can also ask an image model for a picture. [3] In terminals that support graphics, it appears right ' +
+        'in the conversation.',
+      cut: [
+        { to: 'sent', at: 0.4, speed: 1.8 },
+        { to: 'allowed', seconds: 1.8 },
+        { to: 'shown', seconds: 1.6 },
+      ],
+      hold: 3.5,
+      camera: [{ at: 'In terminals', look: [0, 1, 74, 24] }],
+      captions: [{ at: 0.4, title: 'Create images in the chat' }],
+    },
+    {
+      take: 'paste',
+      lead: 1,
+      say: 'You can paste a picture from the clipboard, [0.8] and say what to change. [3.5] An image model then edits it.',
+      cut: [
+        { to: 'pasted', at: 'paste a picture' },
+        { to: 'sent', at: 'say what', speed: 1.2 },
+        { to: 'shown', seconds: 4 },
+      ],
+      hold: 4,
+      camera: [{ at: 0.5, look: [0, 23, 88, 6] }, { at: 9.5, look: [0, 4, 60, 22] }],
+      captions: [
+        { at: 0.4, title: 'Paste an image', keys: ['Ctrl+V'] },
+        { at: 'say what', title: 'Describe the change' },
+        { at: 'An image model', title: 'Get the edited image' },
+      ],
+    },
+    {
       card: {
-        top: 130,
+        top: 110,
+        pictureFrom: 'paste',
+        pictureSize: 380,
         lines: [
           { text: 'Chabeau', size: 88, weight: 800, y: 570 },
           { text: 'github.com/permacommons/chabeau', size: 42, weight: 600, y: 672, color: 'accent', delay: 0.5 },
@@ -167,7 +192,8 @@ export default {
         ],
       },
       say: 'Chabeau runs on Linux, macOS and Windows. It is in the public domain, and you can find it on GitHub.',
-      tail: 3,
+      lead: 1,
+      tail: 3.5,
     },
   ],
 };

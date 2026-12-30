@@ -24,6 +24,7 @@ node trailer.js record tools images           # Record only some takes again
 
 - For videos to publish, use the binary from the [release](https://github.com/permacommons/chabeau/releases), so that they show what people get. The default is `target/release/chabeau`.
 - `takes.js` describes the takes. Settings, files, saved chats and the clipboard are temporary. Only the API key comes from your keychain, for `openrouter` or, in rehearsals, `eliza`.
+- In typed text, `libr[ay|ary]` is a typo that is noticed and corrected.
 - Recording costs a few cents, mostly for the images.
 - **Commands run on your computer.** A take only allows the tool calls that it expects, and ends if the model asks for another one. Keep these checks strict.
 - A take is not kept if it shows your user name, home folder or host name.
@@ -36,19 +37,20 @@ node trailer.js record tools images           # Record only some takes again
 | Field | Meaning |
 | --- | --- |
 | `take`, `from` | The recording, and the mark where it starts |
-| `say` | The narration |
-| `cut` | Steps that play the recording up to a mark. `at` is when a step starts, `seconds` how long it takes, with waits for the model shortened |
+| `say` | The narration. `[1.5]` before a word is a pause in seconds |
+| `cut` | Steps that play the recording up to a mark. `at` is when a step starts, `seconds` how long it takes. With `speed`, it takes as long as when it was recorded, divided by that. Both shorten waits for the model |
 | `camera` | What to show: `look: [column, row, columns, rows]`, or `null` for the whole window |
 | `captions` | The line below the window, with keys or commands |
 | `lead`, `tail`, `hold` | Seconds before and after the narration, and after the last step |
+| `card` | A picture with text, instead of a recording. `pictureFrom` uses the last picture of a take, without its white background |
 
 Times are seconds from the start of the scene, or a phrase from its narration, such as
 `at: 'Control N'`. The picture changes when the phrase is spoken.
 
 ```bash
-node trailer.js plan film          # When scenes start, and which steps are late
+node trailer.js plan film          # When scenes start, and which steps are late. Add --steps for all steps
 node trailer.js still film 12 27.5 # Save single pictures, at these seconds
-node trailer.js render film        # Takes about two minutes. Or: render loop
+node trailer.js render film        # Only draws scenes that have changed. Or: render loop
 npm test                           # Check the timing and terminal code
 ```
 

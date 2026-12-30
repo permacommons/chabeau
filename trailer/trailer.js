@@ -34,6 +34,7 @@ const commands = {
     for (const { plan, voice } of scenes) {
       console.log(`${start.toFixed(1)} ${plan.take ?? 'card'}: ${plan.duration.toFixed(1)} s, ` +
         `cut ends ${(plan.steps.at(-1)?.end ?? 0).toFixed(1)}, voice ends ${voice ? (plan.lead + voice.duration).toFixed(1) : '-'}`);
+      if (options.steps) for (const { start: from, end } of plan.steps) console.log(`  ${from.toFixed(1)}-${end.toFixed(1)}`);
       start += plan.duration;
     }
     console.log(`${start.toFixed(1)} end`);
@@ -56,15 +57,22 @@ async function preparePlans(name, { eliza, 'key-file': keyFile }) {
   const { default: edit } = await import(`./${name}.js`);
   const { findWaits, planScene } = await import('./lib/plan.js');
   const { narrate } = await import('./lib/voice.js');
+  const { lastPicture } = await import('./lib/picture.js');
+  const load = (take) => JSON.parse(readFileSync(join(takesFolder(eliza), `${take}.json`), 'utf8'));
   const key = process.env.FISH_API_KEY ?? (keyFile && readFileSync(keyFile, 'utf8').trim());
   const scenes = [];
   // One after the other, as Fish Audio limits parallel requests
   for (const scene of edit.scenes) {
-    const take = scene.take && JSON.parse(readFileSync(join(takesFolder(eliza), `${scene.take}.json`), 'utf8'));
+    const take = scene.take && load(scene.take);
     const voice = scene.say && await narrate(scene.say, { ...edit.narrator, key, folder: join(OUTPUT, 'voice') });
-    scenes.push({ plan: planScene(scene, take, voice, take && await findWaits(take)), take, voice });
+    let picture = scene.card && join(REPO, 'chabeau-mascot-small.png');
+    if (scene.card?.pictureFrom) {
+      picture = join(OUTPUT, `${scene.card.pictureFrom}.png`);
+      writeFileSync(picture, await lastPicture(load(scene.card.pictureFrom)));
+    }
+    scenes.push({ plan: planScene(scene, take, voice, take && await findWaits(take)), take, voice, picture });
   }
-  return { ...edit, name, scenes, mascot: join(REPO, 'chabeau-mascot-small.png') };
+  return { ...edit, name, scenes };
 }
 
 function takesFolder(eliza) {
@@ -73,7 +81,7 @@ function takesFolder(eliza) {
 
 const { values, positionals: [command, ...names] } = parseArgs({
   allowPositionals: true,
-  options: { eliza: { type: 'boolean' }, bin: { type: 'string' }, 'key-file': { type: 'string' } },
+  options: { eliza: { type: 'boolean' }, steps: { type: 'boolean' }, bin: { type: 'string' }, 'key-file': { type: 'string' } },
 });
 try {
   if (!commands[command]) throw new Error(`Usage: trailer.js ${Object.keys(commands).join('|')}. See README.md.`);

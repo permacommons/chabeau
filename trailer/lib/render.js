@@ -1,9 +1,10 @@
 // Turns a planned edit into a video file. Each scene is drawn by its own process.
 
 import { fork, spawn } from 'node:child_process';
-import { mkdirSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCanvas, loadFonts } from './draw.js';
 import { frames } from './scene.js';
@@ -30,13 +31,13 @@ const FILM = [
 ];
 
 /** Draws one scene into a file. */
-async function renderScene({ plan, take, layout, mascot, lossless, output }) {
+async function renderScene({ plan, take, layout, picture, lossless, output }) {
   loadFonts();
   const { width, height, fps } = layout;
   const encoder = ffmpeg(['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', fps, '-i', '-',
     ...(lossless ? LOSSLESS : FILM), '-threads', 2, output]);
   const done = finish(encoder, 'ffmpeg');
-  for await (const pixels of frames(plan, take, { layout, mascot })) {
+  for await (const pixels of frames(plan, take, { layout, picture })) {
     if (!encoder.stdin.write(Buffer.from(pixels))) await new Promise((resolve) => { encoder.stdin.once('drain', resolve); });
   }
   encoder.stdin.end();
@@ -45,18 +46,29 @@ async function renderScene({ plan, take, layout, mascot, lossless, output }) {
 
 export async function render(edit, folder) {
   const parts = join(folder, 'parts', edit.name);
-  rmSync(parts, { recursive: true, force: true });
   mkdirSync(parts, { recursive: true });
-  const { layout, mascot } = edit;
+  const { layout } = edit;
   const isAnimation = edit.file.endsWith('.webp');
   if (edit.narrator) writeFileSync(join(folder, edit.file.replace(/\.\w+$/, '.vtt')), subtitles(edit.scenes, layout.fps));
-  const jobs = edit.scenes.map(({ plan, take }, index) => ({ plan, take, layout, mascot, lossless: isAnimation, output: join(parts, `${index}.mkv`) }));
-  const queue = [...jobs];
+  // Scenes are kept, and only drawn again if they or the code have changed
+  const code = readdirSync(dirname(SELF)).filter((name) => name.endsWith('.js')).sort().map((name) => readFileSync(join(dirname(SELF), name), 'utf8')).join('');
+  const jobs = edit.scenes.map(({ plan, take, picture }) => {
+    const job = { plan, take, layout, picture, lossless: isAnimation };
+    const content = [code, JSON.stringify(job), picture ? readFileSync(picture) : ''];
+    const name = content.reduce((hash, part) => hash.update(part), createHash('sha256')).digest('hex').slice(0, 16);
+    return { ...job, output: join(parts, `${name}.mkv`) };
+  });
+  for (const name of readdirSync(parts)) {
+    if (!jobs.some(({ output }) => output === join(parts, name))) rmSync(join(parts, name));
+  }
+  const queue = jobs.filter(({ output }) => !existsSync(output));
   const work = async () => {
     for (let job = queue.shift(); job; job = queue.shift()) {
       const child = fork(SELF, ['scene']);
-      child.send(job);
+      const unfinished = job.output.replace('.mkv', '.part.mkv');
+      child.send({ ...job, output: unfinished });
       await finish(child, `Scene ${job.plan.take ?? 'card'}`);
+      renameSync(unfinished, job.output);
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.floor(availableParallelism() / 2)) }, work));
@@ -74,7 +86,6 @@ export async function render(edit, folder) {
       '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000', '-c:a', 'aac', '-b:a', '160k', '-ac', 2,
       '-c:v', 'copy', '-movflags', '+faststart', '-shortest', output]), 'ffmpeg');
   }
-  rmSync(parts, { recursive: true, force: true });
   console.log(`${output} (${(statSync(output).size / 1e6).toFixed(1)} MB)`);
 }
 
@@ -92,7 +103,7 @@ function mixVoices(scenes, fps) {
   const placed = [...starts(scenes, fps)];
   const sound = Buffer.alloc(Math.ceil(placed.at(-1).start * SAMPLE_RATE) * 2);
   for (const { voice, plan, start } of placed) {
-    if (voice) readFileSync(voice.file).copy(sound, Math.round((start + plan.lead) * SAMPLE_RATE) * 2);
+    if (voice) voice.samples.copy(sound, Math.round((start + plan.lead) * SAMPLE_RATE) * 2);
   }
   return sound;
 }
@@ -137,15 +148,15 @@ function subtitles(scenes, fps) {
 
 export async function renderStills(edit, times, folder) {
   loadFonts();
-  const { layout, mascot, scenes } = edit;
+  const { layout, scenes } = edit;
   const placed = [...starts(scenes, layout.fps)];
   await Promise.all(times.map(async (time) => {
     const index = placed.findIndex(({ start }, position) => time < (placed[position + 1]?.start ?? Infinity));
-    const { plan, take, start } = placed[index];
+    const { plan, take, picture, start } = placed[index];
     if (!plan) throw new Error(`The video ends at ${start.toFixed(1)} s`);
     const frame = Math.round((time - start) * layout.fps);
     // Frames in between are planned, but not drawn
-    for await (const pixels of frames(plan, take, { layout, mascot, only: frame })) {
+    for await (const pixels of frames(plan, take, { layout, picture, only: frame })) {
       const canvas = createCanvas(layout.width, layout.height);
       const image = canvas.getContext('2d').createImageData(layout.width, layout.height);
       image.data.set(pixels);

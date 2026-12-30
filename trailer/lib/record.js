@@ -54,13 +54,32 @@ export class Driver {
   pause(seconds) { return sleep(seconds); }
   text() { return this.state.text(); }
 
+  /** Types like a person. In "libr[ay|ary]", the first part is typed, noticed and corrected. */
   async type(text) {
+    for (const part of text.split(/(\[[^\]|]+\|[^\]|]+\])/)) {
+      const typo = /^\[([^|]+)\|(.+)\]$/.exec(part);
+      if (!typo) {
+        await this.typeCharacters(part);
+        continue;
+      }
+      await this.typeCharacters(typo[1]);
+      await sleep(0.45);
+      for (let count = 0; count < typo[1].length; count += 1) {
+        this.send(KEYS.Backspace);
+        await sleep(0.11);
+      }
+      await sleep(0.15);
+      await this.typeCharacters(typo[2]);
+    }
+    await sleep(0.5);
+  }
+
+  async typeCharacters(text) {
     for (const character of text) {
       this.random = (this.random * 16807) % 2147483647;
       this.send(character);
-      await sleep(0.03 + (this.random / 2147483647) * 0.045 + (character === ' ' ? 0.02 : 0));
+      await sleep(0.045 + (this.random / 2147483647) * 0.055 + (/[ ,.]/.test(character) ? 0.04 : 0));
     }
-    await sleep(0.25);
   }
 
   /** Types a message and sends it. ELIZA only understands her own commands, so she gets another text. */
@@ -102,6 +121,7 @@ export class Driver {
   async allow(isExpected) {
     const question = /Allow [^\n]*\?[^\n]*\n([\s\S]*?)└/;
     await this.waitFor(question, 'question');
+    this.mark('asked');
     await sleep(1.4);
     const call = question.exec(this.text())[1].replace(/^│|│$/gm, '').trim();
     if (!isExpected(call)) throw new Error(`The model asked for something unexpected, so the take was ended: ${call}`);
@@ -144,9 +164,14 @@ export async function record(name, take, { binary, provider, onText }) {
       if (content.copy) cpSync(join(REPO, content.copy), join(desk, path));
       else writeFileSync(join(desk, path), content);
     }
-    // Stand-ins, so that the clipboard and browser of whoever records are left alone
-    for (const tool of ['wl-copy', 'wl-paste', 'xclip', 'xsel', 'xdg-open']) {
-      writeFileSync(join(folder('bin'), tool), '#!/bin/sh\ncat > /dev/null\n');
+    // Stand-ins, so that the clipboard and browser of whoever records are left alone. The
+    // clipboard has the picture that the take names.
+    const picture = take.clipboard ? join(REPO, take.clipboard) : null;
+    const paste = picture ? `[ "$1" = --list-types ] && exec echo image/png\nexec cat '${picture}'` : 'exit 1';
+    for (const [tool, script] of Object.entries({
+      'wl-paste': paste, 'wl-copy': 'cat > /dev/null', xclip: 'exit 1', xsel: 'exit 1', 'xdg-open': 'exit 0',
+    })) {
+      writeFileSync(join(folder('bin'), tool), `#!/bin/sh\n${script}\n`);
       chmodSync(join(root, 'bin', tool), 0o755);
     }
     const { PATH, LANG, DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR } = process.env;

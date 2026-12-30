@@ -507,6 +507,12 @@ mod tests {
             (Error, r#"{"error": "Exit code: 101\nx"}"#, '✗', "exit 101"),
             (
                 Error,
+                r#"{"error": "Timed out after 120 s\nx"}"#,
+                '✗',
+                "Timed out after 120 s",
+            ),
+            (
+                Error,
                 r#"{"error": "Request failed: HTTP 404 Not Found. The site responded: Oh"}"#,
                 '✗',
                 "HTTP 404 Not Found",

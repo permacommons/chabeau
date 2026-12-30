@@ -1,7 +1,6 @@
 //! Implementations for local, network, and model-backed built-in tools.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -47,7 +46,6 @@ const WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
 const WEB_SEARCH_DEFAULT_RESULTS: u64 = 5;
 const WEB_SEARCH_MAX_RESULTS: u64 = 20;
 const MAX_WEB_SEARCH_RESPONSE_BYTES: usize = 256 * 1024;
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_MODEL_LIST_LIMIT: usize = 50;
 const MAX_MODEL_LIST_LIMIT: usize = 200;
@@ -301,81 +299,6 @@ pub(crate) async fn write_text(arguments: &Map<String, Value>) -> Result<String,
         }
         other => Err(format!("Unsupported write_text mode '{other}'.")),
     }
-}
-
-pub(crate) async fn execute_command(arguments: &Map<String, Value>) -> Result<String, String> {
-    if arguments
-        .get("interactive")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Err("interactive commands require terminal handoff from the UI.".to_string());
-    }
-    let command = require_string(arguments, "command")?;
-    if command.trim().is_empty() {
-        return Err("command cannot be empty.".to_string());
-    }
-    let cwd = match arguments.get("cwd").and_then(Value::as_str) {
-        Some(raw) if !raw.trim().is_empty() => Some(resolve_path(raw)?),
-        _ => None,
-    };
-    let mut process = {
-        #[cfg(windows)]
-        {
-            let mut process = tokio::process::Command::new("cmd");
-            process.arg("/C").arg(command);
-            process
-        }
-        #[cfg(not(windows))]
-        {
-            let mut process = tokio::process::Command::new("sh");
-            process.arg("-c").arg(command);
-            process
-        }
-    };
-    if let Some(cwd) = cwd.as_ref() {
-        process.current_dir(cwd);
-    }
-    process
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let output = match tokio::time::timeout(COMMAND_TIMEOUT, process.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(err)) => return Err(format!("Failed to execute command: {err}")),
-        Err(_) => {
-            return Err(format!(
-                "Command timed out after {} seconds.",
-                COMMAND_TIMEOUT.as_secs()
-            ))
-        }
-    };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let mut result = format!(
-        "Exit code: {}\nStdout:\n{}\nStderr:\n{}",
-        output
-            .status
-            .code()
-            .map(|code| code.to_string())
-            .unwrap_or_else(|| "terminated by signal".to_string()),
-        if stdout.trim().is_empty() {
-            "(empty)".to_string()
-        } else {
-            stdout.trim_end().to_string()
-        },
-        if stderr.trim().is_empty() {
-            "(empty)".to_string()
-        } else {
-            stderr.trim_end().to_string()
-        },
-    );
-    result = truncate_output(&result, MAX_TOOL_OUTPUT_BYTES);
-    if !output.status.success() {
-        return Err(result);
-    }
-    Ok(result)
 }
 
 fn decode_html_entities(text: &str) -> String {
@@ -1591,21 +1514,6 @@ mod tests {
         .await
         .unwrap_err();
         assert!(missing.contains("not found"));
-    }
-
-    #[tokio::test]
-    async fn execute_command_returns_output_and_exit_code() {
-        let result = execute_command(&args(json!({"command": "printf hello; printf oops >&2"})))
-            .await
-            .expect("command");
-        assert!(result.contains("Exit code: 0"));
-        assert!(result.contains("hello"));
-        assert!(result.contains("oops"));
-
-        let failed = execute_command(&args(json!({"command": "exit 7"})))
-            .await
-            .unwrap_err();
-        assert!(failed.contains("Exit code: 7"));
     }
 
     #[tokio::test]

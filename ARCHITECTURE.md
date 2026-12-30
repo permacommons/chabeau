@@ -639,7 +639,7 @@ shares the MCP tool-call pipeline while avoiding MCP transport/protocol work:
 - `mod.rs` – static tool specifications, JSON schemas, model-facing
   `builtin_*` definitions, enablement filtering, schema validation, preamble
   loading, and in-process dispatch. The reserved pseudo-origin is `builtin`.
-- `operations.rs` – file read/write (create, overwrite, append, replace), shell command execution, HTTP(S)
+- `operations.rs` – file read/write (create, overwrite, append, replace), HTTP(S)
   fetching, web search (Brave when configured, otherwise anonymous Exa),
   consolidated model/provider directory (`builtin_models`), stateless nested
   prompt requests for chat and image models, and image viewing for the current
@@ -648,6 +648,10 @@ shares the MCP tool-call pipeline while avoiding MCP transport/protocol work:
   handed off to the event loop instead of running in-process; the terminal is
   suspended and the command runs in a PTY with captured output, using the normal
   tool approval/YOLO policy.
+- `command.rs` – shell commands. Each runs in a session of its own, so that a timeout or a
+  cancelled call stops everything it started. It is over when the shell is, even if a
+  background program still has the output open; the output is read on then, as the program
+  would fail otherwise.
 - `memory.rs` – atomic global key/value JSON store (`memory.json` in the
   data directory) with key/value size limits.
 

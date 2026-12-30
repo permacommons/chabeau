@@ -101,7 +101,7 @@ with `Esc`. `Ctrl+O` shows what the model is told about a tool.
 
 - **Read file** reads a text file, or some of its lines.
 - **Write text** creates a text file, adds to it, or replaces text in it.
-- **Execute command** runs shell commands in the current folder. **This is dangerous**, because they have the same rights as you. Chabeau warns you at the start if this tool is on, and also if commands run without asking.
+- **Execute command** runs shell commands in the current folder. **This is dangerous**, because they have the same rights as you. Chabeau warns you at the start if this tool is on, and also if commands run without asking. A command is stopped after two minutes, unless the model sets another limit, which you see when it asks. `Esc` stops it right away.
 - **Fetch URL** gets a web page or another text from the web.
 - **Web search** finds web pages, see [Web search](#web-search).
 - **Models** lists the models of your provider.
@@ -113,7 +113,7 @@ Two **permission scopes** at the top of the list extend what these tools can do.
 any tool on:
 
 - **Allow cross-provider access** lets **Models** and **Run prompt** use your other providers as well.
-- **Allow interactive commands** lets **Execute command** hand over the terminal to a command, so that you can type in it. `sudo` and `ssh` need this, for example.
+- **Allow interactive commands** lets **Execute command** hand over the terminal to a command, so that you can type in it. `sudo` and `ssh` need this, for example. This works on Linux and macOS.
 
 Chabeau remembers your choices in `config.toml`:
 

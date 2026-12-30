@@ -26,8 +26,6 @@ use crate::utils::path::expand_home;
 use crate::utils::text::{collapse_whitespace, truncate_chars};
 use tokio_util::sync::CancellationToken;
 
-const READ_DEFAULT_LINES: usize = 500;
-pub(super) const TAIL_WITH_RANGE: &str = "Specify either tail or a range of lines, not both.";
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_FETCH_READ_BYTES: usize = 128 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -57,14 +55,17 @@ const MAX_MODEL_DESCRIPTION_CHARS: usize = 100;
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(300);
 
-fn require_string<'a>(arguments: &'a Map<String, Value>, name: &str) -> Result<&'a str, String> {
+pub(super) fn require_string<'a>(
+    arguments: &'a Map<String, Value>,
+    name: &str,
+) -> Result<&'a str, String> {
     arguments
         .get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("Tool requires string argument '{name}'."))
 }
 
-fn optional_positive_u64(
+pub(super) fn optional_positive_u64(
     arguments: &Map<String, Value>,
     name: &str,
 ) -> Result<Option<u64>, String> {
@@ -88,7 +89,7 @@ fn optional_u64(arguments: &Map<String, Value>, name: &str) -> Result<Option<u64
     }
 }
 
-fn resolve_path(raw: &str) -> Result<PathBuf, String> {
+pub(super) fn resolve_path(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("Path cannot be empty.".to_string());
@@ -100,92 +101,6 @@ fn resolve_path(raw: &str) -> Result<PathBuf, String> {
     let cwd = std::env::current_dir()
         .map_err(|err| format!("Unable to determine working directory: {err}"))?;
     Ok(cwd.join(path))
-}
-
-pub(crate) async fn read_file(arguments: &Map<String, Value>) -> Result<String, String> {
-    let raw_path = require_string(arguments, "path")?;
-    let start_line = optional_positive_u64(arguments, "start_line")?.map(|value| value as usize);
-    let end_line = optional_positive_u64(arguments, "end_line")?.map(|value| value as usize);
-    let tail = optional_positive_u64(arguments, "tail")?.map(|value| value as usize);
-    if tail.is_some() && (start_line.is_some() || end_line.is_some()) {
-        return Err(TAIL_WITH_RANGE.to_string());
-    }
-    if let (Some(start), Some(end)) = (start_line, end_line) {
-        if end < start {
-            return Err(format!("end_line {end} is before start_line {start}."));
-        }
-    }
-    let path = resolve_path(raw_path)?;
-    let metadata = tokio::fs::metadata(&path)
-        .await
-        .map_err(|err| format!("Failed to read file metadata for {}: {err}", path.display()))?;
-    if !metadata.is_file() {
-        return Err(format!("Not a regular file: {}", path.display()));
-    }
-    if metadata.len() > MAX_FILE_BYTES {
-        return Err(format!(
-            "File is too large ({} bytes; maximum {}).",
-            metadata.len(),
-            MAX_FILE_BYTES
-        ));
-    }
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|err| format!("Failed to read {}: {err}", path.display()))?;
-    if bytes.contains(&0) {
-        return Err(format!("Refusing to read binary file: {}", path.display()));
-    }
-    let content = String::from_utf8(bytes)
-        .map_err(|_| format!("File is not valid UTF-8 text: {}", path.display()))?;
-    let lines: Vec<&str> = content.lines().collect();
-    if lines.is_empty() {
-        return Ok(format!("File: {}\n(empty)", path.display()));
-    }
-    let total = lines.len();
-    let (start, end) = match tail {
-        Some(count) => (total.saturating_sub(count), total),
-        None => {
-            let start = start_line.unwrap_or(1) - 1;
-            if start >= total {
-                return Err(format!(
-                    "start_line {} is after the end of {}, which has {total} lines.",
-                    start + 1,
-                    path.display()
-                ));
-            }
-            let end = end_line.unwrap_or(start.saturating_add(READ_DEFAULT_LINES));
-            (start, end.min(total))
-        }
-    };
-    let (text, end) = whole_lines(&lines, start, end);
-    let mut output = format!(
-        "File: {}\nLines {}-{end} of {total}\n\n{text}",
-        path.display(),
-        start + 1,
-    );
-    if end < total && end_line != Some(end) {
-        output.push_str(&format!(
-            "\n[More lines follow. Continue with start_line={}.]",
-            end + 1
-        ));
-    }
-    Ok(truncate_output(&output, MAX_TOOL_OUTPUT_BYTES))
-}
-
-/// As many of these lines as fit into a result, and where they end. A single line that is too
-/// long is included anyway, and cut off later.
-fn whole_lines(lines: &[&str], start: usize, end: usize) -> (String, usize) {
-    // Leaves space for the path and the note about the rest.
-    const MAX_BYTES: usize = MAX_TOOL_OUTPUT_BYTES - 5 * 1024;
-    let mut text = String::new();
-    for (index, line) in lines.iter().enumerate().take(end).skip(start) {
-        if index > start && text.len() + line.len() >= MAX_BYTES {
-            return (text, index);
-        }
-        text.push_str(line);
-        text.push('\n');
-    }
-    (text, end)
 }
 
 async fn write_file_atomic(
@@ -1577,78 +1492,6 @@ mod tests {
 
     fn args(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap_or_default()
-    }
-
-    #[tokio::test]
-    async fn read_file_returns_the_requested_lines() {
-        let dir = TempDir::new().expect("tempdir");
-        let file = dir.path().join("sample.txt");
-        std::fs::write(&file, "one\ntwo\nthree\nfour\n").expect("write");
-        let read = |options: Value| {
-            let mut arguments = args(options);
-            arguments.insert("path".into(), json!(file));
-            async move { read_file(&arguments).await }
-        };
-
-        for (options, expected) in [
-            (json!({}), "Lines 1-4 of 4\n\none\ntwo\nthree\nfour\n"),
-            (json!({"end_line": 2}), "Lines 1-2 of 4\n\none\ntwo\n"),
-            (
-                json!({"start_line": 2, "end_line": 3}),
-                "Lines 2-3 of 4\n\ntwo\nthree\n",
-            ),
-            (
-                json!({"start_line": 3, "end_line": 99}),
-                "Lines 3-4 of 4\n\nthree\nfour\n",
-            ),
-            (json!({"tail": 2}), "Lines 3-4 of 4\n\nthree\nfour\n"),
-        ] {
-            let output = read(options).await.unwrap();
-            assert!(output.ends_with(expected), "{output}");
-        }
-        for (options, problem) in [
-            (json!({"start_line": 2, "tail": 2}), TAIL_WITH_RANGE),
-            (
-                json!({"start_line": 3, "end_line": 2}),
-                "before start_line 3",
-            ),
-            (json!({"start_line": 5}), "has 4 lines"),
-        ] {
-            let err = read(options).await.unwrap_err();
-            assert!(err.contains(problem), "{err}");
-        }
-    }
-
-    #[tokio::test]
-    async fn long_files_can_be_read_in_parts() {
-        let dir = TempDir::new().expect("tempdir");
-        let file = dir.path().join("long.txt");
-        let line_count = 2 * READ_DEFAULT_LINES;
-        // The second half is too large for one result.
-        let lines: Vec<String> = (1..=line_count)
-            .map(|n| match n > READ_DEFAULT_LINES {
-                true => format!("{n} {}", "ä".repeat(100)),
-                false => n.to_string(),
-            })
-            .collect();
-        std::fs::write(&file, lines.join("\n")).unwrap();
-
-        let (mut start, mut seen, mut parts) = (1, Vec::new(), 0);
-        loop {
-            let arguments = args(json!({"path": file, "start_line": start}));
-            let output = read_file(&arguments).await.unwrap();
-            assert!(output.len() <= MAX_TOOL_OUTPUT_BYTES && !output.contains("truncated"));
-            let (_, text) = output.split_once("\n\n").unwrap();
-            let (text, note) = text.split_once("\n\n[").unwrap_or((text.trim_end(), ""));
-            seen.extend(text.lines().map(str::to_owned));
-            parts += 1;
-            match note.split_once("start_line=") {
-                Some((_, next)) => start = next.trim_end_matches(".]").parse().unwrap(),
-                None => break,
-            }
-        }
-        assert_eq!(seen, lines);
-        assert!(parts > 2);
     }
 
     #[test]

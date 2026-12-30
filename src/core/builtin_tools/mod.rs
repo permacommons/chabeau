@@ -6,6 +6,7 @@
 
 mod memory;
 mod operations;
+mod read_file;
 
 use std::sync::LazyLock;
 
@@ -90,7 +91,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             group: "Files",
             summary: "Read a local text file, or some of its lines.",
             warning: None,
-            description: "Read a text file from the local filesystem. Prefer this to shell commands such as cat, head, tail or sed. Set `start_line` and `end_line` to read a part, for example around a search result, or `tail` to read the end. Without them, the result starts at the first line. If lines are left out, the result says where to continue.",
+            description: "Read a text file from the local filesystem. Prefer this to shell commands such as cat, head, tail or sed. Set `start_line` and `end_line` to read a part, for example around a search result, or `tail` to read the end. Files can have any size. If the requested lines don't fit into one result, it says where to continue.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -113,7 +114,6 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                     "tail": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": 10000,
                         "description": "Return only the last N lines."
                     }
                 }
@@ -601,7 +601,7 @@ pub fn validate_arguments(
             .iter()
             .any(|name| arguments.get(*name).is_some_and(|value| !value.is_null()))
     {
-        return Err(operations::TAIL_WITH_RANGE.to_string());
+        return Err(read_file::TAIL_WITH_RANGE.to_string());
     }
     if spec.id == "write_text" {
         validate_write_text_arguments(arguments)?;
@@ -801,7 +801,7 @@ pub async fn execute_tool(
     };
     let arguments = request.arguments.clone().unwrap_or_default();
     let result = match spec.id {
-        "read_file" => operations::read_file(&arguments).await,
+        "read_file" => read_file::read_file(&arguments).await,
         "write_text" => operations::write_text(&arguments).await,
         "execute_command" => operations::execute_command(&arguments).await,
         "fetch_url" => operations::fetch_url(context, &arguments).await,

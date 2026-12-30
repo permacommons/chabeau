@@ -1479,7 +1479,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `builtin_oauth.rs` – Built-in OAuth callback assets and helpers
   - `builtin_presets.rs` – Built-in preset loader
   - `builtin_providers.rs` – Built-in provider configuration (loads from `builtins/models.toml`)
-  - `builtin_tools/` – In-process built-in toolbox specifications, operations, and global key/value memory
+  - `builtin_tools/` – In-process built-in toolbox specifications, operations, reading files line by line, and global key/value memory
     - `mod.rs` – Tool specs, dynamic permission-scoped schemas, validation, dispatch, and preamble helper
     - `operations.rs` – File, shell, URL, search, model/provider, nested-prompt, and image-viewing tool implementations
     - `memory.rs` – Atomic global key/value memory store

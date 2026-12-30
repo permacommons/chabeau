@@ -47,6 +47,9 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 ## CI and Release Workflows
+
+The steps for a release are in [RELEASE.md](../RELEASE.md).
+
 - `.github/workflows/ci.yml` runs on pull requests, in the merge queue and on `main`. To check a branch without a pull request, start it by hand: `gh workflow run ci.yml --ref <branch>`. Besides building, testing and checking that builds are reproducible, it has these jobs:
   - `lint`: `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, and a compile check of the Criterion benches, using the Rust version pinned in `LINT_RUST_TOOLCHAIN` so new lints in later releases cannot break unrelated PRs.
   - `msrv`: builds with the `rust-version` declared in `Cargo.toml`.

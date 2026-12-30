@@ -28,6 +28,10 @@ This repository contains Chabeau, an open source (CC-0) chatbot TUI for remote A
 - When in interactive mode, present commit summaries to the user in a way that is easy to copy and paste with any formatting (e.g., markdown) intact.
 - Do not mention passing tests.
 
+## Releases
+- Follow `RELEASE.md` step by step when you prepare a release. If you skip a step, say so before anything is pushed.
+- Merging a release branch publishes to crates.io and GitHub, which can't be undone. Leave the merge to the user.
+
 ## Performance validations
 - When you implement performance-sensitive features (rendering, scrolling, parsing, streaming), validate with Criterion benchmarks in addition to unit tests.
 - See `benches/README.md` for what the benches cover and how to add one.

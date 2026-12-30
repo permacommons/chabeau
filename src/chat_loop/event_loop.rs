@@ -47,7 +47,7 @@ use crate::utils::editor::{
     edit_text, launch_external_editor, ExternalEditorError, ExternalEditorOutcome,
 };
 use crate::utils::interactive_command::run_interactive_command;
-use crate::utils::text::sanitize_pasted_text;
+use crate::utils::text::{sanitize_pasted_text, without_control_codes};
 use ratatui::crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
 use ratatui::prelude::Size;
 use tokio::sync::mpsc;
@@ -1239,7 +1239,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
         app.update(|app| {
             let lines = app.ui.get_prewrapped_lines_cached(terminal_width);
             for line in lines {
-                println!("{line}");
+                println!("{}", without_control_codes(&line.to_string()));
             }
         })
         .await;

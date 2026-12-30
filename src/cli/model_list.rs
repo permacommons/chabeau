@@ -6,6 +6,7 @@ use crate::api::models::{fetch_models_for_provider, sort_models};
 use crate::auth::AuthManager;
 use crate::core::config::data::Config;
 use crate::core::providers::ProviderResolutionError;
+use crate::utils::text::without_control_codes;
 use chrono::{DateTime, Utc};
 use std::error::Error;
 
@@ -68,15 +69,15 @@ pub async fn list_models(provider: Option<String>) -> Result<(), Box<dyn Error>>
         sort_models(&mut models);
 
         for model in models {
-            println!("  • {}", model.id);
+            println!("  • {}", without_control_codes(&model.id));
             if let Some(display_name) = &model.display_name {
                 if !display_name.is_empty() && display_name != &model.id {
-                    println!("    Name: {display_name}");
+                    println!("    Name: {}", without_control_codes(display_name));
                 }
             }
             if let Some(owned_by) = &model.owned_by {
                 if !owned_by.is_empty() && owned_by != "system" {
-                    println!("    Owner: {owned_by}");
+                    println!("    Owner: {}", without_control_codes(owned_by));
                 }
             }
             // Handle both created (OpenAI-style) and created_at (Anthropic-style) fields
@@ -99,7 +100,7 @@ pub async fn list_models(provider: Option<String>) -> Result<(), Box<dyn Error>>
                 }
             } else if let Some(created_at) = &model.created_at {
                 if !created_at.is_empty() {
-                    println!("    Created: {created_at}");
+                    println!("    Created: {}", without_control_codes(created_at));
                 }
             }
             println!();

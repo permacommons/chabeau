@@ -1,4 +1,5 @@
 use crate::ui::span::SpanKind;
+use crate::utils::text::without_control_codes;
 use ratatui::text::Line;
 use std::borrow::Cow;
 
@@ -148,7 +149,7 @@ fn encode_line_with_links_with_underline(line: &Line<'_>, kinds: Option<&[SpanKi
     let mut encoded = String::new();
 
     for (idx, span) in line.spans.iter().enumerate() {
-        let text = span.content.as_ref();
+        let text = &without_control_codes(&span.content);
         let meta = kinds.and_then(|meta| meta.get(idx));
         if !meta.is_some_and(SpanKind::is_link) {
             encoded.push_str(text);

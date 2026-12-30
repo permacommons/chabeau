@@ -759,6 +759,44 @@ mod tests {
     }
 
     #[test]
+    fn links_in_messages_cannot_send_control_codes() {
+        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
+        for hidden in [
+            "\x1b]52;c;aGk=\x07",
+            "&#27;]52;c;aGk=&#7;",
+            "&#x9d;52;c;aGk=&#x9c;",
+        ] {
+            let message = crate::core::message::Message::new(
+                crate::core::message::TranscriptRole::Assistant,
+                format!("[a](<https://example.com/{hidden}>)"),
+            );
+            let theme = crate::ui::theme::Theme::dark_default();
+            let rendered = crate::ui::markdown::render_message_with_config(
+                &message,
+                &theme,
+                crate::ui::markdown::MessageRenderConfig::markdown(true, false)
+                    .with_span_metadata(),
+            );
+            let href = rendered.span_metadata.iter().flatten().flatten();
+            let href = href.filter_map(|kind| kind.link_meta()).next().unwrap();
+            let (mut backend, storage) = backend_with_recorder();
+            set_render_state(OscRenderState {
+                images: Vec::new(),
+                spans: vec![span(href.href(), 0, 0)],
+            });
+            let cell = cell_with_symbol("a");
+            backend.draw([(0, 0, &cell)].into_iter()).unwrap();
+            let output = String::from_utf8(storage.borrow().clone()).unwrap();
+            let start = "\x1b]8;;https://example.com/]52;c;aGk=\x1b\\";
+            let start_c1 = "\x1b]8;;https://example.com/52;c;aGk=\x1b\\";
+            assert!(
+                output.contains(start) || output.contains(start_c1),
+                "{output:?}"
+            );
+        }
+    }
+
+    #[test]
     fn redraws_cell_when_hyperlink_changes_without_buffer_diff() {
         let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let (mut backend, storage) = backend_with_recorder();

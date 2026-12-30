@@ -1,6 +1,7 @@
 use crate::character::loader::get_cards_dir;
 use crate::character::CharacterService;
 use crate::core::config::data::path_display;
+use crate::utils::text::without_control_codes;
 use std::error::Error;
 
 pub async fn list_characters(service: &mut CharacterService) -> Result<(), Box<dyn Error>> {
@@ -21,12 +22,13 @@ pub async fn list_characters(service: &mut CharacterService) -> Result<(), Box<d
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("unknown");
-                    println!("  • {} ({})", metadata.name, filename);
+                    let name = without_control_codes(&metadata.name);
+                    println!("  • {name} ({filename})");
                     let description = metadata.description.trim();
                     if let Some(first_line) = description.lines().next() {
                         let summary = first_line.trim();
                         if !summary.is_empty() {
-                            println!("    {}", summary);
+                            println!("    {}", without_control_codes(summary));
                         }
                     }
                 }

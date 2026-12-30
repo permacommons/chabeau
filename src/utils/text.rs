@@ -75,8 +75,13 @@ pub fn longest_common_prefix(names: &[&str]) -> String {
 pub fn sanitize_pasted_text(text: &str) -> String {
     let without_crlf = text.replace("\r\n", "\n");
     let without_cr = without_crlf.replace('\r', "\n");
-    without_cr
-        .chars()
+    without_control_codes(&without_cr)
+}
+
+/// Text that can be written to the terminal directly. Terminals act on control codes, for
+/// example to change the clipboard, so text from models and servers must not contain any.
+pub fn without_control_codes(text: &str) -> String {
+    text.chars()
         .filter(|&c| matches!(c, '\n' | '\t') || !c.is_control())
         .collect()
 }

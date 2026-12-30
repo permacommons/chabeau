@@ -5,7 +5,9 @@ OpenRouter, Google Gemini and many other AI providers, or to a model on your own
 brings the convenience of modern chat apps to the terminal, with a focus on speed, ergonomics
 and sensible defaults.
 
-![A chat in Chabeau: the model has answered with a wide table that compares countries, with bold text and emoji](chabeau.png)
+![Animation: Chabeau shows a table and code, refines a reply, talks as a character, asks before it runs a command, answers an MCP server's questions in a form, switches themes, and edits a pasted image](https://permacommons.org/videos/chabeau-0.8.0/chabeau-loop.webp)
+
+[Watch the trailer](https://permacommons.org/videos/chabeau-0.8.0/chabeau-trailer.mp4) (4 minutes, with sound)
 
 - [Features](#features)
 - [Install](#install)
@@ -31,25 +33,6 @@ and sensible defaults.
 - **Transparency:** see tokens, context size and, if known, costs, and inspect every tool call
 
 Chabeau is not primarily a coding agent, but it can work as one with its built-in tools.
-
-### See it in action
-
-- [Retry a message](https://permacommons.org/videos/chabeau-0.7.0/retry.mp4)
-- [Use presets](https://permacommons.org/videos/chabeau-0.7.0/preset-short.mp4)
-- [Choose a theme](https://permacommons.org/videos/chabeau-0.7.0/themes.mp4)
-- [Edit your messages](https://permacommons.org/videos/chabeau-0.7.0/user-edit.mp4)
-- [Edit replies](https://permacommons.org/videos/chabeau-0.7.0/assistant-edit.mp4)
-- [Chat with a character](https://permacommons.org/videos/chabeau-0.7.0/character.mp4)
-- [Refine a reply](https://permacommons.org/videos/chabeau-0.7.0/refine.mp4)
-- [Syntax highlighting](https://permacommons.org/videos/chabeau-0.7.0/syntax.mp4)
-- [Select code blocks](https://permacommons.org/videos/chabeau-0.7.0/codeblock.mp4)
-- [Complex tables](https://permacommons.org/videos/chabeau-0.7.0/table.mp4)
-- [Call MCP tools](https://permacommons.org/videos/chabeau-0.7.2/mcp.mp4)
-- [Inspect MCP requests](https://permacommons.org/videos/chabeau-0.7.2/mcp-inspector.mp4)
-
-The videos show earlier versions, so some keys and windows look different now. The MCP server
-in them is [MCP Research Friend](https://github.com/permacommons/mcp-research-friend), another
-Permacommons project.
 
 ## Install
 

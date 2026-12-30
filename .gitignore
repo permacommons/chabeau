@@ -1,7 +1,7 @@
 /target
 .kiro
 __pycache__/
-tapes/recordings
+/trailer/node_modules
 .browser-data
 mcp.log
 chabeau-log-*

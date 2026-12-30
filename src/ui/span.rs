@@ -278,10 +278,12 @@ pub struct LinkMeta {
 }
 
 impl LinkMeta {
+    /// Leaves out control characters. They don't belong in addresses, and the terminal would
+    /// act on them.
     pub fn new(href: impl Into<String>) -> Self {
-        Self {
-            href: Arc::<str>::from(href.into()),
-        }
+        let mut href = href.into();
+        href.retain(|c| !c.is_control());
+        Self { href: href.into() }
     }
 
     pub fn href(&self) -> &str {

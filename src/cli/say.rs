@@ -13,6 +13,7 @@ use crate::core::config::data::Config;
 use crate::core::message::AppMessageKind;
 use crate::core::providers::ProviderResolutionError;
 use crate::ui::osc;
+use crate::utils::text::without_control_codes;
 use ratatui::crossterm::cursor::{MoveToColumn, MoveUp};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{self, Clear, ClearType};
@@ -56,6 +57,7 @@ impl PlainStreamState {
     }
 
     fn write_chunk<W: Write>(&mut self, writer: &mut W, content: &str) -> io::Result<()> {
+        let content = without_control_codes(content);
         writer.write_all(content.as_bytes())?;
         writer.flush()?;
         if !content.is_empty() {
@@ -69,7 +71,7 @@ impl PlainStreamState {
         if self.started && !self.last_chunk_ended_with_newline {
             writer.write_all(b"\n")?;
         }
-        writeln!(writer, "{}", content)?;
+        writeln!(writer, "{}", without_control_codes(content))?;
         writer.flush()?;
         self.started = true;
         self.last_chunk_ended_with_newline = true;
@@ -226,7 +228,7 @@ fn plain_text_lines(lines: &[Line<'_>]) -> Vec<String> {
         .map(|line| {
             let mut buf = String::new();
             for span in &line.spans {
-                buf.push_str(span.content.as_ref());
+                buf.push_str(&without_control_codes(&span.content));
             }
             buf
         })
@@ -425,8 +427,12 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
                 output_mode.on_error(trimmed, &mut app, term_width, &mut stdout)?;
                 std::process::exit(1);
             }
-            Some((StreamMessage::Notice(notice), _)) => eprintln!("Warning: {notice}"),
-            Some((StreamMessage::Retrying(Some(status)), _)) => eprintln!("{status}"),
+            Some((StreamMessage::Notice(notice), _)) => {
+                eprintln!("Warning: {}", without_control_codes(&notice))
+            }
+            Some((StreamMessage::Retrying(Some(status)), _)) => {
+                eprintln!("{}", without_control_codes(&status))
+            }
             Some((StreamMessage::Incomplete(reason), _)) => {
                 incomplete_notice = reason.incomplete_notice();
             }
@@ -495,6 +501,22 @@ mod tests {
             .expect("should write prefix");
         let captured = String::from_utf8(buffer).expect("valid utf8");
         assert!(!captured.contains('\x1b'));
+    }
+
+    #[test]
+    fn answers_cannot_send_control_codes() {
+        let text = "a\x1b]52;c;aGk=\x07\u{9b}2J\tb\r\n";
+        let mut plain = Vec::new();
+        let mut state = PlainStreamState::new();
+        state.write_chunk(&mut plain, text).unwrap();
+        state.write_line(&mut plain, text.trim_end()).unwrap();
+        let expected = "a]52;c;aGk=2J\tb\n";
+        assert_eq!(String::from_utf8(plain).unwrap(), expected.repeat(2));
+
+        let line = Line::from(vec![Span::raw(text.trim_end())]);
+        let encoded = osc::encode_lines_with_links_with_underline(std::slice::from_ref(&line), &[]);
+        assert_eq!(encoded, [expected.trim_end()]);
+        assert_eq!(plain_text_lines(&[line]), [expected.trim_end()]);
     }
 
     #[test]

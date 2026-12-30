@@ -123,7 +123,11 @@ jobs:
         run: cargo +"$MSRV" check --all-targets --locked
 
   macos-check:
-    # GitHub often has no Apple Silicon machine free, so this uses Intel.
+    # GitHub cancels jobs that get no Mac within 15 minutes. On a pull request, they can be
+    # started again. In the merge queue and on main, they would mark the commit as failed.
+    # A skipped job counts as passed where it is required. The nightly build covers main.
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    # Apple Silicon machines are even harder to get than Intel ones.
     runs-on: macos-15-intel
     timeout-minutes: 15
 

@@ -51,7 +51,7 @@ cargo clippy --all-targets -- -D warnings
   - `lint`: `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, and a compile check of the Criterion benches, using the Rust version pinned in `LINT_RUST_TOOLCHAIN` so new lints in later releases cannot break unrelated PRs.
   - `msrv`: builds with the `rust-version` declared in `Cargo.toml`.
   - `windows-check`: `cargo check` on Windows with warnings denied, so Windows-only code and dependencies are verified on every PR.
-  - `macos-check`: `cargo check` on an Intel Mac, also with warnings denied. The nightly and release builds cover Apple Silicon.
+  - `macos-check`: `cargo check` on an Intel Mac, also with warnings denied. It only runs on pull requests, because GitHub often has no Mac free. If it was cancelled after 15 minutes, start it again. The nightly and release builds cover Apple Silicon.
   - `audit`: `cargo audit`, failing on RustSec vulnerabilities in dependencies.
 - `.github/workflows/clippy-latest.yml` runs the same fmt and clippy checks weekly on the latest stable Rust. When they fail, it opens (or comments on) a tracking issue listing the new lints; fix them and bump `LINT_RUST_TOOLCHAIN` in the same PR. The issue closes automatically on the next passing run.
 - `.github/dependabot.yml` opens weekly grouped pull requests for Cargo dependencies (minor and patch updates together, major updates individually) and GitHub Actions.

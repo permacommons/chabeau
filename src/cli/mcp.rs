@@ -10,6 +10,7 @@ use super::prompts::{
 use super::{McpCommands, McpOauthCommands, McpTokenCommands};
 use crate::auth::prompt_provider_token;
 use crate::core::config::data::{Config, McpServerConfig};
+use crate::core::config::orchestrator::apply_changes;
 use crate::core::ids::id_for_name;
 use crate::core::mcp_auth::McpTokenStore;
 use crate::core::oauth::{
@@ -67,7 +68,7 @@ fn handle_mcp_list() -> Result<(), Box<dyn Error>> {
 }
 
 async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
-    let mut config = Config::load()?;
+    let config = Config::load()?;
     if !advanced {
         println!(
             "Basic mode: advanced options are hidden. Re-run with `chabeau mcp add -a` for advanced settings."
@@ -84,12 +85,14 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
         valid_id("Server", &id_input)?
     };
 
-    if config.get_mcp_server(&server_id).is_some() {
-        return Err(format!("MCP server '{server_id}' already exists").into());
-    }
+    let check_id = |config: &Config| match config.get_mcp_server(&server_id) {
+        Some(_) => Err(format!("MCP server '{server_id}' already exists")),
+        None => Ok(()),
+    };
+    check_id(&config)?;
 
     let mut server = McpServerConfig {
-        id: server_id,
+        id: server_id.clone(),
         display_name,
         base_url: None,
         command: None,
@@ -115,8 +118,11 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
         )?);
     }
 
-    config.mcp_servers.push(server.clone());
-    config.save()?;
+    Config::mutate(|config| {
+        check_id(config)?;
+        config.mcp_servers.push(server.clone());
+        Ok(())
+    })?;
     println!(
         "✅ Added MCP server {} ({})",
         server.display_name, server.id
@@ -158,7 +164,7 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
 }
 
 fn handle_mcp_edit(server_input: &str, advanced: bool) -> Result<(), Box<dyn Error>> {
-    let mut config = Config::load()?;
+    let config = Config::load()?;
     if !advanced {
         println!(
             "Basic mode: advanced options are hidden. Re-run with `chabeau mcp edit {server_input} -a` for advanced settings."
@@ -189,14 +195,12 @@ fn handle_mcp_edit(server_input: &str, advanced: bool) -> Result<(), Box<dyn Err
         )?);
     }
 
-    if let Some(existing) = config
-        .mcp_servers
-        .iter_mut()
-        .find(|candidate| candidate.id.eq_ignore_ascii_case(&server.id))
-    {
-        *existing = server.clone();
-    }
-    config.save()?;
+    Config::mutate(|config| {
+        let mut servers = config.mcp_servers.iter_mut();
+        let latest = servers.find(|candidate| candidate.id.eq_ignore_ascii_case(&server.id));
+        let latest = latest.ok_or_else(|| format!("MCP server '{}' not found", server.id))?;
+        apply_changes(latest, &current, &server)
+    })?;
     println!(
         "✅ Updated MCP server {} ({})",
         server.display_name, server.id
@@ -205,7 +209,7 @@ fn handle_mcp_edit(server_input: &str, advanced: bool) -> Result<(), Box<dyn Err
 }
 
 fn handle_mcp_remove(server_input: &str) -> Result<(), Box<dyn Error>> {
-    let mut config = Config::load()?;
+    let config = Config::load()?;
     let server = resolve_mcp_server(&config, server_input)?.clone();
     let store = McpTokenStore::new();
     let confirmed = prompt_bool_with_default(
@@ -220,10 +224,11 @@ fn handle_mcp_remove(server_input: &str) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    config
-        .mcp_servers
-        .retain(|candidate| !candidate.id.eq_ignore_ascii_case(&server.id));
-    config.save()?;
+    Config::mutate(|config| {
+        let servers = &mut config.mcp_servers;
+        servers.retain(|candidate| !candidate.id.eq_ignore_ascii_case(&server.id));
+        Ok(())
+    })?;
 
     match store.remove_oauth_grant(&server.id) {
         Ok(true) => println!("✅ Removed stored OAuth grant for {}", server.display_name),

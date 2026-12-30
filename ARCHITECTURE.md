@@ -346,12 +346,16 @@ interactive responsiveness.
 
 ## Configuration orchestration and test isolation
 Config reads/writes are serialized through `ConfigOrchestrator`
-(`src/core/config/orchestrator.rs`).
+(`src/core/config/orchestrator.rs`). `Config::mutate` changes what is in the file at that
+moment, under a lock (`config.lock`) that other running Chabeaus respect. There is no function
+that saves a whole `Config`, as it could undo what was changed since it was loaded. Whoever
+asks the user something first, such as `chabeau mcp edit`, applies only the answers
+(`apply_changes`).
 
 Unit tests cannot reach real user data or desktop settings, even if they set up
 nothing:
 
-- `Config::load` returns the default config and `Config::save` does nothing.
+- `Config::load` returns the default config and `Config::mutate` saves nothing.
 - The config and data directories resolve to a path under the system temp
   directory. `CHABEAU_CONFIG_DIR` and `CHABEAU_DATA_DIR` values inherited from
   the shell are ignored.

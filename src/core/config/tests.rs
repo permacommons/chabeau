@@ -3,7 +3,7 @@ use super::data::{
     path_display, Config, CustomProvider, CustomTheme, McpServerConfig, McpToolPayloadRetention,
     Persona,
 };
-use super::orchestrator::ConfigOrchestrator;
+use super::orchestrator::{apply_changes, ConfigOrchestrator};
 use crate::api::ModelKind;
 use crate::core::persona::PersonaManager;
 use crate::utils::test_utils::bump_modified_time;
@@ -42,6 +42,51 @@ fn config_orchestrator_detects_external_updates() {
 
     let reloaded = orchestrator.load_with_cache().expect("reload failed");
     assert_eq!(reloaded.default_provider.as_deref(), Some("second"));
+}
+
+#[test]
+fn simultaneous_changes_are_all_kept() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("new/config.toml");
+    // Each one stands for another process, as they share nothing but the file.
+    std::thread::scope(|scope| {
+        for process in 0..4 {
+            let path = path.clone();
+            scope.spawn(move || {
+                let orchestrator = ConfigOrchestrator::new(path);
+                for number in 0..10 {
+                    let provider = format!("p{process}-{number}");
+                    let change = |config: &mut Config| {
+                        config.set_default_model(provider, "model".into());
+                        Ok(())
+                    };
+                    orchestrator.mutate(change).unwrap();
+                }
+            });
+        }
+    });
+    let config = Config::load_from_path(&path).unwrap();
+    assert_eq!(config.default_models.len(), 40);
+}
+
+#[test]
+fn answers_only_change_what_the_user_edited() {
+    let server = |extra: &str| -> McpServerConfig {
+        toml::from_str(&format!("id = \"a\"\ndisplay_name = \"A\"\n{extra}")).unwrap()
+    };
+    let before = server("yolo = true\ncommand = \"old\"\nargs = [\"x\"]");
+    let mut after = before.clone();
+    after.command = Some("new".into());
+    after.args = None;
+    let mut latest = before.clone();
+    latest.yolo = Some(false);
+    latest.enabled = Some(false);
+    apply_changes(&mut latest, &before, &after).unwrap();
+    let expected = server("yolo = false\nenabled = false\ncommand = \"new\"");
+    assert_eq!(
+        toml::to_string(&latest).unwrap(),
+        toml::to_string(&expected).unwrap()
+    );
 }
 
 #[test]

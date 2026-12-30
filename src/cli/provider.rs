@@ -13,6 +13,7 @@ use crate::auth::AuthManager;
 use crate::cli::provider_list::list_providers;
 use crate::core::builtin_providers::{find_builtin_provider, load_builtin_providers};
 use crate::core::config::data::{Config, CustomProvider};
+use crate::core::config::orchestrator::apply_changes;
 use crate::core::ids::id_for_name;
 use crate::utils::url::normalize_base_url;
 
@@ -249,7 +250,7 @@ fn add_custom_provider_interactive(
     advanced: bool,
     seeded_provider_id: Option<String>,
 ) -> Result<(), Box<dyn Error>> {
-    let mut config = Config::load()?;
+    let config = Config::load()?;
     if !advanced {
         println!(
             "Run `chabeau provider add -a` to choose an authentication method and API protocol."
@@ -282,11 +283,15 @@ fn add_custom_provider_interactive(
         }
     };
 
-    if find_builtin_provider(&provider_id).is_some()
-        || config.get_custom_provider(&provider_id).is_some()
-    {
-        return Err(format!("Provider '{provider_id}' already exists").into());
-    }
+    let check_id = |config: &Config| {
+        let is_taken = find_builtin_provider(&provider_id).is_some()
+            || config.get_custom_provider(&provider_id).is_some();
+        match is_taken {
+            true => Err(format!("Provider '{provider_id}' already exists")),
+            false => Ok(()),
+        }
+    };
+    check_id(&config)?;
 
     let base_url_input = prompt_required("Base URL: ")?;
     let base_url = normalize_base_url(&base_url_input);
@@ -296,8 +301,11 @@ fn add_custom_provider_interactive(
         provider.mode = prompt_provider_authentication_mode("openai")?;
         provider.adapter = prompt_provider_api_protocol(provider.adapter)?;
     }
-    config.add_custom_provider(provider);
-    config.save()?;
+    Config::mutate(|config| {
+        check_id(config)?;
+        config.add_custom_provider(provider);
+        Ok(())
+    })?;
     println!("✅ Added provider {display_name} ({provider_id})");
 
     if prompt_bool_with_default("Add API token now", true)? {
@@ -334,7 +342,7 @@ fn handle_provider_add(provider: Option<String>, advanced: bool) -> Result<(), B
 }
 
 fn handle_provider_edit(provider_input: &str) -> Result<(), Box<dyn Error>> {
-    let mut config = Config::load()?;
+    let config = Config::load()?;
     let existing = resolve_custom_provider(&config, provider_input).cloned();
     let Some(mut provider) = existing else {
         if find_builtin_provider(provider_input).is_some() {
@@ -344,6 +352,7 @@ fn handle_provider_edit(provider_input: &str) -> Result<(), Box<dyn Error>> {
         }
         return Err(format!("Provider '{provider_input}' not found").into());
     };
+    let before = provider.clone();
 
     let display_input = prompt_optional(&format!("Display name [{}]: ", provider.display_name))?;
     if !display_input.is_empty() {
@@ -359,13 +368,12 @@ fn handle_provider_edit(provider_input: &str) -> Result<(), Box<dyn Error>> {
     provider.mode = prompt_provider_authentication_mode(mode_default)?;
     provider.adapter = prompt_provider_api_protocol(provider.adapter)?;
 
-    for entry in &mut config.custom_providers {
-        if entry.id.eq_ignore_ascii_case(&provider.id) {
-            *entry = provider.clone();
-            break;
-        }
-    }
-    config.save()?;
+    Config::mutate(|config| {
+        let mut providers = config.custom_providers.iter_mut();
+        let latest = providers.find(|entry| entry.id.eq_ignore_ascii_case(&provider.id));
+        let latest = latest.ok_or_else(|| format!("Provider '{}' not found", provider.id))?;
+        apply_changes(latest, &before, &provider)
+    })?;
     println!(
         "✅ Updated provider {} ({})",
         provider.display_name, provider.id
@@ -374,7 +382,7 @@ fn handle_provider_edit(provider_input: &str) -> Result<(), Box<dyn Error>> {
 }
 
 fn handle_provider_remove(provider_input: &str) -> Result<(), Box<dyn Error>> {
-    let mut config = Config::load()?;
+    let config = Config::load()?;
     let auth_manager = AuthManager::new()?;
     if let Some(builtin) = find_builtin_provider(provider_input) {
         let confirmed = prompt_bool_with_default(
@@ -413,8 +421,10 @@ fn handle_provider_remove(provider_input: &str) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    config.remove_custom_provider(&provider.id);
-    config.save()?;
+    Config::mutate(|config| {
+        config.remove_custom_provider(&provider.id);
+        Ok(())
+    })?;
     let _ = remove_provider_token_with_message(&auth_manager, &provider.id, &provider.display_name);
     println!(
         "✅ Removed provider {} ({})",

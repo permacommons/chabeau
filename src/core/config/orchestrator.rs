@@ -1,8 +1,10 @@
 use crate::core::config::data::Config;
-use std::fs;
+use serde::{de::DeserializeOwned, Serialize};
+use std::fs::{self, File};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
+use toml::Table;
 
 #[derive(Default)]
 pub(crate) struct ConfigCacheState {
@@ -42,37 +44,30 @@ impl ConfigOrchestrator {
         Ok(state.config.clone().unwrap_or_default())
     }
 
-    pub(crate) fn persist(&self, config: Config) -> Result<(), Box<dyn std::error::Error>> {
-        self.write_config(&config)?;
-        let mut state = self.state.lock().unwrap();
-        state.modified = Self::modified_time(&self.path);
-        state.config = Some(config);
-        Ok(())
-    }
-
+    /// Changes the settings that are in the file now. Nobody else can change them until the
+    /// `mutator` is done, so it must not ask the user anything or load the settings itself.
     pub(crate) fn mutate<F, T>(&self, mutator: F) -> Result<T, Box<dyn std::error::Error>>
     where
         F: FnOnce(&mut Config) -> Result<T, Box<dyn std::error::Error>>,
     {
-        let snapshot = {
-            let mut state = self.state.lock().unwrap();
-            let disk_modified = Self::modified_time(&self.path);
-            if state.config.is_none() || state.modified != disk_modified {
-                let config = Config::load_from_path(&self.path)?;
-                state.modified = disk_modified;
-                state.config = Some(config);
-            }
-            state.config.clone().unwrap_or_default()
-        };
-
-        let mut working = snapshot;
-        let result = mutator(&mut working)?;
-        self.persist(working)?;
+        let mut state = self.state.lock().unwrap();
+        let _lock = self.lock_file();
+        let mut config = Config::load_from_path(&self.path)?;
+        let result = mutator(&mut config)?;
+        config.save_to_path(&self.path)?;
+        state.modified = Self::modified_time(&self.path);
+        state.config = Some(config);
         Ok(result)
     }
 
-    fn write_config(&self, config: &Config) -> Result<(), Box<dyn std::error::Error>> {
-        config.save_to_path(&self.path)
+    /// Keeps other Chabeaus from changing the file until the result is dropped. Without a
+    /// lock, for example on some network drives, saving still works.
+    fn lock_file(&self) -> Option<File> {
+        fs::create_dir_all(self.path.parent()?).ok()?;
+        // The file with the settings is replaced each time, so it can't be locked itself.
+        let file = File::create(self.path.with_extension("lock")).ok()?;
+        file.lock().ok()?;
+        Some(file)
     }
 
     fn modified_time(path: &PathBuf) -> Option<SystemTime> {
@@ -105,18 +100,13 @@ impl Config {
         Self::load()
     }
 
-    #[cfg(not(test))]
-    pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
-        CONFIG_ORCHESTRATOR.persist(self.clone())
-    }
-
-    /// Saves to the config file set up by the test, if there is one.
+    /// Replaces the config file set up by the test, if there is one.
     #[cfg(test)]
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
-        match TEST_ORCHESTRATOR.lock().unwrap().as_ref() {
-            Some(orchestrator) => orchestrator.persist(self.clone()),
-            None => Ok(()),
-        }
+        Self::mutate(|config| {
+            *config = self.clone();
+            Ok(())
+        })
     }
 
     #[cfg(not(test))]
@@ -152,4 +142,26 @@ impl Config {
         let mut guard = TEST_ORCHESTRATOR.lock().unwrap();
         guard.take();
     }
+}
+
+/// Applies what the user changed in an entry, such as a server, to its `latest` version. The
+/// other settings of the entry can have changed since `before`.
+pub(crate) fn apply_changes<T: Serialize + DeserializeOwned>(
+    latest: &mut T,
+    before: &T,
+    after: &T,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut merged = Table::try_from(&*latest)?;
+    let (before, after) = (Table::try_from(before)?, Table::try_from(after)?);
+    for key in before.keys().chain(after.keys()) {
+        if before.get(key) == after.get(key) {
+            continue;
+        }
+        match after.get(key) {
+            Some(value) => merged.insert(key.clone(), value.clone()),
+            None => merged.remove(key),
+        };
+    }
+    *latest = merged.try_into()?;
+    Ok(())
 }

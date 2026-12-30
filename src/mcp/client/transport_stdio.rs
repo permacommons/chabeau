@@ -172,7 +172,8 @@ impl StdioClient {
     async fn spawn(config: &McpServerConfig, events: McpEventSink) -> Result<Arc<Self>, String> {
         let command = require_stdio_command(config)?;
         let args = stdio_args(config);
-        debug!(command = %command, args = ?args, "Starting MCP stdio server");
+        // Arguments can contain keys, so they stay out of the log.
+        debug!(command = %command, args = args.len(), "Starting MCP stdio server");
         let mut cmd = Command::new(command);
         cmd.args(args)
             .stdin(std::process::Stdio::piped())

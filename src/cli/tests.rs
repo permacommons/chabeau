@@ -517,3 +517,23 @@ fn version_tells_the_kind_and_time_of_a_build() {
         Some("2022-01-01T00:00:00Z")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn only_the_user_can_read_the_log() {
+    use std::io::Write;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (log, other) = (dir.path().join("mcp.log"), dir.path().join("other"));
+    fs::write(&other, "keep").unwrap();
+    symlink(&other, &log).unwrap();
+    let mut file = create_private_file(&log).unwrap();
+    file.write_all(b"new").unwrap();
+
+    let metadata = fs::symlink_metadata(&log).unwrap();
+    assert!(metadata.is_file());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read_to_string(&log).unwrap(), "new");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "keep");
+}

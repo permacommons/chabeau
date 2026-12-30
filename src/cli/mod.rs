@@ -15,8 +15,9 @@ pub mod settings;
 pub mod theme_list;
 
 use std::error::Error;
-use std::fs::OpenOptions;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use clap::{Parser, Subcommand};
@@ -540,12 +541,7 @@ fn init_mcp_debugging(enabled: bool) {
     let log_path = std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join("mcp.log");
-    let file = match OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&log_path)
-    {
+    let file = match create_private_file(&log_path) {
         Ok(file) => file,
         Err(err) => {
             eprintln!(
@@ -566,6 +562,12 @@ fn init_mcp_debugging(enabled: bool) {
         .with_ansi(false)
         .with_writer(tracing_subscriber::fmt::writer::BoxMakeWriter::new(file))
         .try_init();
+}
+
+/// Creates a file that only the user can read, in place of any file or link that is there.
+fn create_private_file(path: &Path) -> io::Result<File> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    Ok(tempfile::NamedTempFile::new_in(dir)?.persist(path)?)
 }
 
 async fn handle_args(args: Args) -> Result<(), Box<dyn Error>> {

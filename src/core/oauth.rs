@@ -24,6 +24,9 @@ pub struct OAuthMetadata {
     pub issuer: Option<String>,
     #[serde(default)]
     pub registration_endpoint: Option<String>,
+    /// Whether a client's ID can be the address of a document that describes it.
+    #[serde(default)]
+    pub client_id_metadata_document_supported: bool,
     #[serde(default)]
     pub scopes_supported: Option<Vec<String>>,
     #[serde(default)]

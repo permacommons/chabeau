@@ -430,7 +430,7 @@ async fn add_oauth_grant_for_server(
     Ok(())
 }
 
-/// Registers Chabeau with the authorization server, or asks for an existing registration.
+/// Lets Chabeau identify itself to the authorization server, or asks for an existing registration.
 async fn choose_oauth_client(
     sign_in: &SignIn,
     server_id: &str,
@@ -445,21 +445,18 @@ async fn choose_oauth_client(
             return Ok(sign_in.client(&client_id, &secret)?);
         }
     }
-    if sign_in.can_register() {
+    if sign_in.can_identify() {
         if !advanced {
             println!(
-                "Trying automatic OAuth client registration. To provide a client id yourself, run `chabeau mcp oauth add {server_id} -a`."
+                "Identifying Chabeau automatically. To provide a client id yourself, run `chabeau mcp oauth add {server_id} -a`."
             );
         }
-        match sign_in.register().await {
-            Ok(client) => {
-                println!("Registered OAuth client automatically.");
-                return Ok(client);
-            }
+        match sign_in.identify().await {
+            Ok(client) => return Ok(client),
             Err(err) => eprintln!("⚠️ {err}"),
         }
     } else {
-        println!("The authorization server doesn't offer automatic client registration.");
+        println!("The authorization server doesn't offer a way for Chabeau to identify itself.");
     }
     println!(
         "Register Chabeau with the authorization server, with this redirect URI: {redirect_uri}"

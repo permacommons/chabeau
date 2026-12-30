@@ -147,7 +147,7 @@ chabeau mcp oauth remove <server-id> # Sign out
 ```
 
 `chabeau mcp add` finds out whether a server wants you to sign in, and opens your browser
-if it does. If the server doesn't let Chabeau register itself, `chabeau mcp oauth add` asks
+if it does. If the server doesn't let Chabeau identify itself, `chabeau mcp oauth add` asks
 for the ID of an OAuth client that you registered; with `-a`, it always asks. Choose a fixed
 port with `--port`, and ask for more permissions with `--scope "files:write"`. A running
 Chabeau also uses new sign-ins, without a restart.

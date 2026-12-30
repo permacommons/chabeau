@@ -57,7 +57,7 @@ again with `/mcp <server-id> sign-in`. You can also use this command to change t
 an error message says that a tool needs more permissions.
 
 - To use an access token instead, change **Sign-in** in the form. There you can also sign out.
-- If a server doesn't let Chabeau register itself, a form asks for the ID of an OAuth client that you registered, and for its secret if it has one. If the client only works with a fixed redirect URI, enter its port, such as `8123` for `http://127.0.0.1:8123/oauth/callback`.
+- If a server doesn't let Chabeau identify itself, a form asks for the ID of an OAuth client that you registered, and for its secret if it has one. If the client only works with a fixed redirect URI, enter its port, such as `8123` for `http://127.0.0.1:8123/oauth/callback`.
 
 Tokens and secrets are [kept with your API keys](guide.md#where-your-keys-are-kept).
 

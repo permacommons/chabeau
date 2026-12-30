@@ -63,6 +63,19 @@ impl std::fmt::Debug for OAuthClient {
 }
 
 impl OAuthClient {
+    /// A client that is described by the document at this address. Returns `None` if the
+    /// server doesn't support this, or not without a secret.
+    pub(super) fn from_document(url: &str, metadata: &OAuthMetadata) -> Option<Self> {
+        let auth_method = ClientAuthMethod::choose(metadata, &[ClientAuthMethod::None]).ok()?;
+        metadata
+            .client_id_metadata_document_supported
+            .then(|| Self {
+                id: url.to_owned(),
+                secret: None,
+                auth_method,
+            })
+    }
+
     /// A client that the user registered. The secret is optional.
     pub fn new(id: &str, secret: &str, metadata: &OAuthMetadata) -> Result<Self, String> {
         let auth_method = if secret.is_empty() {

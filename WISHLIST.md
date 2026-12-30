@@ -10,7 +10,6 @@ Items are removed when completed.
   - Deduplicate/compress repeated status lines — [OPEN]
 - Lorebook/world info support for character cards — [OPEN]
 - Microphone/speaker support? — [OPEN]
-- MCP: host a client ID metadata document, since automatic client registration is deprecated — [OPEN]
 - MCP: add tests for mcp_list_resources execution across transports — [OPEN]
 - MCP: support the tasks extension — [OPEN]
 

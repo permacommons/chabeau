@@ -17,6 +17,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 const SERVER_ID: &str = "conformance";
+/// The suite expects this address, and doesn't open it.
+const CLIENT_DOCUMENT: &str = "https://conformance-test.local/client-metadata.json";
 /// How often a patient user would follow the request to sign in.
 const MAX_SIGN_INS: usize = 3;
 /// The suite answers right away, so whatever takes longer waits for something that Chabeau
@@ -155,13 +157,14 @@ impl Client {
         let discovery = discovery.ok_or("The server doesn't say how to sign in.")?;
         let previous = self.store.get_oauth_grant(SERVER_ID)?;
         let scope = scope.unwrap_or_default();
-        let sign_in = SignIn::new(discovery, previous.as_ref(), &scope, None, true).await?;
+        let mut sign_in = SignIn::new(discovery, previous.as_ref(), &scope, None, true).await?;
+        sign_in.client_document = CLIENT_DOCUMENT.to_owned();
         let client = match self.context["client_id"].as_str() {
             Some(id) => {
                 let secret = self.context["client_secret"].as_str();
                 sign_in.client(id, secret.unwrap_or_default())?
             }
-            None => sign_in.register().await?,
+            None => sign_in.identify().await?,
         };
         let open = |url: &reqwest::Url| {
             tokio::spawn(reqwest::get(url.clone()));

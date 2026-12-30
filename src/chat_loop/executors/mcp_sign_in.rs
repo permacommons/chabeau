@@ -85,7 +85,7 @@ async fn sign_in(
             };
             let client = match sign_in.known_client.clone() {
                 Some(client) => Ok(client),
-                None => sign_in.register().await,
+                None => sign_in.identify().await,
             };
             match client {
                 Ok(client) => (sign_in, client),

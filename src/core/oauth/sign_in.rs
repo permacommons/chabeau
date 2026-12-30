@@ -11,6 +11,13 @@ use tokio::net::TcpListener;
 
 const REVOCATION_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Describes Chabeau to authorization servers, and is its client ID there. The file is part of
+/// the website (`src/chabeau/client.json` in permacommons/permacommons.org). It has to list
+/// the redirect URI with `DOCUMENT_PORT`, and released versions depend on it.
+const CLIENT_DOCUMENT: &str = "https://permacommons.org/chabeau/client.json";
+/// Servers should accept any port on this computer, but some only accept the listed one.
+const DOCUMENT_PORT: u16 = 28462;
+
 /// Everything that is known before the user goes to the browser.
 pub struct SignIn {
     discovery: OAuthDiscovery,
@@ -20,6 +27,8 @@ pub struct SignIn {
     port: u16,
     /// The client of the previous sign-in, if it should be used again.
     pub known_client: Option<OAuthClient>,
+    /// The address of the document that describes this app.
+    pub client_document: String,
     /// Problems that don't prevent the sign-in.
     pub warnings: Vec<String>,
 }
@@ -44,13 +53,23 @@ impl SignIn {
         // The client may be registered with this port only.
         let known_port = previous.and_then(redirect_port);
         let port = port.or(known_port.filter(|_| known_client.is_some()));
-        let (listener, port) = listen(port.unwrap_or(0)).await?;
+        let has_document =
+            OAuthClient::from_document(CLIENT_DOCUMENT, &discovery.metadata).is_some();
+        let (listener, port) = match port {
+            Some(port) => listen(port).await?,
+            None if has_document => match listen(DOCUMENT_PORT).await {
+                Ok(listening) => listening,
+                Err(_) => listen(0).await?,
+            },
+            None => listen(0).await?,
+        };
         Ok(Self {
             discovery,
             scope,
             listener,
             port,
             known_client,
+            client_document: CLIENT_DOCUMENT.to_owned(),
             warnings: warnings.into_iter().flatten().collect(),
         })
     }
@@ -70,12 +89,20 @@ impl SignIn {
         format!("http://127.0.0.1:{}/oauth/callback", self.port)
     }
 
-    pub fn can_register(&self) -> bool {
-        self.discovery.metadata.registration_endpoint.is_some()
+    /// Whether Chabeau can identify itself without the user's help.
+    pub fn can_identify(&self) -> bool {
+        self.document_client().is_some() || self.discovery.metadata.registration_endpoint.is_some()
     }
 
-    /// Registers Chabeau with the authorization server.
-    pub async fn register(&self) -> Result<OAuthClient, String> {
+    fn document_client(&self) -> Option<OAuthClient> {
+        OAuthClient::from_document(&self.client_document, &self.discovery.metadata)
+    }
+
+    /// Refers the authorization server to Chabeau's document, or else registers Chabeau there.
+    pub async fn identify(&self) -> Result<OAuthClient, String> {
+        if let Some(client) = self.document_client() {
+            return Ok(client);
+        }
         let metadata = &self.discovery.metadata;
         let endpoint = metadata.registration_endpoint.as_deref();
         let endpoint =
@@ -199,7 +226,7 @@ mod tests {
         mock.set("/token", 200, serde_json::json!({"access_token": "a"}));
         let sign_in = SignIn::new(discovery(&mock), None, "read", None, true);
         let sign_in = sign_in.await.unwrap();
-        assert!(sign_in.known_client.is_none() && !sign_in.can_register());
+        assert!(sign_in.known_client.is_none() && !sign_in.can_identify());
         assert!(sign_in.warnings[0].contains("registration_endpoint"));
         let (port, client) = (sign_in.port(), sign_in.client("client", "secret").unwrap());
         let open = |url: &reqwest::Url| {
@@ -226,6 +253,35 @@ mod tests {
         grant.refresh_token = Some("refresh".into());
         revoke_grant(&grant).await.unwrap();
         assert!(mock.bodies().last().unwrap().contains("token=refresh"));
+    }
+
+    #[tokio::test]
+    async fn the_document_is_preferred_to_registration() {
+        let mock = MockServer::start().await;
+        mock.set("/register", 201, serde_json::json!({"client_id": "new"}));
+        let sign_in = |supported: bool, method: &str| {
+            let mut discovery = discovery(&mock);
+            let metadata = &mut discovery.metadata;
+            metadata.registration_endpoint = Some(format!("{}/register", mock.url));
+            metadata.client_id_metadata_document_supported = supported;
+            metadata.token_endpoint_auth_methods_supported = Some(vec![method.to_owned()]);
+            SignIn::new(discovery, None, "", None, true)
+        };
+        let first = sign_in(true, "none").await.unwrap();
+        let client = first.identify().await.unwrap();
+        assert_eq!(client.id, CLIENT_DOCUMENT);
+        assert!(!client.has_secret() && mock.bodies().is_empty());
+
+        // The listed port is used if it is free, and another one otherwise.
+        assert!(listen(DOCUMENT_PORT).await.is_err());
+        let second = sign_in(true, "none").await.unwrap();
+        assert_ne!(second.port(), first.port());
+
+        let unsupported = sign_in(false, "none").await.unwrap();
+        assert_eq!(unsupported.identify().await.unwrap().id, "new");
+        let needs_secret = sign_in(true, "client_secret_post").await.unwrap();
+        assert!(needs_secret.identify().await.is_err());
+        assert_eq!(mock.bodies().len(), 2);
     }
 
     #[test]

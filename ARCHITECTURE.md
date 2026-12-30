@@ -698,13 +698,19 @@ and the per-server `yolo` flag.
 HTTP auth tokens and OAuth grants are stored via `McpTokenStore` in
 `src/core/mcp_auth.rs`. The browser flow and token refresh live in `src/core/oauth.rs`.
 
-`src/core/oauth/client.rs` registers Chabeau with an authorization server, and adds the
-client's ID and secret to requests the way the server supports. The secret is part of the
-stored grant, as refreshing and revoking tokens need it too. It is only used for the
-authorization server that it was entered for.
+If an authorization server supports it, Chabeau's client ID is the address of a document that
+describes it, `https://permacommons.org/chabeau/client.json`. The document is part of the
+website's repository, and lists a redirect URI with a fixed port (`DOCUMENT_PORT` in
+`sign_in.rs`), since some servers don't accept others. If that port is taken, a random one is
+used. Released versions depend on the document, so its address and port must not change.
 
-`src/core/oauth/sign_in.rs` has the steps of a sign-in (`SignIn`): prepare, register or enter a
-client, and wait for the browser. `chabeau mcp oauth add` reports them in the shell. In the
+`src/core/oauth/client.rs` otherwise registers Chabeau with the server, and adds the client's
+ID and secret to requests the way the server supports. The secret is part of the stored
+grant, as refreshing and revoking tokens need it too. It is only used for the authorization
+server that it was entered for.
+
+`src/core/oauth/sign_in.rs` has the steps of a sign-in (`SignIn`): prepare, identify
+Chabeau or enter a client, and wait for the browser. `chabeau mcp oauth add` reports them in the shell. In the
 app, `src/chat_loop/executors/mcp_sign_in.rs` runs them in the background and sends
 `SignInUpdate`s to `src/app/mcp_sign_in.rs`, which keeps a dialog open until the end. Closing
 the dialog cancels the work. Stored tokens are only replaced once the new sign-in has worked.
@@ -1509,7 +1515,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `model_info.rs` – What Chabeau finds out from providers about their models
   - `mod.rs` – Core module declarations and shared constants
   - `oauth.rs` – MCP OAuth browser flow, callback handling, and token refresh helpers
-  - `oauth/client.rs` – OAuth clients with and without a secret, and automatic registration
+  - `oauth/client.rs` – OAuth clients with and without a secret, Chabeau's client document, and automatic registration
   - `oauth/sign_in.rs` – Steps of a sign-in, shared by the shell command and the app
   - `oauth/discovery.rs` – Finds out where and with which scopes to sign in to an MCP server
   - `persona.rs` – Persona management and variable substitution

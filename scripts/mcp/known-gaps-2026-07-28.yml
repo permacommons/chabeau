@@ -1,5 +1,3 @@
 # Tests that Chabeau is expected to fail. scripts/mcp-conformance fails if one of them
 # passes, so remove it then.
-client:
-  # Needs a publicly hosted file that describes Chabeau
-  - auth/basic-cimd
+client: []

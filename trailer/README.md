@@ -24,6 +24,7 @@ node trailer.js record tools images           # Record only some takes again
 
 - For videos to publish, use the binary from the [release](https://github.com/permacommons/chabeau/releases), so that they show what people get. The default is `target/release/chabeau`.
 - `takes.js` describes the takes. Settings, files, saved chats and the clipboard are temporary. Only the API key comes from your keychain, for `openrouter` or, in rehearsals, `eliza`.
+- `observatory.js` is an MCP server that pretends to book a telescope, for the `mcp` take.
 - In typed text, `libr[ay|ary]` is a typo that is noticed and corrected.
 - Recording costs a few cents, mostly for the images.
 - **Commands run on your computer.** A take only allows the tool calls that it expects, and ends if the model asks for another one. Keep these checks strict.
@@ -42,7 +43,8 @@ node trailer.js record tools images           # Record only some takes again
 | `camera` | What to show: `look: [column, row, columns, rows]`, or `null` for the whole window |
 | `captions` | The line below the window, with keys or commands |
 | `lead`, `tail`, `hold` | Seconds before and after the narration, and after the last step |
-| `card` | A picture with text, instead of a recording. `pictureFrom` uses the last picture of a take, without its white background |
+| `card` | A picture with text, instead of a recording. `pictureFrom` uses the last picture of a take |
+| `lines` | The text of a card. `at` or `delay` say when a line appears |
 
 Times are seconds from the start of the scene, or a phrase from its narration, such as
 `at: 'Control N'`. The picture changes when the phrase is spoken.
@@ -62,8 +64,7 @@ The voice comes from [Fish Audio](https://fish.audio). Set `FISH_API_KEY`, or na
 key: `--key-file path`. This is only needed when the text or voice has changed. `narrator` in
 `film.js` has the voice, and how to pronounce names, in [Arpabet](https://en.wikipedia.org/wiki/ARPABET).
 
-Use designed voices, not imitations of real people, and keep the note in the last scene that the
-voice is synthetic.
+Use designed voices, not imitations of real people, and name the service in the last scene.
 
 ## Publishing
 

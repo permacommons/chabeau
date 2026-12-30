@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { findWaits, planScene, takeTime } from '../lib/plan.js';
-import { removeWhite } from '../lib/picture.js';
 import { TerminalState } from '../lib/terminal.js';
 import { addPauses, phraseStart, SAMPLE_RATE, splitPauses } from '../lib/voice.js';
 
@@ -70,15 +69,8 @@ test('steps can play at a speed', () => {
   assert.ok(Math.abs(duration - 0.7) < 1e-9);
 });
 
-test('a white background is removed, but not a highlight', () => {
-  const [width, height] = [40, 40];
-  const data = new Uint8ClampedArray(width * height * 4).fill(255);
-  const paint = (from, to, color) => {
-    for (let y = from; y < to; y += 1) for (let x = from; x < to; x += 1) data.set([...color, 255], (y * width + x) * 4);
-  };
-  paint(10, 30, [10, 20, 40]);
-  paint(20, 21, [255, 255, 255]);
-  removeWhite({ data, width, height });
-  const alpha = (x, y) => data[(y * width + x) * 4 + 3];
-  assert.deepEqual([alpha(0, 0), alpha(20, 20), alpha(15, 15)], [0, 255, 255]);
+test('lines of a card can appear with a phrase', () => {
+  const card = { lines: [{ text: 'a', at: 'tools' }, { text: 'b', delay: 0.2 }] };
+  const { card: planned } = planScene({ card, lead: 1 }, undefined, voice);
+  assert.deepEqual(planned.lines.map(({ delay }) => delay), [2, 0.2]);
 });

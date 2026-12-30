@@ -75,8 +75,11 @@ export function planScene(scene, take, voice, waits) {
   const duration = scene.duration ?? Math.max(clock + (scene.hold ?? 1), spoken);
   if (clock > duration) throw new Error(`The cut of ${scene.take} is longer than its scene`);
   const timed = (list = []) => list.map((entry) => ({ ...entry, at: time(entry.at ?? 0) }));
+  const card = scene.card && {
+    ...scene.card, lines: scene.card.lines.map((line) => (line.at === undefined ? line : { ...line, delay: time(line.at) })),
+  };
   return {
-    take: scene.take, card: scene.card, first: take?.marks[scene.from ?? 'start'], steps, duration, lead, fade: scene.fade ?? FADE,
+    take: scene.take, card, first: take?.marks[scene.from ?? 'start'], steps, duration, lead, fade: scene.fade ?? FADE,
     camera: timed(scene.camera), captions: timed(scene.captions),
   };
 }

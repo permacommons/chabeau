@@ -10,7 +10,6 @@ export default {
       from: 'sent',
       cut: [{ to: 'replied', at: 0.8, seconds: 4 }],
       hold: 3,
-      camera: [{ at: 1.8, look: [0, 4, 70, 18] }],
       captions: [{ title: 'Chat with AI models in your terminal' }],
     },
     {
@@ -34,6 +33,16 @@ export default {
       captions: [{ title: 'Use tools, but only with your permission' }],
     },
     {
+      take: 'mcp',
+      from: 'form',
+      cut: [{ to: 'filled', at: 0.8, seconds: 5.2 }, { to: 'asked for text', seconds: 1.6 }],
+      hold: 3,
+      captions: [
+        { title: 'Answer questions from MCP servers', keys: ['/mcp'] },
+        { at: 6.8, title: 'Let them use your model, if you like' },
+      ],
+    },
+    {
       take: 'themes',
       from: 'themes',
       cut: [{ to: 'theme 9', at: 0.6, seconds: 6.3 }],
@@ -44,7 +53,7 @@ export default {
       take: 'paste',
       cut: [{ to: 'pasted', at: 0.8 }, { to: 'sent', speed: 1.3 }, { to: 'shown', seconds: 3 }],
       hold: 3,
-      camera: [{ at: 0, look: [0, 23, 88, 6], seconds: 0 }, { at: 7.4, look: [0, 4, 60, 22] }],
+      camera: [{ at: 0, look: [0, 23, 103, 6], seconds: 0 }, { at: 7.4, look: [0, 4, 60, 22] }],
       captions: [{ title: 'Paste an image and have it edited', keys: ['Ctrl+V'] }],
     },
     {

@@ -47,8 +47,8 @@ export const takes = {
     model: MODEL,
     async run(chat) {
       chat.mark('start');
-      await chat.ask('Make a table of Jupiter’s four largest mo[no|on]s, with emoji. Then plot their distances in ' +
-        'a few lines of Python. No other text.', '|');
+      await chat.ask('Table of Jupiter’s four largest mo[no|on]s: name (Wikipedia link), emoji, diameter, distance, orbit, known for. ' +
+        'Then plot the distances in a few lines of Python. No other text.', '|');
       chat.mark('sent');
       await chat.reply();
       chat.mark('replied');
@@ -67,7 +67,7 @@ export const takes = {
     model: MODEL,
     async run(chat) {
       chat.mark('start');
-      await chat.ask('Invite the town to our stargazing evening, Friday at nine, behind the libr[ay|ary]. Three sentences.', '!');
+      await chat.ask('Write the invitation for our stargazing evening, Friday at nine, behind the libr[ay|ary]. Three sentences.', '!');
       chat.mark('sent');
       await chat.reply();
       chat.mark('replied');
@@ -90,6 +90,9 @@ export const takes = {
   character: {
     model: MODEL,
     cards: ['examples/hypatia.json', 'examples/darwin.json'],
+    config: '[[personas]]\nid = "maya"\ndisplay_name = "Maya"\nbio = "Maya runs the stargazing club of a small town. ' +
+      'It meets on Fridays, and has twelve members and one small telescope."\n' +
+      '[[personas]]\nid = "sam"\ndisplay_name = "Sam"\nbio = "Sam is ten years old and wants to know everything about space."',
     async run(chat) {
       chat.mark('start');
       await chat.type('/character');
@@ -101,7 +104,16 @@ export const takes = {
       await chat.key('Enter');
       await chat.pause(1.2);
       chat.mark('greeting');
-      await chat.ask('Do the planets really move in circles? Keep it short.', 'Hello Hypatia');
+      await chat.type('/persona');
+      await chat.key('Enter');
+      await chat.pause(1);
+      chat.mark('personas');
+      await chat.type('maya');
+      await chat.pause(0.6);
+      await chat.key('Enter');
+      await chat.pause(1.2);
+      chat.mark('persona');
+      await chat.ask('What should I show my club first? Keep it short.', 'Hello Hypatia');
       chat.mark('sent');
       await chat.reply();
       chat.mark('replied');
@@ -166,11 +178,52 @@ export const takes = {
       await chat.waitFor('[Image #1]', 'pasted image');
       await chat.pause(1.2);
       chat.mark('pasted');
-      await chat.ask('Give him a thumbs-up instead of the wave. Keep the rest, on plain white.', 'Thumbs up');
+      await chat.ask('Give him a thumbs-up instead of the wave. Keep the rest, and the transparent background.', 'Thumbs up');
       chat.mark('sent');
       await chat.reply(180);
       await chat.pause(1.5);
       chat.mark('shown');
+    },
+  },
+
+  mcp: {
+    model: MODEL,
+    folder: 'observatory',
+    files: { 'observatory.js': { copy: 'trailer/observatory.js' }, 'package.json': '{ "type": "module" }' },
+    config: '[[mcp_servers]]\nid = "observatory"\ndisplay_name = "Observatory"\ntransport = "stdio"\n' +
+      'command = "node"\nargs = ["observatory.js"]\nenabled = true',
+    async run(chat) {
+      await chat.pause(2);
+      chat.mark('start');
+      await chat.ask('Please book the telescope for Saturday.', 'call book_telescope {"night": "Saturday"}');
+      chat.mark('sent');
+      await chat.allow((call) => call.includes('Saturday'));
+      await chat.waitFor('What to observe', 'form');
+      await chat.pause(1.5);
+      chat.mark('form');
+      await chat.key('Right');
+      await chat.pause(0.8);
+      await chat.key('Enter');
+      await chat.pause(0.5);
+      await chat.key('Space');
+      await chat.pause(0.5);
+      await chat.key('Right');
+      await chat.pause(0.3);
+      await chat.key('Right');
+      await chat.pause(0.3);
+      await chat.key('Space');
+      await chat.pause(0.6);
+      await chat.key('Enter');
+      await chat.type('12');
+      await chat.key('Enter');
+      await chat.pause(1.2);
+      chat.mark('filled');
+      await chat.key('Enter');
+      await chat.allow((call) => call.includes('Announce'), 'asked for text');
+      chat.mark('allowed text');
+      await chat.reply();
+      chat.mark('replied');
+      await chat.pause(1.5);
     },
   },
 

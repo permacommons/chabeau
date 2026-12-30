@@ -13,7 +13,7 @@ const REPO = join(HERE, '..', '..');
 export const SIZE = { columns: 112, rows: 29 };
 
 const KEYS = {
-  Enter: '\r', Escape: '\x1b', Tab: '\t', Backspace: '\x7f', Space: ' ', Up: '\x1b[A', Down: '\x1b[B',
+  Enter: '\r', Escape: '\x1b', Tab: '\t', Backspace: '\x7f', Space: ' ', Up: '\x1b[A', Down: '\x1b[B', Right: '\x1b[C', Left: '\x1b[D',
   PageUp: '\x1b[5~', PageDown: '\x1b[6~', Home: '\x1b[H', End: '\x1b[F', 'Alt+Up': '\x1b[1;3A', 'Alt+Enter': '\x1b\r',
 };
 // Shown while a reply arrives
@@ -118,10 +118,10 @@ export class Driver {
    * Allows a tool call. Commands run with the rights of whoever records, so a take says which
    * ones it expects, and ends if the model asks for anything else.
    */
-  async allow(isExpected) {
+  async allow(isExpected, mark = 'asked') {
     const question = /Allow [^\n]*\?[^\n]*\n([\s\S]*?)└/;
     await this.waitFor(question, 'question');
-    this.mark('asked');
+    this.mark(mark);
     await sleep(1.4);
     const call = question.exec(this.text())[1].replace(/^│|│$/gm, '').trim();
     if (!isExpected(call)) throw new Error(`The model asked for something unexpected, so the take was ended: ${call}`);

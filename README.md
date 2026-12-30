@@ -5,9 +5,9 @@ OpenRouter, Google Gemini and many other AI providers, or to a model on your own
 brings the convenience of modern chat apps to the terminal, with a focus on speed, ergonomics
 and sensible defaults.
 
-![Animation: Chabeau shows a table and code, refines a reply, talks as a character, asks before it runs a command, switches themes, and edits a pasted image](https://permacommons.org/videos/chabeau-0.8.0/chabeau-loop.webp)
+![Animation: Chabeau shows a table and code, refines a reply, talks as a character, asks before it runs a command, answers an MCP server's questions in a form, switches themes, and edits a pasted image](https://permacommons.org/videos/chabeau-0.8.0/chabeau-loop.webp)
 
-[Watch the trailer](https://permacommons.org/videos/chabeau-0.8.0/chabeau-trailer.mp4) (3 minutes, with sound)
+[Watch the trailer](https://permacommons.org/videos/chabeau-0.8.0/chabeau-trailer.mp4) (4 minutes, with sound)
 
 - [Features](#features)
 - [Install](#install)

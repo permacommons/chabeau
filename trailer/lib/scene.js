@@ -24,6 +24,8 @@ export async function* frames(plan, take, { layout, picture: pictureFile, only }
   const painter = take && new TerminalPainter(terminal);
   const surroundings = { canvas: createCanvas(width, height), look: null };
   surroundings.context = surroundings.canvas.getContext('2d');
+  // From then on, a card stays the same
+  const settled = plan.card && 1 + Math.max(...plan.card.lines.map(({ delay = 0 }) => delay));
   let next = 0;
   let previous = null;
   let pixels;
@@ -45,7 +47,7 @@ export async function* frames(plan, take, { layout, picture: pictureFile, only }
       const gone = plan.captions[index + 1]?.at ?? plan.duration;
       return { caption, shown: Math.min(clamp((clock - caption.at) / 0.35), clamp((gone - clock) / 0.25)) };
     }).filter(({ shown }) => shown > 0);
-    const state = JSON.stringify([terminal?.revision, view, curtain, captions.map(({ shown }) => shown), plan.card && Math.min(clock, 2.5)]);
+    const state = JSON.stringify([terminal?.revision, view, curtain, captions.map(({ shown }) => shown), plan.card && Math.min(clock, settled)]);
     if (state !== previous) {
       context.globalAlpha = 1;
       if (plan.card !== undefined) context.drawImage(backdrop, 0, 0);

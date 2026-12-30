@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.8.1
+
+### Before you upgrade
+- **Fetch URL** no longer opens addresses on your computer and local network. If you need this, for example for a web server that you are developing, turn on **Allow local addresses** in `/tools`.
+
+### Security
+- Links in a reply can no longer send control codes to your terminal. In 0.8.0, a model could use this to change your clipboard, for example.
+- The log of `--debug-mcp` can only be read by you, and no longer contains the arguments of MCP servers, which can include keys.
+
+### Added
+- **Keys without a keychain:** where none is running, as on most Linux servers, Chabeau keeps keys in a file. It encrypts them if the system can, and otherwise asks you first.
+- **MCP sign-in** works with more services without registering Chabeau there first, as it now supports Client ID Metadata Documents.
+- **Read file** reads files of any size, and any part of them.
+- **Execute command** has a time limit that the model can set, two minutes by default. The model gets the output so far if a command takes longer.
+- Paths in the file and command tools can start with `~`.
+
+### Changed
+- Long questions about a tool can be scrolled, and the inspector shows JSON as readable text. Press `D` for the original.
+- Stopping a command also stops everything that it started, and programs that it leaves in the background no longer hold up the chat.
+
+### Fixed
+- Settings no longer get lost if you change them in two places at once, for example in the app and with `chabeau mcp edit`.
+- `chabeau` ends quietly if its output is closed, as in `chabeau --version | head -1`.
+
 ## 0.8.0
 
 ### Before you upgrade

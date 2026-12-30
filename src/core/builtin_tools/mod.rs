@@ -4,6 +4,7 @@
 //! results, inspection, and persistence, but skip MCP transport, handshakes,
 //! caching, resources, and prompts.
 
+mod command;
 mod memory;
 mod operations;
 mod read_file;
@@ -172,7 +173,7 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
             group: "System & web",
             summary: "Run a shell command and return its exit code, stdout, and stderr.",
             warning: Some("DANGEROUS: Runs arbitrary shell commands with your user permissions."),
-            description: "Run a shell command in the session working directory and return its exit code, stdout, and stderr.",
+            description: "Run a shell command in the session working directory and return its exit code, stdout, and stderr. If there is too much output, the middle is left out. The command is stopped after `timeout_seconds`, together with everything it started. To start a server or another program that should keep running, end the command with `&`.",
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -186,6 +187,11 @@ static TOOL_SPECS: LazyLock<Vec<BuiltinToolSpec>> = LazyLock::new(|| {
                     "cwd": {
                         "type": "string",
                         "description": "Optional working directory (relative paths resolve from the session working directory)."
+                    },
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Seconds after which the command is stopped (default: 120). Set more for long builds or tests."
                     },
                     "interactive": {
                         "type": "boolean",
@@ -803,7 +809,7 @@ pub async fn execute_tool(
     let result = match spec.id {
         "read_file" => read_file::read_file(&arguments).await,
         "write_text" => operations::write_text(&arguments).await,
-        "execute_command" => operations::execute_command(&arguments).await,
+        "execute_command" => command::execute_command(&arguments).await,
         "fetch_url" => operations::fetch_url(context, &arguments).await,
         "web_search" => operations::web_search(context, &arguments).await,
         "models" => operations::models(context, &arguments).await,

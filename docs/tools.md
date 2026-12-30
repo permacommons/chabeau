@@ -99,7 +99,7 @@ arguments, unless you give them right away, such as `/weather:forecast city="New
 All built-in tools are off at first. In `/tools`, choose with `Space`, save with `Enter`, or cancel
 with `Esc`. `Ctrl+O` shows what the model is told about a tool.
 
-- **Read file** reads a text file, or its first or last lines.
+- **Read file** reads a text file, or some of its lines.
 - **Write text** creates a text file, adds to it, or replaces text in it.
 - **Execute command** runs shell commands in the current folder. **This is dangerous**, because they have the same rights as you. Chabeau warns you at the start if this tool is on, and also if commands run without asking.
 - **Fetch URL** gets a web page or another text from the web.

@@ -1612,6 +1612,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `line_editor.rs` – Shared single-line terminal editor for interactive CLI/auth prompts
   - `logging.rs` – Conversation log with a background writer thread
   - `mod.rs` – Utility module declarations
+  - `path.rs` – The home directory in paths that users and models write
   - `terminal_handoff.rs` – Shared guard that suspends and restores the TUI around external programs
   - `test_utils.rs` – Test app, environment guard, mock HTTP, and image helpers
   - `readable_json.rs` – JSON as indented text for people, without quotes and escapes

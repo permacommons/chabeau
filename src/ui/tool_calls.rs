@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn lines_say_what_came_back() {
         use ToolResultStatus::*;
-        let read = call(READ_FILE_TOOL, r#"{"head": 20, "path": "src/main.rs"}"#);
+        let read = call(READ_FILE_TOOL, r#"{"end_line": 20, "path": "src/main.rs"}"#);
         for (status, content, mark, expected) in [
             (Success, "a\nb\n", '✓', "2 lines"),
             (Success, "", '✓', "empty"),

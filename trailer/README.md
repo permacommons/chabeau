@@ -68,5 +68,6 @@ Use designed voices, not imitations of real people, and name the service in the 
 
 ## Publishing
 
-To keep this repository small, the videos are not part of it. They are uploaded to
-`https://permacommons.org/videos/chabeau-<version>/`, which the main README links to.
+To keep this repository small, the videos are not part of it. Add them to the
+[website](https://github.com/permacommons/permacommons.org) in `src/videos/chabeau-<version>/`, and
+update the links in the main README and on the home page of the website.

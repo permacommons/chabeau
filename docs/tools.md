@@ -109,11 +109,12 @@ with `Esc`. `Ctrl+O` shows what the model is told about a tool.
 - **View image** lets the model look at images in the chat, see [Viewing images](#viewing-images).
 - **Read memory** and **Write memory** keep notes across chats, see [Memory](#memory).
 
-Two **permission scopes** at the top of the list extend what these tools can do. They don't turn
+Three **permission scopes** at the top of the list extend what these tools can do. They don't turn
 any tool on:
 
 - **Allow cross-provider access** lets **Models** and **Run prompt** use your other providers as well.
 - **Allow interactive commands** lets **Execute command** hand over the terminal to a command, so that you can type in it. `sudo` and `ssh` need this, for example. This works on Linux and macOS.
+- **Allow local addresses** lets **Fetch URL** open addresses on your computer and your network, for example a web server that you are developing. When this is off, it refuses them, and also blocks redirects from public sites to them. This only limits **Fetch URL**: commands that you allow can still open any address.
 
 Chabeau remembers your choices in `config.toml`:
 
@@ -123,6 +124,7 @@ enabled = ["read_file", "fetch_url"]
 yolo = false
 cross_provider_access = false
 allow_interactive_commands = false
+allow_local_addresses = false
 ```
 
 **Fetch URL** tells websites the name, version and web address of Chabeau. To send something

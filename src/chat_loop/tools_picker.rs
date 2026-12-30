@@ -18,6 +18,7 @@ fn tools_picker_section(item_id: &str) -> &'static str {
         item_id,
         crate::core::builtin_tools::PERMISSION_CROSS_PROVIDER_ID
             | crate::core::builtin_tools::PERMISSION_INTERACTIVE_COMMANDS_ID
+            | crate::core::builtin_tools::PERMISSION_LOCAL_ADDRESSES_ID
     ) {
         "Permission scopes"
     } else {
@@ -147,6 +148,9 @@ fn build_tools_detail_lines(app: &App, item: &crate::ui::picker::PickerItem) -> 
     let interactive = state
         .map(|state| state.allow_interactive_commands)
         .unwrap_or(app.config.builtin_tools.allow_interactive_commands);
+    let local = state
+        .map(|state| state.allow_local_addresses)
+        .unwrap_or(app.config.builtin_tools.allow_local_addresses);
     let warning_style = theme
         .app_messages
         .style(AppMessageKind::Warning)
@@ -298,6 +302,53 @@ fn build_tools_detail_lines(app: &App, item: &crate::ui::picker::PickerItem) -> 
             }
             return lines;
         }
+        crate::core::builtin_tools::PERMISSION_LOCAL_ADDRESSES_ID => {
+            let fetch_enabled = state
+                .map(|state| state.is_enabled("fetch_url"))
+                .unwrap_or_else(|| {
+                    crate::core::builtin_tools::is_id_enabled(
+                        &app.config.builtin_tools.enabled,
+                        "fetch_url",
+                    )
+                });
+            let text_style = theme.assistant_text_style;
+            let heading_style = text_style.add_modifier(Modifier::BOLD);
+            let subheading_style = meta_style.add_modifier(Modifier::BOLD);
+
+            lines.push(Line::from(Span::styled(
+                "Permission scope",
+                subheading_style,
+            )));
+            lines.push(Line::from(Span::styled(
+                "Allow local addresses",
+                heading_style,
+            )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "Lets Fetch URL open addresses on this computer and its local network, such as a development server, a router or other devices.",
+                text_style,
+            )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "Current effect:",
+                subheading_style,
+            )));
+            let (bullet, tool, effect) = match (fetch_enabled, local) {
+                (false, _) => ("  ", "No effect", " — Fetch URL is off."),
+                (true, true) => ("  • ", "Fetch URL", " — can open local addresses"),
+                (true, false) => (
+                    "  • ",
+                    "Fetch URL",
+                    " — can only open public addresses; redirects to local ones are blocked",
+                ),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(bullet, meta_style),
+                Span::styled(tool, heading_style),
+                Span::styled(effect, text_style),
+            ]));
+            return lines;
+        }
         _ => {}
     }
 
@@ -308,6 +359,11 @@ fn build_tools_detail_lines(app: &App, item: &crate::ui::picker::PickerItem) -> 
         )));
         return lines;
     };
+    // Shows what the choices lead to, before they are saved.
+    let mut config = app.config.clone();
+    config.builtin_tools.cross_provider_access = cross;
+    config.builtin_tools.allow_interactive_commands = interactive;
+    config.builtin_tools.allow_local_addresses = local;
     lines.push(Line::from(Span::styled(
         format!("{}  ·  {}", spec.label, spec.group),
         title_style,
@@ -319,7 +375,7 @@ fn build_tools_detail_lines(app: &App, item: &crate::ui::picker::PickerItem) -> 
         )));
     }
     lines.push(Line::from(Span::styled(
-        crate::core::builtin_tools::description_for_config(spec, &app.config),
+        crate::core::builtin_tools::description_for_config(spec, &config),
         theme.assistant_text_style,
     )));
     lines.push(Line::from(""));
@@ -357,6 +413,21 @@ fn build_tools_detail_lines(app: &App, item: &crate::ui::picker::PickerItem) -> 
             )));
         }
     }
+    if spec.id == "fetch_url" {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "Local addresses: {}",
+                if local { "allowed" } else { "refused" }
+            ),
+            meta_style,
+        )));
+        if !local {
+            lines.push(Line::from(Span::styled(
+                r#"  Enable "Allow local addresses" to change this."#,
+                meta_style,
+            )));
+        }
+    }
     if spec.id == "web_search" {
         lines.push(Line::from(Span::styled(
             "Current behavior:",
@@ -387,7 +458,7 @@ fn build_tools_detail_lines(app: &App, item: &crate::ui::picker::PickerItem) -> 
         meta_style,
     )));
     lines.push(Line::from(Span::styled(
-        format!("Arguments: {}", tool_argument_summary(spec, &app.config)),
+        format!("Arguments: {}", tool_argument_summary(spec, &config)),
         meta_style,
     )));
     lines
@@ -633,6 +704,19 @@ mod tests {
         assert!(interactive.contains("can run interactive terminal handoffs"));
         assert!(interactive.contains("each call still asks for approval"));
 
+        let local_id = crate::core::builtin_tools::PERMISSION_LOCAL_ADDRESSES_ID;
+        assert!(text_for(&app, local_id).contains("No effect — Fetch URL is off."));
+        let state = app.tools_picker_state_mut().expect("tools state");
+        state.enabled.insert("fetch_url".to_string());
+        assert!(text_for(&app, local_id).contains("Fetch URL — can only open public addresses"));
+        assert!(text_for(&app, "fetch_url").contains("Local addresses: refused"));
+        let state = app.tools_picker_state_mut().expect("tools state");
+        state.allow_local_addresses = true;
+        let fetch = text_for(&app, "fetch_url");
+        assert!(fetch.contains("Local addresses: allowed"));
+        assert!(!fetch.contains("refused"), "{fetch}");
+        assert!(text_for(&app, local_id).contains("Fetch URL — can open local addresses"));
+
         app.config.builtin_tools.yolo = true;
         let interactive = text_for(&app, interactive_id);
         assert!(interactive.contains("YOLO tools currently auto-approves calls"));
@@ -646,6 +730,10 @@ mod tests {
         );
         assert_eq!(
             tools_picker_section(crate::core::builtin_tools::PERMISSION_INTERACTIVE_COMMANDS_ID),
+            "Permission scopes"
+        );
+        assert_eq!(
+            tools_picker_section(crate::core::builtin_tools::PERMISSION_LOCAL_ADDRESSES_ID),
             "Permission scopes"
         );
         assert_eq!(tools_picker_section("models"), "Models");

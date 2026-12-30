@@ -182,9 +182,11 @@ pub struct ToolsPickerState {
     pub enabled: HashSet<String>,
     pub cross_provider_access: bool,
     pub allow_interactive_commands: bool,
+    pub allow_local_addresses: bool,
     pub original_enabled: HashSet<String>,
     pub original_cross_provider_access: bool,
     pub original_allow_interactive_commands: bool,
+    pub original_allow_local_addresses: bool,
     pub esc_discard_armed: bool,
     pub web_search_behavior: String,
 }
@@ -200,6 +202,7 @@ impl ToolsPickerState {
             crate::core::builtin_tools::PERMISSION_INTERACTIVE_COMMANDS_ID => {
                 self.allow_interactive_commands
             }
+            crate::core::builtin_tools::PERMISSION_LOCAL_ADDRESSES_ID => self.allow_local_addresses,
             _ => self.is_enabled(id),
         }
     }
@@ -212,6 +215,7 @@ impl ToolsPickerState {
         self.enabled != self.original_enabled
             || self.cross_provider_access != self.original_cross_provider_access
             || self.allow_interactive_commands != self.original_allow_interactive_commands
+            || self.allow_local_addresses != self.original_allow_local_addresses
     }
 
     pub fn clear_esc_warning(&mut self) {

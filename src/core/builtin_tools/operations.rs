@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
+use super::local_address::{self, LocalAddressRefused};
 use super::{truncate_output, BuiltinToolContext, MAX_TOOL_OUTPUT_BYTES};
 use crate::api::models::{fetch_models_for_provider, sort_models};
 use crate::api::neutral::FinishReason;
@@ -398,16 +399,24 @@ pub(crate) async fn fetch_url(
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Only http and https URLs are allowed.".to_string());
     }
-    let mut request = context.client.get(url.clone()).timeout(FETCH_TIMEOUT);
+    let client = match context.config.builtin_tools.allow_local_addresses {
+        true => context.client.clone(),
+        false => local_address::client_for(&url)?,
+    };
+    let mut request = client.get(url.clone()).timeout(FETCH_TIMEOUT);
     if let Some(user_agent) = fetch_user_agent(&context.config) {
         let value = reqwest::header::HeaderValue::from_str(user_agent)
             .map_err(|_| "fetch_user_agent in config.toml is not a valid header value.")?;
         request = request.header(reqwest::header::USER_AGENT, value);
     }
-    let mut response = request
-        .send()
-        .await
-        .map_err(|err| format!("Failed to fetch {url}: {err}"))?;
+    let mut response =
+        request
+            .send()
+            .await
+            .map_err(|err| match LocalAddressRefused::cause_of(&err) {
+                Some(refused) => refused.to_string(),
+                None => format!("Failed to fetch {url}: {err}"),
+            })?;
     let status = response.status();
     let content_type = response
         .headers()

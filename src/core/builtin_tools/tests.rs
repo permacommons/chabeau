@@ -365,12 +365,14 @@ async fn fetch_url_returns_text_and_reports_errors_as_tool_payloads() {
     let reply = mock_http_ok("text/html", body);
     let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
 
-    let context = test_context(Config::default());
-    let output = run_tool(
-        &context,
-        &tool_request(FETCH_URL_TOOL, json!({"url": format!("http://{address}/")})),
-    )
-    .await;
+    let mut config = Config::default();
+    let request = tool_request(FETCH_URL_TOOL, json!({"url": format!("http://{address}/")}));
+    let refused = run_tool(&test_context(config.clone()), &request).await;
+    assert!(refused.contains("Allow local addresses"), "{refused}");
+
+    config.builtin_tools.allow_local_addresses = true;
+    let context = test_context(config);
+    let output = run_tool(&context, &request).await;
     let headers = server.await.expect("server").to_ascii_lowercase();
     assert!(headers.contains("user-agent: chabeau/"), "{headers}");
     assert!(output.contains("Status: 200"));
@@ -419,7 +421,10 @@ async fn fetch_url_sends_the_configured_user_agent() {
         let url = format!("http://{}/", listener.local_addr().expect("addr"));
         let reply = mock_http_ok("text/plain", "ok");
         let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
-        let config = toml::from_str(&format!("[builtin_tools]\n{configured}")).expect("config");
+        let config = toml::from_str(&format!(
+            "[builtin_tools]\nallow_local_addresses = true\n{configured}"
+        ))
+        .expect("config");
         run_tool(
             &test_context(config),
             &tool_request(FETCH_URL_TOOL, json!({ "url": url })),
@@ -438,7 +443,7 @@ async fn fetch_url_sends_the_configured_user_agent() {
     config.builtin_tools.fetch_user_agent = Some("line\nbreak".to_string());
     let output = run_tool(
         &test_context(config),
-        &tool_request(FETCH_URL_TOOL, json!({"url": "http://127.0.0.1:9/"})),
+        &tool_request(FETCH_URL_TOOL, json!({"url": "http://192.0.2.1/"})),
     )
     .await;
     assert!(output.contains("fetch_user_agent"), "{output}");
@@ -455,8 +460,10 @@ async fn fetch_url_passes_on_a_short_reason_for_failure() {
             "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n{body}"
         );
         let server = tokio::spawn(async move { reply_to_mock_http_get(&listener, &reply).await });
+        let mut config = Config::default();
+        config.builtin_tools.allow_local_addresses = true;
         let output = run_tool(
-            &test_context(Config::default()),
+            &test_context(config),
             &tool_request(FETCH_URL_TOOL, json!({ "url": url })),
         )
         .await;

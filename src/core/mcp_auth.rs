@@ -1,4 +1,6 @@
+use crate::core::config::data::McpServerConfig;
 use crate::core::keyring;
+const PRIVATE_VALUE: &str = "chabeau-mcp-private";
 use crate::core::oauth::ClientAuthMethod;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -101,6 +103,45 @@ impl McpTokenStore {
             return Ok(memory.lock().unwrap().remove(&key).is_some());
         }
         Ok(keyring::remove(service, server_id)?)
+    }
+
+    // Bind private values to the reviewed destination even across manual config edits.
+    fn binding(server: &McpServerConfig) -> serde_json::Value {
+        serde_json::json!([
+            server.secret_name,
+            server.base_url,
+            server.command,
+            server.args,
+            server.env,
+            server.headers
+        ])
+    }
+
+    pub(crate) fn set_private(
+        &self,
+        server: &McpServerConfig,
+        value: &str,
+    ) -> Result<(), Box<dyn Error>> {
+        let record = serde_json::to_string(&(Self::binding(server), value))?;
+        self.set(PRIVATE_VALUE, &server.id, &record)
+    }
+
+    pub(crate) fn private(&self, server: &McpServerConfig) -> Result<String, String> {
+        let missing = "Re-enter the private MCP value for this destination.";
+        let raw = self
+            .get(PRIVATE_VALUE, &server.id)
+            .map_err(|_| missing)?
+            .ok_or(missing)?;
+        let (binding, value): (serde_json::Value, String) =
+            serde_json::from_str(&raw).map_err(|_| missing)?;
+        if binding != Self::binding(server) {
+            return Err(missing.into());
+        }
+        Ok(value)
+    }
+
+    pub fn remove_private(&self, id: &str) -> Result<bool, Box<dyn Error>> {
+        self.remove(PRIVATE_VALUE, id)
     }
 
     pub fn get_token(&self, server_id: &str) -> Result<Option<String>, Box<dyn Error>> {

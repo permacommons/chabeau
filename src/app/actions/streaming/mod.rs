@@ -45,8 +45,8 @@ pub(super) fn handle_streaming_action(
         StreamingAction::McpInitCompleted { servers } => {
             mcp_gate::handle_mcp_init_completed(app, servers, ctx)
         }
-        StreamingAction::McpRefreshCompleted { server } => {
-            mcp_gate::handle_mcp_refresh_completed(app, server)
+        StreamingAction::McpRefreshCompleted { server, setup } => {
+            mcp_gate::handle_mcp_refresh_completed(app, server, setup)
         }
         StreamingAction::McpSignInUpdated { request, update } => {
             app.update_mcp_sign_in(*request, update)
@@ -442,6 +442,7 @@ mod tests {
             command: None,
             args: None,
             env: None,
+            secret_name: None,
             headers: None,
             transport: Some("streamable-http".to_string()),
             allowed_tools: None,

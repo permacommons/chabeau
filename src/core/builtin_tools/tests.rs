@@ -63,7 +63,7 @@ async fn run_tool(context: &BuiltinToolContext, request: &ToolCallRequest) -> St
 #[test]
 fn specs_cover_toolbox_and_defaults_are_off() {
     let specs = tool_specs();
-    assert_eq!(specs.len(), 10);
+    assert_eq!(specs.len(), 11);
     for spec in specs {
         assert!(spec.name.starts_with("builtin_"));
         assert!(find_spec_by_model_name(spec.name).is_some());
@@ -82,7 +82,7 @@ fn specs_cover_toolbox_and_defaults_are_off() {
     assert!(execute.inspect_text(&config).starts_with("⚠ DANGEROUS:"));
     assert!(tool_specs()
         .iter()
-        .filter(|spec| spec.id != "execute_command")
+        .filter(|spec| !matches!(spec.id, "execute_command" | "manage_mcp"))
         .all(|spec| spec.warning.is_none()));
 }
 

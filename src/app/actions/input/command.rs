@@ -155,7 +155,10 @@ fn apply_command_result(
         }
         CommandResult::RunMcpPrompt(request) => Some(AppCommand::RunMcpPrompt(request)),
         CommandResult::SignInMcp { server_id } => Some(app.start_mcp_sign_in(&server_id).into()),
-        CommandResult::RefreshMcp { server_id } => Some(AppCommand::RefreshMcp { server_id }),
+        CommandResult::RefreshMcp { server_id } => Some(AppCommand::RefreshMcp {
+            server_id,
+            setup: None,
+        }),
     }
 }
 
@@ -238,6 +241,7 @@ mod tests {
                 command: None,
                 args: None,
                 env: None,
+                secret_name: None,
                 headers: None,
                 enabled: Some(true),
                 allowed_tools: None,

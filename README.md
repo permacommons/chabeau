@@ -110,7 +110,7 @@ Models can use tools from Chabeau and from MCP servers. Chabeau asks you before 
 Press `Ctrl+O` to see what was sent and what came back.
 
 - **Built-in tools** are off at first. Run `/tools`, choose with `Space`, and save with `Enter`. They read and write files, run shell commands, fetch and search the web, ask other models, create images, and keep notes.
-- **MCP servers** connect Chabeau to other programs and services. Run `/mcp` and select "[New MCP server]". If the server wants you to sign in, Chabeau opens your browser.
+- **MCP servers** connect Chabeau to other programs and services. Run `/mcp` and select "[New MCP server]". For help with setup, enable **Manage MCP servers** in `/tools`. Review the proposed address or command and enter credentials only in Chabeau’s form or your browser.
 
 Take care with **Execute command**: the commands have the same rights as you.
 `/yolo` lets tools run without asking.

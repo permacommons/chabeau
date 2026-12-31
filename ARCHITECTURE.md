@@ -942,6 +942,19 @@ changed (`McpServerConfig::connects_like`), and `AppCommand::RefreshMcp` connect
 Tokens from a browser sign-in are deleted, and revoked in the background, if the address
 changes to another host.
 
+`src/app/mcp_forms/manage.rs` handles `builtin_manage_mcp`. The built-in executor checks
+the usual gate and waits on a one-shot channel while the user reviews a proposal in an
+unexpected form. Only selected metadata and outcome codes go back to the model. The review
+uses the same persistence and connection code as the picker. Saving checks the reviewed
+server against the file again before writing. For changes that need a connection,
+`McpSetupReply` follows the refresh command through any browser sign-in and reconnect.
+The tool returns the final connection state or the outcome of cancellation or failure.
+The model sees the count of tools offered after applying the per-server limit.
+
+`McpTokenStore` binds the optional private header or environment value to the server's
+connection settings. The HTTP client adds a sensitive default header with redirects disabled.
+The stdio client receives the value in a temporary configuration for spawning the child.
+
 `src/app/mcp_details.rs` has the window about one server (`InspectMode::McpServer`). Unlike the
 other inspect windows, it holds no text but the ID of the server, and is put together from its
 state for each frame. That way it follows along while the server connects.
@@ -1371,6 +1384,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `key_storage.rs` – Makes sure that there is a place for keys, and asks before using plain text
   - `mcp_details.rs` – Window with the state, tools, resources and prompts of an MCP server
   - `mcp_forms.rs` – List of MCP servers, and the form for adding, changing and deleting them
+    - `mcp_forms/manage.rs` – Inspection and local review of model proposals
   - `picker/` – Picker state and controller behind all TUI selection dialogs
     - `commands.rs` – Command palette: ranked search over a list in a fixed order
     - `effort.rs` – Reasoning effort picker, in level order

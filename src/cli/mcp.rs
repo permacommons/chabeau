@@ -98,6 +98,7 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
         command: None,
         args: None,
         env: None,
+        secret_name: None,
         headers: None,
         transport: Some(prompt_transport(None)?.to_string()),
         allowed_tools: None,
@@ -230,6 +231,9 @@ fn handle_mcp_remove(server_input: &str) -> Result<(), Box<dyn Error>> {
         Ok(())
     })?;
 
+    if server.secret_name.is_some() {
+        store.remove_private(&server.id)?;
+    }
     match store.remove_oauth_grant(&server.id) {
         Ok(true) => println!("✅ Removed stored OAuth grant for {}", server.display_name),
         Ok(false) => println!("☑️ No stored OAuth grant found for {}", server.display_name),

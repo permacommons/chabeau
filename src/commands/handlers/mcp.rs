@@ -286,7 +286,7 @@ fn handle_mcp_server(app: &mut App, server_id: &str) -> CommandResult {
 
 fn refresh_result(command: Option<AppCommand>) -> CommandResult {
     match command {
-        Some(AppCommand::RefreshMcp { server_id }) => CommandResult::RefreshMcp { server_id },
+        Some(AppCommand::RefreshMcp { server_id, .. }) => CommandResult::RefreshMcp { server_id },
         _ => CommandResult::Continue,
     }
 }

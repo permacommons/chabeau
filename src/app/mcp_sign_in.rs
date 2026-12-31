@@ -7,7 +7,7 @@ use super::elicitation::page_warnings;
 use super::forms::FormId;
 use super::key_storage::with_key_storage;
 use super::picker::PickerMode;
-use super::{ActivityKind, App, AppCommand, BlockingJob};
+use super::{ActivityKind, App, AppCommand, BlockingJob, McpSetupReply};
 use crate::core::config::data::McpServerConfig;
 use crate::core::oauth::SignIn;
 use crate::ui::form::{Field, Form, FormOutcome};
@@ -26,6 +26,7 @@ pub struct McpSignIns {
 }
 
 struct Active {
+    setup: Option<McpSetupReply>,
     id: u64,
     server_id: String,
     name: String,
@@ -66,6 +67,12 @@ pub enum SignInUpdate {
 }
 
 impl McpSignIns {
+    pub(super) fn in_progress(&self, id: &str) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.server_id.eq_ignore_ascii_case(id))
+    }
+
     /// Makes the next connection to this server lead to a sign-in if it needs one.
     pub(super) fn expect(&mut self, server_id: &str) {
         self.expected = Some(server_id.to_owned());
@@ -75,11 +82,17 @@ impl McpSignIns {
 impl App {
     /// Starts a sign-in if the user expects it and the server asked for it. Once they do
     /// something else, a dialog would only be in the way.
-    pub(crate) fn sign_in_if_needed(&mut self, server_id: &str) -> Option<AppCommand> {
+    pub(crate) fn sign_in_if_needed(
+        &mut self,
+        server_id: &str,
+        setup: &mut Option<McpSetupReply>,
+    ) -> Option<AppCommand> {
         let expected = &mut self.mcp_sign_ins.expected;
         expected.take_if(|id| id.eq_ignore_ascii_case(server_id))?;
-        let is_waiting =
-            self.current_picker_mode() == Some(PickerMode::Mcp) && !self.forms.is_open();
+        let is_waiting = match setup {
+            Some(reply) => reply.is_waiting(),
+            None => self.current_picker_mode() == Some(PickerMode::Mcp),
+        } && !self.forms.is_open();
         let server = self.mcp.server(server_id)?;
         let auth = server.auth.as_ref()?;
         if !is_waiting || server.connected || !auth.needs_sign_in() {
@@ -88,19 +101,31 @@ impl App {
         if self.session.startup_env_only {
             return None;
         }
-        Some(self.start_mcp_sign_in(server_id).into())
+        Some(self.sign_in_with_reply(server_id, setup.take()).into())
     }
 
     /// Signs in to a server, again if necessary. Its tokens stay in use until then.
     pub(crate) fn start_mcp_sign_in(&self, server_id: &str) -> BlockingJob {
+        self.sign_in_with_reply(server_id, None)
+    }
+
+    pub(super) fn sign_in_with_reply(
+        &self,
+        server_id: &str,
+        setup: Option<McpSetupReply>,
+    ) -> BlockingJob {
         let server_id = server_id.to_owned();
         with_key_storage(
-            move |app| app.begin_mcp_sign_in(&server_id),
+            move |app| app.begin_mcp_sign_in(&server_id, setup),
             |app, problem| app.conversation().set_status(problem),
         )
     }
 
-    fn begin_mcp_sign_in(&mut self, server_id: &str) -> Option<AppCommand> {
+    fn begin_mcp_sign_in(
+        &mut self,
+        server_id: &str,
+        setup: Option<McpSetupReply>,
+    ) -> Option<AppCommand> {
         let problem = match self.mcp.server(server_id) {
             None => format!("Unknown MCP server: {server_id}"),
             Some(server) if server.config.base_url.is_none() => {
@@ -122,6 +147,7 @@ impl App {
                 self.cancel_mcp_sign_in();
                 self.mcp_sign_ins.last_id = request.id;
                 self.mcp_sign_ins.active = Some(Active {
+                    setup,
                     id: request.id,
                     server_id: request.server.id.clone(),
                     name: request.server.display_name.clone(),
@@ -177,7 +203,10 @@ impl App {
 
     fn finish_mcp_sign_in(&mut self, result: Result<(), String>) -> Option<AppCommand> {
         let Active {
-            server_id, name, ..
+            server_id,
+            name,
+            setup,
+            ..
         } = self.cancel_mcp_sign_in()?;
         if let Err(err) = result {
             if let Some(server) = self.mcp.server_mut(&server_id) {
@@ -185,12 +214,12 @@ impl App {
                     server.last_error = Some(format!("Sign-in failed: {err}"));
                 }
             }
-            self.show_failed_sign_in(server_id, &name, &err);
+            self.show_failed_sign_in(server_id, &name, &err, setup);
             return None;
         }
         let config = self.mcp.server(&server_id)?.config.clone();
         self.mcp.put_server(config, true);
-        let command = self.connect_mcp_server(&server_id);
+        let command = self.connect_with_reply(&server_id, setup);
         let status = match &command {
             Some(_) => format!("Signed in. Connecting to {name}…"),
             None => format!("Signed in to {name}"),
@@ -200,7 +229,13 @@ impl App {
     }
 
     /// Shows the whole error, which can be long.
-    fn show_failed_sign_in(&mut self, server_id: String, name: &str, err: &str) {
+    fn show_failed_sign_in(
+        &mut self,
+        server_id: String,
+        name: &str,
+        err: &str,
+        setup: Option<McpSetupReply>,
+    ) {
         self.conversation().clear_status();
         let form = Form::new(format!("Sign-in to {name} failed"))
             .warning(err)
@@ -209,21 +244,37 @@ impl App {
             .submit_label(None)
             .cancel_label("close");
         self.forms.open(form, move |app, outcome, _| match outcome {
-            FormOutcome::Shortcut('r') => Some(app.start_mcp_sign_in(&server_id).into()),
-            FormOutcome::Shortcut(_) => Some(super::mcp_forms::open_job(Some(server_id)).into()),
-            _ => None,
+            FormOutcome::Shortcut('r') => Some(app.sign_in_with_reply(&server_id, setup).into()),
+            other => {
+                if let Some(reply) = setup {
+                    reply.finish("sign_in_failed");
+                }
+                matches!(other, FormOutcome::Shortcut(_))
+                    .then(|| super::mcp_forms::open_job(Some(server_id)).into())
+            }
         });
     }
 
     /// Connects in the background, unless the server is off.
     pub(crate) fn connect_mcp_server(&mut self, server_id: &str) -> Option<AppCommand> {
+        self.connect_with_reply(server_id, None)
+    }
+
+    pub(super) fn connect_with_reply(
+        &mut self,
+        server_id: &str,
+        setup: Option<McpSetupReply>,
+    ) -> Option<AppCommand> {
         let server = self.mcp.server(server_id)?;
         if self.session.mcp_disabled || !server.config.is_enabled() {
+            if let Some(reply) = setup {
+                reply.report(self, server_id);
+            }
             return None;
         }
         let server_id = server.config.id.clone();
         self.ui.begin_activity(ActivityKind::McpRefresh);
-        Some(AppCommand::RefreshMcp { server_id })
+        Some(AppCommand::RefreshMcp { server_id, setup })
     }
 
     /// Replaces the dialog of the sign-in.
@@ -247,6 +298,9 @@ impl App {
 
     fn give_up_mcp_sign_in(&mut self) -> Option<AppCommand> {
         let active = self.cancel_mcp_sign_in()?;
+        if let Some(reply) = active.setup {
+            reply.finish("sign_in_cancelled");
+        }
         let status = format!("Sign-in to {} cancelled", active.name);
         self.conversation().set_status(status);
         let server = self.mcp.server(&active.server_id)?;
@@ -411,7 +465,7 @@ mod tests {
     }
 
     fn start(app: &mut App) -> SignInRequest {
-        match app.begin_mcp_sign_in("a") {
+        match app.begin_mcp_sign_in("a", None) {
             Some(AppCommand::SignInMcp { request, .. }) => *request,
             _ => panic!("expected a sign-in"),
         }
@@ -491,6 +545,7 @@ mod tests {
             server.last_error = Some("refused".into());
             server.auth = Some(auth);
             let action = crate::app::StreamingAction::McpRefreshCompleted {
+                setup: None,
                 server: Some(Box::new(server)),
             };
             let context = AppActionContext::default();
@@ -519,8 +574,8 @@ mod tests {
     fn some_servers_have_no_sign_in() {
         let mut app = app();
         app.session.startup_env_only = true;
-        assert!(app.begin_mcp_sign_in("a").is_none());
-        assert!(app.begin_mcp_sign_in("b").is_none());
+        assert!(app.begin_mcp_sign_in("a", None).is_none());
+        assert!(app.begin_mcp_sign_in("b", None).is_none());
         assert!(!app.forms.is_open());
     }
     #[test]

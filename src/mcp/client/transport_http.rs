@@ -727,6 +727,7 @@ mod tests {
             command: None,
             args: None,
             env: None,
+            secret_name: None,
             headers: None,
             transport: Some("streamable-http".to_string()),
             allowed_tools: None,

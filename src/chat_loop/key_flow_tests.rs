@@ -2855,6 +2855,7 @@ async fn mcp_servers_are_added_changed_and_deleted_in_their_list() {
         server.connected = error.is_none();
         server.last_error = error.map(str::to_owned);
         let action = crate::app::StreamingAction::McpRefreshCompleted {
+            setup: None,
             server: Some(Box::new(server)),
         };
         let ctx = AppActionContext::default();

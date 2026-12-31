@@ -101,6 +101,32 @@ const MCP_HTTP_POOL_IDLE_TIMEOUT_SECONDS: u64 = 90;
 /// Per-host idle connection pool size for MCP HTTP clients.
 const MCP_HTTP_POOL_MAX_IDLE_PER_HOST: usize = 8;
 
+/// A private default header must not compete with headers set on individual requests.
+pub(crate) fn validate_private_header(name: &str) -> Result<(), &'static str> {
+    let lower = name.to_ascii_lowercase();
+    if lower == "authorization" {
+        return Err("Use bearer_token for Authorization.");
+    }
+    if matches!(
+        lower.as_str(),
+        "accept"
+            | "content-type"
+            | "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "mcp-protocol-version"
+            | "mcp-session-id"
+            | "mcp-method"
+            | "mcp-name"
+            | "last-event-id"
+    ) || lower.starts_with("mcp-param-")
+    {
+        return Err("This header is reserved by the HTTP or MCP transport.");
+    }
+    Ok(())
+}
+
 fn build_mcp_http_client(
     server: &McpServerConfig,
     store: &McpTokenStore,
@@ -108,6 +134,7 @@ fn build_mcp_http_client(
     let mut builder = reqwest::Client::builder();
     if let Some(name) = &server.secret_name {
         use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+        validate_private_header(name)?;
         let name =
             HeaderName::from_bytes(name.as_bytes()).map_err(|_| "Invalid private header name")?;
         let mut value = HeaderValue::from_str(&store.private(server)?)

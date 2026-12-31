@@ -1,10 +1,10 @@
 use crate::core::config::data::McpServerConfig;
 use crate::core::keyring;
-const PRIVATE_VALUE: &str = "chabeau-mcp-private";
 use crate::core::oauth::ClientAuthMethod;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 
+const PRIVATE_VALUE: &str = "chabeau-mcp-private";
 const KEYRING_SERVICE: &str = "chabeau-mcp";
 const OAUTH_KEYRING_SERVICE: &str = "chabeau-mcp-oauth";
 
@@ -140,8 +140,13 @@ impl McpTokenStore {
         Ok(value)
     }
 
-    pub fn remove_private(&self, id: &str) -> Result<bool, Box<dyn Error>> {
-        self.remove(PRIVATE_VALUE, id)
+    /// Attempt every removal before callers handle any individual failure.
+    pub(crate) fn remove_credentials(
+        &self,
+        id: &str,
+        include_private: bool,
+    ) -> Vec<CredentialRemoval> {
+        remove_credentials(include_private, |service| self.remove(service, id))
     }
 
     pub fn get_token(&self, server_id: &str) -> Result<Option<String>, Box<dyn Error>> {
@@ -177,5 +182,66 @@ impl McpTokenStore {
 
     pub fn remove_oauth_grant(&self, server_id: &str) -> Result<bool, Box<dyn Error>> {
         self.remove(OAUTH_KEYRING_SERVICE, server_id)
+    }
+}
+
+pub(crate) struct CredentialRemoval {
+    pub name: &'static str,
+    pub result: Result<bool, Box<dyn Error>>,
+}
+
+fn remove_credentials(
+    include_private: bool,
+    mut remove: impl FnMut(&str) -> Result<bool, Box<dyn Error>>,
+) -> Vec<CredentialRemoval> {
+    let mut credentials = vec![
+        ("OAuth grant", OAUTH_KEYRING_SERVICE),
+        ("MCP token", KEYRING_SERVICE),
+    ];
+    if include_private {
+        credentials.push(("private value", PRIVATE_VALUE));
+    }
+    credentials
+        .into_iter()
+        .map(|(name, service)| CredentialRemoval {
+            name,
+            result: remove(service),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_attempts_every_credential_even_after_failures() {
+        let services = [OAUTH_KEYRING_SERVICE, KEYRING_SERVICE, PRIVATE_VALUE];
+        for failed in services {
+            let mut attempted = Vec::new();
+            let results = remove_credentials(true, |service| {
+                attempted.push(service.to_owned());
+                if service == failed {
+                    Err("locked".into())
+                } else {
+                    Ok(true)
+                }
+            });
+            assert_eq!(attempted, services);
+            assert_eq!(results.iter().filter(|r| r.result.is_err()).count(), 1);
+        }
+    }
+
+    #[test]
+    fn signing_out_preserves_the_private_value() {
+        let store = McpTokenStore::new_in_memory();
+        let server = crate::utils::test_utils::test_mcp_server("demo");
+        store.set_private(&server, "secret").unwrap();
+        store.set_token("demo", "bearer").unwrap();
+        store.remove_credentials("demo", false);
+        assert_eq!(store.private(&server).unwrap(), "secret");
+        assert!(store.get_token("demo").unwrap().is_none());
+        store.remove_credentials("demo", true);
+        assert!(store.private(&server).is_err());
     }
 }

@@ -71,6 +71,8 @@ Keep secrets out of chat. For a private header or environment variable, tell the
 your API keys. Only its name goes in `secret_name` in the configuration. Ordinary **Headers**
 and **Environment** fields still store plain text. Use `F2` in `/mcp` to update the private
 value or to re-enter it after changing the destination, arguments, headers or environment.
+Choose a custom header such as `X-API-Key`. Chabeau reserves headers it sets itself, including
+`Accept`, `Content-Type` and `MCP-Protocol-Version`. For a bearer token, choose **Access token**.
 Servers with a private header need a direct address because Chabeau won't follow redirects.
 The server receives the secret, so only use servers you trust.
 

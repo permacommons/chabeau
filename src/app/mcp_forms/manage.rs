@@ -54,10 +54,13 @@ struct Settings {
 }
 
 fn safe_text(text: &str) -> bool {
-    !text.trim().is_empty()
-        && !text
-            .chars()
-            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    !text.trim().is_empty() && safe_argument(text)
+}
+
+fn safe_argument(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
 
 impl Settings {
@@ -127,6 +130,9 @@ impl Settings {
         } else if self.secret_env.is_some() {
             return Err("Web servers use secret_header or authentication.");
         }
+        if let Some(name) = &self.secret_header {
+            crate::mcp::client::validate_private_header(name)?;
+        }
         if let Some(name) = self.secret_env.as_ref().or(self.secret_header.as_ref()) {
             if server
                 .secret_name
@@ -138,17 +144,8 @@ impl Settings {
                     .chain(&server.headers)
                     .flat_map(|m| m.keys())
                     .any(|key| key.eq_ignore_ascii_case(name))
-                || (self.secret_header.is_some()
-                    && matches!(
-                        name.to_ascii_lowercase().as_str(),
-                        "authorization"
-                            | "host"
-                            | "content-length"
-                            | "transfer-encoding"
-                            | "connection"
-                    ))
             {
-                return Err("Conflicting private value name. Use bearer_token for Authorization.");
+                return Err("Conflicting private value name.");
             }
             server.secret_name = Some(name.clone());
         }
@@ -246,9 +243,16 @@ impl App {
         }
         if action == "list"
             || !safe_text(&id)
-            || args.values().any(|v| match v {
+            || args.iter().any(|(key, v)| match v {
                 Value::String(s) => !safe_text(s),
-                Value::Array(a) => a.iter().any(|s| !safe_text(s.as_str().unwrap_or_default())),
+                Value::Array(a) => {
+                    let check = if key == "args" {
+                        safe_argument
+                    } else {
+                        safe_text
+                    };
+                    !a.iter().all(|s| s.as_str().is_some_and(check))
+                }
                 _ => false,
             })
         {
@@ -642,6 +646,67 @@ mod tests {
         assert!(app.forms.current_mut().unwrap().submit().is_none());
         assert!(app.config.get_mcp_server("demo").is_none());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn transport_headers_are_rejected_before_prompting_for_secrets() {
+        let mut app = create_test_app();
+        for header in [
+            "Accept",
+            "CONTENT-type",
+            "MCP-Protocol-Version",
+            "Mcp-Session-Id",
+            "mcp-method",
+            "Mcp-Name",
+            "Last-Event-ID",
+            "Mcp-Param-Team",
+            "Authorization",
+        ] {
+            let args = json!({"action":"add","id":"demo","url":"https://example.org/mcp","secret_header":header});
+            assert!(
+                app.manage_mcp(&request(args), 0, oneshot::channel().0)
+                    .is_err(),
+                "{header}"
+            );
+            assert!(!app.forms.is_open());
+        }
+        let args = json!({"action":"add","id":"demo","url":"https://example.org/mcp","secret_header":"X-Api-Key"});
+        assert!(app
+            .manage_mcp(&request(args), 0, oneshot::channel().0)
+            .unwrap()
+            .is_some());
+        assert!(app.forms.current().unwrap().hides_text());
+    }
+
+    #[test]
+    fn positional_arguments_can_be_blank_but_must_be_safe_to_display() {
+        let mut app = create_test_app();
+        let args =
+            json!({"action":"add","id":"demo","command":"example","args":["", "  ", "last"]});
+        assert!(app
+            .manage_mcp(&request(args), 0, oneshot::channel().0)
+            .unwrap()
+            .is_some());
+        let settings = Settings {
+            command: Some("example".into()),
+            args: Some(vec!["".into(), "  ".into(), "last".into()]),
+            ..Default::default()
+        };
+        assert_eq!(settings.propose("demo", None).unwrap().args, settings.args);
+        for bad in [
+            json!({"args":["a\nb"]}),
+            json!({"args":["\u{202e}"]}),
+            json!({"allowed_tools":[" "]}),
+            json!({"command":" "}),
+        ] {
+            let mut args = json!({"action":"add","id":"demo","command":"example"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert!(app
+                .manage_mcp(&request(args), 0, oneshot::channel().0)
+                .is_err());
+        }
     }
 
     #[test]

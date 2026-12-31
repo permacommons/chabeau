@@ -752,7 +752,7 @@ fn persist(
             store.set_private(&server, values.secret("private"))?;
         }
         if is_outdated {
-            remove_access(store, &server.id)?;
+            remove_access(store, &server.id, false)?;
         }
         if let Some(token) = token {
             store.set_token(&server.id, token)?;
@@ -774,15 +774,27 @@ fn host_of(server: &McpServerConfig) -> Option<reqwest::Url> {
 }
 
 /// Forgets how to sign in to a server.
-fn remove_access(store: &McpTokenStore, id: &str) -> Result<(), Box<dyn std::error::Error>> {
+fn remove_access(store: &McpTokenStore, id: &str, include_private: bool) -> Result<(), String> {
     let grant = store.get_oauth_grant(id).ok().flatten();
-    store.remove_oauth_grant(id)?;
-    store.remove_token(id)?;
+    let removals = store.remove_credentials(id, include_private);
     // The user doesn't have to wait for this. Without it, the tokens expire on their own.
     if let (Some(grant), Ok(runtime)) = (grant, tokio::runtime::Handle::try_current()) {
         runtime.spawn(async move { revoke_grant(&grant).await });
     }
-    Ok(())
+    let errors: Vec<_> = removals
+        .into_iter()
+        .filter_map(|removal| {
+            removal
+                .result
+                .err()
+                .map(|error| format!("{} ({error})", removal.name))
+        })
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Couldn't remove {}", errors.join(", ")))
+    }
 }
 
 fn save(subject: Subject, values: Values) -> BlockingJob {
@@ -879,13 +891,7 @@ fn delete(server: McpServerConfig, reply: Option<McpSetupReply>) -> BlockingJob 
                 Ok(())
             })?;
             let store = McpTokenStore::new();
-            let removed = remove_access(&store, &server.id).and_then(|_| {
-                if server.secret_name.is_some() {
-                    store.remove_private(&server.id)?;
-                }
-                Ok(())
-            });
-            Ok(removed.err().map(|error| error.to_string()))
+            Ok(remove_access(&store, &server.id, server.secret_name.is_some()).err())
         },
         move |app, deleted: Result<_, String>, _| {
             let show_picker = reply.is_none();
@@ -905,7 +911,7 @@ fn delete(server: McpServerConfig, reply: Option<McpSetupReply>) -> BlockingJob 
                     match problem {
                         None => format!("Deleted MCP server: {name}"),
                         Some(error) => {
-                            format!("Deleted {name}, but its access token is still stored: {error}")
+                            format!("Deleted {name}. {error}")
                         }
                     }
                 }

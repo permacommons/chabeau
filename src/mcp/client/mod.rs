@@ -101,6 +101,28 @@ const MCP_HTTP_POOL_IDLE_TIMEOUT_SECONDS: u64 = 90;
 /// Per-host idle connection pool size for MCP HTTP clients.
 const MCP_HTTP_POOL_MAX_IDLE_PER_HOST: usize = 8;
 
+/// Use the same HTTPS and loopback rules as browser sign-in. Keep the
+/// address out of errors that may be returned to the model.
+pub(crate) fn validate_credential_endpoint(server: &McpServerConfig) -> Result<(), &'static str> {
+    let url = server.base_url.as_deref().ok_or("Missing MCP address.")?;
+    crate::core::oauth::validate_oauth_endpoint_url("MCP server", url)
+        .map_err(|_| "Use HTTPS for credentials outside localhost or a loopback address.")
+}
+
+pub(crate) fn validate_private_header_endpoint(
+    server: &McpServerConfig,
+) -> Result<(), &'static str> {
+    if server.secret_name.is_some()
+        && matches!(
+            McpTransportKind::from_config(server),
+            Ok(McpTransportKind::StreamableHttp)
+        )
+    {
+        validate_credential_endpoint(server)?;
+    }
+    Ok(())
+}
+
 /// A private default header must not compete with headers set on individual requests.
 pub(crate) fn validate_private_header(name: &str) -> Result<(), &'static str> {
     let lower = name.to_ascii_lowercase();
@@ -134,6 +156,7 @@ fn build_mcp_http_client(
     let mut builder = reqwest::Client::builder();
     if let Some(name) = &server.secret_name {
         use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+        validate_credential_endpoint(server)?;
         validate_private_header(name)?;
         let name =
             HeaderName::from_bytes(name.as_bytes()).map_err(|_| "Invalid private header name")?;

@@ -200,7 +200,9 @@ fn handle_mcp_edit(server_input: &str, advanced: bool) -> Result<(), Box<dyn Err
         let mut servers = config.mcp_servers.iter_mut();
         let latest = servers.find(|candidate| candidate.id.eq_ignore_ascii_case(&server.id));
         let latest = latest.ok_or_else(|| format!("MCP server '{}' not found", server.id))?;
-        apply_changes(latest, &current, &server)
+        apply_changes(latest, &current, &server)?;
+        crate::mcp::client::validate_private_header_endpoint(latest)?;
+        Ok(())
     })?;
     println!(
         "✅ Updated MCP server {} ({})",

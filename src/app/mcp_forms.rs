@@ -713,6 +713,7 @@ fn persist(
     store: &McpTokenStore,
     server: McpServerConfig,
 ) -> Result<Saved, String> {
+    crate::mcp::client::validate_private_header_endpoint(&server)?;
     let old = subject.server.as_ref();
     let saved = server.clone();
     let expected = old.cloned();
@@ -977,6 +978,40 @@ mod tests {
             let text = |server| toml::Value::try_from(server).unwrap();
             assert_eq!(text(&new), text(&old));
         }
+    }
+
+    #[test]
+    fn picker_rejects_rebinding_a_private_header_to_remote_http_before_saving() {
+        let _config = crate::utils::test_utils::TestConfigEnv::new();
+        let store = McpTokenStore::new_in_memory();
+        let original = server(
+            r#"base_url = "https://example.org/mcp"
+secret_name = "X-Api-Key""#,
+        );
+        Config::mutate(|config| {
+            config.mcp_servers.push(original.clone());
+            Ok(())
+        })
+        .unwrap();
+        store.set_private(&original, "original").unwrap();
+        let subject = Subject {
+            server: Some(original.clone()),
+            access: Access::None,
+            taken: vec![],
+        };
+        let mut values = subject.values();
+        values.put_text("address", "http://example.org/mcp");
+        values.put(
+            "private",
+            FieldValue::Secret(crate::ui::form::Secret("replacement".into())),
+        );
+        assert!(matches!(write(&subject,&values,&store), Err(error) if error.contains("HTTPS")));
+        assert_eq!(Config::load().unwrap().get_mcp_server("a"), Some(&original));
+        assert_eq!(store.private(&original).unwrap(), "original");
+
+        values.put_text("address", "http://127.0.0.2:3000/mcp");
+        let saved = write(&subject, &values, &store).unwrap();
+        assert_eq!(store.private(&saved.server).unwrap(), "replacement");
     }
 
     #[test]

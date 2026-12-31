@@ -280,13 +280,7 @@ impl App {
         let token = settings.authentication.as_deref() == Some("bearer_token");
         let private = settings.secret_env.or(settings.secret_header);
         if (token || private.is_some() || action == "sign_in") && !is_local(&server) {
-            let url = reqwest::Url::parse(server.base_url.as_deref().unwrap_or_default())
-                .map_err(|_| "Invalid address.")?;
-            if url.scheme() != "https"
-                && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-            {
-                return Err("Use HTTPS for credentials outside localhost.");
-            }
+            crate::mcp::client::validate_credential_endpoint(&server)?;
         }
         let mut form = Form::new("Review MCP change from model")
             .strong(&format!("{action} · {}", server.id))

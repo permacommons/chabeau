@@ -1364,3 +1364,30 @@ async fn private_headers_only_reach_the_reviewed_endpoint() {
     server.base_url = Some("https://other.example/mcp".into());
     assert!(build_mcp_http_client(&server, &store).is_err());
 }
+
+#[test]
+fn private_headers_require_https_except_on_loopback() {
+    let store = McpTokenStore::new_in_memory();
+    let mut server = sample_config();
+    for (url, allowed) in [
+        ("https://example.org/mcp", true),
+        ("http://localhost:3000/mcp", true),
+        ("http://127.0.0.1:3000/mcp", true),
+        ("http://127.25.0.2/mcp", true),
+        ("http://[::1]:3000/mcp", true),
+        ("http://192.168.1.100/mcp", false),
+        ("http://example.org/mcp", false),
+        ("http://localhost.example.org/mcp", false),
+    ] {
+        server.base_url = Some(url.into());
+        server.secret_name = None;
+        assert!(build_mcp_http_client(&server, &store).is_ok(), "{url}");
+        server.secret_name = Some("X-Api-Key".into());
+        store.set_private(&server, "test").unwrap();
+        assert_eq!(
+            build_mcp_http_client(&server, &store).is_ok(),
+            allowed,
+            "{url}"
+        );
+    }
+}

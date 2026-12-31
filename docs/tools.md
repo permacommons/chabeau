@@ -73,7 +73,8 @@ and **Environment** fields still store plain text. Use `F2` in `/mcp` to update 
 value or to re-enter it after changing the destination, arguments, headers or environment.
 Choose a custom header such as `X-API-Key`. Chabeau reserves headers it sets itself, including
 `Accept`, `Content-Type` and `MCP-Protocol-Version`. For a bearer token, choose **Access token**.
-Servers with a private header need a direct address because Chabeau won't follow redirects.
+Use a direct HTTPS address for private headers. HTTP is allowed on `localhost` and loopback
+addresses (`127.0.0.0/8` or `[::1]`). Chabeau won't follow redirects with a private header.
 The server receives the secret, so only use servers you trust.
 
 ### Signing in

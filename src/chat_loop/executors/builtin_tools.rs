@@ -74,23 +74,57 @@ pub fn spawn_builtin_tool_call(context: ExecutorContext, request: ToolCallReques
     tokio::spawn(async move {
         let ctx = context.action_context();
 
+        enum Prepared {
+            Unavailable(String),
+            Review(
+                Option<crate::app::forms::FormId>,
+                tokio::sync::oneshot::Receiver<crate::core::tool_call::ToolCallOutput>,
+            ),
+            Tool(Box<BuiltinToolContext>),
+        }
         let prepared = context
             .app
-            .read(
+            .update(
                 |app| match check_builtin_tool_gate(app, &request, stream_id) {
                     BuiltinToolGate::Stale => None,
-                    BuiltinToolGate::Unavailable(message) => Some(Err(message)),
-                    BuiltinToolGate::Ready => Some(build_tool_context(app, &request)),
+                    BuiltinToolGate::Unavailable(message) => Some(Prepared::Unavailable(message)),
+                    BuiltinToolGate::Ready
+                        if request
+                            .tool_name
+                            .trim()
+                            .eq_ignore_ascii_case(builtin_tools::MANAGE_MCP_TOOL) =>
+                    {
+                        let (send, receive) = tokio::sync::oneshot::channel();
+                        Some(
+                            app.manage_mcp(&request, stream_id, send)
+                                .map(|form| Prepared::Review(form, receive))
+                                .unwrap_or_else(|message| Prepared::Unavailable(message.into())),
+                        )
+                    }
+                    BuiltinToolGate::Ready => Some(
+                        build_tool_context(app, &request)
+                            .map(|ctx| Prepared::Tool(Box::new(ctx)))
+                            .unwrap_or_else(Prepared::Unavailable),
+                    ),
                 },
             )
             .await;
-        let Some(prepared) = prepared else {
-            return;
-        };
-
         let result = match prepared {
-            Err(message) => Ok(builtin_tools::error_output(&message)),
-            Ok(tool_context) => {
+            None => return,
+            Some(Prepared::Unavailable(message)) => Ok(builtin_tools::error_output(&message)),
+            Some(Prepared::Review(form, receive)) => {
+                let outcome = run_cancellable(context.cancel_token.as_ref(), async {
+                    receive
+                        .await
+                        .map_err(|_| "MCP change cancelled.".to_owned())
+                })
+                .await;
+                if let Some(id) = form {
+                    context.app.update(|app| app.forms.withdraw(id)).await;
+                }
+                outcome
+            }
+            Some(Prepared::Tool(tool_context)) => {
                 run_cancellable(context.cancel_token.as_ref(), async {
                     Ok::<_, String>(builtin_tools::execute_tool(&tool_context, &request).await)
                 })

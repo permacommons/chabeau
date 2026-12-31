@@ -325,6 +325,7 @@ mod tests {
             command: None,
             args: None,
             env: None,
+            secret_name: None,
             headers: None,
             transport: None,
             allowed_tools: None,

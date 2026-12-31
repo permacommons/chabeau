@@ -101,8 +101,75 @@ const MCP_HTTP_POOL_IDLE_TIMEOUT_SECONDS: u64 = 90;
 /// Per-host idle connection pool size for MCP HTTP clients.
 const MCP_HTTP_POOL_MAX_IDLE_PER_HOST: usize = 8;
 
-fn build_mcp_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+/// Use the same HTTPS and loopback rules as browser sign-in. Keep the
+/// address out of errors that may be returned to the model.
+pub(crate) fn validate_credential_endpoint(server: &McpServerConfig) -> Result<(), &'static str> {
+    let url = server.base_url.as_deref().ok_or("Missing MCP address.")?;
+    crate::core::oauth::validate_oauth_endpoint_url("MCP server", url)
+        .map_err(|_| "Use HTTPS for credentials outside localhost or a loopback address.")
+}
+
+pub(crate) fn validate_private_header_endpoint(
+    server: &McpServerConfig,
+) -> Result<(), &'static str> {
+    if server.secret_name.is_some()
+        && matches!(
+            McpTransportKind::from_config(server),
+            Ok(McpTransportKind::StreamableHttp)
+        )
+    {
+        validate_credential_endpoint(server)?;
+    }
+    Ok(())
+}
+
+/// A private default header must not compete with headers set on individual requests.
+pub(crate) fn validate_private_header(name: &str) -> Result<(), &'static str> {
+    let lower = name.to_ascii_lowercase();
+    if lower == "authorization" {
+        return Err("Use bearer_token for Authorization.");
+    }
+    if matches!(
+        lower.as_str(),
+        "accept"
+            | "content-type"
+            | "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "mcp-protocol-version"
+            | "mcp-session-id"
+            | "mcp-method"
+            | "mcp-name"
+            | "last-event-id"
+    ) || lower.starts_with("mcp-param-")
+    {
+        return Err("This header is reserved by the HTTP or MCP transport.");
+    }
+    Ok(())
+}
+
+fn build_mcp_http_client(
+    server: &McpServerConfig,
+    store: &McpTokenStore,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder();
+    if let Some(name) = &server.secret_name {
+        use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+        validate_credential_endpoint(server)?;
+        validate_private_header(name)?;
+        let name =
+            HeaderName::from_bytes(name.as_bytes()).map_err(|_| "Invalid private header name")?;
+        let mut value = HeaderValue::from_str(&store.private(server)?)
+            .map_err(|_| "Invalid private header value")?;
+        value.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert(name, value);
+        builder = builder
+            .default_headers(headers)
+            .redirect(reqwest::redirect::Policy::none());
+    }
+    builder
         .connect_timeout(Duration::from_secs(MCP_HTTP_CONNECT_TIMEOUT_SECONDS))
         .timeout(REQUEST_TIMEOUT)
         .pool_idle_timeout(Duration::from_secs(MCP_HTTP_POOL_IDLE_TIMEOUT_SECONDS))
@@ -470,7 +537,10 @@ impl McpClientManager {
             return Err("Unknown MCP server".to_string());
         };
         if server.http_client.is_none() {
-            let client = build_mcp_http_client()
+            if server.config.secret_name.is_some() {
+                return Err("Connect the server before using its private header.".into());
+            }
+            let client = build_mcp_http_client(&server.config, &McpTokenStore::new())
                 .map_err(|err| format!("Failed to build HTTP client: {err}"))?;
             server.http_client = Some(client);
         }
@@ -743,7 +813,7 @@ impl McpClientManager {
             None => None,
         };
 
-        let (config, transport_kind, oauth_refresh_warning) = {
+        let (mut config, transport_kind, oauth_refresh_warning) = {
             let Some(server) = self.server_mut(id) else {
                 return;
             };
@@ -797,7 +867,7 @@ impl McpClientManager {
 
                     let http_client = match server.http_client.clone() {
                         Some(client) => client,
-                        None => match build_mcp_http_client() {
+                        None => match build_mcp_http_client(&server.config, token_store) {
                             Ok(client) => client,
                             Err(err) => {
                                 server.last_error =
@@ -864,6 +934,22 @@ impl McpClientManager {
                 let Some(events) = self.server(id).map(|server| self.event_sink(server)) else {
                     return;
                 };
+                if let Some(name) = &config.secret_name {
+                    match token_store.private(&config) {
+                        Ok(value) => {
+                            config
+                                .env
+                                .get_or_insert_default()
+                                .insert(name.clone(), value);
+                        }
+                        Err(error) => {
+                            if let Some(server) = self.server_mut(id) {
+                                server.last_error = Some(error);
+                            }
+                            return;
+                        }
+                    }
+                }
                 let (client, details) = match transport_stdio::connect(&config, events).await {
                     Ok(connected) => connected,
                     Err(err) => {

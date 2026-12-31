@@ -12,6 +12,7 @@ fn sample_config() -> McpServerConfig {
         command: None,
         args: None,
         env: None,
+        secret_name: None,
         headers: None,
         transport: Some("streamable-http".to_string()),
         allowed_tools: None,
@@ -87,6 +88,7 @@ async fn connect_all_attempts_each_enabled_server_when_one_fails() {
                 command: Some("/definitely-missing-command".to_string()),
                 args: None,
                 env: None,
+                secret_name: None,
                 headers: None,
                 transport: Some("stdio".to_string()),
                 allowed_tools: None,
@@ -105,6 +107,7 @@ async fn connect_all_attempts_each_enabled_server_when_one_fails() {
                 command: Some("/definitely-missing-command-2".to_string()),
                 args: None,
                 env: None,
+                secret_name: None,
                 headers: None,
                 transport: Some("stdio".to_string()),
                 allowed_tools: None,
@@ -465,6 +468,7 @@ async fn streamable_http_end_to_end_handles_json_and_sse_responses() {
 
     let config = Config {
         mcp_servers: vec![McpServerConfig {
+            secret_name: None,
             id: "alpha".to_string(),
             display_name: "Alpha".to_string(),
             base_url: Some(format!("http://{}", addr)),
@@ -1327,4 +1331,63 @@ async fn responses_continue_when_their_stream_ends_early() {
     let result = execute_tool_call(&mut call, &tool_call("no-id")).await;
     assert!(result.unwrap_err().contains("Empty event-stream"));
     assert_eq!(continued.lock().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn private_headers_only_reach_the_reviewed_endpoint() {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut server = sample_config();
+    server.base_url = Some(format!("http://{}/mcp", listener.local_addr().unwrap()));
+    server.secret_name = Some("X-Private".into());
+    let store = McpTokenStore::new_in_memory();
+    store.set_private(&server, "local-only").unwrap();
+    let client = build_mcp_http_client(&server, &store).unwrap();
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let (_, headers, _) = read_http_request(&mut stream).await.unwrap();
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("x-private") && value == "local-only"));
+        stream
+            .write_all(b"HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let response = client
+        .get(server.base_url.as_ref().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 302);
+    task.await.unwrap();
+    server.base_url = Some("https://other.example/mcp".into());
+    assert!(build_mcp_http_client(&server, &store).is_err());
+}
+
+#[test]
+fn private_headers_require_https_except_on_loopback() {
+    let store = McpTokenStore::new_in_memory();
+    let mut server = sample_config();
+    for (url, allowed) in [
+        ("https://example.org/mcp", true),
+        ("http://localhost:3000/mcp", true),
+        ("http://127.0.0.1:3000/mcp", true),
+        ("http://127.25.0.2/mcp", true),
+        ("http://[::1]:3000/mcp", true),
+        ("http://192.168.1.100/mcp", false),
+        ("http://example.org/mcp", false),
+        ("http://localhost.example.org/mcp", false),
+    ] {
+        server.base_url = Some(url.into());
+        server.secret_name = None;
+        assert!(build_mcp_http_client(&server, &store).is_ok(), "{url}");
+        server.secret_name = Some("X-Api-Key".into());
+        store.set_private(&server, "test").unwrap();
+        assert_eq!(
+            build_mcp_http_client(&server, &store).is_ok(),
+            allowed,
+            "{url}"
+        );
+    }
 }

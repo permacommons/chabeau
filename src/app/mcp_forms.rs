@@ -3,6 +3,9 @@
 //! Settings go to the config file and access tokens to the system keyring. Servers
 //! connect again after a change that matters for the connection.
 
+mod manage;
+pub use manage::McpSetupReply;
+
 use super::form_values::{choices, Values};
 use super::key_storage::with_key_storage;
 use super::picker::{is_special_entry, PickerMode};
@@ -262,7 +265,7 @@ fn open_form(app: &mut App, subject: Subject, values: Values, problem: Option<St
     app.conversation().clear_status();
     app.forms.open(form, move |_, outcome, _| match outcome {
         FormOutcome::Submitted(values) => Some(save(subject, values.into()).into()),
-        FormOutcome::Declined => Some(delete(subject.server?).into()),
+        FormOutcome::Declined => Some(delete(subject.server?, None).into()),
         FormOutcome::Cancelled | FormOutcome::Shortcut(_) => None,
     });
 }
@@ -353,6 +356,10 @@ fn add_fields(form: Form, subject: &Subject, values: &Values, known_tools: Vec<S
                     "Variables for the program, one per line, such as API_KEY=abc. They are stored in the config file.",
                 ),
         ));
+    if let Some(name) = subject.server.as_ref().and_then(|s| s.secret_name.as_ref()) {
+        form = form.field(Field::secret("private", format!("Private value for {name}"), values.secret("private"), true)
+            .description("Leave empty to keep. Re-enter after changing the address, program, arguments, headers or environment."));
+    }
     if !is_new {
         form = form.field(
             Field::toggle(
@@ -574,6 +581,7 @@ fn server_from(
         command,
         args,
         env,
+        secret_name: old.and_then(|s| s.secret_name.clone()),
         headers,
         transport,
         allowed_tools,
@@ -696,11 +704,26 @@ fn write(subject: &Subject, values: &Values, store: &McpTokenStore) -> Result<Sa
         },
     };
     let server = server_from(id, values, old)?;
-    let (is_new, saved) = (old.is_none(), server.clone());
+    persist(subject, values, store, server)
+}
+
+fn persist(
+    subject: &Subject,
+    values: &Values,
+    store: &McpTokenStore,
+    server: McpServerConfig,
+) -> Result<Saved, String> {
+    crate::mcp::client::validate_private_header_endpoint(&server)?;
+    let old = subject.server.as_ref();
+    let saved = server.clone();
+    let expected = old.cloned();
     super::blocking::save_config(move |config| {
         let mut servers = config.mcp_servers.iter_mut();
         match servers.find(|other| other.id.eq_ignore_ascii_case(&saved.id)) {
-            Some(_) if is_new => return Err(format!("'{}' is in use already", saved.id)),
+            Some(existing) if Some(&*existing) != expected.as_ref() => {
+                return Err("Server changed. Reopen the form.".into())
+            }
+            None if expected.is_some() => return Err("Server no longer exists.".into()),
             Some(existing) => *existing = saved,
             None => config.mcp_servers.push(saved),
         }
@@ -726,8 +749,11 @@ fn write(subject: &Subject, values: &Values, store: &McpTokenStore) -> Result<Sa
     let token = Some(values.secret("token")).filter(|text| !text.is_empty());
     let token = token.filter(|_| choice == TOKEN);
     let change = || {
+        if !values.secret("private").is_empty() {
+            store.set_private(&server, values.secret("private"))?;
+        }
         if is_outdated {
-            remove_access(store, &server.id)?;
+            remove_access(store, &server.id, false)?;
         }
         if let Some(token) = token {
             store.set_token(&server.id, token)?;
@@ -737,7 +763,7 @@ fn write(subject: &Subject, values: &Values, store: &McpTokenStore) -> Result<Sa
     let changed: Result<(), Box<dyn std::error::Error>> = change();
     Ok(Saved {
         problem: changed.err().map(|error| error.to_string()),
-        has_new_access: is_outdated || token.is_some(),
+        has_new_access: is_outdated || token.is_some() || !values.secret("private").is_empty(),
         sign_in,
         server,
     })
@@ -749,15 +775,27 @@ fn host_of(server: &McpServerConfig) -> Option<reqwest::Url> {
 }
 
 /// Forgets how to sign in to a server.
-fn remove_access(store: &McpTokenStore, id: &str) -> Result<(), Box<dyn std::error::Error>> {
+fn remove_access(store: &McpTokenStore, id: &str, include_private: bool) -> Result<(), String> {
     let grant = store.get_oauth_grant(id).ok().flatten();
-    store.remove_oauth_grant(id)?;
-    store.remove_token(id)?;
+    let removals = store.remove_credentials(id, include_private);
     // The user doesn't have to wait for this. Without it, the tokens expire on their own.
     if let (Some(grant), Ok(runtime)) = (grant, tokio::runtime::Handle::try_current()) {
         runtime.spawn(async move { revoke_grant(&grant).await });
     }
-    Ok(())
+    let errors: Vec<_> = removals
+        .into_iter()
+        .filter_map(|removal| {
+            removal
+                .result
+                .err()
+                .map(|error| format!("{} ({error})", removal.name))
+        })
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Couldn't remove {}", errors.join(", ")))
+    }
 }
 
 fn save(subject: Subject, values: Values) -> BlockingJob {
@@ -768,7 +806,7 @@ fn save(subject: Subject, values: Values) -> BlockingJob {
         "Saving MCP server",
         move || write(&job_input.0, &job_input.1, &McpTokenStore::new()),
         move |app, saved, _| match saved {
-            Ok(saved) => apply(app, saved),
+            Ok(saved) => apply(app, saved, None),
             Err(error) => {
                 open_form(
                     app,
@@ -780,7 +818,7 @@ fn save(subject: Subject, values: Values) -> BlockingJob {
             }
         },
     );
-    if !has_token {
+    if !has_token && form.1.secret("private").is_empty() {
         return save;
     }
     with_key_storage(
@@ -790,7 +828,7 @@ fn save(subject: Subject, values: Values) -> BlockingJob {
 }
 
 /// Uses the new settings from now on, and connects if necessary.
-fn apply(app: &mut App, saved: Saved) -> Option<AppCommand> {
+fn apply(app: &mut App, saved: Saved, setup: Option<McpSetupReply>) -> Option<AppCommand> {
     let Saved {
         server,
         has_new_access,
@@ -808,22 +846,30 @@ fn apply(app: &mut App, saved: Saved) -> Option<AppCommand> {
     if !is_connected {
         app.mcp_permissions.clear_server(&id);
     }
-    app.open_mcp_picker();
-    app.picker.select(&id);
+    if setup.is_none() {
+        app.open_mcp_picker();
+        app.picker.select(&id);
+    }
     if let Some(problem) = problem {
-        let status = format!("Saved {name}, but not its access token: {problem}");
+        if let Some(reply) = setup {
+            reply.finish("saved_credentials_failed");
+        }
+        let status = format!("Saved {name}, but not its credentials: {problem}");
         app.conversation().set_status(status);
         return None;
     }
     app.conversation()
         .set_status(format!("Saved MCP server: {name}"));
     if sign_in == BrowserSignIn::Now {
-        return Some(app.start_mcp_sign_in(&id).into());
+        return Some(app.sign_in_with_reply(&id, setup).into());
     }
     if is_connected {
+        if let Some(reply) = setup {
+            reply.report(app, &id);
+        }
         return None;
     }
-    let command = app.connect_mcp_server(&id)?;
+    let command = app.connect_with_reply(&id, setup)?;
     if sign_in == BrowserSignIn::IfNeeded {
         app.mcp_sign_ins.expect(&id);
     }
@@ -832,20 +878,31 @@ fn apply(app: &mut App, saved: Saved) -> Option<AppCommand> {
     Some(command)
 }
 
-fn delete(server: McpServerConfig) -> BlockingJob {
+fn delete(server: McpServerConfig, reply: Option<McpSetupReply>) -> BlockingJob {
     let (id, name) = (server.id.clone(), server.display_name.clone());
     BlockingJob::new(
         "Deleting MCP server",
         move || {
             super::blocking::save_config(|config| {
+                if config.get_mcp_server(&server.id) != Some(&server) {
+                    return Err("Server changed. Review it again.".into());
+                }
                 let servers = &mut config.mcp_servers;
                 servers.retain(|other| !other.id.eq_ignore_ascii_case(&server.id));
                 Ok(())
             })?;
-            let removed = remove_access(&McpTokenStore::new(), &server.id);
-            Ok(removed.err().map(|error| error.to_string()))
+            let store = McpTokenStore::new();
+            Ok(remove_access(&store, &server.id, server.secret_name.is_some()).err())
         },
         move |app, deleted: Result<_, String>, _| {
+            let show_picker = reply.is_none();
+            if let Some(reply) = reply {
+                reply.finish(match &deleted {
+                    Ok(None) => "removed",
+                    Ok(Some(_)) => "removed_credentials_remain",
+                    Err(_) => "failed",
+                });
+            }
             let status = match deleted {
                 Ok(problem) => {
                     let servers = &mut app.config.mcp_servers;
@@ -855,13 +912,15 @@ fn delete(server: McpServerConfig) -> BlockingJob {
                     match problem {
                         None => format!("Deleted MCP server: {name}"),
                         Some(error) => {
-                            format!("Deleted {name}, but its access token is still stored: {error}")
+                            format!("Deleted {name}. {error}")
                         }
                     }
                 }
                 Err(error) => format!("Couldn't delete the server: {error}"),
             };
-            app.open_mcp_picker();
+            if show_picker {
+                app.open_mcp_picker();
+            }
             app.conversation().set_status(status);
             None
         },
@@ -919,6 +978,40 @@ mod tests {
             let text = |server| toml::Value::try_from(server).unwrap();
             assert_eq!(text(&new), text(&old));
         }
+    }
+
+    #[test]
+    fn picker_rejects_rebinding_a_private_header_to_remote_http_before_saving() {
+        let _config = crate::utils::test_utils::TestConfigEnv::new();
+        let store = McpTokenStore::new_in_memory();
+        let original = server(
+            r#"base_url = "https://example.org/mcp"
+secret_name = "X-Api-Key""#,
+        );
+        Config::mutate(|config| {
+            config.mcp_servers.push(original.clone());
+            Ok(())
+        })
+        .unwrap();
+        store.set_private(&original, "original").unwrap();
+        let subject = Subject {
+            server: Some(original.clone()),
+            access: Access::None,
+            taken: vec![],
+        };
+        let mut values = subject.values();
+        values.put_text("address", "http://example.org/mcp");
+        values.put(
+            "private",
+            FieldValue::Secret(crate::ui::form::Secret("replacement".into())),
+        );
+        assert!(matches!(write(&subject,&values,&store), Err(error) if error.contains("HTTPS")));
+        assert_eq!(Config::load().unwrap().get_mcp_server("a"), Some(&original));
+        assert_eq!(store.private(&original).unwrap(), "original");
+
+        values.put_text("address", "http://127.0.0.2:3000/mcp");
+        let saved = write(&subject, &values, &store).unwrap();
+        assert_eq!(store.private(&saved.server).unwrap(), "replacement");
     }
 
     #[test]

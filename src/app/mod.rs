@@ -29,6 +29,7 @@ pub mod inspect;
 mod key_storage;
 mod mcp_details;
 mod mcp_forms;
+pub use mcp_forms::McpSetupReply;
 pub mod mcp_sign_in;
 pub mod picker;
 mod placeholders;

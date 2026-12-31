@@ -366,11 +366,15 @@ pub fn spawn_mcp_list_reload(context: ExecutorContext, server_id: String, delay:
     });
 }
 
-pub fn spawn_mcp_refresh(context: ExecutorContext, server_id: String) {
+pub fn spawn_mcp_refresh(
+    context: ExecutorContext,
+    server_id: String,
+    setup: Option<crate::app::McpSetupReply>,
+) {
     tokio::spawn(async move {
         let server = refresh_server(&context.app, &server_id).await;
         context.dispatcher.dispatch_many(
-            [StreamingAction::McpRefreshCompleted { server }],
+            [StreamingAction::McpRefreshCompleted { server, setup }],
             context.action_context(),
         );
     });

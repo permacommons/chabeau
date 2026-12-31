@@ -51,16 +51,23 @@ pub(super) fn handle_mcp_lists_reloaded(
 pub(super) fn handle_mcp_refresh_completed(
     app: &mut App,
     server: Option<Box<McpServerState>>,
+    mut setup: Option<crate::app::McpSetupReply>,
 ) -> Option<AppCommand> {
     app.ui.end_activity(ActivityKind::McpRefresh);
     let server = server?;
     let server_id = server.config.id.clone();
     if !app.mcp.adopt(*server) {
+        if let Some(reply) = setup {
+            reply.finish("expired");
+        }
         // Changed in the meantime, which set a status of its own.
         return None;
     }
-    if let Some(command) = app.sign_in_if_needed(&server_id) {
+    if let Some(command) = app.sign_in_if_needed(&server_id, &mut setup) {
         return Some(command);
+    }
+    if let Some(reply) = setup {
+        reply.report(app, &server_id);
     }
     app.report_mcp_connection(&server_id);
     let warning = app
@@ -165,7 +172,7 @@ mod tests {
         let mut app = app_with_servers(&["alpha", "beta"]);
         for id in ["alpha", "beta"] {
             let server = Some(Box::new(connected(id)));
-            handle_mcp_refresh_completed(&mut app, server);
+            handle_mcp_refresh_completed(&mut app, server, None);
         }
 
         assert!(app.mcp.servers().all(|server| server.connected));
@@ -180,7 +187,7 @@ mod tests {
         app.conversation().set_status("Turned off alpha");
 
         let server = Some(Box::new(connected("alpha")));
-        handle_mcp_refresh_completed(&mut app, server);
+        handle_mcp_refresh_completed(&mut app, server, None);
 
         assert!(!app.mcp.server("alpha").unwrap().connected);
         assert!(app.ui.messages.is_empty());

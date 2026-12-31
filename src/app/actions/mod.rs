@@ -105,6 +105,7 @@ pub enum StreamingAction {
     /// Carries the server as it is after refreshing, unless that was skipped,
     /// and a report for the transcript if there should be one.
     McpRefreshCompleted {
+        setup: Option<crate::app::McpSetupReply>,
         server: Option<Box<McpServerState>>,
     },
     /// Something happened while signing in to a server.
@@ -431,6 +432,7 @@ pub enum AppCommand {
     },
     /// Connects to a server if necessary, and loads its lists again.
     RefreshMcp {
+        setup: Option<crate::app::McpSetupReply>,
         server_id: String,
     },
 }

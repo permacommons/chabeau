@@ -122,6 +122,7 @@ mod tests {
                         || (),
                         |_, _, _| {
                             Some(AppCommand::RefreshMcp {
+                                setup: None,
                                 server_id: "alpha".into(),
                             })
                         },
@@ -134,7 +135,10 @@ mod tests {
         let command = app.run_job_inline(job, AppActionContext::default());
 
         assert_eq!(app.session.model, "model-20");
-        assert!(matches!(command, Some(AppCommand::RefreshMcp { .. })));
+        assert!(matches!(
+            command,
+            Some(AppCommand::RefreshMcp { setup: None, .. })
+        ));
     }
 
     #[test]

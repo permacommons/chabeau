@@ -172,13 +172,16 @@ pub struct BuiltinToolsConfig {
     pub fetch_user_agent: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct McpServerConfig {
     pub id: String,
     pub display_name: String,
     pub base_url: Option<String>,
     pub command: Option<String>,
     pub args: Option<Vec<String>>,
+    /// Name of the private header (HTTP) or environment variable (stdio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_name: Option<String>,
     pub env: Option<HashMap<String, String>>,
     pub headers: Option<HashMap<String, String>>,
     pub transport: Option<String>,
@@ -429,6 +432,7 @@ impl McpServerConfig {
                 server.base_url.clone(),
                 server.command.clone(),
                 server.args.clone(),
+                server.secret_name.clone(),
                 server.env.clone(),
                 server.headers.clone(),
                 server.protocol_version.clone(),

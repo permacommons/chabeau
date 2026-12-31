@@ -98,6 +98,7 @@ async fn handle_mcp_add(advanced: bool) -> Result<(), Box<dyn Error>> {
         command: None,
         args: None,
         env: None,
+        secret_name: None,
         headers: None,
         transport: Some(prompt_transport(None)?.to_string()),
         allowed_tools: None,
@@ -199,7 +200,9 @@ fn handle_mcp_edit(server_input: &str, advanced: bool) -> Result<(), Box<dyn Err
         let mut servers = config.mcp_servers.iter_mut();
         let latest = servers.find(|candidate| candidate.id.eq_ignore_ascii_case(&server.id));
         let latest = latest.ok_or_else(|| format!("MCP server '{}' not found", server.id))?;
-        apply_changes(latest, &current, &server)
+        apply_changes(latest, &current, &server)?;
+        crate::mcp::client::validate_private_header_endpoint(latest)?;
+        Ok(())
     })?;
     println!(
         "✅ Updated MCP server {} ({})",
@@ -230,21 +233,16 @@ fn handle_mcp_remove(server_input: &str) -> Result<(), Box<dyn Error>> {
         Ok(())
     })?;
 
-    match store.remove_oauth_grant(&server.id) {
-        Ok(true) => println!("✅ Removed stored OAuth grant for {}", server.display_name),
-        Ok(false) => println!("☑️ No stored OAuth grant found for {}", server.display_name),
-        Err(err) => eprintln!(
-            "⚠️ Could not remove stored OAuth grant for {}: {}",
-            server.display_name, err
-        ),
-    }
-    match store.remove_token(&server.id) {
-        Ok(true) => println!("✅ Removed stored MCP token for {}", server.display_name),
-        Ok(false) => println!("☑️ No stored MCP token found for {}", server.display_name),
-        Err(err) => eprintln!(
-            "⚠️ Could not remove stored MCP token for {}: {}",
-            server.display_name, err
-        ),
+    for removal in store.remove_credentials(&server.id, server.secret_name.is_some()) {
+        let name = removal.name;
+        match removal.result {
+            Ok(true) => println!("✅ Removed stored {name} for {}", server.display_name),
+            Ok(false) => println!("☑️ No stored {name} found for {}", server.display_name),
+            Err(err) => eprintln!(
+                "⚠️ Could not remove stored {name} for {}: {err}",
+                server.display_name
+            ),
+        }
     }
 
     println!(

@@ -49,6 +49,34 @@ its cached data and your permission choices for this session.
 
 You can also manage servers from the [command line](command-line.md#mcp-servers).
 
+### Model-assisted setup
+
+Enable **Manage MCP servers** in `/tools` and ask the model to help. For example, “Add the MCP
+server at https://example.org/mcp and ask me for its access token.” The model can list servers,
+check connection status and tool counts, and inspect allowed tools, time limits and instructions
+settings. It doesn't get addresses, commands, headers, environment values or raw errors from this tool.
+
+Chabeau asks you to review each change, even with `/yolo`. Check the destination before entering
+anything. Local programs run with your permissions. Use `PageUp` and `PageDown` to read long
+commands, `Enter` to approve and `Esc` to cancel. Chabeau waits for the connection and any
+browser sign-in before giving the model the result. If you cancel sign-in, the server stays
+saved. You can finish later with `/mcp <server-id> sign-in`.
+
+The model can propose adding, editing, enabling, disabling or deleting a server and starting
+browser sign-in. To change the address or command, use a new ID so the old credentials stay
+with their server. Only you can change **Never ask** in `/mcp`.
+
+Keep secrets out of chat. For a private header or environment variable, tell the model its
+**name** and type the value in the masked field. Chabeau keeps one such value per server with
+your API keys. Only its name goes in `secret_name` in the configuration. Ordinary **Headers**
+and **Environment** fields still store plain text. Use `F2` in `/mcp` to update the private
+value or to re-enter it after changing the destination, arguments, headers or environment.
+Choose a custom header such as `X-API-Key`. Chabeau reserves headers it sets itself, including
+`Accept`, `Content-Type` and `MCP-Protocol-Version`. For a bearer token, choose **Access token**.
+Use a direct HTTPS address for private headers. HTTP is allowed on `localhost` and loopback
+addresses (`127.0.0.0/8` or `[::1]`). Chabeau won't follow redirects with a private header.
+The server receives the secret, so only use servers you trust.
+
 ### Signing in
 
 If a server wants you to sign in, Chabeau opens its page in your browser after you save, and
@@ -104,6 +132,7 @@ with `Esc`. `Ctrl+O` shows what the model is told about a tool.
 - **Execute command** runs shell commands in the current folder. **This is dangerous**, because they have the same rights as you. Chabeau warns you at the start if this tool is on, and also if commands run without asking. A command is stopped after two minutes, unless the model sets another limit, which you see when it asks. `Esc` stops it right away.
 - **Fetch URL** gets a web page or another text from the web.
 - **Web search** finds web pages, see [Web search](#web-search).
+- **Manage MCP servers** lets a model [help configure servers](#model-assisted-setup) (`manage_mcp`).
 - **Models** lists the models of your provider.
 - **Run prompt** sends a prompt to another model, which can also create images. It doesn't see your chat and can't use tools. This may cost money.
 - **View image** lets the model look at images in the chat, see [Viewing images](#viewing-images).

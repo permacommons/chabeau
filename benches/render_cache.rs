@@ -56,6 +56,14 @@ fn bench_render_cache(c: &mut Criterion) {
     let width_small = 80u16;
     let width_large = 120u16;
 
+    let nested = make_messages(
+        100,
+        "> **Read [*this* and `that`](https://example.com) first**, then ~~skip~~ this.",
+    );
+    c.bench_function("nested_markdown", |b| {
+        b.iter(|| redraw_no_cache(&nested, &theme, markdown, syntax, width_small))
+    });
+
     for &pairs in &[100usize, 400usize] {
         // ~200 and ~800 messages
         let messages = make_messages(pairs, base);

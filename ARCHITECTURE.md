@@ -482,6 +482,22 @@ The rest of the UI treats the space left by the panel as the size of the termina
 frame. Use `current_terminal_size` where the real size matters. The input keeps the full
 width, which `UiState::input_width` works out from the width of the chat.
 
+### Conversation compaction
+
+A checkpoint lives on the first user message after its covered prefix.
+`core/compaction.rs` numbers turns from one, counting user messages only. This gives
+future history recall a reference into the current session independent of display
+notices and saved array offsets. The transcript remains the source of truth. Cutting
+history drops checkpoints along with their anchors. In-place edits invalidate later
+checkpoints and forgetting server data clears them all.
+
+`app/compaction.rs` runs one tool-free completion through the active provider.
+Cancellation, stream identity and the conversation fingerprint guard the result.
+`assemble_api_messages` projects the latest checkpoint as a synthetic user request
+for a summary and an assistant reply. This keeps the history user-first for strict chat
+templates. Tool rounds are reconstructed for the retained turns. System instructions and
+presets are built normally. A summary never becomes a system instruction.
+
 ### Output limits, caching and usage
 Requests normally carry no output limit. For protocols that require one
 (`ProviderAdapter::requires_max_tokens`), `core/model_info.rs` reads the model's
@@ -869,6 +885,10 @@ their keys when they have the focus.
 - Keys are left out as a whole if there isn't enough space. Main keys, such as the one that
   closes the frame, stay longest. Beyond them, at most three are shown, except for questions
   and select modes, where the keys can't be guessed. `/help` lists all of them.
+- Plain hints use `commands::hint_line` to highlight slash commands in the theme accent.
+  The command registry supplies the literal arguments, including alternatives such as
+  `show|edit|undo`. The chat loop passes this renderer to key bars and forms so the UI
+  can lay out the text without depending on the command registry.
 - Dialogs show status messages for a few seconds, and only those that came while they were
   open. The event loop redraws the screen when the time is over
   (`shows_message_in_dialog`).
@@ -1371,6 +1391,7 @@ Paths are relative to `src/`. Every source file is listed.
       - `tool_validation.rs` – MCP tool argument validation and model-facing error reports
   - `app.rs` – `App` methods that hand out focused controllers
   - `blocking.rs` – Blocking jobs: file, config, keyring, and clipboard work done without the app lock
+  - `compaction.rs` – Manual summary requests and completion handling
   - `conversation.rs` – Conversation controller for chat flow, retries, and streaming helpers
   - `conversation_tests.rs` – Conversation controller tests
   - `effort.rs` – Reasoning effort of the current model: lookup, choice, and saved default
@@ -1506,6 +1527,7 @@ Paths are relative to `src/`. Every source file is listed.
     - `session.rs` – `/save`, `/load`, `/sessions`, and session restore
   - `mcp_prompt_parser.rs` – `/server-id:prompt-id` parser and helpers
   - `mod.rs` – Command dispatcher and command result plumbing
+  - `compact.rs` – Summary commands and editor
   - `refine.rs` – `/refine` command handler
   - `registry.rs` – Static command metadata registry
   - `tests.rs` – Slash-command tests
@@ -1557,6 +1579,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `retry.rs` – Decides which failed chat requests are sent again, and when
   - `usage.rs` – Tokens used by chat requests since Chabeau started
   - `services.rs` – Built-in external services (Brave/Exa), env/keyring key resolution, and service key store
+  - `compaction.rs` – Turn ranges and context checkpoints
   - `session_store.rs` – Saved chat session bundle persistence (`session.json` + attachments)
   - `shared_selection.rs` – Active and default selection state shared by personas and presets
   - `text_wrapping.rs` – Input wrapping and cursor layout

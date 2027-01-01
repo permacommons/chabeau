@@ -190,6 +190,7 @@ fn command_name(cmd: &AppCommand) -> &'static str {
         AppCommand::LoadEffortLevels { .. } => "LoadEffortLevels",
         AppCommand::RunMcpTool(..) => "RunMcpTool",
         AppCommand::RunBuiltinTool(..) => "RunBuiltinTool",
+        AppCommand::Compact(..) => "Compact",
         AppCommand::RunMcpPrompt(_) => "RunMcpPrompt",
         AppCommand::RunMcpSampling(_) => "RunMcpSampling",
         AppCommand::SendMcpServerError { .. } => "SendMcpServerError",

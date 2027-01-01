@@ -116,7 +116,14 @@ pub fn ui(f: &mut Frame, app: &mut App) {
     }
     let message = recent_message(app);
     if let Some(form) = app.forms.current_mut() {
-        render_form(f, modal_space, form, message, &app.ui.theme);
+        render_form(
+            f,
+            modal_space,
+            form,
+            message,
+            &app.ui.theme,
+            crate::commands::hint_line,
+        );
         if let Some(panel) = compose_panel {
             render_compose_panel(f, app, panel);
         }
@@ -165,7 +172,11 @@ fn render_thinking_panel(f: &mut Frame, app: &mut App, area: Rect, border: Borde
         let hint = Paragraph::new(vec![
             Line::raw("The model's thinking appears here if the provider sends it."),
             Line::default(),
-            Line::raw("Type /thinking to hide this panel."),
+            crate::commands::hint_line(
+                "Type /thinking to hide this panel.".into(),
+                Style::default(),
+                theme.dialog.accent_style(),
+            ),
         ])
         .style(style.add_modifier(Modifier::DIM))
         .wrap(Wrap { trim: true });
@@ -201,6 +212,7 @@ pub fn shows_message_in_dialog(app: &App) -> bool {
 pub(super) fn recent_message(app: &App) -> Option<Message> {
     if is_composing(app) && app.forms.is_open() {
         return Some(Message {
+            render: crate::commands::hint_line,
             text: "Ctrl+X, then a key".to_owned(),
             style: app.ui.theme.system_text_style,
         });

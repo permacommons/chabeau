@@ -5,7 +5,7 @@ use super::{Field, Form, NoteKind, Pending};
 use crate::core::message::AppMessageKind;
 use crate::core::text_wrapping::TextWrapper;
 use crate::ui::dialog::{dialog_block, render_dialog_block};
-use crate::ui::key_bar::{Key, KeyBar, Message};
+use crate::ui::key_bar::{HintRenderer, Key, KeyBar, Message};
 use crate::ui::osc_state::{add_links, OscSpan};
 use crate::ui::span::LinkMeta;
 use crate::ui::text_editor::{EditorStyles, TextEditor};
@@ -38,6 +38,8 @@ struct Styles {
     text: Style,
     dim: Style,
     strong: Style,
+    accent: Style,
+    hint: HintRenderer,
     link: Style,
     warning: Style,
     error: Style,
@@ -47,13 +49,15 @@ struct Styles {
 }
 
 impl Styles {
-    fn new(theme: &Theme) -> Self {
+    fn new(theme: &Theme, hint: HintRenderer) -> Self {
         let background = Style::default().bg(theme.dialog.background);
         let text = background.patch(theme.assistant_text_style);
         let message = |kind| background.patch(theme.app_messages.style(kind).text_style);
         Self {
             text,
             dim: background.patch(theme.dialog.muted),
+            accent: theme.dialog.accent_style(),
+            hint,
             strong: text.add_modifier(Modifier::BOLD),
             link: background.patch(theme.md_link_style()),
             warning: message(AppMessageKind::Warning),
@@ -92,8 +96,9 @@ pub fn render_form(
     form: &mut Form,
     message: Option<Message>,
     theme: &Theme,
+    hint: HintRenderer,
 ) {
-    let styles = Styles::new(theme);
+    let styles = Styles::new(theme, hint);
     let width = space.width.saturating_sub(2).min(MAX_WIDTH);
     // Borders and a column of space on both sides.
     let inner_width = usize::from(width.saturating_sub(4)).max(1);
@@ -153,6 +158,7 @@ pub fn render_form(
         block = block.title_top(Line::styled(" ↑ more ", styles.dim).alignment(Alignment::Right));
     }
     let more = (scroll < max_scroll).then(|| Message {
+        render: hint,
         text: "↓ more".to_owned(),
         style: styles.dim,
     });
@@ -195,7 +201,11 @@ pub fn render_form(
         Some(question) => (question, styles.warning),
         None => (help, styles.dim),
     };
-    frame.render_widget(Paragraph::new(help.join("\n")).style(style), help_area);
+    let lines = help
+        .into_iter()
+        .map(|text| (styles.hint)(text, style, styles.accent))
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(lines), help_area);
 }
 
 /// What a key that was pressed is about to do, if that takes the same key again.
@@ -273,8 +283,11 @@ fn build_body(form: &mut Form, width: usize, text_height: usize, styles: &Styles
             let rows = start..start + lines.len();
             body.links.extend(rows.map(|row| (row, target.clone())));
         }
-        body.lines
-            .extend(lines.into_iter().map(|line| Line::styled(line, style)));
+        body.lines.extend(
+            lines
+                .into_iter()
+                .map(|line| (styles.hint)(line, style, styles.accent)),
+        );
         body.lines.push(Line::default());
     }
     if form.fields.is_empty() {

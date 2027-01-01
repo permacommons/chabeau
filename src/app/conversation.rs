@@ -218,7 +218,20 @@ impl<'a> ConversationController<'a> {
         }
 
         let history: Vec<&Message> = history.collect();
-        let mut tool_rounds = ToolRounds::new(&history, &self.session.provider_name, |server| {
+        let mut history = history.as_slice();
+        if let Some(index) = history
+            .iter()
+            .rposition(|m| m.is_user() && m.checkpoint.is_some())
+        {
+            history = &history[index..];
+            let checkpoint = history[0].checkpoint.as_ref().unwrap();
+            // Strict chat templates require a user turn before the assistant summary.
+            api_messages.push(crate::api::ChatMessage::user(
+                "Summarize the earlier conversation for context.",
+            ));
+            api_messages.push(crate::api::ChatMessage::assistant(checkpoint.context()));
+        }
+        let mut tool_rounds = ToolRounds::new(history, &self.session.provider_name, |server| {
             self.tool_retention(server)
         });
         for msg in history {
@@ -715,6 +728,9 @@ impl<'a> ConversationController<'a> {
         if let Some(token) = &self.session.stream_cancel_token {
             token.cancel();
         }
+        if self.ui.activity_kind() == Some(super::ActivityKind::Compaction) {
+            self.set_status("Compaction cancelled.");
+        }
         self.session.stream_cancel_token = None;
         self.ui.tool_questions.clear();
         self.ui.end_streaming();
@@ -728,12 +744,15 @@ impl<'a> ConversationController<'a> {
         self.ui.thinking.clear();
         self.session.mcp_tools_enabled = false;
 
-        self.session.current_stream_id += 1;
+        let request = self.begin_request();
+        self.ui.begin_streaming();
+        request
+    }
 
+    pub(super) fn begin_request(&mut self) -> (CancellationToken, u64) {
+        self.session.current_stream_id += 1;
         let token = CancellationToken::new();
         self.session.stream_cancel_token = Some(token.clone());
-        self.ui.begin_streaming();
-
         (token, self.session.current_stream_id)
     }
 
@@ -742,13 +761,9 @@ impl<'a> ConversationController<'a> {
         self.session.tool_pipeline.reset();
         self.session.mcp_tools_enabled = false;
 
-        self.session.current_stream_id += 1;
-
-        let token = CancellationToken::new();
-        self.session.stream_cancel_token = Some(token.clone());
+        let request = self.begin_request();
         self.ui.begin_image_generation();
-
-        (token, self.session.current_stream_id)
+        request
     }
 
     pub fn prepare_retry(

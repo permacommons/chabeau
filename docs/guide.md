@@ -213,6 +213,30 @@ turn and since Chabeau started.
 
 `/clear` and loading a saved chat only reset the last turn.
 
+## Compacting a chat
+
+Use `/compact` to make room in a long chat. The current model summarizes everything
+before the last three turns. You can tell it what matters, for example
+`/compact Keep the names and the reasons for our decisions`. Press `Esc` to cancel.
+
+This sends an extra request to the current provider, even if you started the chat
+with another one. It counts toward `/usage`. The request includes chat text, attached
+text files and tool names and IDs. It leaves out tool results and binary attachments.
+If the request is too large for the model, the chat stays as it was.
+
+The transcript stays intact. A divider marks where the current summary ends and shows
+when you compacted the chat in local time. Future requests
+use the latest summary and the turns that follow it. Check the summary before
+relying on details from earlier turns.
+
+- `/compact show` opens the summary.
+- `/compact edit` lets you correct it locally.
+- `/compact undo` goes back one summary at a time, keeping all later messages.
+
+Compacting again summarizes the previous summary together with newly covered turns.
+Saving the chat keeps the summaries too. Editing an earlier message discards summaries
+that cover it. Forgetting an MCP server discards all summaries.
+
 ## Characters, personas and presets
 
 `/character`, `/persona` and `/preset` open lists to choose from. `Alt+Enter` makes the selected

@@ -19,6 +19,7 @@ use crate::mcp::permissions::ToolPermissionStore;
 
 pub mod actions;
 pub mod blocking;
+pub mod compaction;
 pub mod conversation;
 mod effort;
 pub mod elicitation;

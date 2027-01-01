@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
-use ratatui::text::Line;
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
 
 use super::image::render_image_block;
 use super::span::SpanKind;
@@ -74,6 +75,7 @@ impl LayoutEngine {
         let mut next_image_placement_id = 1u32;
         let available_width = cfg.width.unwrap_or(80).max(1);
 
+        let boundary = crate::core::compaction::active(messages);
         let results = ToolResults::new(messages);
         for (index, msg) in messages.iter().enumerate() {
             let start = lines.len();
@@ -202,7 +204,13 @@ impl LayoutEngine {
                 global_block_index += block_count;
             }
 
-            let len = msg_lines.len();
+            if boundary == Some(index) {
+                let checkpoint = msg.checkpoint.as_ref().unwrap();
+                let (divider, kinds) = compaction_divider(checkpoint, theme, available_width);
+                lines.extend(divider);
+                span_metadata.extend(kinds);
+            }
+            let len = lines.len() - start + msg_lines.len();
             span_metadata.extend(msg_metadata);
             lines.append(&mut msg_lines);
             message_spans.push(MessageLineSpan { start, len });
@@ -214,6 +222,31 @@ impl LayoutEngine {
             message_spans,
         }
     }
+}
+
+fn compaction_divider(
+    checkpoint: &crate::core::compaction::Checkpoint,
+    theme: &Theme,
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<Vec<SpanKind>>) {
+    let time = checkpoint
+        .compacted_at
+        .map(|utc| format!(" at {}", utc.with_timezone(&chrono::Local).format("%H:%M")))
+        .unwrap_or_default();
+    let label =
+        format!("Messages above this line were compacted{time}. The model only sees a summary.");
+    let style = theme.dialog.accent_style().add_modifier(Modifier::BOLD);
+    let width = width.min(u16::MAX as usize);
+    let (mut lines, mut metadata) = super::scroll::ScrollCalculator::prewrap_lines_with_metadata(
+        &[Line::from(Span::styled(label, style))],
+        None,
+        width as u16,
+    );
+    lines.insert(0, Line::from(Span::styled("─".repeat(width), style)));
+    metadata.insert(0, vec![SpanKind::Text]);
+    lines.push(Line::default());
+    metadata.push(Vec::new());
+    (lines, metadata)
 }
 
 /// Whether the next thing on the screen is another call, so that no space is needed.
@@ -236,6 +269,54 @@ mod tests {
     #[cfg(test)]
     use crate::core::message::TranscriptRole;
     use std::collections::VecDeque;
+
+    #[test]
+    fn only_the_active_divider_wraps_with_its_local_time_and_metadata() {
+        let theme = Theme::dark_default();
+        let now = chrono::Utc::now();
+        let mut messages = VecDeque::from([Message::new(TranscriptRole::User, "First")]);
+        for (i, time) in [None, Some(now)].into_iter().enumerate() {
+            let mut message = Message::new(TranscriptRole::User, "Next");
+            message.checkpoint = Some(Box::new(crate::core::compaction::Checkpoint {
+                through_turn: i + 1,
+                compacted_at: time,
+                summary: "Earlier turns".into(),
+            }));
+            messages.push_back(message);
+        }
+        for markdown_enabled in [true, false] {
+            let config = LayoutConfig {
+                width: Some(12),
+                markdown_enabled,
+                ..Default::default()
+            };
+            let layout = LayoutEngine::layout_messages(&messages, &theme, &config);
+            let start = layout.message_spans[2].start;
+            assert_eq!(layout.lines[start].width(), 12);
+            let style = layout.lines[start + 1].spans[0].style;
+            assert_eq!(style.fg, Some(theme.dialog.accent));
+            assert!(style.add_modifier.contains(super::Modifier::BOLD));
+            assert_eq!(layout.lines.len(), layout.span_metadata.len());
+            for (line, kinds) in layout.lines.iter().zip(&layout.span_metadata) {
+                assert!(line.width() <= 12, "{line:?}");
+                assert_eq!(line.spans.len(), kinds.len());
+            }
+            let text = layout
+                .lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let text = crate::utils::text::collapse_whitespace(&text);
+            assert_eq!(text.matches("compacted").count(), 1);
+            let time = now
+                .with_timezone(&chrono::Local)
+                .format("%H:%M")
+                .to_string();
+            assert!(text.contains(&format!("Messages above this line were compacted at {time}. The model only sees a summary.")), "{text}");
+            assert!(text.ends_with("Next"));
+        }
+    }
 
     #[test]
     fn calls_are_one_line_each_and_results_do_not_move_them() {

@@ -20,7 +20,16 @@ fn screen(form: &mut Form, width: u16, height: u16) -> (String, Position) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     let theme = Theme::dark_default();
     terminal
-        .draw(|frame| render_form(frame, frame.area(), form, None, &theme))
+        .draw(|frame| {
+            render_form(
+                frame,
+                frame.area(),
+                form,
+                None,
+                &theme,
+                crate::commands::hint_line,
+            )
+        })
         .unwrap();
     let position = terminal.get_cursor_position().unwrap();
     let buffer = terminal.backend().buffer();

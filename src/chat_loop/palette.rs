@@ -167,6 +167,14 @@ fn add_conversation(all: &mut Entries) {
     all.slash("Save session", "/save").keywords("store keep");
     all.slash("Show token usage and cost", "/usage")
         .keywords("price spending statistics");
+    all.slash("Compact earlier turns", "/compact")
+        .needs(!is_image_mode, "Select a chat model")
+        .keywords("summarize context");
+    if crate::core::compaction::active(&app.ui.messages).is_some() {
+        all.slash("Show context summary", "/compact show");
+        all.slash("Edit context summary", "/compact edit");
+        all.slash("Undo last compaction", "/compact undo");
+    }
     all.ctrl("Retry last reply", 'r')
         .needs(has_reply || is_image_mode, "No reply to retry")
         .keywords("regenerate again redo");

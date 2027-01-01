@@ -171,6 +171,10 @@ pub enum StreamingAction {
     StreamCompleted {
         stream_id: u64,
     },
+    Compacted {
+        pending: crate::app::compaction::Pending,
+        result: Result<String, String>,
+    },
     CancelStreaming,
     SubmitMessage {
         message: String,
@@ -396,6 +400,7 @@ impl AppActionDispatcher {
 /// Deferred side effects returned by reducers for async execution.
 pub enum AppCommand {
     Blocking(BlockingJob),
+    Compact(Box<crate::app::compaction::Job>, AppActionContext),
     SpawnStream(StreamParams),
     GenerateImage(crate::core::image_generation::ImageGenerationParams),
     LoadModelPicker(ModelPickerRequest),

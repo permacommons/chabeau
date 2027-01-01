@@ -23,6 +23,7 @@ pub mod builtin_presets;
 pub mod builtin_providers;
 pub mod builtin_tools;
 pub mod chat_stream;
+pub mod compaction;
 pub mod config;
 pub mod export;
 pub mod ids;

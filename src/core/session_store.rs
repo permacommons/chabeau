@@ -362,6 +362,8 @@ impl From<StoredSummary> for SessionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<Box<super::compaction::Checkpoint>>,
     role: TranscriptRole,
     content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -524,6 +526,7 @@ impl StoredMessage {
             None => None,
         };
         Ok(Self {
+            checkpoint: message.checkpoint.clone(),
             role: message.role,
             content: message.content.clone(),
             images,
@@ -566,6 +569,9 @@ impl StoredMessage {
             }
         }
         let mut message = Message::new(self.role, self.content).with_images(images);
+        if message.is_user() {
+            message.checkpoint = self.checkpoint;
+        }
         message.files = files;
         message.media = media;
         match self.tool {
@@ -1031,6 +1037,32 @@ mod tests {
             ..Default::default()
         })
         .expect("save");
+    }
+
+    #[test]
+    fn checkpoint_and_original_text_survive_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        with_data_dir(dir.path(), || {
+            let mut messages = make_test_messages();
+            let time = Utc::now();
+            messages[2].checkpoint = Some(Box::new(crate::core::compaction::Checkpoint {
+                compacted_at: Some(time),
+                through_turn: 1,
+                summary: "First exchange".into(),
+            }));
+            save_session(SessionSaveData {
+                session_id: "compacted",
+                messages: &messages,
+                ..Default::default()
+            })
+            .unwrap();
+            let restored = load_session("compacted").unwrap();
+            assert_eq!(restored.messages[0].content, "Hello, world!");
+            let checkpoint = restored.messages[2].checkpoint.as_ref().unwrap();
+            assert_eq!(checkpoint.compacted_at, Some(time));
+            assert_eq!(checkpoint.through_turn, 1);
+            assert_eq!(checkpoint.summary, "First exchange");
+        });
     }
 
     #[test]

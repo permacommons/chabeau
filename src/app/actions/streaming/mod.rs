@@ -183,6 +183,10 @@ pub(super) fn handle_streaming_action(
             }
             lifecycle::finalize_stream(app, ctx)
         }
+        StreamingAction::Compacted { pending, result } => {
+            pending.finish(app, result, ctx);
+            None
+        }
         StreamingAction::CancelStreaming => {
             if app.ui.activity_kind() == Some(crate::app::ActivityKind::ImageGeneration) {
                 image_generation::cancel(app, ctx);

@@ -316,7 +316,7 @@ fn add_fields(form: Form, subject: &Subject, values: &Values, known_tools: Vec<S
         .required(true)
         .format(Some(TextFormat::WebAddress))
         .description(
-            "Often ends with /mcp, such as https://example.com/mcp.",
+            "Often ends with “/mcp”, as in https://example.com/mcp.",
         )))
         .field(web(Field::choice(
             "access",

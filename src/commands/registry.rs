@@ -228,6 +228,43 @@ pub fn find_command(name: &str) -> Option<&'static Command> {
     REGISTRY.find(name)
 }
 
+/// Length of the literal part of a slash command in a hint. For example,
+/// "/compact show|edit|undo" matches "/compact show" in "/compact show to review".
+pub(crate) fn hint_command_len(text: &str) -> usize {
+    let Some(tail) = text.strip_prefix('/') else {
+        return 0;
+    };
+    let end =
+        |c: char| c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | ')' | '!' | '?' | '…');
+    let name = tail.split(end).next().unwrap_or_default();
+    let Some(command) = REGISTRY.find(name) else {
+        return 0;
+    };
+    let head = name.len() + 1;
+    command
+        .usages
+        .iter()
+        .map(|usage| {
+            let mut len = head;
+            for argument in usage.syntax.split_whitespace().skip(1) {
+                if argument.starts_with(['<', '[']) {
+                    break;
+                }
+                let Some(rest) = text[len..].strip_prefix(' ') else {
+                    break;
+                };
+                let word = rest.split(end).next().unwrap_or_default();
+                if !argument.split('|').any(|choice| choice == word) {
+                    break;
+                }
+                len += 1 + word.len();
+            }
+            len
+        })
+        .max()
+        .unwrap_or(head)
+}
+
 /// Returns commands whose names share the provided prefix.
 pub fn matching_commands(prefix: &str) -> Vec<&'static Command> {
     REGISTRY.matching(prefix)
@@ -426,6 +463,21 @@ const COMMANDS: &[Command] = &[
         }],
         extra_help: &[],
         handler: super::handlers::config::handle_thinking,
+    },
+    Command {
+        name: "compact",
+        usages: &[
+            CommandUsage {
+                syntax: "/compact [guidance]",
+                description: "Summarize earlier turns with the current model, keeping the last three.",
+            },
+            CommandUsage {
+                syntax: "/compact show|edit|undo",
+                description: "Inspect, revise or undo the latest summary.",
+            },
+        ],
+        extra_help: &[],
+        handler: super::compact::handle,
     },
     Command {
         name: "usage",

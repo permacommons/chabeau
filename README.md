@@ -69,6 +69,7 @@ You can set up everything else from the chat:
 | choose a theme | `/theme` |
 | set how much the model reasons | `/effort` |
 | show what the model thinks | `/thinking` |
+| summarize earlier turns while keeping the full chat | [`/compact`](docs/guide.md#compacting-a-chat) |
 | see tokens and costs | `/usage` |
 
 In the lists that open, type to search. `Enter` uses an entry for now, and `Alt+Enter` also makes

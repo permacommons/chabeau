@@ -324,7 +324,9 @@ struct StoredSession {
 /// The part of a stored session that the session list shows.
 #[derive(Deserialize)]
 struct StoredSummary {
-    id: String,
+    // Require the same ID field as StoredSession, but use the directory name.
+    #[serde(rename = "id")]
+    _id: String,
     name: String,
     provider: String,
     model: String,
@@ -343,19 +345,19 @@ struct SummaryMessage {
     images: Vec<serde::de::IgnoredAny>,
 }
 
-impl From<StoredSummary> for SessionSummary {
-    fn from(stored: StoredSummary) -> Self {
-        Self {
-            id: stored.id,
-            name: stored.name,
-            provider: stored.provider,
-            model: stored.model,
-            character: stored.character.map(|c| c.data.name),
-            persona: stored.persona.map(|p| p.display_name),
-            preset: stored.preset.map(|p| p.id),
-            message_count: stored.messages.len(),
-            excerpt: SessionExcerpt::from_stored(&stored.messages),
-            modified_at: stored.modified_at,
+impl StoredSummary {
+    fn into_summary(self, id: String) -> SessionSummary {
+        SessionSummary {
+            id,
+            name: self.name,
+            provider: self.provider,
+            model: self.model,
+            character: self.character.map(|c| c.data.name),
+            persona: self.persona.map(|p| p.display_name),
+            preset: self.preset.map(|p| p.id),
+            message_count: self.messages.len(),
+            excerpt: SessionExcerpt::from_stored(&self.messages),
+            modified_at: self.modified_at,
         }
     }
 }
@@ -444,7 +446,7 @@ struct StoredFile {
 }
 
 impl StoredSession {
-    fn into_snapshot(self, bundle_dir: &Path) -> SessionSnapshot {
+    fn into_snapshot(self, id: &str, bundle_dir: &Path) -> SessionSnapshot {
         let mut attachments = AttachmentReader::new(bundle_dir);
         let messages = self
             .messages
@@ -452,7 +454,7 @@ impl StoredSession {
             .map(|message| message.into_message(&mut attachments))
             .collect();
         SessionSnapshot {
-            id: self.id,
+            id: id.to_owned(),
             name: self.name,
             provider: self.provider,
             model: self.model,
@@ -923,7 +925,7 @@ pub fn load_session(id: &str) -> Result<SessionSnapshot, SessionError> {
         source,
     })?;
     let stored: StoredSession = parse_session(&path, &contents)?;
-    Ok(stored.into_snapshot(&bundle_dir))
+    Ok(stored.into_snapshot(id, &bundle_dir))
 }
 
 /// List all saved sessions, sorted by modified_at descending (newest first).
@@ -936,20 +938,28 @@ pub fn list_sessions() -> Result<SessionList, SessionError> {
     let mut list = SessionList::default();
     for entry in dir.read_dir().map_err(read_error)? {
         let entry = entry.map_err(read_error)?;
-        if entry.file_name().to_string_lossy().starts_with('.') {
+        let Ok(id) = entry.file_name().into_string() else {
+            continue;
+        };
+        if id.starts_with('.') {
             continue;
         }
         let mut path = entry.path();
-        if path.extension().is_none_or(|extension| extension != "json") {
+        // Flat JSON files are only read to count unsupported sessions.
+        let flat = id.ends_with(".json");
+        if !flat {
+            if validate_session_id(&id).is_err() {
+                continue;
+            }
             path.push("session.json");
         }
         let Ok(contents) = fs::read_to_string(&path) else {
             continue;
         };
         match parse_session::<StoredSummary>(&path, &contents) {
-            Ok(stored) => list.sessions.push(stored.into()),
+            Ok(stored) if !flat => list.sessions.push(stored.into_summary(id)),
             Err(SessionError::UnsupportedFormat { .. }) => list.unsupported += 1,
-            Err(_) => {}
+            _ => {}
         }
     }
     list.sessions
@@ -1341,6 +1351,58 @@ mod tests {
         // A message is not shown twice.
         assert_eq!(short.opening, None);
         assert_eq!(short.latest[0].text, "First question");
+    }
+
+    #[test]
+    fn copied_session_can_be_saved_and_deleted_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        with_data_dir(dir.path(), || {
+            save_test_session("original", "Original");
+            let original = session_bundle_dir("original").unwrap().join("session.json");
+            let copy = session_bundle_dir("copy").unwrap();
+            fs::create_dir(&copy).unwrap();
+            fs::copy(&original, copy.join("session.json")).unwrap();
+
+            let mut ids: Vec<_> = list_sessions()
+                .unwrap()
+                .sessions
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            ids.sort();
+            assert_eq!(ids, ["copy", "original"]);
+
+            let loaded = load_session("copy").unwrap();
+            assert_eq!(loaded.id, "copy");
+            save_test_session(&loaded.id, "Edited copy");
+            assert_eq!(load_session("original").unwrap().name, "Original");
+            let stored: StoredSession =
+                serde_json::from_slice(&fs::read(copy.join("session.json")).unwrap()).unwrap();
+            assert_eq!(stored.id, "copy");
+
+            let selected = list_sessions()
+                .unwrap()
+                .sessions
+                .into_iter()
+                .find(|s| s.name == "Edited copy")
+                .unwrap();
+            delete_session(&selected.id).unwrap();
+            assert!(!copy.exists());
+            assert!(original.exists());
+        });
+    }
+
+    #[test]
+    fn renamed_session_uses_its_validated_directory_name() {
+        let dir = tempfile::tempdir().unwrap();
+        with_data_dir(dir.path(), || {
+            save_test_session("before", "Chat");
+            let renamed = session_bundle_dir("after").unwrap();
+            fs::rename(session_bundle_dir("before").unwrap(), &renamed).unwrap();
+            assert_eq!(load_session("after").unwrap().id, "after");
+            fs::rename(renamed, session_dir().unwrap().join("invalid name")).unwrap();
+            assert!(list_sessions().unwrap().sessions.is_empty());
+        });
     }
 
     #[test]

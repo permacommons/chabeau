@@ -32,7 +32,7 @@ struct KeyFlow {
     app: AppHandle,
     registry: ModeAwareRegistry,
     dispatcher: AppActionDispatcher,
-    action_rx: mpsc::UnboundedReceiver<AppActionEnvelope>,
+    action_rx: Inbox<AppActionEnvelope>,
     queue: ActionQueue,
     commands: Vec<&'static str>,
     exit_requested: bool,
@@ -46,7 +46,7 @@ impl KeyFlow {
             app: AppHandle::new(Arc::new(Mutex::new(app))),
             registry: build_mode_aware_registry(Arc::new(stream_service)),
             dispatcher: AppActionDispatcher::new(tx),
-            action_rx,
+            action_rx: Inbox::new(action_rx),
             queue: ActionQueue::default(),
             commands: Vec::new(),
             exit_requested: false,
@@ -1894,7 +1894,8 @@ async fn ctrl_c_quits_while_a_picker_action_waits_for_a_job() {
 /// Sends keys that all arrived before the event loop looked at them, then runs
 /// the loop's steps until everything is handled.
 async fn press_at_once(flow: &mut KeyFlow, keys: &[KeyCode]) {
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let mut event_rx = Inbox::new(event_rx);
     for code in keys {
         let key = KeyEvent::new(*code, KeyModifiers::NONE);
         event_tx

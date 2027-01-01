@@ -25,11 +25,9 @@ mod test_helpers {
 
 use test_helpers::default_context;
 
-fn setup_service() -> (
-    ChatStreamService,
-    tokio::sync::mpsc::UnboundedReceiver<(StreamMessage, u64)>,
-) {
-    ChatStreamService::new()
+fn setup_service() -> (ChatStreamService, Inbox<(StreamMessage, u64)>) {
+    let (service, rx) = ChatStreamService::new();
+    (service, Inbox::new(rx))
 }
 
 fn setup_app() -> App {
@@ -558,7 +556,8 @@ async fn quitting_completes_the_actions_that_came_before() {
         .messages
         .push_back(Message::new(TranscriptRole::User, "keep this"));
     let app = AppHandle::new(Arc::new(tokio::sync::Mutex::new(app)));
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut rx = Inbox::new(rx);
     let dispatcher = AppActionDispatcher::new(tx);
     dispatcher.dispatch_input_many(
         [

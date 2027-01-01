@@ -22,7 +22,8 @@ use std::{
 const ACTIVE_POLL_INTERVAL_MS: u64 = 10;
 const ANIMATION_POLL_INTERVAL_MS: u64 = 16;
 const IDLE_POLL_INTERVAL_MS: u64 = 100;
-const IDLE_SLEEP_MS: u64 = 50;
+const BACKGROUND_CHECK: Duration = Duration::from_millis(50);
+const IMAGE_CHECK: Duration = Duration::from_millis(5);
 const INPUT_BURST_POLL_INTERVAL_MS: u64 = 1;
 const INPUT_BURST_WINDOW_MS: u64 = 200;
 
@@ -67,6 +68,7 @@ use super::executors::model_loader::{
     spawn_effort_loader, spawn_model_picker_loader, spawn_model_selection_loader,
 };
 use super::executors::ExecutorContext;
+use super::inbox::{wait_for_work, Inbox};
 use super::keybindings::{
     build_mode_aware_registry, handle_exit_prompt_key, input_edit_for_key, key_focuses_input,
     KeyContext, KeyExecutionContext, KeyHandlingContext, KeyResult, ModeAwareRegistry,
@@ -129,6 +131,14 @@ async fn try_draw_frame(
     Ok(())
 }
 
+#[derive(Default, PartialEq, Eq)]
+struct Visibility {
+    indicator: bool,
+    tool_prompt: bool,
+    compose_panel: bool,
+    dialog_message: bool,
+}
+
 struct EventProcessingOutcome {
     events_processed: bool,
     exit_requested: bool,
@@ -141,8 +151,8 @@ struct EventProcessingOutcome {
 /// before it led to.
 async fn process_ui_events(
     app: &AppHandle,
-    event_rx: &mut mpsc::UnboundedReceiver<UiEvent>,
-    action_rx: &mpsc::UnboundedReceiver<AppActionEnvelope>,
+    event_rx: &mut Inbox<UiEvent>,
+    action_rx: &Inbox<AppActionEnvelope>,
     mode_registry: &ModeAwareRegistry,
     dispatcher: &AppActionDispatcher,
     term_size: Size,
@@ -440,7 +450,7 @@ pub(crate) async fn handle_paste_event(
 
 fn process_stream_updates(
     dispatcher: &AppActionDispatcher,
-    rx: &mut mpsc::UnboundedReceiver<(StreamMessage, u64)>,
+    rx: &mut Inbox<(StreamMessage, u64)>,
     term_width: u16,
     term_height: u16,
     current_stream_id: u64,
@@ -577,7 +587,7 @@ async fn drain_action_queue(
     app: &AppHandle,
     dispatcher: &AppActionDispatcher,
     stream_service: &ChatStreamService,
-    action_rx: &mut mpsc::UnboundedReceiver<AppActionEnvelope>,
+    action_rx: &mut Inbox<AppActionEnvelope>,
     queue: &mut ActionQueue,
     handoff: &mut TerminalHandoff<'_>,
 ) -> bool {
@@ -707,7 +717,7 @@ struct TerminalHandoff<'a> {
     app: &'a AppHandle,
     terminal: &'a SharedTerminal,
     event_reader: &'a EventReaderController,
-    event_rx: &'a mut mpsc::UnboundedReceiver<UiEvent>,
+    event_rx: &'a mut Inbox<UiEvent>,
 }
 
 impl TerminalHandoff<'_> {
@@ -878,7 +888,7 @@ async fn edit_form_field(
     Ok(())
 }
 
-fn drain_pending_input(event_rx: &mut mpsc::UnboundedReceiver<UiEvent>) {
+fn drain_pending_input(event_rx: &mut Inbox<UiEvent>) {
     while matches!(event::poll(Duration::ZERO), Ok(true)) {
         if event::read().is_err() {
             break;
@@ -894,7 +904,7 @@ fn drain_pending_input(event_rx: &mut mpsc::UnboundedReceiver<UiEvent>) {
 async fn finish_pending_work(
     app: &AppHandle,
     dispatcher: &AppActionDispatcher,
-    action_rx: &mut mpsc::UnboundedReceiver<AppActionEnvelope>,
+    action_rx: &mut Inbox<AppActionEnvelope>,
     queue: &mut ActionQueue,
 ) {
     if queue.running_job().is_some() {
@@ -950,7 +960,8 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     })
     .await;
 
-    let (action_tx, mut action_rx) = mpsc::unbounded_channel::<AppActionEnvelope>();
+    let (action_tx, action_rx) = mpsc::unbounded_channel::<AppActionEnvelope>();
+    let mut action_rx = Inbox::new(action_rx);
     let action_dispatcher = AppActionDispatcher::new(action_tx);
     let (mcp_event_tx, mut mcp_event_rx) = mpsc::unbounded_channel::<McpServerEvent>();
     app.update(|app| {
@@ -1007,10 +1018,12 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let (terminal, terminal_session_guard) = setup_terminal(initial_cursor_color)?;
     let mut active_cursor_color = initial_cursor_color;
 
-    let (stream_service, mut rx) = ChatStreamService::new();
+    let (stream_service, rx) = ChatStreamService::new();
+    let mut rx = Inbox::new(rx);
     let stream_service = Arc::new(stream_service);
 
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<UiEvent>();
+    let (event_tx, event_rx) = mpsc::unbounded_channel::<UiEvent>();
+    let mut event_rx = Inbox::new(event_rx);
     let poll_interval_ms = Arc::new(AtomicU64::new(ACTIVE_POLL_INTERVAL_MS));
     let event_reader = EventReaderController::default();
     let event_reader_handle = spawn_event_reader(
@@ -1027,11 +1040,7 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
     let mut last_draw = Instant::now();
     let mut request_redraw = true;
     let mut last_input_event = Instant::now() - Duration::from_millis(INPUT_BURST_WINDOW_MS);
-    let mut indicator_visible = false;
-    let mut last_indicator_frame = Instant::now() - frame_duration;
-    let mut tool_prompt_visible = false;
-    let mut compose_panel_visible = false;
-    let mut dialog_message_visible = false;
+    let mut visible = Visibility::default();
     let mut last_image_generation = image_prepare::generation();
     let mut last_model_generation = model_info::generation();
 
@@ -1170,68 +1179,41 @@ pub async fn run_chat(options: RunChatOptions) -> Result<(), Box<dyn Error>> {
             request_redraw = true;
         }
 
-        let indicator_now = app.read(|app| app.ui.is_activity_indicator_visible()).await;
-        let tool_prompt_now = app.read(|app| app.ui.tool_prompt().is_some()).await;
-
-        if indicator_now != indicator_visible {
-            indicator_visible = indicator_now;
-            request_redraw = true;
-            if !indicator_now {
-                last_indicator_frame = Instant::now() - frame_duration;
-            }
-        }
-
-        if indicator_now {
-            let now = Instant::now();
-            if now.duration_since(last_indicator_frame) >= frame_duration {
-                request_redraw = true;
-                last_indicator_frame = now;
-            }
-        }
-
-        if tool_prompt_now != tool_prompt_visible {
-            tool_prompt_visible = tool_prompt_now;
-            request_redraw = true;
-        }
-
-        let compose_panel_now = app.read(shows_compose_panel).await;
-        if compose_panel_now != compose_panel_visible {
-            compose_panel_visible = compose_panel_now;
-            request_redraw = true;
-        }
-
-        let dialog_message_now = app.read(shows_message_in_dialog).await;
-        if dialog_message_now != dialog_message_visible {
-            dialog_message_visible = dialog_message_now;
-            request_redraw = true;
-        }
+        let next = app
+            .read(|app| Visibility {
+                indicator: app.ui.is_activity_indicator_visible(),
+                tool_prompt: app.ui.tool_prompt().is_some(),
+                compose_panel: shows_compose_panel(app),
+                dialog_message: shows_message_in_dialog(app),
+            })
+            .await;
+        // A visible indicator needs another frame even when no messages arrive.
+        request_redraw |= next.indicator || next != visible;
+        visible = next;
 
         let image_pending = image_prepare::has_pending();
-        let animating = indicator_visible || tool_prompt_visible;
         let in_input_burst = Instant::now().duration_since(last_input_event)
             < Duration::from_millis(INPUT_BURST_WINDOW_MS);
-        let idle = !event_outcome.events_processed
-            && !received_any
-            && !request_redraw
-            && !animating
-            && !in_input_burst
-            && !image_pending;
         let desired_poll_ms = if in_input_burst {
             INPUT_BURST_POLL_INTERVAL_MS
-        } else if animating || image_pending {
+        } else if visible.indicator || visible.tool_prompt || image_pending {
             ANIMATION_POLL_INTERVAL_MS
-        } else if idle {
-            IDLE_POLL_INTERVAL_MS
-        } else {
+        } else if request_redraw {
             ACTIVE_POLL_INTERVAL_MS
+        } else {
+            IDLE_POLL_INTERVAL_MS
         };
         poll_interval_ms.store(desired_poll_ms, Ordering::Relaxed);
 
-        if idle {
-            tokio::time::sleep(Duration::from_millis(IDLE_SLEEP_MS)).await;
-        } else if image_pending && !request_redraw && !event_outcome.events_processed {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        // Model metadata, image preparation and timed panels do not send events.
+        let timeout = if request_redraw {
+            frame_duration.saturating_sub(last_draw.elapsed())
+        } else if image_pending {
+            IMAGE_CHECK
+        } else {
+            BACKGROUND_CHECK
+        };
+        wait_for_work(&mut event_rx, &mut rx, &mut action_rx, timeout).await;
     };
 
     event_reader_handle.abort();

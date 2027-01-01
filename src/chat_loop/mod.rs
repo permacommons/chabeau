@@ -8,6 +8,7 @@ pub(crate) mod compose;
 mod event_loop;
 mod event_reader;
 mod executors;
+mod inbox;
 pub mod keybindings;
 mod lifecycle;
 pub mod modes;

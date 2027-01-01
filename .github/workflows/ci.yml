@@ -52,6 +52,11 @@ jobs:
       - name: Run tests
         run: cargo test --verbose
 
+      - name: Test terminal rendering without color
+        env:
+          NO_COLOR: "1"
+        run: cargo test --locked --lib ui::osc_backend::tests
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 15

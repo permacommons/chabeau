@@ -627,9 +627,7 @@ mod tests {
     use ratatui::{buffer::Buffer, style::Style};
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::{Arc, LazyLock, Mutex};
-
-    static TEST_RENDER_STATE_GUARD: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    use std::sync::Arc;
 
     fn cell_with_symbol(symbol: &str) -> Cell {
         let mut cell = Cell::default();
@@ -760,7 +758,6 @@ mod tests {
 
     #[test]
     fn links_in_messages_cannot_send_control_codes() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         for hidden in [
             "\x1b]52;c;aGk=\x07",
             "&#27;]52;c;aGk=&#7;",
@@ -798,7 +795,6 @@ mod tests {
 
     #[test]
     fn redraws_cell_when_hyperlink_changes_without_buffer_diff() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let (mut backend, storage) = backend_with_recorder();
         let cell = cell_with_symbol("A");
 
@@ -848,7 +844,6 @@ mod tests {
 
     #[test]
     fn clears_covered_column_before_drawing_emoji() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let output = draw_rows("xxxxxx", "|⚠️ab|", Vec::new());
         assert!(
             output.starts_with("\x1b[1;1H|\x1b[1;3H \x1b[1;2H⚠️\x1b[1;4Hab|"),
@@ -858,7 +853,6 @@ mod tests {
 
     #[test]
     fn removes_what_wide_emoji_cover_in_some_terminals() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         set_render_state(OscRenderState::default());
         let (mut backend, storage) = backend_with_recorder();
         let rows = |text: &str| {
@@ -880,7 +874,6 @@ mod tests {
 
     #[test]
     fn redraws_text_that_wide_emoji_cover_in_some_terminals() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         set_render_state(OscRenderState::default());
         let (mut backend, storage) = backend_with_recorder();
         let empty = Buffer::with_lines(["      "]);
@@ -890,15 +883,11 @@ mod tests {
         storage.borrow_mut().clear();
         backend.draw(before.diff_iter(&after)).unwrap();
         let output = String::from_utf8(storage.borrow().clone()).unwrap();
-        assert!(
-            output.ends_with("\x1b[1;5Hab\x1b[39m\x1b[49m\x1b[0m"),
-            "{output:?}"
-        );
+        assert!(output.contains("👩‍💻\x1b[1;5Hab"), "{output:?}");
     }
 
     #[test]
     fn hyperlink_encloses_trailing_wide_glyph() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         for glyph in ["⚠️", "✅"] {
             let link = OscSpan {
                 href: Arc::new(LinkMeta::new("https://a.example")),
@@ -917,7 +906,6 @@ mod tests {
 
     #[test]
     fn link_change_on_covered_column_redraws_whole_glyph() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let (mut backend, storage) = backend_with_recorder();
         set_render_state(OscRenderState::default());
         let prev = Buffer::with_lines(["xxxx"]);
@@ -942,7 +930,6 @@ mod tests {
 
     #[test]
     fn closes_stale_hyperlink_even_without_cell_diff() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let (mut backend, storage) = backend_with_recorder();
         let cell = cell_with_symbol("A");
 
@@ -977,7 +964,6 @@ mod tests {
 
     #[test]
     fn closes_hyperlink_removed_by_scroll_without_touching_endpoint() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let (mut backend, storage) = backend_with_recorder();
         let top_cell = cell_with_symbol("A");
         let scrolled_cell = cell_with_symbol("B");
@@ -1014,7 +1000,6 @@ mod tests {
     fn kitty_upload_chunks_png_and_places_image() {
         use base64::Engine as _;
 
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
@@ -1066,7 +1051,6 @@ mod tests {
 
     #[test]
     fn unprepared_images_are_skipped_until_workers_finish() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         for (protocol, hash, marker) in [
             (ImageProtocol::Kitty, 0xF1A5_0001, "\x1b_Ga=p,"),
             (ImageProtocol::Sixel, 0xF1A5_0002, "\x1bP0;1;0q"),
@@ -1094,7 +1078,6 @@ mod tests {
 
     #[test]
     fn kitty_reuses_uploads_and_updates_stale_placements() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
@@ -1156,7 +1139,6 @@ mod tests {
 
     #[test]
     fn kitty_cleanup_and_region_clears_remove_graphics() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
@@ -1194,7 +1176,6 @@ mod tests {
 
     #[test]
     fn graphics_are_disabled_when_protocol_is_none() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, None);
@@ -1208,7 +1189,6 @@ mod tests {
 
     #[test]
     fn sixel_renders_and_reemits_placement_changes() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Sixel));
@@ -1245,7 +1225,6 @@ mod tests {
     fn kitty_converts_jpeg_to_png_before_upload() {
         use base64::Engine as _;
 
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
@@ -1286,7 +1265,6 @@ mod tests {
 
     #[test]
     fn sixel_renders_jpeg_and_webp_attachments() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Sixel));
@@ -1320,7 +1298,6 @@ mod tests {
 
     #[test]
     fn kitty_uploads_and_places_multiple_distinct_images() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
@@ -1383,7 +1360,6 @@ mod tests {
     fn kitty_downscales_large_images_to_placeholder_pixels() {
         use base64::Engine as _;
 
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
@@ -1444,7 +1420,6 @@ mod tests {
 
     #[test]
     fn kitty_places_cropped_image_with_source_rectangle() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Kitty));
@@ -1498,7 +1473,6 @@ mod tests {
 
     #[test]
     fn sixel_reemits_when_covering_cells_are_redrawn() {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         let storage = Rc::new(RefCell::new(Vec::new()));
         let writer = RecordingWriter(storage.clone());
         let mut backend = OscBackend::with_image_protocol(writer, Some(ImageProtocol::Sixel));
@@ -1533,7 +1507,6 @@ mod tests {
         previous: &Buffer,
         next: &Buffer,
     ) -> String {
-        let _guard = TEST_RENDER_STATE_GUARD.lock().unwrap();
         storage.borrow_mut().clear();
         backend.test_columns = Some(next.area.width);
         backend.draw(previous.diff(next).into_iter()).unwrap();

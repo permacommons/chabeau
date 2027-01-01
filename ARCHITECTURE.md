@@ -1200,7 +1200,9 @@ the selected assistant turn (including tool-result images) with numbered names.
 Session persistence stores each saved chat as a directory:
 `sessions/<id>/session.json` plus `attachments/<hash>.<ext>` files, which hold
 images, other files from tools, and tool results over 64 KB. The JSON refers to them
-by name and never embeds base64. Saving writes files atomically, stores identical
+by name and never embeds base64. The validated directory name identifies the session
+when listing and loading it. Saving writes that ID into the JSON so a copied or renamed
+bundle keeps its own identity. Saving writes files atomically, stores identical
 content once, and removes files that are no longer used. Loading keeps a stand-in for
 a missing file. `format_version` must match `FORMAT_VERSION`; other sessions are
 refused with an explanation, and `list_sessions` counts them. Raise it for any change

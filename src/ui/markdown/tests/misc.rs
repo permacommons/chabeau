@@ -24,6 +24,37 @@ fn tool_call_arguments_do_not_render_markdown() {
 }
 
 #[test]
+fn nested_formatting_preserves_links_and_restores_outer_style() {
+    use ratatui::style::Modifier;
+
+    let theme = crate::ui::theme::Theme::dark_default();
+    let message = Message::new(
+        TranscriptRole::Assistant,
+        "[**bold** and `code`](https://example.com) outside",
+    );
+    let cfg = MessageRenderConfig::markdown(true, false).with_span_metadata();
+    let rendered = render_message_with_config(&message, &theme, cfg);
+    let metadata = rendered.span_metadata.unwrap();
+    let spans = &rendered.lines[0].spans;
+    let link = theme.md_link_style();
+    let url = Some("https://example.com");
+    for (text, style, href) in [
+        ("bold", link.add_modifier(Modifier::BOLD), url),
+        (" and ", link, url),
+        ("code", theme.md_inline_code_style(), url),
+        (" outside", theme.md_paragraph_style(), None),
+    ] {
+        let index = spans.iter().position(|span| span.content == text).unwrap();
+        assert_eq!(spans[index].style, style, "{text}");
+        assert_eq!(
+            metadata[0][index].link_meta().map(|link| link.href()),
+            href,
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn markdown_images_emit_clickable_links() {
     let theme = crate::ui::theme::Theme::dark_default();
     let message = Message::new(

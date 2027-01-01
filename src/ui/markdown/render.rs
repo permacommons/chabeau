@@ -237,6 +237,12 @@ struct PendingDataImage {
     alt: String,
 }
 
+#[derive(Clone)]
+struct SpanContext {
+    style: Style,
+    kind: SpanKind,
+}
+
 pub(super) struct MarkdownRenderer<'a> {
     role: RoleKind,
     content: &'a str,
@@ -246,8 +252,7 @@ pub(super) struct MarkdownRenderer<'a> {
     span_metadata: Vec<Vec<SpanKind>>,
     current_spans: Vec<Span<'static>>,
     current_span_kinds: Vec<SpanKind>,
-    style_stack: Vec<Style>,
-    kind_stack: Vec<SpanKind>,
+    span_stack: Vec<SpanContext>,
     list_stack: Vec<ListKind>,
     list_indent_stack: Vec<usize>,
     pending_list_indent: Option<usize>,
@@ -295,8 +300,7 @@ impl<'a> MarkdownRenderer<'a> {
             span_metadata: Vec::new(),
             current_spans: Vec::new(),
             current_span_kinds: Vec::new(),
-            style_stack: vec![base_text_style(role, theme)],
-            kind_stack: vec![SpanKind::Text],
+            span_stack: Vec::new(),
             list_stack: Vec::new(),
             list_indent_stack: Vec::new(),
             pending_list_indent: None,
@@ -315,6 +319,29 @@ impl<'a> MarkdownRenderer<'a> {
             ),
             app_prefix_indent,
         }
+    }
+
+    fn current_span_context(&self) -> SpanContext {
+        self.span_stack
+            .last()
+            .cloned()
+            .unwrap_or_else(|| SpanContext {
+                style: base_text_style(self.role, self.theme),
+                kind: SpanKind::Text,
+            })
+    }
+
+    fn push_modifier(&mut self, modifier: Modifier) {
+        let mut context = self.current_span_context();
+        context.style = context.style.add_modifier(modifier);
+        self.span_stack.push(context);
+    }
+
+    fn push_link(&mut self, href: &str) {
+        self.span_stack.push(SpanContext {
+            style: self.theme.md_link_style(),
+            kind: SpanKind::link(href),
+        });
     }
 
     fn get_user_prefix(&self) -> String {
@@ -448,16 +475,16 @@ impl<'a> MarkdownRenderer<'a> {
                         ) {
                             self.ensure_role_prefix_once();
                         }
-                        self.style_stack.push(style);
-                        let current_kind =
-                            self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
-                        self.kind_stack.push(current_kind);
+                        self.span_stack.push(SpanContext {
+                            style,
+                            ..self.current_span_context()
+                        });
                     }
                     Tag::BlockQuote(_) => {
-                        self.style_stack.push(self.theme.md_blockquote_style());
-                        let current_kind =
-                            self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
-                        self.kind_stack.push(current_kind);
+                        self.span_stack.push(SpanContext {
+                            style: self.theme.md_blockquote_style(),
+                            ..self.current_span_context()
+                        });
                     }
                     Tag::List(start) => {
                         self.list_stack.push(match start {
@@ -527,53 +554,13 @@ impl<'a> MarkdownRenderer<'a> {
                         self.code_block_lines.clear();
                         self.code_block_source.clear();
                     }
-                    Tag::Emphasis => {
-                        let style = self
-                            .style_stack
-                            .last()
-                            .copied()
-                            .unwrap_or_default()
-                            .add_modifier(Modifier::ITALIC);
-                        self.style_stack.push(style);
-                        let current_kind =
-                            self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
-                        self.kind_stack.push(current_kind);
-                    }
-                    Tag::Strong => {
-                        let style = self
-                            .style_stack
-                            .last()
-                            .copied()
-                            .unwrap_or_default()
-                            .add_modifier(Modifier::BOLD);
-                        self.style_stack.push(style);
-                        let current_kind =
-                            self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
-                        self.kind_stack.push(current_kind);
-                    }
-                    Tag::Strikethrough => {
-                        let style = self
-                            .style_stack
-                            .last()
-                            .copied()
-                            .unwrap_or_default()
-                            .add_modifier(Modifier::DIM);
-                        self.style_stack.push(style);
-                        let current_kind =
-                            self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
-                        self.kind_stack.push(current_kind);
-                    }
+                    Tag::Emphasis => self.push_modifier(Modifier::ITALIC),
+                    Tag::Strong => self.push_modifier(Modifier::BOLD),
+                    Tag::Strikethrough => self.push_modifier(Modifier::DIM),
                     Tag::Superscript | Tag::Subscript => {
-                        let style = self.style_stack.last().copied().unwrap_or_default();
-                        self.style_stack.push(style);
-                        let current_kind =
-                            self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
-                        self.kind_stack.push(current_kind);
+                        self.span_stack.push(self.current_span_context());
                     }
-                    Tag::Link { dest_url, .. } => {
-                        self.style_stack.push(self.theme.md_link_style());
-                        self.kind_stack.push(SpanKind::link(dest_url.as_ref()));
-                    }
+                    Tag::Link { dest_url, .. } => self.push_link(&dest_url),
                     Tag::Image {
                         dest_url, title, ..
                     } => {
@@ -581,24 +568,17 @@ impl<'a> MarkdownRenderer<'a> {
                             if let Some(attachment) = parse_data_uri_image(dest_url.as_ref(), None)
                             {
                                 self.flush_current_spans(true);
-                                let current_style =
-                                    self.style_stack.last().copied().unwrap_or_default();
-                                let current_kind =
-                                    self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
-                                self.style_stack.push(current_style);
-                                self.kind_stack.push(current_kind);
+                                self.span_stack.push(self.current_span_context());
                                 self.pending_data_image = Some(PendingDataImage {
                                     attachment,
                                     title: (!title.is_empty()).then(|| title.to_string()),
                                     alt: String::new(),
                                 });
                             } else {
-                                self.style_stack.push(self.theme.md_link_style());
-                                self.kind_stack.push(SpanKind::link(dest_url.as_ref()));
+                                self.push_link(&dest_url);
                             }
                         } else {
-                            self.style_stack.push(self.theme.md_link_style());
-                            self.kind_stack.push(SpanKind::link(dest_url.as_ref()));
+                            self.push_link(&dest_url);
                         }
                     }
                     Tag::Table(_) => {
@@ -653,16 +633,14 @@ impl<'a> MarkdownRenderer<'a> {
                     TagEnd::Heading(_) => {
                         self.flush_current_spans(true);
                         self.push_empty_line();
-                        self.style_stack.pop();
-                        self.kind_stack.pop();
+                        self.span_stack.pop();
                     }
                     TagEnd::BlockQuote(_) => {
                         self.flush_current_spans(true);
                         // Don't add blank line here - all inner elements (paragraph, heading,
                         // code block, list, nested blockquote) already add their own trailing
                         // blank lines, so adding another here would double-space.
-                        self.style_stack.pop();
-                        self.kind_stack.pop();
+                        self.span_stack.pop();
                     }
                     TagEnd::List(_) => {
                         self.flush_current_spans(true);
@@ -689,12 +667,10 @@ impl<'a> MarkdownRenderer<'a> {
                     | TagEnd::Link
                     | TagEnd::Superscript
                     | TagEnd::Subscript => {
-                        self.style_stack.pop();
-                        self.kind_stack.pop();
+                        self.span_stack.pop();
                     }
                     TagEnd::Image => {
-                        self.style_stack.pop();
-                        self.kind_stack.pop();
+                        self.span_stack.pop();
                         if let Some(pending) = self.pending_data_image.take() {
                             let placement_id = self
                                 .config
@@ -771,14 +747,8 @@ impl<'a> MarkdownRenderer<'a> {
                         push_codeblock_text(&mut self.code_block_lines, &text);
                         self.code_block_source.push_str(&text);
                     } else {
-                        let span = Span::styled(
-                            detab(&text),
-                            *self
-                                .style_stack
-                                .last()
-                                .unwrap_or(&base_text_style(self.role, self.theme)),
-                        );
-                        let kind = self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
+                        let SpanContext { style, kind } = self.current_span_context();
+                        let span = Span::styled(detab(&text), style);
                         if let Some(ref mut table) = self.table_renderer {
                             table.add_span(span, kind);
                         } else {
@@ -792,7 +762,7 @@ impl<'a> MarkdownRenderer<'a> {
                         continue;
                     }
                     let span = Span::styled(detab(&code), self.theme.md_inline_code_style());
-                    let kind = self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
+                    let kind = self.current_span_context().kind;
                     if let Some(ref mut table) = self.table_renderer {
                         table.add_span(span, kind);
                     } else {
@@ -801,7 +771,7 @@ impl<'a> MarkdownRenderer<'a> {
                 }
                 Event::InlineMath(math) | Event::DisplayMath(math) => {
                     let span = Span::styled(detab(&math), self.theme.md_inline_code_style());
-                    let kind = self.kind_stack.last().cloned().unwrap_or(SpanKind::Text);
+                    let kind = self.current_span_context().kind;
                     if let Some(ref mut table) = self.table_renderer {
                         table.add_span(span, kind);
                     } else {

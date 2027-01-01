@@ -340,9 +340,12 @@ The wrapped lines of the chat are cached in `UiState`. `renderer/transcript.rs` 
 and highlights the visible ones, so the length of the chat doesn't affect the time per frame.
 `benches/frame.rs` measures this.
 
-`src/chat_loop/event_loop.rs` dynamically adjusts polling/sleep behavior based
-on activity (typing, animation, idle) to reduce idle CPU usage while preserving
-interactive responsiveness.
+The terminal reader adjusts its poll interval to activity. Independently, the chat
+loop waits for terminal input, stream updates or actions until the next frame is
+due. Each inbox keeps the message that woke the loop at the front of its queue,
+so the usual action and key ordering still applies. Without a pending frame,
+the loop checks background state every 50 ms, or every 5 ms while images are
+being prepared.
 
 ## Configuration orchestration and test isolation
 Config reads/writes are serialized through `ConfigOrchestrator`
@@ -1460,6 +1463,7 @@ Paths are relative to `src/`. Every source file is listed.
   - `compose.rs` – Commands run by Ctrl+X and a letter: one table for the keys, the panel and why a command is unavailable
   - `event_loop.rs` – Async terminal loop orchestration, event polling, terminal handoffs, and stream dispatch
   - `event_loop_tests.rs` – Paste, stream processing, and reducer-level loop tests
+  - `inbox.rs` – Waits for input, stream updates or actions without reordering messages
   - `event_reader.rs` – Pausable terminal input reader with acknowledged editor suspend/resume coordination
   - `executors/` – Background task executors for model loading, image generation, built-in tools, and MCP operations
     - `blocking.rs` – Runs blocking jobs and reports when one is slow

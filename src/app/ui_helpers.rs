@@ -143,6 +143,11 @@ impl App {
             self.ui.messages[actual_index].set_attachments(attachments);
         }
         self.ui.messages[actual_index].content = new_text;
+        if crate::core::compaction::invalidate_from(&mut self.ui.messages, actual_index + 1) {
+            self.session.usage = None;
+            self.conversation()
+                .set_status("Earlier text changed. Affected summaries discarded.");
+        }
         self.invalidate_prewrap_cache();
         let user_display_name = self.persona_manager.get_display_name();
         self.session

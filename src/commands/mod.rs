@@ -1,5 +1,6 @@
 //! Slash command processing and routing.
 
+mod compact;
 mod handlers;
 mod mcp_prompt_parser;
 mod refine;
@@ -10,6 +11,11 @@ pub(crate) use handlers::attach::{
 };
 pub(crate) use handlers::mcp::toggle_mcp_server;
 pub(crate) use handlers::session::{load_session_job, save_session_job, session_picker_job};
+use ratatui::{
+    crossterm::style::Colored,
+    style::{Modifier, Style},
+    text::{Line, Span},
+};
 pub use registry::{all_commands, matching_commands};
 
 use crate::api::neutral::Effort;
@@ -38,6 +44,7 @@ pub enum CommandResult {
     LoadEffortLevels {
         requested: Option<Effort>,
     },
+    Compact(Box<crate::app::compaction::Job>),
     Refine(String),
     RunMcpPrompt(crate::core::tool_call::McpPromptRequest),
     SignInMcp {
@@ -46,6 +53,46 @@ pub enum CommandResult {
     RefreshMcp {
         server_id: String,
     },
+}
+
+/// Highlight command names and literal arguments in plain UI hints. Keep the
+/// text intact so wrapping, clipping and copying use the same visible widths.
+pub(crate) fn hint_line(text: String, style: Style, accent: Style) -> Line<'static> {
+    if !text.contains('/') {
+        return Line::from(Span::styled(text, style));
+    }
+    let command_style = if accent.fg == style.fg || Colored::ansi_color_disabled_memoized() {
+        // Keep the surrounding colors so a color reset cannot clear the underline.
+        style.add_modifier(Modifier::UNDERLINED)
+    } else {
+        style.patch(accent)
+    };
+    let mut line = Line::default();
+    let mut start = 0;
+    for (index, _) in text.match_indices('/') {
+        if index < start || (index != 0 && !text[..index].ends_with(char::is_whitespace)) {
+            continue;
+        }
+        let tail = &text[index..];
+        let len = registry::hint_command_len(tail);
+        if len == 0 {
+            continue;
+        }
+        let len = if text[..index].trim() == "Usage:" {
+            tail.trim_end().len()
+        } else {
+            len
+        };
+        if start < index {
+            line.push_span(Span::styled(text[start..index].to_owned(), style));
+        }
+        line.push_span(Span::styled(tail[..len].to_owned(), command_style));
+        start = index + len;
+    }
+    if start < text.len() {
+        line.push_span(Span::styled(text[start..].to_owned(), style));
+    }
+    line
 }
 
 /// Whether the input runs one of Chabeau's commands.

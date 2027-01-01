@@ -234,11 +234,16 @@ pub(super) fn status_message(app: &App) -> Option<Message> {
         Some(300..900) => style.add_modifier(Modifier::DIM),
         _ => style,
     };
-    Some(Message { text, style })
+    Some(Message {
+        text,
+        style,
+        render: crate::commands::hint_line,
+    })
 }
 
 pub(super) fn activity_indicator_label(app: &App) -> &'static str {
     match app.ui.activity_kind() {
+        Some(crate::app::ActivityKind::Compaction) => " [compacting]",
         Some(crate::app::ActivityKind::Thinking) => " [thinking]",
         Some(crate::app::ActivityKind::McpOperation) => " [MCP]",
         Some(crate::app::ActivityKind::BuiltinOperation) => " [tool]",

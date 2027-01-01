@@ -446,17 +446,16 @@ fn build_tools_detail_lines(app: &App, item: &crate::ui::picker::PickerItem) -> 
             meta_style,
         )));
     }
-    lines.push(Line::from(Span::styled(
-        format!(
-            "Approval: {}",
-            if app.config.builtin_tools.yolo {
-                "YOLO enabled (auto-approved)"
-            } else {
-                "prompts unless /yolo tools on"
-            }
-        ),
+    let approval = if app.config.builtin_tools.yolo {
+        "Approval: YOLO enabled (auto-approved)"
+    } else {
+        "Approval: prompts unless /yolo tools on"
+    };
+    lines.push(crate::commands::hint_line(
+        approval.into(),
         meta_style,
-    )));
+        theme.dialog.accent_style(),
+    ));
     lines.push(Line::from(Span::styled(
         format!("Arguments: {}", tool_argument_summary(spec, &config)),
         meta_style,

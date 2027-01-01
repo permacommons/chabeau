@@ -14,6 +14,7 @@ pub(crate) enum RequestKind {
     Sampling,
     /// The Run prompt tool.
     RunPrompt,
+    Compaction,
 }
 
 /// What some requests used. Counts are `None` if no request reported them.
@@ -22,6 +23,7 @@ pub(crate) struct UsageTotals {
     pub requests: u64,
     pub sampling: u64,
     pub run_prompt: u64,
+    pub compactions: u64,
     /// Requests without final token counts, such as interrupted ones.
     pub incomplete: u64,
     /// Requests without a cost.
@@ -34,6 +36,7 @@ impl UsageTotals {
         self.requests += other.requests;
         self.sampling += other.sampling;
         self.run_prompt += other.run_prompt;
+        self.compactions += other.compactions;
         self.incomplete += other.incomplete;
         self.without_cost += other.without_cost;
         self.usage.add(&other.usage);
@@ -133,6 +136,7 @@ impl RequestUsage {
             requests: 1,
             sampling: (self.kind == RequestKind::Sampling).into(),
             run_prompt: (self.kind == RequestKind::RunPrompt).into(),
+            compactions: (self.kind == RequestKind::Compaction).into(),
             incomplete: (!self.finished || !is_reported).into(),
             without_cost: usage.cost.is_none().into(),
             usage,
@@ -242,12 +246,14 @@ mod tests {
             RequestKind::Sampling,
             RequestKind::Chat,
             RequestKind::RunPrompt,
+            RequestKind::Compaction,
         ] {
             drop(send(kind));
         }
         let turn = log.turn();
-        assert_eq!((turn.requests, turn.sampling, turn.run_prompt), (4, 1, 1));
-        assert_eq!(turn.usage, usage(40, 4));
-        assert_eq!(log.models()[0].totals.requests, 6);
+        assert_eq!((turn.requests, turn.sampling, turn.run_prompt), (5, 1, 1));
+        assert_eq!(turn.compactions, 1);
+        assert_eq!(turn.usage, usage(50, 5));
+        assert_eq!(log.models()[0].totals.requests, 7);
     }
 }

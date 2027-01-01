@@ -31,6 +31,7 @@ impl App {
     pub fn conversation_fingerprint(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         for message in self.ui.messages.iter().filter(|m| !m.role.is_app()) {
+            message.checkpoint.hash(&mut hasher);
             message.role.hash(&mut hasher);
             message.content.hash(&mut hasher);
             message.images.len().hash(&mut hasher);

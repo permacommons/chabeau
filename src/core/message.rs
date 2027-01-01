@@ -20,6 +20,8 @@ pub enum TranscriptRole {
 
 #[derive(Debug, Clone)]
 pub struct Message {
+    /// Summarizes the turns before this user message.
+    pub checkpoint: Option<Box<super::compaction::Checkpoint>>,
     pub role: TranscriptRole,
     pub content: String,
     pub images: Vec<ImageAttachment>,
@@ -168,6 +170,7 @@ impl Message {
             files: Vec::new(),
             media: Vec::new(),
             tool: None,
+            checkpoint: None,
         }
     }
 

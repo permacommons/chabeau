@@ -596,6 +596,14 @@ async fn drain_action_queue(
                 let context = ExecutorContext::from_app(app.clone(), dispatcher.clone()).await;
                 spawn_blocking_job(context, job);
             }
+            AppCommand::Compact(job, ctx) => {
+                let dispatcher = dispatcher.clone();
+                tokio::spawn(async move {
+                    if let Some(action) = job.run().await {
+                        dispatcher.dispatch_streaming_many([action], ctx);
+                    }
+                });
+            }
             AppCommand::SpawnStream(params) => {
                 stream_service.spawn_stream(params);
             }

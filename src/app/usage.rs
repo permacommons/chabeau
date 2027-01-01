@@ -105,7 +105,7 @@ impl App {
 /// left out, except for the main ones.
 fn build_table(columns: &[(&str, &UsageTotals)]) -> String {
     type Cell = fn(&UsageTotals) -> Option<String>;
-    let rows: [(&str, bool, Cell); 9] = [
+    let rows: [(&str, bool, Cell); 10] = [
         ("Requests", true, |totals| {
             Some(format_count(totals.requests))
         }),
@@ -114,6 +114,9 @@ fn build_table(columns: &[(&str, &UsageTotals)]) -> String {
         }),
         ("  Run prompt", false, |totals| {
             Some(format_count(totals.run_prompt))
+        }),
+        ("  Compaction", false, |totals| {
+            Some(format_count(totals.compactions))
         }),
         ("Input tokens", true, |totals| {
             format_partial(totals, totals.usage.input_tokens)

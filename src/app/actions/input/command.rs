@@ -149,6 +149,7 @@ fn apply_command_result(
             app.open_preset_picker();
             None
         }
+        CommandResult::Compact(job) => Some(AppCommand::Compact(job, ctx)),
         CommandResult::Refine(prompt) => {
             let action = StreamingAction::RefineLastMessage { prompt };
             streaming::handle_streaming_action(app, action, ctx)

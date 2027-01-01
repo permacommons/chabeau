@@ -45,6 +45,7 @@ use std::time::Instant;
 pub enum ActivityKind {
     /// Streaming a chat response from the API.
     ChatStream,
+    Compaction,
 
     /// Streaming a chat response while the model is reasoning.
     Thinking,
@@ -652,7 +653,12 @@ impl UiState {
         self.set_retry_status(None);
         if matches!(
             self.activity_indicator,
-            Some(ActivityKind::ChatStream | ActivityKind::Thinking | ActivityKind::ImageGeneration)
+            Some(
+                ActivityKind::ChatStream
+                    | ActivityKind::Thinking
+                    | ActivityKind::ImageGeneration
+                    | ActivityKind::Compaction
+            )
         ) {
             self.activity_indicator = None;
         }

@@ -56,8 +56,12 @@ impl std::fmt::Display for Key {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Draws the visible part of a hint with its normal and accent styles.
+pub type HintRenderer = fn(String, Style, Style) -> Line<'static>;
+
+#[derive(Debug, Clone)]
 pub struct Message {
+    pub render: HintRenderer,
     pub text: String,
     pub style: Style,
 }
@@ -103,7 +107,11 @@ impl KeyBar {
             let message = self.message.as_ref()?;
             let room = room.checked_sub(2).filter(|r| *r >= MIN_MESSAGE_WIDTH)?;
             let text = truncate_to_width(&message.text, room);
-            Some(Line::from(Span::styled(format!(" {text} "), message.style)))
+            Some((message.render)(
+                format!(" {text} "),
+                message.style,
+                theme.dialog.accent_style(),
+            ))
         };
         let rest = |line: &Option<Line>| match line {
             // A piece of the edge stays between them.
@@ -197,9 +205,67 @@ mod tests {
     }
 
     #[test]
+    fn hints_accent_the_command_including_literal_arguments() {
+        let theme = Theme::dark_default();
+        let style = theme.system_text_style.add_modifier(Modifier::DIM);
+        for (text, expected) in [
+            (
+                "Use /compact show to review the summary.",
+                vec!["/compact show"],
+            ),
+            (
+                "Try /compact edit, then /compact undo.",
+                vec!["/compact edit", "/compact undo"],
+            ),
+            (
+                "Approval: prompts unless /yolo tools on",
+                vec!["/yolo tools on"],
+            ),
+            ("Usage: /save [name]", vec!["/save [name]"]),
+            ("Type /thinking to hide this panel.", vec!["/thinking"]),
+            ("Saved /save/foo at https://example.org/help", vec![]),
+        ] {
+            let bar = KeyBar::default().message(Some(Message {
+                text: text.into(),
+                render: crate::commands::hint_line,
+                style,
+            }));
+            let line = bar.lines(100, &theme).0.unwrap();
+            assert_eq!(line.to_string(), format!(" {text} "));
+            let highlighted = line
+                .spans
+                .iter()
+                .filter(|span| span.style != style)
+                .map(|span| {
+                    if ratatui::crossterm::style::Colored::ansi_color_disabled_memoized() {
+                        assert_eq!(span.style, style.add_modifier(Modifier::UNDERLINED));
+                    } else {
+                        assert_eq!(span.style.fg, Some(theme.dialog.accent));
+                    }
+                    assert!(span.style.add_modifier.contains(Modifier::DIM));
+                    span.content.as_ref()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(highlighted, expected);
+        }
+    }
+
+    #[test]
+    fn command_hints_remain_distinct_when_colors_match() {
+        let style = Style::default();
+        let line = crate::commands::hint_line("Use /compact show to review.".into(), style, style);
+        assert!(line.spans[1]
+            .style
+            .add_modifier
+            .contains(Modifier::UNDERLINED));
+        assert_eq!(line.spans[2].style, style);
+    }
+
+    #[test]
     fn messages_and_keys_share_the_space() {
         let message = Message {
             text: "Saved persona: Ada".into(),
+            render: crate::commands::hint_line,
             style: Style::default(),
         };
         let mut bar = bar().message(Some(message));

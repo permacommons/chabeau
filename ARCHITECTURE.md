@@ -1216,6 +1216,9 @@ a missing file. `format_version` must match `FORMAT_VERSION`; other sessions are
 refused with an explanation, and `list_sessions` counts them. Raise it for any change
 that would make older versions misread a session.
 
+`ImageAttachment` stores its base64 payload in an `Arc<str>` shared across
+transcript, layout, and request clones. It serializes as a plain string.
+
 `ImageAttachment` lazily caches `inspect_image` results
 so layout, backend upload, and session restoration do not repeatedly decode and
 hash the same image bytes. Terminal image payloads are always prepared on

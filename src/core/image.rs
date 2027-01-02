@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::hash::{Hash, Hasher};
 use std::io::Cursor;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Maximum decoded image size accepted from remote payloads.
 pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -21,7 +21,7 @@ const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 pub struct ImageAttachment {
     pub mime_type: String,
     /// Base64-encoded image bytes.
-    pub data: String,
+    pub data: Arc<str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alt: Option<String>,
     /// The placeholder that stands for it in a user message.
@@ -58,7 +58,7 @@ impl Hash for ImageAttachment {
 }
 
 impl ImageAttachment {
-    pub fn new(mime_type: impl Into<String>, data: impl Into<String>) -> Self {
+    pub fn new(mime_type: impl Into<String>, data: impl Into<Arc<str>>) -> Self {
         Self {
             mime_type: mime_type.into(),
             data: data.into(),
@@ -70,7 +70,7 @@ impl ImageAttachment {
 
     pub(crate) fn from_encoded_with_info(
         mime_type: impl Into<String>,
-        data: impl Into<String>,
+        data: impl Into<Arc<str>>,
         alt: Option<String>,
         info: ImageInfo,
     ) -> Self {
@@ -1104,9 +1104,14 @@ mod tests {
         let info = inspect_image(&attachment).expect("valid png");
         let cloned = attachment.clone();
         assert_eq!(attachment, cloned);
+        assert!(Arc::ptr_eq(&attachment.data, &cloned.data));
         assert_eq!(inspect_image(&cloned).expect("cloned png"), info);
 
         let json = serde_json::to_string(&attachment).expect("serialize attachment");
+        assert_eq!(
+            serde_json::from_str::<Value>(&json).unwrap(),
+            serde_json::json!({"mime_type": "image/png", "data": attachment.data.as_ref()})
+        );
         let decoded: ImageAttachment = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(attachment, decoded);
         assert_eq!(inspect_image(&decoded).expect("decoded png"), info);
@@ -1178,7 +1183,7 @@ mod tests {
         let image =
             parse_data_uri_image("data:image/png;base64,AAAA", Some("chart")).expect("data uri");
         assert_eq!(image.mime_type, "image/png");
-        assert_eq!(image.data, "AAAA");
+        assert_eq!(image.data.as_ref(), "AAAA");
         assert_eq!(image.alt.as_deref(), Some("chart"));
         assert!(parse_data_uri_image("data:image/png,raw", None).is_none());
         assert!(parse_data_uri_image("https://example.com/a.png", None).is_none());
@@ -1203,7 +1208,7 @@ mod tests {
         .to_string();
         let images = extract_mcp_images_from_payload(&payload);
         assert_eq!(images.len(), 3);
-        assert_eq!(images[0].data, "AAAA");
+        assert_eq!(images[0].data.as_ref(), "AAAA");
         assert_eq!(images[1].alt.as_deref(), Some("file:///chart.png"));
         assert_eq!(images[2].mime_type, "image/jpeg");
     }
@@ -1258,7 +1263,7 @@ mod tests {
         .to_string();
         let images = extract_mcp_images_from_payload(&payload);
         assert_eq!(images.len(), 1);
-        assert_eq!(images[0].data, "AAAA");
+        assert_eq!(images[0].data.as_ref(), "AAAA");
         assert_eq!(images[0].alt.as_deref(), Some("file:///chart.png"));
         assert!(extract_mcp_images_from_payload("not json").is_empty());
     }

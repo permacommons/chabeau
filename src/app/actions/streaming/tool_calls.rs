@@ -326,8 +326,8 @@ mod tests {
             .find(|message| message.role == crate::core::message::TranscriptRole::ToolResult)
             .expect("tool result transcript message");
         assert_eq!(result_message.images.len(), 2);
-        assert_eq!(result_message.images[0].data, "AAAA");
-        assert_eq!(result_message.images[1].data, "BBBB");
+        assert_eq!(result_message.images[0].data.as_ref(), "AAAA");
+        assert_eq!(result_message.images[1].data.as_ref(), "BBBB");
         assert_eq!(
             result_message.images[1].alt.as_deref(),
             Some("file:///chart.png")

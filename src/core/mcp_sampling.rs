@@ -101,7 +101,7 @@ pub fn build_sampling_result_content(
     }
     blocks.extend(images.into_iter().map(|image| {
         SamplingMessageContentBlock::ImageContent(ImageContent::new(
-            image.data,
+            image.data.to_string(),
             image.mime_type,
             None,
             None,
@@ -229,7 +229,7 @@ mod tests {
             &blocks[1],
             SamplingMessageContentBlock::ImageContent(image_content)
                 if image_content.mime_type == "image/png"
-                    && image_content.data == image.data
+                    && image_content.data == image.data.as_ref()
         ));
 
         let image_only = build_sampling_result_content(String::new(), vec![image]);

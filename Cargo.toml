@@ -19,7 +19,7 @@ native-tls = ["reqwest/native-tls"]
 [dependencies]
 tokio = { version = "1.0", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process"] }
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 toml = "1.1.6"
 toml_edit = "0.25"

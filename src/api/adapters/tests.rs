@@ -1069,7 +1069,7 @@ fn openai_completion_extracts_content_array_images() {
     assert_eq!(result.content, "Rendered");
     assert_eq!(result.images.len(), 1);
     assert_eq!(result.images[0].mime_type, "image/png");
-    assert_eq!(result.images[0].data, "AAAA");
+    assert_eq!(result.images[0].data.as_ref(), "AAAA");
     assert_eq!(result.images[0].alt.as_deref(), Some("chart"));
 }
 
@@ -1087,7 +1087,7 @@ fn openai_completion_accepts_image_only_content_array() {
     let result = adapter.decode_completion(&payload).expect("completion");
     assert!(result.content.is_empty());
     assert_eq!(result.images.len(), 1);
-    assert_eq!(result.images[0].data, "BBBB");
+    assert_eq!(result.images[0].data.as_ref(), "BBBB");
 }
 
 #[test]
@@ -1108,7 +1108,7 @@ fn openai_stream_content_array_emits_text_and_image_events() {
         .decode_event(&payload);
     assert!(
         matches!(events.as_slice(), [StreamEvent::TextDelta(text), StreamEvent::Image(image)]
-            if text == "Hi" && image.data == "AAAA" && image.mime_type == "image/png"),
+            if text == "Hi" && image.data.as_ref() == "AAAA" && image.mime_type == "image/png"),
         "{events:?}"
     );
 }
@@ -1135,7 +1135,7 @@ fn anthropic_completion_and_stream_extract_image_blocks() {
     let result = adapter.decode_completion(&payload).expect("completion");
     assert_eq!(result.content, "Done");
     assert_eq!(result.images.len(), 1);
-    assert_eq!(result.images[0].data, "CCCC");
+    assert_eq!(result.images[0].data.as_ref(), "CCCC");
     assert_eq!(result.images[0].alt.as_deref(), Some("diagram"));
 
     let start = json!({
@@ -1153,7 +1153,7 @@ fn anthropic_completion_and_stream_extract_image_blocks() {
     .to_string();
     let events = adapter.decode_event(&start);
     assert!(
-        matches!(events.as_slice(), [StreamEvent::Image(image)] if image.data == "DDDD"),
+        matches!(events.as_slice(), [StreamEvent::Image(image)] if image.data.as_ref() == "DDDD"),
         "{events:?}"
     );
 }

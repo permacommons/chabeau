@@ -10,6 +10,7 @@ use crate::auth::{AuthManager, ProviderAuthStatus};
 use crate::character::CharacterService;
 use crate::core::chat_stream::{ChatStreamService, StreamMessage};
 use crate::core::config::data::Config;
+use crate::core::image::ImageAttachment;
 use crate::core::message::AppMessageKind;
 use crate::core::providers::ProviderResolutionError;
 use crate::ui::osc;
@@ -90,9 +91,14 @@ impl PlainStreamState {
 
 // Switches between terminal redraw mode (OSC encoded, multi-line diffing) and a
 // simple newline based stream suitable for redirected stdout.
-enum OutputMode {
-    Terminal { previous_lines: Vec<String> },
-    Plain { state: PlainStreamState },
+enum OutputMode<'a> {
+    Terminal {
+        app: &'a mut app::App,
+        previous_lines: Vec<String>,
+    },
+    Plain {
+        state: PlainStreamState,
+    },
 }
 
 // Produces OSC-encoded terminal lines for the app's current content at the
@@ -108,7 +114,7 @@ fn encoded_terminal_lines(app: &mut app::App, term_width: u16) -> Vec<String> {
 fn redraw_terminal_lines(
     app: &mut app::App,
     term_width: u16,
-    stdout: &mut io::Stdout,
+    stdout: &mut impl Write,
     previous_lines: &mut Vec<String>,
     persist: bool,
 ) -> io::Result<()> {
@@ -131,7 +137,7 @@ fn redraw_terminal_lines(
 
     for line in new_lines.iter().skip(common_prefix_len) {
         execute!(stdout, Clear(ClearType::CurrentLine), MoveToColumn(0))?;
-        println!("{}", line);
+        writeln!(stdout, "{}", line)?;
     }
 
     stdout.flush()?;
@@ -142,82 +148,90 @@ fn redraw_terminal_lines(
     Ok(())
 }
 
-impl OutputMode {
-    fn new(stdout_is_terminal: bool) -> Self {
-        if stdout_is_terminal {
-            Self::Terminal {
-                previous_lines: Vec::new(),
+impl<'a> OutputMode<'a> {
+    // Both modes wrap the prompt once. Only the terminal needs a transcript
+    // and the current window size while the answer arrives.
+    fn start(app: &'a mut app::App, stdout: &mut io::Stdout) -> io::Result<Self> {
+        let (width, _) = terminal::size().unwrap_or((80, 24));
+        if stdout.is_terminal() {
+            let previous_lines = encoded_terminal_lines(app, width);
+            for line in &previous_lines {
+                writeln!(stdout, "{}", line)?;
             }
+            stdout.flush()?;
+            Ok(Self::Terminal {
+                app,
+                previous_lines,
+            })
         } else {
-            Self::Plain {
-                state: PlainStreamState::new(),
+            let mut state = PlainStreamState::new();
+            let lines = plain_text_lines(app.get_prewrapped_lines_cached(width));
+            state.write_prefix(stdout, &lines)?;
+            Ok(Self::Plain { state })
+        }
+    }
+
+    fn on_chunk(&mut self, content: &str, stdout: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Plain { state } => state.write_chunk(stdout, content),
+            Self::Terminal {
+                app,
+                previous_lines,
+            } => {
+                let (width, height) = terminal::size().unwrap_or((80, 24));
+                let mut conversation = app.conversation();
+                let available = conversation.calculate_available_height(height, 0);
+                conversation.append_to_response(content, available, width);
+                redraw_terminal_lines(app, width, stdout, previous_lines, true)
             }
         }
     }
 
-    // Print the conversation prefix before streaming begins so both terminal
-    // and plain modes start from the same baseline.
-    fn render_prefix(
-        &mut self,
-        app: &mut app::App,
-        term_width: u16,
-        stdout: &mut io::Stdout,
-    ) -> io::Result<()> {
+    fn on_image(&mut self, image: ImageAttachment, stdout: &mut impl Write) -> io::Result<()> {
         match self {
-            OutputMode::Terminal { previous_lines } => {
-                let encoded = encoded_terminal_lines(app, term_width);
-                for line in &encoded {
-                    println!("{}", line);
-                }
-                stdout.flush()?;
-                *previous_lines = encoded;
+            Self::Plain { state } => {
+                let label =
+                    crate::ui::image::describe_image_attachment(&image, image.alt.as_deref());
+                state.write_chunk(stdout, &format!("\n{label}\n"))
+            }
+            Self::Terminal {
+                app,
+                previous_lines,
+            } => {
+                let (width, height) = terminal::size().unwrap_or((80, 24));
+                let mut conversation = app.conversation();
+                let available = conversation.calculate_available_height(height, 0);
+                conversation.append_image_to_response(image, available, width);
+                redraw_terminal_lines(app, width, stdout, previous_lines, true)
+            }
+        }
+    }
+
+    fn on_error(&mut self, error: &str, stdout: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Plain { state } => state.write_line(stdout, error),
+            Self::Terminal {
+                app,
+                previous_lines,
+            } => {
+                let (width, height) = terminal::size().unwrap_or((80, 24));
+                let mut conversation = app.conversation();
+                conversation.remove_trailing_empty_assistant_messages();
+                conversation.add_app_message(AppMessageKind::Error, error.to_owned());
+                let available = conversation.calculate_available_height(height, 0);
+                conversation.update_scroll_position(available, width);
+                redraw_terminal_lines(app, width, stdout, previous_lines, false)
+            }
+        }
+    }
+
+    fn finish(&mut self, stdout: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Terminal { app, .. } => {
+                app.conversation().finalize_response();
                 Ok(())
             }
-            OutputMode::Plain { state } => {
-                let lines = app.get_prewrapped_lines_cached(term_width).clone();
-                let plain_lines = plain_text_lines(&lines);
-                state.write_prefix(stdout, &plain_lines)
-            }
-        }
-    }
-
-    // Stream assistant tokens as they arrive.
-    fn on_chunk(
-        &mut self,
-        content: &str,
-        app: &mut app::App,
-        term_width: u16,
-        stdout: &mut io::Stdout,
-    ) -> io::Result<()> {
-        match self {
-            OutputMode::Terminal { previous_lines } => {
-                redraw_terminal_lines(app, term_width, stdout, previous_lines, true)
-            }
-            OutputMode::Plain { state } => state.write_chunk(stdout, content),
-        }
-    }
-
-    // Render API errors inline, ensuring terminal mode preserves previous
-    // successful output.
-    fn on_error(
-        &mut self,
-        error: &str,
-        app: &mut app::App,
-        term_width: u16,
-        stdout: &mut io::Stdout,
-    ) -> io::Result<()> {
-        match self {
-            OutputMode::Terminal { previous_lines } => {
-                redraw_terminal_lines(app, term_width, stdout, previous_lines, false)
-            }
-            OutputMode::Plain { state } => state.write_line(stdout, error),
-        }
-    }
-
-    fn finish(&mut self, stdout: &mut io::Stdout) -> io::Result<()> {
-        match self {
-            OutputMode::Terminal { .. } => Ok(()),
-            OutputMode::Plain { state } => state.ensure_trailing_newline(stdout),
+            Self::Plain { state } => state.ensure_trailing_newline(stdout),
         }
     }
 }
@@ -358,9 +372,6 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
     let prompt = format!("{}{prompt}", app.ui.get_input_text());
     app.ui.clear_input();
 
-    // The first render needs an initial width to prewrap conversation lines.
-    let (term_width, _) = terminal::size().unwrap_or((80, 24));
-
     let (cancel_token, stream_id, api_messages) = {
         let mut conversation = app.conversation();
         let (cancel_token, stream_id) = conversation.start_new_stream();
@@ -378,9 +389,7 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
     stream_service.spawn_stream(params);
 
     let mut stdout = io::stdout();
-    let stdout_is_terminal = stdout.is_terminal();
-    let mut output_mode = OutputMode::new(stdout_is_terminal);
-    output_mode.render_prefix(&mut app, term_width, &mut stdout)?;
+    let mut output_mode = OutputMode::start(&mut app, &mut stdout)?;
 
     let mut incomplete_notice = None;
 
@@ -389,25 +398,10 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
     loop {
         match rx.recv().await {
             Some((StreamMessage::Chunk(content), _)) => {
-                let (term_width, term_height) = terminal::size().unwrap_or((80, 24));
-                {
-                    let mut conversation = app.conversation();
-                    let available_height = conversation.calculate_available_height(term_height, 0);
-                    conversation.append_to_response(&content, available_height, term_width);
-                }
-
-                output_mode.on_chunk(&content, &mut app, term_width, &mut stdout)?;
+                output_mode.on_chunk(&content, &mut stdout)?;
             }
             Some((StreamMessage::Image(image), _)) => {
-                let (term_width, term_height) = terminal::size().unwrap_or((80, 24));
-                let label =
-                    crate::ui::image::describe_image_attachment(&image, image.alt.as_deref());
-                {
-                    let mut conversation = app.conversation();
-                    let available_height = conversation.calculate_available_height(term_height, 0);
-                    conversation.append_image_to_response(image, available_height, term_width);
-                }
-                output_mode.on_chunk(&format!("\n{label}\n"), &mut app, term_width, &mut stdout)?;
+                output_mode.on_image(image, &mut stdout)?;
             }
             Some((StreamMessage::Error(err), _)) => {
                 let trimmed = err.trim();
@@ -415,16 +409,7 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
                     std::process::exit(1);
                 }
 
-                let (term_width, term_height) = terminal::size().unwrap_or((80, 24));
-                {
-                    let mut conversation = app.conversation();
-                    conversation.remove_trailing_empty_assistant_messages();
-                    conversation.add_app_message(AppMessageKind::Error, trimmed.to_string());
-                    let available_height = conversation.calculate_available_height(term_height, 0);
-                    conversation.update_scroll_position(available_height, term_width);
-                }
-
-                output_mode.on_error(trimmed, &mut app, term_width, &mut stdout)?;
+                output_mode.on_error(trimmed, &mut stdout)?;
                 std::process::exit(1);
             }
             Some((StreamMessage::Notice(notice), _)) => {
@@ -437,8 +422,6 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
                 incomplete_notice = reason.incomplete_notice();
             }
             Some((StreamMessage::End, _)) => {
-                let mut conversation = app.conversation();
-                conversation.finalize_response();
                 output_mode.finish(&mut stdout)?;
                 // Not on stdout, which may be piped into another program.
                 if let Some(notice) = incomplete_notice {
@@ -456,7 +439,7 @@ pub async fn run_say(options: RunSayOptions) -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{plain_text_lines, resolve_prompt_from_args, PlainStreamState};
+    use super::{plain_text_lines, resolve_prompt_from_args, OutputMode, PlainStreamState};
     use crate::ui::osc;
     use crate::ui::span::SpanKind;
     use ratatui::text::{Line, Span};
@@ -517,6 +500,26 @@ mod tests {
         let encoded = osc::encode_lines_with_links_with_underline(std::slice::from_ref(&line), &[]);
         assert_eq!(encoded, [expected.trim_end()]);
         assert_eq!(plain_text_lines(&[line]), [expected.trim_end()]);
+    }
+
+    #[test]
+    fn redirected_response_streams_without_a_transcript() {
+        let mut output = OutputMode::Plain {
+            state: PlainStreamState::new(),
+        };
+        let mut bytes = Vec::new();
+        output.on_chunk("**bold", &mut bytes).unwrap();
+        assert_eq!(bytes, b"**bold");
+        output.on_chunk("**", &mut bytes).unwrap();
+        let image = crate::utils::test_utils::test_png_attachment(4, 3).with_alt("chart");
+        output.on_image(image, &mut bytes).unwrap();
+        output.on_chunk("partial", &mut bytes).unwrap();
+        output.on_error("oops", &mut bytes).unwrap();
+        output.finish(&mut bytes).unwrap();
+        assert_eq!(
+            bytes,
+            b"**bold**\n[Image: chart (PNG, 4x3)]\npartial\noops\n"
+        );
     }
 
     #[test]

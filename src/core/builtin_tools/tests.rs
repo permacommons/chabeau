@@ -1038,7 +1038,7 @@ async fn run_prompt_edits_input_images_without_model_lookup() {
     );
     let model_view = crate::core::image::sanitize_tool_payload_images(&output);
     assert!(model_view.contains(&edited.reference_id().expect("id")));
-    assert!(!model_view.contains(&edited.data));
+    assert!(!model_view.contains(edited.data.as_ref()));
 
     let mut as_chat = arguments;
     as_chat["model_kind"] = json!("chat");

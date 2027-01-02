@@ -1534,7 +1534,7 @@ mod tests {
             let bundle = dir.path().join("sessions/img-bundle");
             let json = fs::read_to_string(bundle.join("session.json")).expect("json");
             assert!(
-                !json.contains(&image.data),
+                !json.contains(image.data.as_ref()),
                 "session JSON must not embed base64"
             );
             assert!(json.contains("\"file\": \""));

@@ -606,7 +606,7 @@ mod tests {
             assert_eq!(body[model_field], "firered-image-edit");
             assert_eq!(body["output_format"], "png");
             if count == 1 {
-                assert_eq!(body["image"], source.data);
+                assert_eq!(body["image"], source.data.as_ref());
             } else {
                 assert_eq!(body["images"], json!([source.data, source.data]));
             }

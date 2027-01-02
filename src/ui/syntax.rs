@@ -221,17 +221,20 @@ fn highlight_cached(
         let ranges = h.highlight_line(line, ps).ok()?;
         let mut spans: Vec<Span<'static>> = Vec::new();
         for (style, text) in ranges {
-            // strip trailing newline from the fragment before rendering in a Line
-            let mut frag = text;
-            if let Some(stripped) = frag.strip_suffix('\n') {
-                frag = stripped;
+            let frag = text.strip_suffix('\n').unwrap_or(text);
+            if frag.is_empty() {
+                continue;
             }
             let mut st =
                 ratatui::style::Style::default().fg(parse_tui_color_from_syntect(style.foreground));
             if let Some(bgcol) = bg {
                 st = st.bg(bgcol);
             }
-            spans.push(Span::styled(frag.to_string(), st));
+            if let Some(last) = spans.last_mut().filter(|span| span.style == st) {
+                last.content.to_mut().push_str(frag);
+            } else {
+                spans.push(Span::styled(frag.to_owned(), st));
+            }
         }
         Some(if spans.is_empty() {
             Line::from("")
@@ -268,6 +271,23 @@ fn highlight_cached(
 mod tests {
     use super::*;
     use ratatui::style::Color;
+
+    #[test]
+    fn highlighted_lines_keep_text_and_merge_equal_styles() {
+        let code = "fn main() {\n\n    let café = Some(42); // ☕\n}";
+        for theme in [Theme::dark_default(), Theme::light()] {
+            let lines = highlight_code_block("rust", code, &theme).unwrap();
+            assert_eq!(lines.len(), code.lines().count());
+            for (line, source) in lines.iter().zip(code.lines()) {
+                assert_eq!(line.to_string(), source);
+                assert!(line
+                    .spans
+                    .windows(2)
+                    .all(|pair| pair[0].style != pair[1].style));
+            }
+            assert!(lines[2].spans.len() > 1);
+        }
+    }
 
     #[test]
     fn streaming_matches_fresh_highlighting_and_reuses_completed_lines() {

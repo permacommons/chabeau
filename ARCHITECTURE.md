@@ -1505,7 +1505,9 @@ Paths are relative to `src/`. Every source file is listed.
   - `prompts.rs` – Interactive line prompts shared by the provider and MCP commands, and the check of typed IDs
   - `provider.rs` – `chabeau provider` commands for providers and their tokens
   - `provider_list.rs` – Provider listing functionality
-  - `say.rs` – TUI-less `say` command for streaming single-turn chat output
+  - `say.rs` – Single-turn chat output. Both modes wrap the prompt once. The terminal
+    redraws the transcript as the response arrives. Redirected output writes filtered
+    chunks and image descriptions directly without laying out the response.
   - `service.rs` – `chabeau service` list/add/remove commands for built-in services
   - `settings/` – Trait-based `set`/`unset` handler registry
     - `error.rs` – Settings error type and exit codes

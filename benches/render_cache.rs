@@ -119,6 +119,42 @@ fn bench_render_cache(c: &mut Criterion) {
     }
 }
 
+/// Change only the final reply so each iteration measures the same amount of new work.
+fn bench_streaming_history(c: &mut Criterion) {
+    let mut group = c.benchmark_group("streaming_history");
+    let example = format!(
+        "```rust\n{}```",
+        "    let value = result.map(|n| n + 1);\n".repeat(20)
+    );
+    for pairs in [0, 50, 200] {
+        let mut app = App::new_bench(Theme::dark_default(), true, true);
+        for _ in 0..pairs {
+            app.ui
+                .messages
+                .push_back(Message::new(TranscriptRole::User, "Explain this example."));
+            app.ui
+                .messages
+                .push_back(Message::new(TranscriptRole::Assistant, example.clone()));
+        }
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::Assistant, "A short reply."));
+        redraw_with_cache(&mut app, 120);
+        group.bench_function(BenchmarkId::from_parameter(pairs), |b| {
+            b.iter(|| {
+                let content = &mut app.ui.messages.back_mut().unwrap().content;
+                if content.ends_with('.') {
+                    content.push('!');
+                } else {
+                    content.pop();
+                }
+                redraw_with_cache(&mut app, 120);
+            })
+        });
+    }
+    group.finish();
+}
+
 /// Measures prewrapping alone, on lines that are already laid out.
 fn bench_prewrap(c: &mut Criterion) {
     let theme = Theme::dark_default();
@@ -229,6 +265,7 @@ fn bench_inline_images(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_render_cache,
+    bench_streaming_history,
     bench_prewrap,
     bench_inline_images
 );

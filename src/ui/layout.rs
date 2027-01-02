@@ -42,7 +42,7 @@ impl Default for LayoutConfig {
 }
 
 /// Mapping for a single message's contribution to the flattened line stream.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageLineSpan {
     pub start: usize,
     pub len: usize,
@@ -57,6 +57,17 @@ pub struct Layout {
     pub message_spans: Vec<MessageLineSpan>,
 }
 
+/// Numbering at a message boundary, so a suffix can be laid out independently.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LayoutIds {
+    block: usize,
+    image: u32,
+}
+
+impl LayoutIds {
+    pub(crate) const INITIAL: Self = Self { block: 0, image: 1 };
+}
+
 pub struct LayoutEngine;
 
 impl LayoutEngine {
@@ -68,16 +79,26 @@ impl LayoutEngine {
         theme: &Theme,
         cfg: &LayoutConfig,
     ) -> Layout {
+        Self::layout_from(messages, theme, cfg, LayoutIds::INITIAL).0
+    }
+
+    /// Also return the starting IDs for redrawing just the last message.
+    pub(crate) fn layout_from(
+        messages: &VecDeque<Message>,
+        theme: &Theme,
+        cfg: &LayoutConfig,
+        mut ids: LayoutIds,
+    ) -> (Layout, LayoutIds) {
+        let mut last_ids = ids;
         let mut lines = Vec::new();
         let mut span_metadata = Vec::new();
         let mut message_spans = Vec::with_capacity(messages.len());
-        let mut global_block_index = 0usize;
-        let mut next_image_placement_id = 1u32;
         let available_width = cfg.width.unwrap_or(80).max(1);
 
         let boundary = crate::core::compaction::active(messages);
         let results = ToolResults::new(messages);
         for (index, msg) in messages.iter().enumerate() {
+            last_ids = ids;
             let start = lines.len();
             let render_cfg = crate::ui::markdown::MessageRenderConfig::markdown(
                 cfg.markdown_enabled,
@@ -87,7 +108,7 @@ impl LayoutEngine {
             .with_terminal_width(cfg.width, cfg.table_overflow_policy)
             .with_user_display_name(cfg.user_display_name.clone())
             .with_inline_images(cfg.inline_images)
-            .with_image_placement_start(next_image_placement_id);
+            .with_image_placement_start(ids.image);
             let crate::ui::markdown::RenderedMessageDetails {
                 lines: mut msg_lines,
                 span_metadata: msg_meta,
@@ -126,12 +147,11 @@ impl LayoutEngine {
                 .flatten()
                 .filter_map(|kind| kind.image_meta())
                 .map(|meta| meta.placement_id())
-                .filter(|id| *id >= next_image_placement_id)
+                .filter(|id| *id >= ids.image)
                 .max()
-                .map(|max| max - next_image_placement_id + 1)
+                .map(|max| max - ids.image + 1)
                 .unwrap_or(0);
-            let attachment_image_start =
-                next_image_placement_id.saturating_add(markdown_image_count);
+            let attachment_image_start = ids.image.saturating_add(markdown_image_count);
             let image_text_style = match msg.role {
                 crate::core::message::TranscriptRole::User => theme.user_text_style,
                 crate::core::message::TranscriptRole::Assistant => theme.md_paragraph_style(),
@@ -165,8 +185,7 @@ impl LayoutEngine {
                 msg_lines.push(Line::from(""));
                 msg_metadata.push(Vec::new());
             }
-            next_image_placement_id =
-                attachment_image_start.saturating_add(msg.images.len() as u32);
+            ids.image = attachment_image_start.saturating_add(msg.images.len() as u32);
 
             // Renumber code block indices to be globally unique across all messages
             let mut blocks_in_message = std::collections::HashSet::new();
@@ -187,7 +206,7 @@ impl LayoutEngine {
 
                 let mut index_map = std::collections::HashMap::new();
                 for (i, local_idx) in sorted_indices.iter().enumerate() {
-                    index_map.insert(*local_idx, global_block_index + i);
+                    index_map.insert(*local_idx, ids.block + i);
                 }
 
                 // Renumber all code block spans
@@ -201,7 +220,7 @@ impl LayoutEngine {
                     }
                 }
 
-                global_block_index += block_count;
+                ids.block += block_count;
             }
 
             if boundary == Some(index) {
@@ -216,11 +235,14 @@ impl LayoutEngine {
             message_spans.push(MessageLineSpan { start, len });
         }
 
-        Layout {
-            lines,
-            span_metadata,
-            message_spans,
-        }
+        (
+            Layout {
+                lines,
+                span_metadata,
+                message_spans,
+            },
+            last_ids,
+        )
     }
 }
 

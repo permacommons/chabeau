@@ -1672,7 +1672,11 @@ Paths are relative to `src/`. Every source file is listed.
   - `osc_state.rs` – Visible hyperlink and image placements for each frame
   - `picker.rs` – Picker controls and rendering
   - `span.rs` – Semantic span metadata for links, prefixes, code, and images
-  - `syntax.rs` – Syntax highlighting support helpers
+  - `syntax.rs` – Each rendering thread caches up to 64 highlighted blocks.
+    For the latest cache insertion it also keeps Syntect state through the
+    last newline. Appending text with the same language and theme reuses
+    completed lines and replaces the previous cache entry. The unfinished
+    line is parsed again because new text can change its tokens.
   - `theme.rs` – Theme loading and management
 - `utils/` – Utility functions and helpers
   - `auth.rs` – Provider authentication headers and same-origin redirect client

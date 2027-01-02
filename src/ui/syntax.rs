@@ -1,9 +1,13 @@
 use crate::ui::theme::Theme;
 use ratatui::style::Color as TuiColor;
 use ratatui::text::{Line, Span};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
+use std::sync::LazyLock;
+use syntect::easy::HighlightLines;
+use syntect::highlighting::HighlightState;
+use syntect::parsing::ParseState;
 
 // Simple FIFO cache (bounded) for highlighted blocks
 // key = (lang_norm, hash)
@@ -16,7 +20,16 @@ fn hash_code(lang: &str, code: &str, theme_sig: &str) -> u64 {
     hasher.finish()
 }
 
+struct Checkpoint {
+    key: (String, u64),
+    theme: String,
+    source: String,
+    completed: usize,
+    state: (HighlightState, ParseState),
+}
+
 struct SimpleCache {
+    latest: Option<Checkpoint>,
     map: HashMap<(String, u64), Vec<Line<'static>>>,
     order: VecDeque<(String, u64)>,
     cap: usize,
@@ -25,13 +38,27 @@ struct SimpleCache {
 impl SimpleCache {
     fn new(cap: usize) -> Self {
         Self {
+            latest: None,
             map: HashMap::new(),
             order: VecDeque::new(),
             cap,
         }
     }
-    fn get(&mut self, k: &(String, u64)) -> Option<Vec<Line<'static>>> {
-        self.map.get(k).cloned()
+    fn resume(
+        &mut self,
+        lang: &str,
+        theme: &str,
+        code: &str,
+    ) -> Option<(Checkpoint, Vec<Line<'static>>)> {
+        let last = self.latest.as_ref()?;
+        if last.key.0 != lang || last.theme != theme || !code.starts_with(&last.source) {
+            return None;
+        }
+        let last = self.latest.take()?;
+        let mut lines = self.map.remove(&last.key)?;
+        self.order.retain(|key| key != &last.key);
+        lines.truncate(last.completed);
+        Some((last, lines))
     }
     fn put(&mut self, k: (String, u64), v: Vec<Line<'static>>) {
         if !self.map.contains_key(&k) {
@@ -48,17 +75,9 @@ impl SimpleCache {
     }
 }
 
-static SYNTAX_CACHE: Mutex<Option<SimpleCache>> = Mutex::new(None);
-
-fn get_cache() -> std::sync::MutexGuard<'static, Option<SimpleCache>> {
-    SYNTAX_CACHE.lock().unwrap()
-}
-
-fn ensure_cache(cap: usize) {
-    let mut guard = get_cache();
-    if guard.is_none() {
-        *guard = Some(SimpleCache::new(cap));
-    }
+thread_local! {
+    // Syntect's Oniguruma parser state is bound to the rendering thread.
+    static SYNTAX_CACHE: RefCell<SimpleCache> = RefCell::new(SimpleCache::new(64));
 }
 
 fn is_dark_background(c: &TuiColor) -> bool {
@@ -137,12 +156,18 @@ pub fn highlight_code_block(
     code: &str,
     theme: &Theme,
 ) -> Option<Vec<Line<'static>>> {
-    // Cache + syntect setup
-    ensure_cache(64);
+    SYNTAX_CACHE.with_borrow_mut(|cache| highlight_cached(lang_hint, code, theme, cache))
+}
+
+fn highlight_cached(
+    lang_hint: &str,
+    code: &str,
+    theme: &Theme,
+    cache: &mut SimpleCache,
+) -> Option<Vec<Line<'static>>> {
     let lang_norm = normalize_lang_hint(lang_hint);
 
     // Initialize syntect lazily
-    use std::sync::LazyLock;
     static SYNTAX_SET: LazyLock<syntect::parsing::SyntaxSet> =
         LazyLock::new(syntect::parsing::SyntaxSet::load_defaults_newlines);
     static THEME_SET: LazyLock<syntect::highlighting::ThemeSet> =
@@ -171,20 +196,28 @@ pub fn highlight_code_block(
     // Build a theme signature so cache respects theme changes
     let theme_sig = build_theme_signature(theme, theme_name);
     let key = (lang_norm.clone(), hash_code(&lang_norm, code, &theme_sig));
-    if let Some(lines) = get_cache().as_mut().and_then(|c| c.get(&key)) {
-        return Some(lines);
+    if let Some(lines) = cache.map.get(&key) {
+        return Some(lines.clone());
     }
+    let resume = cache.resume(&lang_norm, &theme_sig, code);
 
     // Find syntax
     let syntax = ps
         .find_syntax_by_token(&lang_norm)
         .unwrap_or_else(|| ps.find_syntax_plain_text());
 
-    let mut h = syntect::easy::HighlightLines::new(syntax, syn_theme);
+    let (mut h, mut out, offset) = if let Some((last, lines)) = resume {
+        let offset = last.source.rfind('\n').map_or(0, |i| i + 1);
+        (
+            HighlightLines::from_state(syn_theme, last.state.0, last.state.1),
+            lines,
+            offset,
+        )
+    } else {
+        (HighlightLines::new(syntax, syn_theme), Vec::new(), 0)
+    };
     let bg = theme.md_codeblock_bg_color();
-
-    let mut out: Vec<Line<'static>> = Vec::new();
-    for line in syntect::util::LinesWithEndings::from(code) {
+    let render = |h: &mut HighlightLines<'_>, line: &str| {
         let ranges = h.highlight_line(line, ps).ok()?;
         let mut spans: Vec<Span<'static>> = Vec::new();
         for (style, text) in ranges {
@@ -200,27 +233,84 @@ pub fn highlight_code_block(
             }
             spans.push(Span::styled(frag.to_string(), st));
         }
-        if spans.is_empty() {
-            out.push(Line::from(""));
+        Some(if spans.is_empty() {
+            Line::from("")
         } else {
-            out.push(Line::from(spans));
-        }
+            Line::from(spans)
+        })
+    };
+
+    // The final unterminated line may tokenize differently when more text arrives.
+    let end = code.rfind('\n').map_or(0, |i| i + 1);
+    for line in syntect::util::LinesWithEndings::from(&code[offset..end]) {
+        out.push(render(&mut h, line)?);
+    }
+    let checkpoint = Checkpoint {
+        key: key.clone(),
+        theme: theme_sig,
+        source: code.to_owned(),
+        completed: out.len(),
+        state: h.state(),
+    };
+    if end < code.len() {
+        let (highlight, parse) = checkpoint.state.clone();
+        let mut tail = HighlightLines::from_state(syn_theme, highlight, parse);
+        out.push(render(&mut tail, &code[end..])?);
     }
 
-    // Cache result
-    {
-        let mut guard = get_cache();
-        if let Some(cache) = guard.as_mut() {
-            cache.put(key, out.clone());
-        }
-    }
-    Some(out)
+    let rendered = out.clone();
+    cache.put(key, out);
+    cache.latest = Some(checkpoint);
+    Some(rendered)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::style::Color;
+
+    #[test]
+    fn streaming_matches_fresh_highlighting_and_reuses_completed_lines() {
+        let theme = Theme::dark_default();
+        let mut cache = SimpleCache::new(64);
+        let mut code = String::new();
+        let mut first = None;
+        for chunk in [
+            "fn main() {\n    /*",
+            " comment\n",
+            "still a comment */\nlet s = \"abc",
+            "\ndef\";\n",
+            "}",
+        ] {
+            code.push_str(chunk);
+            let actual = highlight_cached("rust", &code, &theme, &mut cache).unwrap();
+            let expected =
+                highlight_cached("rust", &code, &theme, &mut SimpleCache::new(64)).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(cache.map.len(), 1);
+            assert_eq!(cache.order.len(), 1);
+            let spans = cache.map[&cache.order[0]][0].spans.as_ptr();
+            assert_eq!(*first.get_or_insert(spans), spans);
+        }
+    }
+
+    #[test]
+    fn edits_language_and_theme_changes_restart_highlighting() {
+        let dark = Theme::dark_default();
+        let light = Theme::light();
+        let mut cache = SimpleCache::new(64);
+        for (lang, code, theme) in [
+            ("rust", "/*\nabc", &dark),
+            ("rust", "fn f() {}\nabc", &dark),
+            ("python", "fn f() {}\nabcdef", &dark),
+            ("python", "fn f() {}\nabcdefg", &light),
+        ] {
+            let actual = highlight_cached(lang, code, theme, &mut cache).unwrap();
+            let expected = highlight_cached(lang, code, theme, &mut SimpleCache::new(64)).unwrap();
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(cache.map.len(), 4);
+    }
 
     #[test]
     fn normalize_lang_hint_maps_common_aliases() {

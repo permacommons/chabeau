@@ -155,6 +155,31 @@ fn bench_streaming_history(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_streaming_code(c: &mut Criterion) {
+    let mut group = c.benchmark_group("streaming_code");
+    for n in [20, 100, 500] {
+        let mut app = App::new_bench(Theme::dark_default(), true, true);
+        let body = "    let value = result.map(|n| n + 1);\n".repeat(n);
+        let start = format!("```rust\n{body}    // ");
+        app.ui
+            .messages
+            .push_back(Message::new(TranscriptRole::Assistant, start.clone()));
+        redraw_with_cache(&mut app, 120);
+        group.bench_function(BenchmarkId::from_parameter(n), |b| {
+            b.iter(|| {
+                let content = &mut app.ui.messages.back_mut().unwrap().content;
+                // Cycle through more versions than the whole-block cache can hold.
+                if content.len() == start.len() + 128 {
+                    content.truncate(start.len());
+                }
+                content.push('x');
+                redraw_with_cache(&mut app, 120);
+            })
+        });
+    }
+    group.finish();
+}
+
 /// Measures prewrapping alone, on lines that are already laid out.
 fn bench_prewrap(c: &mut Criterion) {
     let theme = Theme::dark_default();
@@ -266,6 +291,7 @@ criterion_group!(
     benches,
     bench_render_cache,
     bench_streaming_history,
+    bench_streaming_code,
     bench_prewrap,
     bench_inline_images
 );

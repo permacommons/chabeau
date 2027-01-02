@@ -31,6 +31,7 @@ use crate::core::message::{AppMessageKind, Message, TranscriptRole};
 use crate::core::text_wrapping::{TextWrapper, WrapConfig, WrappedCursorLayout};
 use crate::core::user_attachments::UserAttachment;
 use crate::mcp::tools::McpToolHint;
+use crate::ui::layout::{LayoutEngine, LayoutIds};
 use crate::ui::span::SpanKind;
 use crate::ui::text_editor::TextEditor;
 use crate::ui::theme::Theme;
@@ -1067,12 +1068,11 @@ impl UiState {
             // Up-to-date
         } else if only_last_changed {
             if let (Some(c), Some(last_msg)) = (self.prewrap_cache.as_mut(), self.messages.back()) {
-                let mut last_only = VecDeque::with_capacity(1);
-                last_only.push_back(last_msg.clone());
-                let layout = crate::ui::layout::LayoutEngine::layout_messages(
-                    &last_only,
+                let (layout, _) = LayoutEngine::layout_from(
+                    &VecDeque::from([last_msg.clone()]),
                     &self.theme,
                     &layout_cfg,
+                    c.last_ids,
                 );
                 splice_last_message_layout(c, layout, last_hash);
             } else {
@@ -1081,18 +1081,12 @@ impl UiState {
         }
 
         if self.prewrap_cache.is_none() || (!can_reuse && !only_last_changed) {
-            let layout = crate::ui::layout::LayoutEngine::layout_messages(
+            let (layout, last_ids) = LayoutEngine::layout_from(
                 &self.messages,
                 &self.theme,
                 &layout_cfg,
+                LayoutIds::INITIAL,
             );
-            let last_span = layout.message_spans.last().cloned();
-            let (last_start, last_len) = last_span
-                .map(|span| (span.start, span.len))
-                .unwrap_or((0, 0));
-            let lines = layout.lines;
-            let span_metadata = layout.span_metadata;
-            let message_spans = layout.message_spans;
             self.prewrap_cache = Some(PrewrapCache {
                 width,
                 markdown_enabled: markdown,
@@ -1101,11 +1095,10 @@ impl UiState {
                 messages_len: msg_len,
                 last_msg_hash: last_hash,
                 ends_with_tool: self.messages.back().is_some_and(|it| it.role.is_tool()),
-                lines,
-                span_metadata,
-                message_spans,
-                last_start,
-                last_len,
+                lines: layout.lines,
+                span_metadata: layout.span_metadata,
+                message_spans: layout.message_spans,
+                last_ids,
             });
         }
 
@@ -1257,6 +1250,51 @@ mod tests {
     }
 
     #[test]
+    fn streaming_reuses_earlier_spans_and_matches_a_full_layout() {
+        use crate::core::message::{Message, TranscriptRole};
+        use crate::utils::test_utils::test_png_attachment;
+
+        let mut ui = UiState::new_basic(Theme::dark_default(), true, false, None);
+        ui.set_inline_images_enabled(true);
+        ui.messages.push_back(
+            Message::new(
+                TranscriptRole::Assistant,
+                "Earlier reply\n\n```rust\nlet a = 1;\n```",
+            )
+            .with_images(vec![test_png_attachment(64, 32)]),
+        );
+        ui.messages.push_back(
+            Message::new(TranscriptRole::Assistant, "Starting")
+                .with_images(vec![test_png_attachment(32, 16)]),
+        );
+        ui.get_prewrapped_lines_cached(80);
+        let cache = ui.prewrap_cache().unwrap();
+        let spans = cache.lines[0].spans.as_ptr();
+        let kinds = cache.span_metadata[0].as_ptr();
+
+        for reply in [
+            "```rust\nlet b = 2;",
+            "```rust\nlet b = 2;\n```\n\n```sh\necho hi\n```",
+            "Short",
+        ] {
+            ui.messages.back_mut().unwrap().content = reply.into();
+            ui.get_prewrapped_lines_cached(80);
+            let cache = ui.prewrap_cache().unwrap();
+            assert_eq!(cache.lines[0].spans.as_ptr(), spans);
+            assert_eq!(cache.span_metadata[0].as_ptr(), kinds);
+
+            let mut fresh = UiState::new_basic(Theme::dark_default(), true, false, None);
+            fresh.set_inline_images_enabled(true);
+            fresh.messages = ui.messages.clone();
+            fresh.get_prewrapped_lines_cached(80);
+            let expected = fresh.prewrap_cache().unwrap();
+            assert_eq!(cache.lines, expected.lines);
+            assert_eq!(cache.span_metadata, expected.span_metadata);
+            assert_eq!(cache.message_spans, expected.message_spans);
+        }
+    }
+
+    #[test]
     fn prewrap_cache_splice_offsets_inline_image_placement_ids() {
         use crate::core::message::{Message, TranscriptRole};
         use crate::utils::test_utils::test_png_attachment;
@@ -1383,8 +1421,7 @@ pub(crate) struct PrewrapCache {
     pub(crate) lines: Vec<Line<'static>>,
     pub(crate) span_metadata: Vec<Vec<SpanKind>>,
     pub(crate) message_spans: Vec<crate::ui::layout::MessageLineSpan>,
-    last_start: usize,
-    last_len: usize,
+    last_ids: LayoutIds,
 }
 
 fn splice_last_message_layout(
@@ -1392,80 +1429,15 @@ fn splice_last_message_layout(
     layout: crate::ui::layout::Layout,
     last_msg_hash: u64,
 ) {
-    let start = cache.last_start;
-    let mut new_lines: Vec<Line<'static>> = Vec::with_capacity(start + layout.lines.len());
-    new_lines.extend_from_slice(&cache.lines[..start]);
-    new_lines.extend_from_slice(&layout.lines);
-    cache.lines = new_lines;
-
-    // Find the maximum existing block index in the cache
-    let mut max_existing_block_index = None;
-    for line_meta in &cache.span_metadata[..start] {
-        for kind in line_meta {
-            if let Some(meta) = kind.code_block_meta() {
-                max_existing_block_index = Some(
-                    max_existing_block_index
-                        .map(|max: usize| max.max(meta.block_index()))
-                        .unwrap_or(meta.block_index()),
-                );
-            }
-        }
-    }
-
-    // Renumber block indices in the new message to be globally unique
-    let mut new_message_metadata = layout.span_metadata;
-    if let Some(max_idx) = max_existing_block_index {
-        let offset = max_idx + 1;
-
-        for line_meta in &mut new_message_metadata {
-            for kind in line_meta {
-                if let SpanKind::CodeBlock(ref mut meta) = kind {
-                    meta.set_block_index(meta.block_index() + offset);
-                }
-            }
-        }
-    }
-
-    let max_existing_image_placement = cache.span_metadata[..start]
-        .iter()
-        .flatten()
-        .filter_map(|kind| kind.image_meta())
-        .map(|meta| meta.placement_id())
-        .max();
-    if let Some(offset) = max_existing_image_placement {
-        for line_meta in &mut new_message_metadata {
-            for kind in line_meta {
-                if let SpanKind::Image(ref mut meta) = kind {
-                    *meta = meta.with_placement_id(meta.placement_id().saturating_add(offset));
-                }
-            }
-        }
-    }
-
-    let mut new_meta: Vec<Vec<SpanKind>> = Vec::with_capacity(start + new_message_metadata.len());
-    new_meta.extend_from_slice(&cache.span_metadata[..start]);
-    new_meta.extend_from_slice(&new_message_metadata);
-    cache.span_metadata = new_meta;
-
-    let last_span = layout.message_spans.last().cloned().unwrap_or_default();
-    cache.last_start = start;
-    cache.last_len = last_span.len;
-    if cache.message_spans.is_empty() {
-        cache
-            .message_spans
-            .push(crate::ui::layout::MessageLineSpan {
-                start,
-                len: layout.lines.len(),
-            });
-    } else {
-        let replacement = crate::ui::layout::MessageLineSpan {
-            start,
-            len: last_span.len,
-        };
-        if let Some(last) = cache.message_spans.last_mut() {
-            *last = replacement;
-        }
-    }
+    let last = cache
+        .message_spans
+        .last_mut()
+        .expect("one span per message");
+    cache.lines.truncate(last.start);
+    cache.span_metadata.truncate(last.start);
+    last.len = layout.lines.len();
+    cache.lines.extend(layout.lines);
+    cache.span_metadata.extend(layout.span_metadata);
     cache.last_msg_hash = last_msg_hash;
 }
 

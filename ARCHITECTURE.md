@@ -336,7 +336,12 @@ The primary renderer is `src/chat_loop/renderer/`. It also updates the
 input scroll offset on every frame from the drawn input height, so edits, text
 replacement, and terminal resizes need no separate scroll bookkeeping.
 
-The wrapped lines of the chat are cached in `UiState`. `renderer/transcript.rs` only copies
+`UiState` caches the wrapped chat lines and the starting code-block index and
+image placement ID of the final message. When only that message changes, the
+renderer replaces its lines and metadata in place. Tool messages still need a
+full layout because neighboring calls and results affect how they appear.
+
+`renderer/transcript.rs` only copies
 and highlights the visible ones, so the length of the chat doesn't affect the time per frame.
 `benches/frame.rs` measures this.
 
